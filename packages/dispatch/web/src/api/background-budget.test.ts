@@ -36,7 +36,13 @@ import { liveSocketFor } from "./live-socket";
 import { issueQuery as issueRead, whoAmIQuery } from "./queries";
 import { askSignInAgain, DispatchQueryClient, readAfresh } from "./query-client";
 import { owedRefreshes, ownQuery, refreshQueries, trackQueryFetches } from "./query-refresh";
-import { BACKGROUND_BURST, backgroundRead, limitBackgroundReads, readingAs } from "./read-purpose";
+import {
+  BACKGROUND_BURST,
+  backgroundRead,
+  claimedRead,
+  limitBackgroundReads,
+  readingAs,
+} from "./read-purpose";
 
 const realImmediate = globalThis.setImmediate;
 const realDatabases = globalThis.indexedDB;
@@ -491,6 +497,93 @@ test("a refresh of a conversation's tree claims one start for each page, and eac
     ["third", "background"],
   ]);
   expect(claims).toEqual([[3]]);
+});
+
+test("no other read's many requests hold up the pages of a whole comment list that an event names", async () => {
+  const stored = { rows: 15_916 };
+  network.mockImplementation((async (path: string, init?: RequestInit) => {
+    const { pathname, searchParams } = new URL(path, "http://dispatch.test");
+    const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+    if (!pathname.endsWith("/comments")) {
+      sent.push({ at: Date.now(), path: "link", read });
+      return Response.json({});
+    }
+    const offset = Number(searchParams.get("offset"));
+    const limit = Number(searchParams.get("limit"));
+    sent.push({ at: Date.now(), path: `comments ${offset}`, read });
+    const length = Math.max(0, Math.min(limit, stored.rows - offset));
+    const items = Array.from({ length }, (_, index) => ({ id: `comment-${offset + index}` }));
+    return Response.json({ items, limit, offset, total: stored.rows });
+  }) as typeof fetch);
+  const client = page();
+  const comments = new QueryObserver(client, {
+    queryFn: () => createApiClient().listComments("CORE-1"),
+    queryKey: ["comments", "CORE-1"],
+    retry: false,
+  });
+  const links = Array.from({ length: 60 }, (_, index) => `LINK-${index}`);
+  const targets = new QueryObserver(client, {
+    queryFn: () => Promise.all(links.map((link) => createApiClient().getIssueSummary(link))),
+    queryKey: ["reference-targets", links],
+    retry: false,
+  });
+  stops.push(
+    comments.subscribe(() => undefined),
+    targets.subscribe(() => undefined)
+  );
+  await advance(3_000);
+  limitBackgroundReads(new BackgroundBudget());
+  const refreshed = async (rows: number) => {
+    stored.rows = rows;
+    sent = [];
+    const named = Date.now();
+    refreshQueries(
+      client,
+      [],
+      [{ queryKey: ["comments", "CORE-1"] }, { queryKey: ["reference-targets"] }]
+    );
+    await advance(70_000, 250);
+    expect(comments.getCurrentResult().data).toHaveLength(rows);
+    expect(sent.filter(({ path }) => path === "link")).toHaveLength(links.length);
+    return sent
+      .filter(({ path }) => path !== "link")
+      .map(({ at, path, read }) => ({ path, read, soon: at - named <= 3 * BACKGROUND_REFILL_MS }));
+  };
+  const pages = (...offsets: number[]) =>
+    offsets.map((offset) => ({ path: `comments ${offset}`, read: "background", soon: true }));
+
+  expect(await refreshed(19_990)).toEqual(pages(0, 4_999, 9_998, 14_997));
+  expect(await refreshed(20_010)).toEqual(pages(0, 4_999, 9_998, 14_997, 19_996));
+  expect(await refreshed(4_000)).toEqual(pages(0, 4_999, 9_998, 14_997, 19_996));
+  expect(await refreshed(4_001)).toEqual(pages(0));
+});
+
+test("a whole list's read that is called off takes the starts it waits for out of the queue", async () => {
+  const waiting: AbortSignal[] = [];
+  limitBackgroundReads({
+    claim: (_costs, signal) => {
+      if (signal !== undefined) waiting.push(signal);
+      const { promise, reject } = Promise.withResolvers<number>();
+      signal?.addEventListener("abort", () => reject(signal.reason));
+      return promise;
+    },
+  });
+  network.mockImplementation((async () =>
+    Response.json({
+      items: [],
+      limit: 5_000,
+      offset: 0,
+      total: 15_916,
+    })) as unknown as typeof fetch);
+  const left = new AbortController();
+  const read = readingAs(claimedRead(1), () =>
+    createApiClient().listComments("CORE-1", undefined, left.signal)
+  );
+  await advance(100);
+  expect(waiting.map(({ aborted }) => aborted)).toEqual([false, false, false]);
+  left.abort(new Error("left the page"));
+  await expect(read).rejects.toThrow("left the page");
+  expect(waiting.map(({ aborted }) => aborted)).toEqual([true, true, true]);
 });
 
 test("Show more in a Referenced-by list starts at once while the list's own background read waits", async () => {

@@ -2198,8 +2198,10 @@ export class DispatchApiClient {
   }
 
   listComments(key: string, artifact?: string, signal?: AbortSignal): Promise<CommentWithTrees[]> {
-    return everyComment((page) =>
-      this.read("/api/v2/issues/{key}/comments", { key }, { artifact, ...page }, { signal })
+    return everyComment(
+      (page) =>
+        this.read("/api/v2/issues/{key}/comments", { key }, { artifact, ...page }, { signal }),
+      signal
     );
   }
 
@@ -2586,8 +2588,9 @@ export class DispatchApiClient {
   }
 
   listArtifactComments(id: string, signal?: AbortSignal): Promise<CommentWithTrees[]> {
-    return everyComment((page) =>
-      this.read("/api/v2/artifacts/{id}/comments", { id }, page, { signal })
+    return everyComment(
+      (page) => this.read("/api/v2/artifacts/{id}/comments", { id }, page, { signal }),
+      signal
     );
   }
 

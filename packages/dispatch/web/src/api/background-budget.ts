@@ -84,13 +84,30 @@ export class BackgroundBudget implements StartBudget {
   #database: Promise<IDBDatabase> | undefined;
   #storageFailed = false;
   #own: Bucket | undefined;
-  #last: Promise<unknown> = Promise.resolve();
+  readonly #next: (() => Promise<unknown>)[] = [];
+  readonly #later: (() => Promise<unknown>)[] = [];
+  #serving = false;
 
-  claim(costs: () => readonly number[], signal?: AbortSignal): Promise<number> {
+  claim(costs: () => readonly number[], signal?: AbortSignal, next = false): Promise<number> {
     if (signal?.aborted === true) return Promise.reject(signal.reason);
-    const turn = this.#last.then(() => (signal?.aborted === true ? 0 : this.#claim(costs, signal)));
-    this.#last = turn.catch(() => undefined);
+    const { promise: turn, resolve } = Promise.withResolvers<number>();
+    (next ? this.#next : this.#later).push(() => {
+      const claimed = signal?.aborted === true ? Promise.resolve(0) : this.#claim(costs, signal);
+      resolve(claimed);
+      return claimed.catch(() => undefined);
+    });
+    if (!this.#serving) void this.#serve();
     return signal === undefined ? turn : Promise.race([turn, calledOff(signal)]);
+  }
+
+  async #serve(): Promise<void> {
+    this.#serving = true;
+    for (;;) {
+      const claim = this.#next.shift() ?? this.#later.shift();
+      if (claim === undefined) break;
+      await claim();
+    }
+    this.#serving = false;
   }
 
   async #claim(costs: () => readonly number[], signal: AbortSignal | undefined): Promise<number> {

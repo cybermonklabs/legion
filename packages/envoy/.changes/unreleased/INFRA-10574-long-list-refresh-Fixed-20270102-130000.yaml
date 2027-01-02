@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A list that Dispatch's pages read in several parts, such as the issues of a big project, follows another person's change sooner: its later parts no longer wait behind the page's other background reads.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10574

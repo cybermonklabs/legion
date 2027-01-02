@@ -160,6 +160,8 @@ Each concern goes through one module (paths under `web/src/`):
   The budget gives 30 starts at once and then one each 750 ms, so that all tabs together start at most 120 background reads in any 60 seconds.
   What a person does is not counted and never waits: a first load, a press, a write, and a view that opens and asks for a read.
   The refresh scheduler (`api/query-refresh.ts`) takes a start before it begins a read.
+  For a list it takes a start for each page that the list had at its last read, all before the first page, and a whole list (`api/whole-list.ts`) then reads those pages at once.
+  A page that the list has in addition takes its start next, before the other requests that wait: one read of a page's links can have a hundred of them waiting.
   A read that waits there is only owed: it blocks no button, and the person's own read of the same thing pays it.
   Each background request that the scheduler did not count takes a start of its own in `api/client.ts`.
   When a person asks for a read that waits there, its wait ends, also where the read shares a request with others (`promote` in `api/read-purpose.ts`).

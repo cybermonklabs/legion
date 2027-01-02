@@ -14,7 +14,8 @@ const wholeIssueList = wholeList<IssueSummaryPage, IssueSummary>({
 });
 
 export async function everyIssue(
-  readPage: (page: PageRequest) => Promise<IssueSummaryPage>
+  readPage: (page: PageRequest) => Promise<IssueSummaryPage>,
+  signal?: AbortSignal
 ): Promise<IssueSummary[]> {
-  return (await wholeIssueList(readPage)).rows;
+  return (await wholeIssueList(readPage, signal)).rows;
 }

@@ -5,7 +5,7 @@ export const BACKGROUND_BURST = 30;
 const CLAIMED_START_HOLDS_MS = 4_000;
 
 export interface StartBudget {
-  claim(costs: () => readonly number[], signal?: AbortSignal): Promise<number>;
+  claim(costs: () => readonly number[], signal?: AbortSignal, next?: boolean): Promise<number>;
 }
 
 let installed: StartBudget | undefined;
@@ -21,6 +21,7 @@ export function backgroundBudget(): StartBudget | undefined {
 export interface ReadContext {
   purpose: Exclude<WebRead, "write">;
   claimedAt?: number[];
+  listPages?: number;
   promoted?: AbortController;
   joined?: Set<ReadContext>;
 }
@@ -63,16 +64,17 @@ function usesClaimedStart({ claimedAt = [] }: ReadContext): boolean {
   return false;
 }
 
-export function claimAhead(context: ReadContext): Promise<void> | undefined {
+export function claimAhead(context: ReadContext, signal: AbortSignal): Promise<void> | undefined {
   if (installed === undefined || context.purpose !== "background") return undefined;
-  return Promise.resolve(waitForStart(context)).then(() => {
+  return Promise.resolve(waitForStart(context, signal, true)).then(() => {
     context.claimedAt = [...(context.claimedAt ?? []), Date.now()];
   });
 }
 
 export function waitForStart(
   context: ReadContext,
-  signal?: AbortSignal | null
+  signal?: AbortSignal | null,
+  next = false
 ): Promise<void> | undefined {
   const budget = backgroundBudget();
   if (budget === undefined || context.purpose !== "background") return undefined;
@@ -81,7 +83,7 @@ export function waitForStart(
   const promoted = context.promoted.signal;
   const ends = signal == null ? promoted : AbortSignal.any([signal, promoted]);
   return budget
-    .claim(() => (context.purpose === "background" ? [1] : []), ends)
+    .claim(() => (context.purpose === "background" ? [1] : []), ends, next)
     .then(
       () => undefined,
       (error: unknown) => {

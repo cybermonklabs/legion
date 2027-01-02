@@ -53,37 +53,43 @@ export function wholeList<Page extends { readonly total: number }, Row>({
   sameRow = () => true,
 }: WholeListRules<Page, Row>) {
   return async (
-    readPage: (page: PageRequest) => Promise<Page>
+    readPage: (page: PageRequest) => Promise<Page>,
+    signal?: AbortSignal
   ): Promise<{ first: Page; rows: Row[] }> => {
     const withPageSlot = pageSlot ?? pageSlots();
     const context = readContext();
-    let failure: { error: unknown } | undefined;
+    let expected = Math.max(1, context.claimedAt?.length ?? 0);
+    context.listPages = expected;
+    const failed = new AbortController();
+    const ends = signal === undefined ? failed.signal : AbortSignal.any([signal, failed.signal]);
     const readInSlot = (offset: number) =>
       withPageSlot(async () => {
-        if (failure !== undefined) throw failure.error;
+        failed.signal.throwIfAborted();
         try {
           return await readingAs(context, () => readPage({ limit, offset }));
         } catch (error) {
-          failure ??= { error };
+          failed.abort(error);
           throw error;
         }
       });
     const read = (offset: number) => {
-      const start = claimAhead(context);
+      const start = claimAhead(context, ends);
       return start === undefined ? readInSlot(offset) : start.then(() => readInSlot(offset));
     };
     let lastOrder: string | undefined;
     let lastWalk: { first: Page; rows: Row[] } | undefined;
     for (let walk = 0; walk < WALKS || (walk === WALKS && lastOrder !== undefined); walk += 1) {
-      const first = await read(0);
-      const offsets: number[] = [];
-      for (let offset = limit - 1; offset + 1 < first.total; offset += limit - 1) {
-        offsets.push(offset);
-      }
-      const pages = [first, ...(await Promise.all(offsets.map(read)))];
-      if (rowsOf(pages.at(-1) ?? first)?.length === limit) {
-        pages.push(await read(pages.length * (limit - 1)));
-      }
+      const asked: Promise<Page>[] = [];
+      const pageAt = (index: number) => (asked[index] ??= read(index * (limit - 1)));
+      for (let index = 0; index < expected; index += 1) pageAt(index).catch(() => undefined);
+      const first = await pageAt(0);
+      const needed = Math.max(1, Math.ceil((first.total - 1) / (limit - 1)));
+      const pages: Page[] = await Promise.all(
+        Array.from({ length: needed }, (_, index) => pageAt(index))
+      );
+      if (rowsOf(pages.at(-1) ?? first)?.length === limit) pages.push(await pageAt(needed));
+      expected = pages.length;
+      context.listPages = expected;
       const rows = new Map<string, Row>();
       for (const page of pages) {
         for (const row of rowsOf(page) ?? []) rows.set(keyOf(row), row);

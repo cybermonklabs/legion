@@ -41,7 +41,7 @@ export function documentIssueQuery({ projects, labels, statuses, priorities }: I
             limit: page.limit,
             offset: page.offset,
           };
-        });
+        }, signal);
       } catch (error) {
         pages.abort();
         throw error;

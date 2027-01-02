@@ -15,7 +15,8 @@ const wholeCommentList = wholeList<CommentPage, CommentWithTrees>({
 });
 
 export async function everyComment(
-  readPage: (page: PageRequest) => Promise<CommentPage>
+  readPage: (page: PageRequest) => Promise<CommentPage>,
+  signal?: AbortSignal
 ): Promise<CommentWithTrees[]> {
-  return (await wholeCommentList(readPage)).rows;
+  return (await wholeCommentList(readPage, signal)).rows;
 }

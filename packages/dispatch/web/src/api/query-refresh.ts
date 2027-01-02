@@ -575,7 +575,9 @@ function startsOf(queries: readonly Query[]): number {
   if (query === undefined || others.length > 0) return 1;
   const held: Partial<InfiniteData<unknown>> | undefined = query.state.data ?? undefined;
   const pages =
-    Array.isArray(held?.pages) && Array.isArray(held.pageParams) ? held.pages.length : 1;
+    Array.isArray(held?.pages) && Array.isArray(held.pageParams)
+      ? held.pages.length
+      : (lastReadContext(query)?.listPages ?? 1);
   const beside = typeof query.meta?.readsBeside === "number" ? query.meta.readsBeside : 0;
   return Math.min(Math.max(1, pages) + beside, BACKGROUND_BURST);
 }
