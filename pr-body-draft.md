@@ -24,7 +24,7 @@
 - The comparison of one text with 208,650 links that differs holds the lock of that text for 2.7 s. A larger one could pass the limit of 3 s.
 - A row of `block_refs` that names no node, which only a release from before the graph wrote, keeps none and has no fact. `text_links` holds the link, so this build lists it.
 - The trigger leaves `block_refs.to_types` empty. The build before reads it only in a row that names no node, which this release writes only for a block whose address is over 1,024 bytes, or whose node does not stand yet. After a rollback such a block's pointer to a block of a wrong type would be listed.
-- The key fill gets no case for the links. `text_links` holds no key of a project or an issue, so there is none to fill.
+- `text_links` has the key columns `project_key`, `owner` and `parties`. They stay empty, as in #21870, and no policy reads them. So the key fill gets no case for the links here: INFRA-10020 adds the stamp, the fill and the policy together.
 
 ## For the reviewer
 
@@ -39,7 +39,7 @@ Searches: `git grep -nE 'ask_block|comment_block|lens_block'` and `git grep -nE 
 
 |Contract|Producer|Reader|
 |---|---|---|
-|`kind` of a part of a question, a part of a comment or a finding in the API: now `block`|the server's lists of links and node reads (`refs/text_links_names.go`)|`packages/dispatch/web/src/features/refs` takes both names; `packages/contracts` states the one name, and `dispatch-api-history-absent.ts` reads an older answer. No reader in `pi-envoy`, `pi-legion`, `claude-envoy`, `pi-shared` or the daemon names an old kind. An address keeps its form, so a request that names a node does not change|
+|`kind` of a part of a question, a part of a comment or a finding in the API: now `block`|the server's lists of links and node reads (`refs/text_links_names.go`)|`packages/dispatch/web/src/features/refs/referenced-by-kinds.ts` reads `block`, and knows a finding by the `lens/` that its address begins with; `packages/contracts` states the one name, and `dispatch-api-history-absent.ts` reads an older answer. No reader in `pi-envoy`, `pi-legion`, `claude-envoy`, `pi-shared` or the daemon names an old kind. An address keeps its form, so a request that names a node does not change|
 |`text_links`|each save (`refs/text_links_write.go`)|the lists and counts of links, `graph_ties`, `dispatch census --store`|
 |`refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` and the facts of the links|the triggers `text_links_back_*` of `20270102080002`; for a part with a decision `20270102080003`|a server of the build before. This build reads none of the four tables|
 |`table_copies`, `table_copy_open`|`dispatch migrate`, the triggers, the daily comparison|the same; `/readyz` names `pass text-links-copy` until each text is built; an operator, as `backfills.md` says|
