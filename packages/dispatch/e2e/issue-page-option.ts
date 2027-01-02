@@ -56,7 +56,6 @@ export async function openDetailsDrawer(page: Page): Promise<Locator> {
     page
       .evaluate(() => (window as unknown as { __dp?: string[] }).__dp ?? [])
       .catch((error: unknown) => [`unreadable ${String(error)}`]);
-  const before = (await readProbe()).length;
   const pressed = !(await details.isVisible());
   if (pressed) await pressShiftMOnceOutsideTextFields(page, control);
   const label = `${test.info().project.name} ${test.info().title.slice(0, 50)} width=${page.viewportSize()?.width} url=${new URL(page.url()).pathname}`;
@@ -67,11 +66,12 @@ export async function openDetailsDrawer(page: Page): Promise<Locator> {
     ).toBeVisible();
   } catch (error) {
     const lines = await readProbe();
-    console.log(`PROBE LOST ${label} pressed=${pressed} before=${before}\n${lines.slice(-160).join("\n")}\nPROBE END`);
+    console.log(`PROBE LOST ${label} pressed=${pressed}\n${lines.slice(-200).join("\n")}\nPROBE END`);
     throw error;
   }
   const lines = await readProbe();
-  const kept = lines.slice(Math.max(0, before - 3)).filter((line) => /capture|keymap|toggle-|setOpen|drawer open/.test(line));
-  console.log(`PROBE OK ${label} pressed=${pressed}\n${kept.slice(0, 20).join("\n")}\nPROBE END`);
+  const at = lines.findLastIndex((line) => / capture M /.test(line));
+  const kept = lines.slice(Math.max(0, at - 12), at + 12).filter((line) => /capture|keymap|toggle-|setOpen|drawer open|focusin|focusout|app issueFrame/.test(line));
+  console.log(`PROBE OK ${label} pressed=${pressed}\n${pressed ? kept.join("\n") : ""}\nPROBE END`);
   return details;
 }
