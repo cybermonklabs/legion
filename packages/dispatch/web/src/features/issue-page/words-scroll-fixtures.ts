@@ -21,7 +21,8 @@ export function wordsScrollSheet(): HTMLStyleElement {
     const scrolls = ruleDeclarations(body).some(
       ({ property, value }) => property === "overflow-x" && value === "auto"
     );
-    return inWords && scrolls ? [`${prelude} { ${body} }`] : [];
+    const framedTable = prelude.includes("[data-markdown-table-scroll] > table");
+    return inWords && (scrolls || framedTable) ? [`${prelude} { ${body} }`] : [];
   });
   if (rules.length === 0)
     throw new Error("no rule of styles.css scrolls a block in a node's words");

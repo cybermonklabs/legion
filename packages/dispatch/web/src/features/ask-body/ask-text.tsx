@@ -23,6 +23,7 @@ export interface AskText {
   readonly pictures?: "framed" | undefined;
   readonly source?: TextSource;
   readonly surface: AskTextSurface;
+  readonly tableKey?: string;
   readonly tree?: DisplayTree;
   readonly variant?: "block" | "inline";
 }
@@ -96,6 +97,7 @@ const StableAskText = memo(
     before.tree === after.tree &&
     before.pictures === after.pictures &&
     before.surface === after.surface &&
+    before.tableKey === after.tableKey &&
     before.variant === after.variant &&
     before.source?.kind === after.source?.kind &&
     before.source?.id === after.source?.id &&

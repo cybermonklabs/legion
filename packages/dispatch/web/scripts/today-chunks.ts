@@ -40,7 +40,10 @@ const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts", "useIssueTree.ts",
 
 const THREADS_DIR = "threads/";
 
-const NOT_AT_ENTRY: readonly string[] = ["packages/dispatch/web/src/features/inbox/AskCard.tsx"];
+const NOT_AT_ENTRY: readonly string[] = [
+  "packages/dispatch/web/src/features/inbox/AskCard.tsx",
+  "packages/dispatch/web/src/features/refs/MarkdownTableFrame.tsx",
+];
 
 const DIALOG_PARTS_SRC = "src/features/shell/dialog-parts.ts";
 const IN_DIALOG_PARTS: readonly string[] = [

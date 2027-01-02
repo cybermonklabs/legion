@@ -362,7 +362,9 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
     await expectIssuePageDrawn(page);
     await expectOpeningLanded(page);
     const words = page.locator("[data-node-words]");
-    const wordsTable = words.locator("table").filter({ has: page.locator(`a[href="${LINK}"]`) });
+    const wordsTable = words
+      .locator("[data-markdown-table-scroll]")
+      .filter({ has: page.locator(`a[href="${LINK}"]`) });
     const wordsCode = words.locator("pre").filter({ hasText: NOTE_COMMAND.slice(0, 40) });
     await expect
       .poll(

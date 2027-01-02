@@ -42,8 +42,9 @@ export const lazyPieces = {
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +
     "and the pending-edit store (features/doc/connection.ts)",
   "headless-markdown":
-    "the headless Markdown renderer, @legion/proof-editor/headless, which every page warms at " +
-    "boot (features/refs/markdown-engine.ts)",
+    "the headless Markdown renderer, @legion/proof-editor/headless, and the post table frame " +
+    "(features/refs/markdown-table-post-host.ts), which Markdown routes warm at boot " +
+    "(features/refs/markdown-engine.ts, features/refs/markdown-engine-code.ts)",
   "issue-map":
     "the map of an issue tree, visible inside #issue-children-panel once its read has answered " +
     "(features/issue/ChildrenTab.tsx)",
@@ -61,10 +62,10 @@ export const lazyPieces = {
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
   "table-controls":
-    "the controls of a document table: Sort, Search and filter, and pages " +
-    "(features/doc/MarkdownTableFrame.tsx), which the document editor loads when a reader first " +
-    "sorts, searches or pages a table, or opens a table of more than 50 rows " +
-    "(features/doc/editor-table-frames.tsx)",
+    "sort, search, filters and paging for document and post tables " +
+    "(features/refs/MarkdownTableFrame.tsx), loaded on the first sort or search press, or " +
+    "when a table has more than 50 rows (features/doc/editor-table-frames.tsx, " +
+    "features/refs/post-table-frames.tsx). The document visit loads them by sorting on Step.",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;

@@ -45,6 +45,7 @@ import {
 } from "./decision-text";
 
 interface DecisionBlock {
+  readonly id?: string;
   readonly text: string;
   readonly references: string;
   readonly tree: DisplayTree | undefined;
@@ -79,13 +80,19 @@ function readDecisionBlocks(
   if (tree === undefined || !Array.isArray(content)) {
     return markdownBlocks(markdown, name, wholeText);
   }
-  return blocksBelowHeading(content as DisplayTree[], name).map((node) => ({
-    text: wordsOf(node),
-    references: markdown,
-    tree: { ...tree, content: [node] },
-    unsure: isUnsureBlock(node),
-    wholeText,
-  }));
+  return blocksBelowHeading(content as DisplayTree[], name).map((node) => {
+    const attrs = node.attrs;
+    const id =
+      typeof attrs === "object" && attrs !== null && "blockId" in attrs ? attrs.blockId : undefined;
+    return {
+      id: typeof id === "string" && id !== "" ? id : undefined,
+      text: wordsOf(node),
+      references: markdown,
+      tree: { ...tree, content: [node] },
+      unsure: isUnsureBlock(node),
+      wholeText,
+    };
+  });
 }
 
 function questionsOf(read: ConversationPages): ReadonlySet<string> {
@@ -133,6 +140,7 @@ function DecisionBlocks({
   name,
   plainOptions,
   source,
+  tableKey,
   tree,
   wholeText,
 }: {
@@ -140,6 +148,7 @@ function DecisionBlocks({
   name: string | undefined;
   plainOptions: boolean;
   source: TextSource | undefined;
+  tableKey: string;
   tree: DisplayTree | undefined;
   wholeText: boolean;
 }): ReactNode {
@@ -159,12 +168,12 @@ function DecisionBlocks({
     return readDecisionBlocks(markdown, tree, name, wholeText);
   }, [markdown, name, plainOptions, tree, wholeText]);
   return blocks.map((block, index) => {
+    const blockKey = `${tableKey}:${block.id === undefined ? `index:${index}` : `id:${block.id}`}`;
     return block.unsure ? (
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}
         data-testid="decision-unsure"
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
-        key={index}
+        key={blockKey}
       >
         <MarkdownBody
           taskComments={EMPTY_CUT}
@@ -172,6 +181,7 @@ function DecisionBlocks({
           referenceText={block.references}
           source={source}
           surface="issue-decision"
+          tableKey={blockKey}
           tree={block.tree}
           wholeText={block.wholeText}
         />
@@ -179,12 +189,12 @@ function DecisionBlocks({
     ) : (
       <MarkdownBody
         taskComments={EMPTY_CUT}
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
-        key={index}
+        key={blockKey}
         markdown={block.text}
         referenceText={block.references}
         source={source}
         surface="issue-decision"
+        tableKey={blockKey}
         tree={block.tree}
         wholeText={block.wholeText}
       />
@@ -241,6 +251,7 @@ function TabDecision({
         name={decision.question === null ? shown.heading : undefined}
         plainOptions={plainOptions}
         source={source}
+        tableKey={`decision:${decision.ref}:block`}
         tree={text.tree}
         wholeText={text.wholeText === true}
       />

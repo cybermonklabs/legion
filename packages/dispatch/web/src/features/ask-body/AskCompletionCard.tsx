@@ -118,6 +118,7 @@ export function AskEditHistory({
                     markdown: edit.previous.question,
                     source,
                     surface: "ask-edit-history",
+                    tableKey: `ask:${ask.id}:question-history:${edit.at}`,
                     tree: edit.previous.question_tree,
                   })}
                 </div>
@@ -202,6 +203,7 @@ export function AskAnswerHistory({
                       markdown: previous.text,
                       source,
                       surface: "ask-answer-history",
+                      tableKey: `ask:${ask.id}:answer-history:${previous.at}`,
                       tree: previous.text_tree,
                     })}
                 <p className="mt-1">
@@ -392,6 +394,7 @@ function AnsweredAsk({
                   pictures: "framed",
                   source,
                   surface: "answered-ask",
+                  tableKey: `ask:${ask.id}:question`,
                   tree: ask.question_tree,
                 })}
               </div>
@@ -402,6 +405,7 @@ function AnsweredAsk({
                 markdown: ask.question,
                 source,
                 surface: "answered-ask",
+                tableKey: `ask:${ask.id}:question`,
                 tree: ask.question_tree,
               })}
             </div>
@@ -445,6 +449,7 @@ function AnsweredAsk({
                       markdown: otherText,
                       source,
                       surface: "answered-ask",
+                      tableKey: `ask:${ask.id}:answer`,
                       tree: answer?.text_tree,
                     })}
                   </div>
@@ -455,6 +460,7 @@ function AnsweredAsk({
                     markdown: answer.text,
                     source,
                     surface: "answered-ask",
+                    tableKey: `ask:${ask.id}:answer`,
                     tree: answer.text_tree,
                   })}
                 </div>
@@ -534,6 +540,7 @@ function ResolvedAsk({
                 pictures: framed ? "framed" : undefined,
                 source,
                 surface: "resolved-ask",
+                tableKey: `ask:${ask.id}:question`,
                 tree: ask.question_tree,
               })}
             </div>

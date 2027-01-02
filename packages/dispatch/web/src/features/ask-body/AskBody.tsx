@@ -556,6 +556,7 @@ export function AskBody({
                     markdown: placement.wording,
                     source,
                     surface: "ask-card-question",
+                    tableKey: `ask:${displayedAsk.id}:question`,
                     tree: originalTree,
                   })}
                 </div>
@@ -580,6 +581,7 @@ export function AskBody({
                   onCurrentRendered: placement.onSavedRendered,
                   source,
                   surface: "ask-card-question",
+                  tableKey: `ask:${displayedAsk.id}:saved-question:${placement.savedQuestion.runAt}:${placement.savedQuestion.snapshot}`,
                 })}
               </div>
             )}
@@ -1168,6 +1170,7 @@ export function AskBody({
     pictures: framed ? "framed" : undefined,
     source,
     surface: "ask-card-question",
+    tableKey: `ask:${displayedAsk.id}:question`,
     tree:
       originalTree ??
       (ownWording === undefined && blockQuestion === undefined

@@ -52,6 +52,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
@@ -66,6 +67,7 @@ import {
   referenceTargetsQuery,
 } from "../../api/queries";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { useKeymapScope } from "../../hooks/keymap";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -143,7 +145,7 @@ import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stag
 import { timelineRead } from "./timeline/timeline-fixture";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
-import { overflowing } from "./words-scroll-fixtures";
+import { overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
 
 const KEY = "CORE-1";
 
@@ -1401,11 +1403,11 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
     id: KEY,
     type: "issue",
   });
-  const scrollers = "[data-node-words] pre, [data-node-words] table";
-  const sheet = document.createElement("style");
-  sheet.textContent = `${scrollers} { overflow-x: auto; }`;
+  const scrollBoxSelector = "[data-node-words] [data-markdown-table-scroll]";
+  const sheet = wordsScrollSheet();
   document.head.append(sheet);
-  const restoreOverflow = overflowing(scrollers);
+  const sizes = installResizeObserver();
+  const restoreOverflow = overflowing(`[data-node-words] pre, ${scrollBoxSelector}`);
   try {
     const { container } = renderTree(root);
     await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
@@ -1414,7 +1416,7 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
     expect(row.getAttribute("aria-expanded"), "the comment's reply is drawn").toBe("false");
     const kept = (name: string): HTMLElement => {
       const block = row.querySelector<HTMLElement>(
-        `[data-kept-scroller][tabindex="0"][aria-label="${name}"]`
+        `[${KEPT_SCROLLER}][tabindex="0"][aria-label="${name}"]`
       );
       if (block === null) throw new Error(`the focused row keeps no tab stop named "${name}"`);
       return block;
@@ -1422,8 +1424,18 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
     await waitFor(() => kept(SCROLLER_LABELS.code));
     await codeHighlightsSettled(row);
     const code = await waitFor(() => kept(SCROLLER_LABELS.code));
-    const link = kept(SCROLLER_LABELS.table).querySelector<HTMLElement>("a[href]");
-    if (link === null) throw new Error("the table draws no link");
+    const scrollBox = row.querySelector<HTMLElement>(scrollBoxSelector);
+    const table = scrollBox?.querySelector("table");
+    const link = table?.querySelector<HTMLAnchorElement>('a[href="https://example.com/notes"]');
+    if (scrollBox === null || table == null || link == null)
+      throw new Error("the row draws no framed table with a link");
+    sizes.resize(scrollBox);
+    expect(kept(SCROLLER_LABELS.table) === scrollBox).toBe(true);
+    expect(scrollBox.getAttribute("role")).toBe("region");
+    expect(row.querySelectorAll(`[${KEPT_SCROLLER}]`)).toHaveLength(2);
+    expect(table.hasAttribute("tabindex")).toBe(false);
+    expect(table.hasAttribute("aria-label")).toBe(false);
+    expect(link.tabIndex).toBe(-1);
     const drawn = (): string[] =>
       [...container.querySelectorAll<HTMLElement>("[data-node-row]")].map(
         (one) => `${one.dataset.rowKey} ${one.getAttribute("aria-expanded")}`
@@ -1439,9 +1451,10 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
     const report = rowReport(container);
     for (const [on, what] of [
       [code, "the code block"],
+      [scrollBox, "the table scroll box"],
       [link, "a link in the table"],
     ] as const) {
-      act(() => code.focus());
+      act(() => (on === link ? code : on).focus());
       if (on === link) await user.keyboard("f");
       expect(document.activeElement, `the focus did not reach ${what}`).toBe(on);
       for (const key of [
@@ -1470,9 +1483,12 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
     expect(focusedRow(container), "j on the code block did not move to the next row").toBe(
       "comment-2"
     );
+    expect(container.querySelector(`${scrollBoxSelector}[tabindex="0"]`)).toBeNull();
+    expect(container.querySelector(`[${KEPT_SCROLLER}]`)).toBeNull();
   } finally {
     sheet.remove();
     restoreOverflow();
+    sizes.restore();
   }
 });
 
