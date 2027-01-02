@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -269,6 +270,21 @@ func thePollsOfAnHour(t *testing.T, plain float64) {
 	}
 }
 
+func TestThePageOfAnIssuesEventsIsSizedForTheShareOfItsItem(t *testing.T) {
+	t.Parallel()
+	route := itemsRoute(issueEventsMount, itemReadPlain(itemOf(4, 5000, "ACME-1"), 4), itemReadPlain(itemOf(4, 900, "ACME-2"), 1), itemOf(4, 7000, "ACME-3"), itemReadPlain(itemOf(4, 7000, "GONE-1"), 0))
+	route.Plain = 0.5
+	s := itemsDrawer(t, itemsOf(t, route), 1, issueEventsMount).s
+	if got, want := s.eventWants(), []mixEventWant{{"ACME-2", 900, 0.25}, {"ACME-1", 5000, 1}, {"ACME-3", 7000, 0.5}}; !slices.Equal(got, want) {
+		t.Errorf("the pages are sized for %+v, want %+v", got, want)
+	}
+	for want, text := range map[mixEventWant]float64{{"ACME-2", 9000, 0}: 90000, {"ACME-1", 9000, 1}: 9000, {"ACME-3", 9000, 0.5}: 28460} {
+		if got := want.text(mixGzipFit{factor: 0.1, power: 1}); math.Abs(got-text) > 1 {
+			t.Errorf("an answer of %+v is a text of %.0f bytes where gzip sends a tenth, want %.0f", want, got, text)
+		}
+	}
+}
+
 // The control is the one form after=0&limit=200 for each item (modeledQuery without the item's page), which reads
 // each issue's first 200 events.
 func TestTheReadsOfAnIssuesEventsHaveTheItemsSizes(t *testing.T) {
@@ -277,8 +293,13 @@ func TestTheReadsOfAnIssuesEventsHaveTheItemsSizes(t *testing.T) {
 	for name, tc := range map[string]struct {
 		asks  string
 		plain float64
+		items map[string]int64
 		moved bool
-	}{"with gzip": {"/api/v1/issues/", 0, false}, "without gzip, at the new address": {"/api/v2/issues/", 1, true}} {
+	}{
+		"with gzip":                        {"/api/v1/issues/", 0, nil, false},
+		"without gzip, at the new address": {"/api/v2/issues/", 1, nil, true},
+		"one item with and one without it": {"/api/v1/issues/", 0.5, map[string]int64{"ED-1": 10, "ED-2": 0, "ED-3": 0}, false},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := writeTargetCopy(t)
@@ -288,7 +309,11 @@ func TestTheReadsOfAnIssuesEventsHaveTheItemsSizes(t *testing.T) {
 			}
 			var items []mixItem
 			for _, issue := range sortedKeys(want) {
-				items = append(items, itemOf(10, want[issue], issue))
+				item := itemOf(10, want[issue], issue)
+				if plain, counted := tc.items[issue]; counted {
+					item = itemReadPlain(item, plain)
+				}
+				items = append(items, item)
 			}
 			route := itemsRoute(issueEventsMount, items...)
 			route.Plain = tc.plain

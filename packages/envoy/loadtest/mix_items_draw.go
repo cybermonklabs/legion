@@ -254,6 +254,7 @@ func (d *mixDrawer) correlateItem(r *rand.Rand, e *mixEntry) (vals, srcs map[str
 	s, draw := d.s, e.items
 	at, standIn := draw.draw(r)
 	item := &draw.items[at]
+	d.item = item
 	if use := d.issueUse(e); use != nil {
 		key := item.values[draw.key]
 		if !use.free(key, key) {

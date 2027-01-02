@@ -43,6 +43,10 @@ func TestTheAnswerSizesAreHeldToTheReplayedHour(t *testing.T) {
 			in.HourAnswers.NoGzip = &mixNoGzip{Products: []string{"curl", "https-probe"}, Ratio: 3.45}
 		},
 			answerSizesOfItems, "median 1500 bytes against 4000, p90 2500 against 9000", "curl, https-probe take no gzip, so each of their answers is counted at its size / 3.45, which is an estimate."},
+		{"the items file counts each answer as it was sent", func(in *judgeInput) {
+			in.HourAnswers.NoGzip = &mixNoGzip{Products: []string{"curl"}, Ratio: 3.45, AsSent: true}
+		},
+			answerSizesOfItems, "median 1500 bytes against 4000, p90 2500 against 9000", "Each answer is counted as it was sent, and the run reads each item without gzip for the share of its requests that the file gives, or for its route's"},
 		{"a route with no answer in the items file", func(in *judgeInput) { in.HourAnswers.Routes[0].Lines = 0 }, answerSizesOfCalls, "median 1500 bytes against 1000, p95 3500 against 2000",
 			"the load file's calls: 1 route, the answers with success of the replayed hour. They hold the answers to curl and to Python-urllib too"},
 		{"no items file", func(in *judgeInput) { in.HourAnswers = nil }, answerSizesOfCalls, "median 1500 bytes against 1000, p95 3500 against 2000", "It gives a p95 and no p90."},
@@ -164,7 +168,7 @@ func TestJudgeInputTakesTheHoursAnswerSizesFromTheItemsFile(t *testing.T) {
 	items := filepath.Join(t.TempDir(), "hour.json")
 	write := func(hour time.Time) {
 		text := fmt.Sprintf(`{"schema": 1, "hour": %q, "lines": 100, "complete": true, "no_gzip": {"products": ["curl"], "ratio": 3.45}, "routes": [
-			{"method": "GET", "route": %q, "requests": 100, "holes": ["key"], "answers": {"lines": 90, "p50": 4000, "p90": 9000, "p95": 12000}, "items": [[["PLANTED-7"], 100, 4000]]}]}`, hour.Format(time.RFC3339), busyRoute)
+			{"method": "GET", "route": %q, "requests": 100, "holes": ["key"], "answers": {"lines": 90, "p50": 4000, "p90": 9000, "p95": 12000}, "items": [[["PLANTED-7"], 60, 4000], [["PLANTED-8"], 40, 4000, 10]]}]}`, hour.Format(time.RFC3339), busyRoute)
 		if err := os.WriteFile(items, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +186,7 @@ func TestJudgeInputTakesTheHoursAnswerSizesFromTheItemsFile(t *testing.T) {
 		!slices.Equal(h.Routes, []hourRouteAnswers{{Method: http.MethodGet, Route: busyRoute, Lines: 90, P50: 4000, P90: 9000, P95: 12000}}) {
 		t.Errorf("judge-input.json holds the hour's sizes %+v, want those of the file", h)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, judgeInputFile)); err != nil || strings.Contains(string(b), "PLANTED-7") {
+	if b, err := os.ReadFile(filepath.Join(dir, judgeInputFile)); err != nil || strings.Contains(string(b), "PLANTED-") {
 		t.Errorf("judge-input.json holds an item of the file (%v)", err)
 	}
 

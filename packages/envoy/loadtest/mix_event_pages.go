@@ -38,6 +38,11 @@ const (
 type mixEventWant struct {
 	key   string
 	bytes int64
+	plain float64
+}
+
+func (w mixEventWant) text(fit mixGzipFit) float64 {
+	return max(1, fit.readPlain(w.plain).text(float64(w.bytes)))
 }
 
 type mixEventPage struct {
@@ -112,23 +117,26 @@ func readsEventPage(e *mixEntry) bool {
 	return mixReadQueries[e.Method+" "+e.Route].uses(drawEventAfter)
 }
 
-func (s *mixSetup) eventWants() (wants []mixEventWant, plain float64) {
+func (s *mixSetup) eventWantOf(e *mixEntry, item *mixItem) mixEventWant {
+	return mixEventWant{key: item.values[0], bytes: *item.bytes, plain: s.plainShare(e, item)}
+}
+
+func (s *mixSetup) eventWants() []mixEventWant {
 	wanted := map[mixEventWant]bool{}
 	for _, e := range s.itemEntries() {
 		route := s.itemRoute(e)
 		if route == nil || !readsEventPage(e) {
 			continue
 		}
-		plain = s.plainShare(e)
-		for _, item := range route.Items {
-			if item.bytes != nil && s.withinSpan(item.values[0]) {
-				wanted[mixEventWant{item.values[0], *item.bytes}] = true
+		for i := range route.Items {
+			if item := &route.Items[i]; item.bytes != nil && s.withinSpan(item.values[0]) {
+				wanted[s.eventWantOf(e, item)] = true
 			}
 		}
 	}
 	return slices.SortedFunc(maps.Keys(wanted), func(a, b mixEventWant) int {
-		return cmp.Or(cmp.Compare(a.bytes, b.bytes), strings.Compare(a.key, b.key))
-	}), plain
+		return cmp.Or(cmp.Compare(a.bytes, b.bytes), strings.Compare(a.key, b.key), cmp.Compare(a.plain, b.plain))
+	})
 }
 
 func sampleMixGzip(ctx context.Context, conn *pgx.Conn, wants []mixEventWant) (mixGzipFit, error) {
@@ -156,7 +164,7 @@ func sampleMixGzip(ctx context.Context, conn *pgx.Conn, wants []mixEventWant) (m
 }
 
 func loadMixEventPages(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
-	wants, plain := s.eventWants()
+	wants := s.eventWants()
 	if len(wants) == 0 {
 		return nil
 	}
@@ -165,10 +173,9 @@ func loadMixEventPages(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixS
 	if err != nil {
 		return fmt.Errorf("a sample of the issues' events: %w", err)
 	}
-	fit = fit.readPlain(plain)
 	keys, texts := make([]string, len(wants)), make([]float64, len(wants))
 	for i, want := range wants {
-		keys[i], texts[i] = want.key, max(1, fit.text(float64(want.bytes)))
+		keys[i], texts[i] = want.key, want.text(fit)
 	}
 	rows, err := conn.Query(ctx, `select distinct on (w.place) w.place, p.seq - 1, p.events, p.bytes::float8, p.newest
 		from unnest($1::text[], $2::float8[]) with ordinality w(key, bytes, place)
@@ -185,7 +192,7 @@ func loadMixEventPages(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixS
 	var events int
 	var size float64
 	if _, err := pgx.ForEachRow(rows, []any{&place, &after, &events, &size, &newest}, func() error {
-		want, page := wants[place-1], mixEventPage{after: after, limit: events, bytes: int64(fit.sent(size))}
+		want, page := wants[place-1], mixEventPage{after: after, limit: events, bytes: int64(fit.readPlain(want.plain).sent(size))}
 		if want.bytes <= mixEmptyPollBytes {
 			page = mixEventPage{after: newest, limit: mixEventPageLimit, bytes: want.bytes}
 		}
@@ -202,6 +209,6 @@ func (s *mixSetup) eventPageOf(e *mixEntry, item mixItem) (mixEventPage, bool) {
 	if item.bytes == nil || !readsEventPage(e) {
 		return mixEventPage{}, false
 	}
-	page, ok := s.pools.eventPages[mixEventWant{item.values[0], *item.bytes}]
+	page, ok := s.pools.eventPages[s.eventWantOf(e, &item)]
 	return page, ok
 }

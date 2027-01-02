@@ -348,7 +348,7 @@ func (s *reportAnswerSizes) sources() []string {
 	if n := routes[answerSizesOfItems]; n > 0 {
 		note := fmt.Sprintf("%s: %s (%s), the answers with success of the hour from %s.", answerSizesOfItems, plural(n, "route"), s.HourFile, s.Hour.UTC().Format(time.RFC3339))
 		if g := s.NoGzip; g != nil && g.AsSent {
-			note += " Each answer is counted as it was sent, and the run reads each route without gzip for the share of its requests that the file gives."
+			note += " Each answer is counted as it was sent, and the run reads each item without gzip for the share of its requests that the file gives, or for its route's where the file gives the item none."
 		} else if g != nil {
 			note += fmt.Sprintf(" %s take no gzip, so each of their answers is counted at its size / %g, which is an estimate.", strings.Join(g.Products, ", "), g.Ratio)
 		} else {
@@ -373,7 +373,7 @@ func renderAnswerSizesMarkdown(b *strings.Builder, s *reportAnswerSizes) {
 		return
 	}
 	fmt.Fprintf(b, "%s.\n\n", s.sum())
-	fmt.Fprint(b, "Sizes are bytes as sent, after gzip, as the server's request line counts them; decoded is the run's number before gzip. The replay takes gzip for each request. "+
+	fmt.Fprint(b, "Sizes are bytes as sent, after gzip, as the server's request line counts them; decoded is the run's number before gzip. The replay takes gzip, but for the reads that the hour's items file counts without it. "+
 		"The run's numbers are of its answers with a 2xx status. A route outside the bounds does not fail the run, but a limit that it meets is not shown to be met on answers of production's size, and each line of the route and of its family names it. "+
 		"`loadgen judge -explained` gives a route its reason.\n\nProduction's numbers come from:\n\n")
 	for _, note := range s.sources() {

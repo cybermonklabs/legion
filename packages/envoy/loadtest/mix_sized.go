@@ -368,7 +368,7 @@ func (s *mixSetup) measureSizedReads(ctx context.Context, a *api, ids []string, 
 		}
 		if d.first != "" {
 			s.sized[e.Name] = d
-			row.count(d, s.plainShare(e), rand.New(rand.NewPCG(s.opt.rngSeed, mixSizedStream)))
+			row.count(d, s.drawnPlainShare(e), rand.New(rand.NewPCG(s.opt.rngSeed, mixSizedStream)))
 		}
 		s.sizedDraws = append(s.sizedDraws, row)
 		lg.Printf("mix sizes: %s", row.text())
