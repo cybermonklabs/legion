@@ -1,1 +1,0 @@
-drop trigger check_states_owe_document_retirement on artifact_retirements;

@@ -1,12 +1,15 @@
--- 20270102140000_check_states_owe_document_roles.up.sql: the functions that mark an issue's check
--- states owed when its Verification document changes without a new version or check block.
+-- 20270102140000_check_scope_owe_document_roles.up.sql: the functions that mark an issue's check
+-- scope owed when which document is its Verification document changes without a new version.
 --
 -- The settler reads an issue's checks from its Verification document: the row whose role is
 -- verification, or the issue's verification.md with no role that no retirement holds
--- (inboxsql.DocumentRolePredicate). So a write of a document's role, and a retirement of such a row
--- or its end, change which checks the settler gives the issue's heads. Both functions map a row as
--- check_states_owe_check_block maps it, retirement aside: a mark the settler finds nothing to change
--- for settles as any other.
+-- (inboxsql.DocumentRolePredicate). So a document that comes or goes, a write of a document's role,
+-- issue or slug, and a retirement of such a row or its end change which checks and which
+-- Verification version the settler gives the issue's heads. That is an input of each pull
+-- request's scope, as a new Verification version is, so both functions mark through
+-- check_scope_owe_issue, as check_scope_owe_document_version does, which leaves the ordinary mark
+-- as well. Both map a row as check_scope_owe_document_version maps it, retirement aside: a mark the
+-- settler finds nothing to change for settles as any other.
 --
 -- Both run as their owner: a writer whose policy hides the artifact row would mark nothing, and no
 -- error would say so.
@@ -17,10 +20,11 @@
 --
 -- The way back is an image rollback alone: the release before settles these marks as any other. The
 -- down file drops both functions, after the trigger migrations' down files.
-create function check_states_owe_document_role() returns trigger
+create function check_scope_owe_document_role() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  perform check_states_owe(owed.issue_key)
+  -- OLD is null on an insert and NEW on a delete, so each side names no issue there.
+  perform check_scope_owe_issue(owed.issue_key)
   from (
     select old.issue_key as issue_key
     where old.role = 'verification' or (old.role is null and old.issue_key is not null and old.slug = 'verification-md')
@@ -32,16 +36,16 @@ begin
   return null;
 end
 $$;
-revoke all on function check_states_owe_document_role() from public;
+revoke all on function check_scope_owe_document_role() from public;
 
-create function check_states_owe_document_retirement() returns trigger
+create function check_scope_owe_document_retirement() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  perform check_states_owe(a.issue_key)
+  perform check_scope_owe_issue(a.issue_key)
   from artifacts a
   where a.id = coalesce(new.artifact_id, old.artifact_id)
     and (a.role = 'verification' or (a.role is null and a.issue_key is not null and a.slug = 'verification-md'));
   return null;
 end
 $$;
-revoke all on function check_states_owe_document_retirement() from public;
+revoke all on function check_scope_owe_document_retirement() from public;

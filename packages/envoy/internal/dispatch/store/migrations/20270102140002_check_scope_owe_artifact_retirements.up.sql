@@ -1,7 +1,7 @@
--- 20270102140002_check_states_owe_artifact_retirements.up.sql
+-- 20270102140002_check_scope_owe_artifact_retirements.up.sql
 --
--- A retirement of a document, and its end, mark the check states of the issue whose Verification
--- document it is (check_states_owe_document_retirement): a verification.md with no role is the
+-- A retirement of a document, and its end, mark the check scope of the issue whose Verification
+-- document it is (check_scope_owe_document_retirement): a verification.md with no role is the
 -- Verification document while no retirement holds it.
 --
 -- Locks. create trigger takes SHARE ROW EXCLUSIVE on artifact_retirements alone, which stops its
@@ -14,5 +14,5 @@
 -- keys (project_key, owner, parties), which changes no Verification document and marks nothing.
 set local lock_timeout = '3s';
 
-create trigger check_states_owe_document_retirement after insert or delete on artifact_retirements
-  for each row execute function check_states_owe_document_retirement();
+create trigger check_scope_owe_document_retirement after insert or delete on artifact_retirements
+  for each row execute function check_scope_owe_document_retirement();

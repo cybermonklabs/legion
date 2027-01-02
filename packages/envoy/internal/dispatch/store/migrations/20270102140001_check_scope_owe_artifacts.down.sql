@@ -1,0 +1,2 @@
+drop trigger check_scope_owe_document_role on artifacts;
+drop trigger check_scope_owe_document_role_update on artifacts;

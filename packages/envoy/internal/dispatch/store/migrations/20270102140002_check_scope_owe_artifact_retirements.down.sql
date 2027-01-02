@@ -1,0 +1,1 @@
+drop trigger check_scope_owe_document_retirement on artifact_retirements;
