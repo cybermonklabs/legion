@@ -26,7 +26,6 @@ import (
 type taskPullReads struct {
 	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
 	removed       map[taskArchivePull]bool
-	bound         map[report.ResultPullRequest]bool
 	inherited     string
 	callerProject core.ProjectTie
 	locked        []string
@@ -109,10 +108,6 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 			if err := reads.checkTaskPullBinding(ctx, pool, issue, task, boundIssue, boundTask); err != nil {
 				return reads, err
 			}
-			if reads.bound == nil {
-				reads.bound = make(map[report.ResultPullRequest]bool)
-			}
-			reads.bound[ref] = true
 			continue
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -239,9 +234,6 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
-	}
-	if reads.bound[report.ResultPullRequest{Repository: repository, Number: task.PullRequest}] {
-		return nil, core.ErrReportStale
 	}
 	current, err := readOwnTaskPullHead(ctx, tx, issue, repository, task.PullRequest)
 	if err != nil {

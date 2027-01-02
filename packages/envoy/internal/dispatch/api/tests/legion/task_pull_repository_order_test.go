@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -68,7 +67,7 @@ func savesBeside(t *testing.T, rig testserver.TaskWorkflowRig, hold func(context
 	return holder, saved, response, ended
 }
 
-func TestATaskPlanWaitsForADefaultBranchCorrectionOnlyWhereItBinds(t *testing.T) {
+func TestATaskPlanWaitsForADefaultBranchCorrection(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	for _, test := range []struct {
@@ -95,8 +94,8 @@ func TestATaskPlanWaitsForADefaultBranchCorrectionOnlyWhereItBinds(t *testing.T)
 				tasks = append(tasks, knowsHead(t, rig, repo, 73, "merged"))
 			}
 			correction, answered, response, ended := savesBeside(t, rig, correctsBranchOf(repo), tasks...)
-			if ended != !test.known {
-				t.Errorf("the save ended beside the correction: %t, want %t", ended, !test.known)
+			if ended {
+				t.Error("the save ended beside the correction, want it to wait")
 			}
 			if _, err := correction.Exec(t.Context(), `update repository_default_branches set default_branch = 'other', read_at = now() where repo = $1`, repo); err != nil {
 				t.Fatal(err)
@@ -117,37 +116,6 @@ func TestATaskPlanWaitsForADefaultBranchCorrectionOnlyWhereItBinds(t *testing.T)
 				t.Errorf("the merge into main is recorded as protected %s, error %v, want false once: the default branch is other now", protected, err)
 			}
 		})
-	}
-}
-
-func TestATaskPlanWhoseBindingIsGoneIsStale(t *testing.T) {
-	t.Parallel()
-	const repo = "acme/widgets"
-	rig := testserver.NewTaskWorkflowRig(t)
-	rig.ServeRepositoryRead(repo)
-	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
-	task := knowsHead(t, rig, repo, 72, "open")
-	rig.SetPlan(t, task)
-	before := testserver.ReadOriginalPullWorkflow(t, rig)
-	unbinds, answered, _, ended := savesBeside(t, rig, func(ctx context.Context, tx pgx.Tx) error {
-		return delivery.LockPullRequestHead(ctx, tx, repo, 72)
-	}, task)
-	if ended {
-		t.Fatal("the save did not wait for the pull request's own lock")
-	}
-	if _, err := unbinds.Exec(t.Context(), `delete from workflow_task_pull_requests where repo = $1 and number = 72`, repo); err != nil {
-		t.Fatal(err)
-	}
-	if err := unbinds.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	apitest.WantStatus(t, "save a plan whose binding is gone", testwait.Receive(t, "the plan whose binding is gone", answered), http.StatusConflict)
-	var bindings int
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_task_pull_requests where repo = $1`, repo).Scan(&bindings); err != nil || bindings != 0 {
-		t.Errorf("the refused save left %d bindings, error %v, want none", bindings, err)
-	}
-	if after := testserver.ReadOriginalPullWorkflow(t, rig); after.Plan.ID != before.Plan.ID {
-		t.Errorf("the refused save replaced plan %s with %s", before.Plan.ID, after.Plan.ID)
 	}
 }
 
