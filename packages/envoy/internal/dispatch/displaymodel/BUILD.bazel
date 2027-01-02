@@ -26,10 +26,14 @@ go_library(
         "replies.go",
         "search.go",
         "session_answers.go",
+        "spec_form.go",
         "suggestions.go",
         "text_asks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/displaymodel",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/model"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/specform",
+    ],
 )

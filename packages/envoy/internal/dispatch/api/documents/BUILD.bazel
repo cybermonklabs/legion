@@ -49,6 +49,7 @@ go_library(
         "deps_documents.go",
         "display_trees.go",
         "document_as_of.go",
+        "document_operations.go",
         "document_project.go",
         "document_socket.go",
         "document_socket_caller.go",
@@ -166,7 +167,6 @@ go_library(
         "route_api_v2_artifacts_{id}_restores+post.go",
         "route_api_v2_artifacts_{id}_reviews+get.go",
         "route_api_v2_artifacts_{id}_reviews+post.go",
-        "route_api_v2_artifacts_{id}_spec-form+get.go",
         "route_api_v2_artifacts_{id}_subscribers+get.go",
         "route_api_v2_artifacts_{id}_subscribers_{session_id}+delete.go",
         "route_api_v2_artifacts_{id}_versions+get.go",
@@ -210,6 +210,7 @@ go_library(
     deps = [
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchops/documents",
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
