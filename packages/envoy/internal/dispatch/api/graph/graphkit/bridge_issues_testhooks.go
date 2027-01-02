@@ -4,6 +4,7 @@ package graphkit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
@@ -38,4 +39,4 @@ var TitleWordsForTest = titleWords
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type LensKindReadForTest = LensKindRead
+type LensKindReadForTest = displaymodel.LensKindRead

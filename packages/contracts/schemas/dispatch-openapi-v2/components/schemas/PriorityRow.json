@@ -56,7 +56,6 @@
     }
   },
   "required": [
-    "work",
     "id",
     "title",
     "description",
@@ -64,7 +63,8 @@
     "rank",
     "state",
     "made_at",
-    "made_by"
+    "made_by",
+    "work"
   ],
   "type": "object"
 }

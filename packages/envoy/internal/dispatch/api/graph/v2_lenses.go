@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -16,7 +17,7 @@ type lensKindsQuery struct {
 }
 
 type lensKindsRead struct {
-	core.Page[graphkit.LensKindRead] `dispatch:"private"`
+	core.Page[displaymodel.LensKindRead] `dispatch:"private"`
 }
 
 func (s *Server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {
