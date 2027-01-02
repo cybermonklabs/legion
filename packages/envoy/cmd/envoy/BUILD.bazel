@@ -399,13 +399,13 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "envoy_forbidigo_test",
+[go_test_part(
+    name = "envoy_forbidigo_%s_test" % part,
     size = "small",
     of = "envoy_test",
     args = [
         "-test.run",
-        anchored(["TestContractReadsForbidigo"]),
+        "^TestContractReadsForbidigo$$/^%s$$" % part,
     ],
     data = _ENVOY_TEST_DATA + [
         "//:.golangci.yml",
@@ -417,7 +417,12 @@ go_test_part(
         "golangci_lint",
         "source_tree",
     ],
-)
+) for part in [
+    "linux",
+    "linux_testhooks",
+    "darwin",
+    "darwin_testhooks",
+]]
 
 # keep
 go_test_part(

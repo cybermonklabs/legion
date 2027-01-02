@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
@@ -18,9 +17,10 @@ const envoyModulePath = "github.com/sjawhar/envoy"
 // TestContractReadsForbidigo is c-contract-reads part (1): golangci-lint with the forbidigo rule of
 // the root .golangci.yml over each package of this module that the envoy program links (go list
 // -deps ./cmd/envoy, with and without -tags testhooks, on linux and darwin), and the rule's path
-// list names exactly those packages. It needs go and golangci-lint on PATH; where either is
-// missing, or go list names no package, it fails as UNKNOWN. Bazel runs it as
-// envoy_forbidigo_test.
+// list names exactly those packages. Each GOOS and tag set is one subtest with one golangci-lint
+// run, so that each fits the test budget alone. It needs go and golangci-lint on PATH; where
+// either is missing, where go list names no package, or where -test.run selects no subtest, it
+// fails as UNKNOWN. Bazel runs each subtest as its own target, envoy_forbidigo_<subtest>_test.
 func TestContractReadsForbidigo(t *testing.T) {
 	module := filepath.Join(testcheckout.Dir(t), "..", "..")
 	config := filepath.Join(module, "..", "..", ".golangci.yml")
@@ -52,27 +52,33 @@ func TestContractReadsForbidigo(t *testing.T) {
 	for _, dir := range dirs {
 		targets = append(targets, "./"+dir)
 	}
-	var runs sync.WaitGroup
+	ran := 0
 	for _, goos := range []string{"linux", "darwin"} {
-		cache := t.TempDir()
-		runs.Go(func() {
-			for _, tags := range []string{"", "testhooks"} {
+		for _, tags := range []string{"", "testhooks"} {
+			part := goos
+			if tags != "" {
+				part += "_" + tags
+			}
+			t.Run(part, func(t *testing.T) {
+				ran++
 				args := []string{"run", "--config", config, "--enable-only", "forbidigo", "--allow-parallel-runners"}
 				if tags != "" {
 					args = append(args, "--build-tags", tags)
 				}
 				cmd := exec.Command(lint, append(args, targets...)...)
 				cmd.Dir = module
-				cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0", "GOLANGCI_LINT_CACHE="+cache)
+				cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0", "GOLANGCI_LINT_CACHE="+t.TempDir())
 				out, err := cmd.CombinedOutput()
 				t.Logf("golangci-lint run --enable-only forbidigo, GOOS=%s, build tags %q: %v", goos, tags, err)
 				if err != nil {
 					t.Errorf("forbidigo, GOOS=%s, build tags %q, failed: %v\n%s", goos, tags, err, out)
 				}
-			}
-		})
+			})
+		}
 	}
-	runs.Wait()
+	if ran == 0 {
+		t.Fatal("UNKNOWN: -test.run selected no GOOS and build tag subtest, so no package was linted")
+	}
 }
 
 // TestTestFilesOfTheLinkedPackagesStayShort is c-requests part (5): no test file of a package that
