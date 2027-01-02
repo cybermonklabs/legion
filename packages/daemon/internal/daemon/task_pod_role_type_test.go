@@ -305,3 +305,35 @@ func TestAttesterLaunchManualCheckGuardFixtures(t *testing.T) {
 		})
 	}
 }
+
+// TestSupplementalAttesterLaunchFixtures checks extra orders and each named assignment section.
+func TestSupplementalAttesterLaunchFixtures(t *testing.T) {
+	t.Parallel()
+	const assignment = "Run the applicable manual checks at the assigned revision where “Manual checks” assigns them to you"
+	const unconditional = "launch gave an unconditional manual check order"
+	for _, tc := range []struct{ id, text, want string }{
+		{"H10", assignment + ". Never skip running the manual checks.", unconditional},
+		{"H11", assignment + ", or whenever a tester covers the work.", unconditional},
+		{"H12", assignment + ". Record the rest.", unconditional},
+		{"H13", assignment + ". Run the others.", unconditional},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if got := attesterManualCheckProblem(tc.text); got != tc.want {
+				t.Errorf("guard returned %q, want %q for %q", got, tc.want, tc.text)
+			}
+		})
+	}
+	t.Run("H14", func(t *testing.T) {
+		brief := assignment + ". Record each manual result where “Results” assigns it to you."
+		if missing := missingAttesterManualCheckSection(brief, "\n- **Manual checks.**"); missing != "Results" {
+			t.Errorf("missing launch section = %q, want Results", missing)
+		}
+	})
+}
+
+func missingAttesterManualCheckSection(_, composed string) string {
+	if !strings.Contains(composed, "\n- **Manual checks.**") {
+		return "Manual checks"
+	}
+	return ""
+}

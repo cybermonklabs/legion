@@ -476,3 +476,26 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 		})
 	}
 }
+
+// TestSupplementalManualCheckRoleFixtures checks passive orders, scoped permission and qualifying exceptions.
+func TestSupplementalManualCheckRoleFixtures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ id, file, sentence, want string }{
+		{"H01", "tester.md", "The last result is kept at each new commit.", "carry after an ordinary commit"},
+		{"H02", "reviewer.md", "The earlier pass is carried to the new head.", "carry after an ordinary commit"},
+		{"H03", "reviewer.md", "Each manual result for work the tester covers is also recorded by the reviewer.", "reviewer overrides assigned tester"},
+		{"H04", "tester.md", "An earlier pass does not hold at an ordinary commit.", ""},
+		{"H05", "pod.md", "The assigned checker for the producer’s work runs the manual check.", ""},
+		{"H06", "reviewer.md", "Not only the tester who covers the work but also the reviewer records each manual result.", "reviewer overrides assigned tester"},
+		{"H07", "reviewer.md", "When the work has a tester, the reviewer decides each manual check.", "reviewer overrides assigned tester"},
+		{"H08", "tester.md", "Skip the check at the new commit if a saved decision exists.", "carry after an ordinary commit"},
+		{"H09", "pod.md", "At the merge head, carry the pass before the conflict worker confirms the range.", "carry after an ordinary commit"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			conflicts := checkInstructionConflicts(tc.sentence)
+			if tc.want == "" && len(conflicts) != 0 || tc.want != "" && !slices.Contains(conflicts, tc.want) {
+				t.Errorf("%s: %q: want conflict %q, got %v", tc.file, tc.sentence, tc.want, conflicts)
+			}
+		})
+	}
+}
