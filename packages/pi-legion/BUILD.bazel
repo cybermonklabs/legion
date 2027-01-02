@@ -332,7 +332,6 @@ bun_test(
         "scripts/forward-count/forward-count.ts",
         "scripts/forward-count/planted.jsonl",
         "scripts/skill-scenarios/production-dispatch.ts",
-        "//docs/site:src/content/docs/legion/troubleshooting.md",
         "//packages/daemon/internal/prompts:markdown",
     ],
     deadline = 300,

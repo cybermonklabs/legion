@@ -44,6 +44,7 @@ _RUNTIME_READS = {
         "src/__tests__/dispatch-launcher-cli-integration-extra.test.ts",
         "src/__tests__/dispatch-launcher-managed-identity.test.ts",
         "src/__tests__/dispatch-launcher-managed-local-routing.test.ts",
+        "src/__tests__/dispatch-plan-register-help.test.ts",
         "src/__tests__/dispatch-proxy-process.test.ts",
         "src/__tests__/results-reading-one-line.test.ts",
         "test/ci-report-step.ts",
@@ -51,7 +52,7 @@ _RUNTIME_READS = {
         "test/dispatch-cli-live.ts",
     ]),
     "README.md": "src/__tests__/native-session-readme.test.ts",
-    "scripts/build-dispatch-cli.sh": "src/__tests__/dispatch-cli.test.ts",
+    "scripts/build-dispatch-cli.sh": "src/__tests__/dispatch-cli.test.ts src/__tests__/dispatch-plan-register-help.test.ts",
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
     ":ci_report_fixtures": "src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts",
@@ -60,6 +61,7 @@ _RUNTIME_READS = {
     "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
     "test/gated-cli.ts": "test/gated-step.ts",
     ":kind_at_cut_recordings": "test/kind-at-cut/recordings.ts",
+    "//docs/site:src/content/docs/legion/troubleshooting.md": "src/__tests__/dispatch-plan-register-help.test.ts",
     "//scripts/e2e/lib:dispatch-log-line.ts": "test/ci-results-stack.ts",
 }
 
