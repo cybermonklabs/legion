@@ -523,6 +523,22 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "evidence_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e",
+        "evidence_test",
+    ],
+    data = [
+        "e2e/evidence-compare.py",
+        "e2e/evidence-subjects.py",
+        "e2e/evidence_test.py",
+    ] + glob(["e2e/testdata/evidence/**"]),
+)
+
 test_suite(
     name = "dispatch_broker_test",
     tests = [":dispatch_broker_" + part + "_test" for part in _BROKER_PROOFS],

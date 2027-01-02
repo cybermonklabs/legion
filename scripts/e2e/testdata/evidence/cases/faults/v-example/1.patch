@@ -1,0 +1,2 @@
+Fault: the example service accepts a request it should refuse
+Expect: example_test\.go:[0-9]+: accepted rejected input

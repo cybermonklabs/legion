@@ -1,0 +1,25 @@
+{
+  "check_id": "v-second",
+  "version": 1,
+  "sha256": "b123456789abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "subject": {
+    "repo": "cybermonklabs/legion",
+    "pr": 42,
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "base": "main",
+    "tree": "1234567890123456789012345678901234567890"
+  },
+  "command": "go test ./second -run TestSecond",
+  "image_digest": "sha256:0123456789abcdef",
+  "go": "go1.26.0",
+  "bazel": "9.0.0",
+  "run": {"id": 1, "job": 3, "attempt": 1},
+  "cases": [
+    {"name": "TestSecond", "role": "treatment", "fault_id": "-", "terminal": "pass"},
+    {"name": "TestSecond/checks", "role": "treatment", "fault_id": "-", "terminal": "pass"}
+  ],
+  "faults": [],
+  "log_ref": "logs/second",
+  "runner_session": "fixture-runner",
+  "outcome": "passed"
+}
