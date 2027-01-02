@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
@@ -53,17 +55,17 @@ type systemMessage struct {
 func systemMessages(t *testing.T, database *store.Store, key string) []systemMessage {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id::text, body from messages where issue_key = $1 and author ->> 'kind' = 'system' order by created_at, id
+		select id::text, body from comments where issue_key = $1 and author ->> 'kind' = 'system' order by created_at, id
 	`, key)
 	if err != nil {
-		t.Fatalf("read the system messages of %s: %v", key, err)
+		t.Fatalf("read the system comments of %s: %v", key, err)
 	}
 	defer rows.Close()
 	var found []systemMessage
 	for rows.Next() {
 		var message systemMessage
 		if err := rows.Scan(&message.id, &message.body); err != nil {
-			t.Fatalf("scan a system message of %s: %v", key, err)
+			t.Fatalf("scan a system comment of %s: %v", key, err)
 		}
 		found = append(found, message)
 	}
@@ -120,8 +122,8 @@ func TestAnOlderBuildsNoteIsStillPosted(t *testing.T) {
 			t.Errorf("the message on T-1 does not say %q:\n%s", want, posted[0].body)
 		}
 	}
-	if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
-		t.Fatalf("the outbox wrote %+v about an event an older build ended, want no comment", comments)
+	if comments := undeliveredComments(t, rig.database); len(comments) != 1 || comments[0].id != posted[0].id || comments[0].notify {
+		t.Fatalf("the outbox's comments are %+v, want the note %s alone, with an event that wakes no route", comments, posted[0].id)
 	}
 }
 
@@ -138,7 +140,7 @@ func TestAnOlderBuildsNotePostedAgainAfterACrashIsOneMessage(t *testing.T) {
 		t.Fatalf("T-1 holds the system messages %+v once the note's hour ended, want one", posted)
 	}
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update outbox_role_undelivered_notes set posted_at = null, message_id = null where role = $1
+		update outbox_role_undelivered_notes set posted_at = null, message_id = null, comment_id = null where role = $1
 	`, role); err != nil {
 		t.Fatalf("undo the note's mark, as a crash before it would leave it: %v", err)
 	}
@@ -203,14 +205,79 @@ func TestAProjectDocumentsEventReachesNoRole(t *testing.T) {
 	if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
 		t.Fatalf("event %d has %d undelivered comments, want none", event.ID, comments)
 	}
-	var notes, messages int
+	var notes, comments int
 	if err := rig.database.Pool.QueryRow(ctx, `
 		select (select count(*) from outbox_role_undelivered_notes),
-		       (select count(*) from messages where author ->> 'kind' = 'system')
-	`).Scan(&notes, &messages); err != nil {
-		t.Fatalf("count the notes and system messages: %v", err)
+		       (select count(*) from comments where author ->> 'kind' = 'system')
+	`).Scan(&notes, &comments); err != nil {
+		t.Fatalf("count the notes and system comments: %v", err)
 	}
-	if notes != 0 || messages != 0 {
-		t.Fatalf("the outbox wrote %d notes and %d system messages, want none", notes, messages)
+	if notes != 0 || comments != 0 {
+		t.Fatalf("the outbox wrote %d notes and %d system comments, want none", notes, comments)
+	}
+}
+
+// TestTheRoleUndeliveredNoteIsOneCommentUnderItsWindowsID: the note that an older build left is one
+// comment, stored once under its window's id, and the outbox delivers it to whoever follows the
+// issue, on the issue's two subjects, and to no route.
+func TestTheRoleUndeliveredNoteIsOneCommentUnderItsWindowsID(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "undelivered-as-a-comment"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := seedOlderNote(t, rig, role, "dispatch://T-1/message/8f14e45f-ceea-467a-9c1e-000000000001")
+	deps := rig.withIssueMessages(t, rig.deps())
+	outbox := holding(t, deps)
+	outbox.scan(ctx, unfenced{})
+	endWindows(t, rig.database, role)
+	var window undeliveredWindow
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select issue_key, role, window_opened_at from outbox_role_undelivered_notes where event_id = $1 and role = $2
+	`, event.ID, role).Scan(&window.issueKey, &window.role, &window.openedAt); err != nil {
+		t.Fatalf("read the window of event %d: %v", event.ID, err)
+	}
+	window.notes = []undeliveredNote{{eventID: event.ID}}
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	posted := systemMessages(t, rig.database, "T-1")
+	if len(posted) != 1 || posted[0].id != window.messageID() {
+		t.Fatalf("T-1 holds the system comments %+v, want one under the window's id %s", posted, window.messageID())
+	}
+	var comment, message string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select coalesce(comment_id::text, ''), coalesce(message_id::text, '')
+		from outbox_role_undelivered_notes where event_id = $1 and role = $2 and posted_at is not null
+	`, event.ID, role).Scan(&comment, &message); err != nil {
+		t.Fatalf("read the posted note of event %d: %v", event.ID, err)
+	}
+	if comment != posted[0].id || message != "" {
+		t.Fatalf("the note is marked posted by comment %q and message %q, want comment %s alone", comment, message, posted[0].id)
+	}
+	var messages int
+	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from messages where id = $1::uuid`, posted[0].id).Scan(&messages); err != nil || messages != 0 {
+		t.Fatalf("%d message rows hold the note (%v), want none", messages, err)
+	}
+
+	const subject = "notifications.dispatch.issue.TT.T-1.comment.created"
+	arrived := subscribe(t, rig.conn, subject)
+	outbox.scan(ctx, unfenced{})
+	var created int64
+	if err := rig.database.Pool.QueryRow(ctx, `select id from events where type = 'comment.created' and payload ->> 'id' = $1`, posted[0].id).Scan(&created); err != nil {
+		t.Fatalf("read the note's comment.created: %v", err)
+	}
+	destinations, _ := publishedDestinations(t, rig.database, created)
+	if !slices.Equal(destinations, []string{subject}) {
+		t.Fatalf("the note was delivered to %v, want the issue's subject %s alone", destinations, subject)
+	}
+	if note := testwait.Receive(t, "a follower of T-1 to receive the note", arrived); !strings.Contains(string(note.Data), posted[0].id) {
+		t.Errorf("a follower of T-1 received %s, want the note %s", note.Data, posted[0].id)
+	}
+
+	again, err := deps.PostIssueMessage(ctx, graphWriter, model.SystemMessage{ID: posted[0].id, IssueKey: "T-1", Body: "The same note, posted again."})
+	if err != nil || again != posted[0].id {
+		t.Fatalf("the note posted again answered %q (%v), want the first post %s", again, err, posted[0].id)
+	}
+	if after := systemMessages(t, rig.database, "T-1"); len(after) != 1 || after[0].body != posted[0].body {
+		t.Fatalf("T-1 holds %+v after the post made again, want the first comment alone", after)
 	}
 }

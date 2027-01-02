@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  A Retry of a comment, a direct post or an old message, by a person or a session, always opens a
+  new attempt with a number and a send key of its own, also in the same mode and also while an
+  earlier attempt still waits. So the agent can see the same post again, with a higher attempt
+  number. The earlier attempt stays pending behind the new one, and is recorded `failed` without a
+  send once the new one was delivered. A direct post takes a Retry from a person, from its session
+  and from the session that wrote it; any other session is refused with 403 `THREAD_FORBIDDEN`.
+  Before, a Retry in the same mode took a waiting attempt over or repeated its key, and the
+  listener dropped it where the first send had landed.
+
+  The web app offers Retry on every failed attempt, and on one that a Stop withdrew, and the other
+  delivery modes, Aside among them, on every post; a broadcast's page offers those only after a failed
+  attempt. After a try that failed, it says that a Retry is
+  a new request. On a post its agent already has, the mode it went in is offered too, first, as
+  "Send again". The others read "Send again as Aside", "Send again as BTW" and "Send again as Send"
+  there, and no longer "Use … instead", since a press sends the post a second time. On the issue
+  page too, a mode that the agent does not take cannot be pressed, and the page says why.
+time: 2026-12-27T19:30:00Z
+custom:
+    Issue: INFRA-9373

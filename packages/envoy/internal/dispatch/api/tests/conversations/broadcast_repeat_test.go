@@ -237,7 +237,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	claimed := func(sessionID string, ago time.Duration) {
 		t.Helper()
 		if _, err := database.Pool.Exec(context.Background(),
-			`update message_deliveries set claimed_at = now() - make_interval(secs => $2) where message_id = $1`,
+			`update comment_deliveries set claimed_at = now() - make_interval(secs => $2) where comment_id = $1`,
 			recipient(sessionID).ID, ago.Seconds()); err != nil {
 			t.Fatalf("claim %s's attempt %s ago: %v", sessionID, ago, err)
 		}
@@ -268,7 +268,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	settledStates := func() []string {
 		t.Helper()
 		rows, err := database.Pool.Query(context.Background(), `
-			select m.target, d.attempt, d.state from message_deliveries d join messages m on m.id = d.message_id
+			select d.target, d.attempt, d.state from comment_deliveries d
 		`)
 		if err != nil {
 			t.Fatal(err)
@@ -298,7 +298,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		t.Fatalf("the database holds %d messages, want one per recipient", messages)
 	}
 	var attempts int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from message_deliveries`).Scan(&attempts); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from comment_deliveries`).Scan(&attempts); err != nil {
 		t.Fatalf("count the attempts: %v", err)
 	}
 	if attempts != len(requested) {

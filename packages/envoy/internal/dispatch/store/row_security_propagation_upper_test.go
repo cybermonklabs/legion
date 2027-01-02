@@ -55,6 +55,7 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database := openTestStore(t)
+			messagesAlone(t, database)
 			seedPropagationRequest(t, database)
 			changeRow(t, database, `create function propagation_upper_gate() returns trigger language plpgsql as $$
 				begin
@@ -107,6 +108,7 @@ func TestARequestReadsItsPostsWithoutLockingThem(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	seedPropagationRequest(t, database)
 	for _, postFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("post first %t", postFirst), func(t *testing.T) {
@@ -173,7 +175,7 @@ func TestABlockAddressWithAnotherSlashFollowsItsComment(t *testing.T) {
 	const comment = "97000000-0000-4000-8000-000000000003"
 	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "ALPHA-1", "author": map[string]any{"kind": "user", "id": "carol"}})
 	changeRow(t, database, `insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values (970000001, 'person', 'carol', 'links', 'comment_block', $1, now(), '{"kind":"user","id":"carol"}', 0)`, "comment/"+comment+"/tail#block")
+		values (970000001, 'person', 'carol', 'invented_links', 'comment_block', $1, now(), '{"kind":"user","id":"carol"}', 0)`, "comment/"+comment+"/tail#block")
 	want := func(target string) {
 		t.Helper()
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from graph_tuples t where seq = 970000001`),

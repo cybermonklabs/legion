@@ -1,0 +1,12 @@
+{
+  "type": "comment.written",
+  "payload": {
+    "comment_id": "77777777-7777-4777-8777-777777777777",
+    "attempt": 1,
+    "session_id": "session-review",
+    "target": "session:session-review",
+    "direct_session_id": "session-review",
+    "write_receipt": "written",
+    "write_receipt_at": "2026-11-10T09:40:00Z"
+  }
+}

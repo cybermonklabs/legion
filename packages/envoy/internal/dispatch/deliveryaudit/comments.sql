@@ -14,6 +14,7 @@ with window_comments as (
     from comments c
     left join artifacts ar on ar.id = c.artifact_id
     where c.author ->> 'kind' = 'user'
+      and (c.issue_key is not null or c.artifact_id is not null)
       and c.created_at >= :'from'::timestamptz
       and c.created_at < :'to'::timestamptz
 ),
