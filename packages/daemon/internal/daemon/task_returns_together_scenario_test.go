@@ -1124,7 +1124,12 @@ func (s *returnsScenario) closeVerified(merged string) {
 		}
 		return false
 	}) {
-		t.Fatalf("Dispatch did not close %s after merge %s: close %+v, last refusal %v; %s", s.r.key, merged, state, refusal, s.describe())
+		var closing, checks, atMerge any
+		s.r.person(http.MethodGet, "/api/v2/issues/"+s.r.key+"/close", nil, http.StatusOK, &closing)
+		s.r.person(http.MethodGet, "/api/v2/issues/"+s.r.key+"/checks", nil, http.StatusOK, &checks)
+		s.r.person(http.MethodGet, "/api/v2/issues/"+s.r.key+"/checks?at="+merged, nil, http.StatusOK, &atMerge)
+		t.Fatalf("Dispatch did not close %s after merge %s: close %s, last refusal %v; checks %s; checks at the merge %s; %s",
+			s.r.key, merged, returnsJSON(closing), refusal, returnsJSON(checks), returnsJSON(atMerge), s.describe())
 	}
 	if state.Issue != s.r.key || state.Disposition != "verified" || state.Request == nil || state.Request.Issue != s.r.key ||
 		state.Request.Outcome != "closed" || asked != "" && (record.Outcome != "closed" || state.Request.RequestID != asked) {
@@ -1162,5 +1167,31 @@ func (s *returnsScenario) describe() string {
 	}
 	state, err := s.client.ReadCloseState(t.Context(), s.r.key)
 	fmt.Fprintf(&b, "close %+v (%v); pulls %+v", state, err, view.PullRequests)
+	var carried []string
+	if err := s.provider.QueryRow(t.Context(), `select coalesce(array_agg(receipt_id::text || '@' || head_sha || '/' || coalesce(base_sha, '')), '{}')
+		from workflow_task_carried_heads where issue_key = $1`, s.r.key).Scan(&carried); err != nil {
+		fmt.Fprintf(&b, "; carried heads unread: %v", err)
+	}
+	fmt.Fprintf(&b, "; carried %q; Dispatch log:", carried)
+	var lines []string
+	for _, line := range strings.Split(s.r.dispatch.output.String(), "\n") {
+		for _, word := range []string{"joined", "gate", "carr", "permission", "WARN", "ERROR"} {
+			if strings.Contains(line, word) {
+				lines = append(lines, line[:min(len(line), 600)])
+				break
+			}
+		}
+	}
+	for _, line := range lines[max(0, len(lines)-40):] {
+		b.WriteString("\n" + line)
+	}
 	return b.String()
+}
+
+func returnsJSON(v any) string {
+	out, err := json.Marshal(v)
+	if err != nil {
+		return err.Error()
+	}
+	return string(out[:min(len(out), 6000)])
 }
