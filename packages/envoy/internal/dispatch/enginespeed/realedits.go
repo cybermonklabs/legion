@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"math/rand/v2"
 	"runtime"
 	"slices"
@@ -113,11 +114,34 @@ func (r *realRun) tellCall(kind string, doc, number int, arm string, ch realChan
 		field{"asked", took.notes["request bytes"]}, field{"find", ms(took.parts["find the change"] + took.parts["cut the parts"] + took.parts["put together"])}, field{"cut", ms(took.parts["(in engine) cut"])}, field{"write", ms(took.parts["(in engine) write"])}, field{"read_back", ms(took.parts["(in engine) read back"])})
 }
 
-func (r *realRun) tellChange(kind string, number int, ch realChange, route, why word, pieces int) {
+// routes counts how the changes of a document were answered.
+type routes struct {
+	count     map[word]int
+	goSpelled map[word]int
+}
+
+func newRoutes() routes { return routes{map[word]int{}, map[word]int{}} }
+
+func (w routes) tell(kind string, doc int) {
+	for _, route := range slices.Sorted(maps.Keys(w.count)) {
+		tell("ROUTE", field{"kind", word(kind)}, field{"doc", doc}, field{"route", route}, field{"changes", w.count[route]}, field{"in_the_go_copys_spelling", w.goSpelled[route]})
+	}
+}
+
+func (r *realRun) tellChange(kind string, number int, ch realChange, route, why word, pieces int, all routes) {
+	all.count[route]++
+	if ch.goSpelled {
+		all.goSpelled[route]++
+	}
 	span, changed, places := changeSize(ch.old, ch.new)
 	tell("CHANGE", field{"kind", word(kind)}, field{"doc", ch.doc}, field{"change", number}, field{"alone", ch.alone}, field{"bytes", len(ch.new)},
 		field{"document", ch.size}, field{"block", wordOf(ch.was.Type)}, field{"route", route}, field{"why", why},
-		field{"span", span}, field{"changed", changed}, field{"places", places}, field{"pieces", pieces})
+		field{"span", span}, field{"changed", changed}, field{"places", places}, field{"pieces", pieces}, field{"go_spelled", ch.goSpelled}, field{"windows", r.windows(ch)})
+}
+
+// windows counts the windows that hold a change as the lines of text that differ.
+func (r *realRun) windows(ch realChange) int {
+	return len(windowsOf(blockGiven{ch.was, ch.old, changedBlock{Changes: textChanges(ch.old, ch.new)}}, "upload blocks"))
 }
 
 // passes is how often each of the changes is made, for as many calls as the run wants.
@@ -166,23 +190,27 @@ func (r *realRun) edits(h *history, found, changes []realChange, alone bool, ans
 		return
 	}
 	var plans []plannedEdit
-	refused := 0
+	refused, goTakes, all := 0, 0, newRoutes()
 	for index, ch := range changes {
 		p, got, ok := r.planned(ch, found[index], index+1)
 		if !ok {
 			refused++
-			r.tellChange("edit", index+1, ch, "none", p.plan.why, 0)
+			if before := found[index]; (goReader{}).read(before.stored.withText(before.block, before.new), newClock()).err == nil {
+				goTakes++
+			}
+			r.tellChange("edit", index+1, ch, "none", p.plan.why, 0, all)
 			continue
 		}
 		route := word("whole_block")
 		if got.cut {
 			route = "part"
 		}
-		r.tellChange("edit", index+1, ch, route, p.plan.why, got.pieces)
+		r.tellChange("edit", index+1, ch, route, p.plan.why, got.pieces, all)
 		p.answer = got
 		answers[index].edit = &p
 		plans = append(plans, p)
 	}
+	all.tell("edit", h.doc)
 	samples := map[string][]sample{}
 	for range r.passes(len(plans)) {
 		for _, p := range plans {
@@ -201,7 +229,7 @@ func (r *realRun) edits(h *history, found, changes []realChange, alone bool, ans
 		arms = append(arms, "go 1", "go 2")
 	}
 	r.value("edit", h.doc, len(plans), samples, arms...)
-	tell("ANSWERS", field{"kind", word("edit")}, field{"doc", h.doc}, field{"start", r.start}, field{"alone", alone}, field{"changes", len(changes)}, field{"refused", refused})
+	tell("ANSWERS", field{"kind", word("edit")}, field{"doc", h.doc}, field{"start", r.start}, field{"alone", alone}, field{"changes", len(changes)}, field{"refused", refused}, field{"only_go_takes", goTakes})
 }
 
 // goCopies makes some of the edits with the Go copy, each time from a document that it has parsed
@@ -241,8 +269,8 @@ func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, a
 		name string
 		r    reader
 	}{{"engine", engineReader{r.engine}}, {"go 1", goReader{}}, {"go 2", goReader{}}}
-	samples := map[string][]sample{}
-	refused := 0
+	samples, all := map[string][]sample{}, newRoutes()
+	refused, goRefused := make([]bool, len(changes)), make([]bool, len(changes))
 	for pass := range r.passes(len(changes)) {
 		for index, ch := range changes {
 			for turn := range arms {
@@ -257,6 +285,9 @@ func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, a
 				took := timed(func(c *clock) { got = given.stored.uploadParts(arm.r, text, largeNeighbour, "", c) })
 				samples[arm.name] = append(samples[arm.name], took)
 				r.tellCall("upload", h.doc, index+1, arm.name, ch, took)
+				if arm.name != "engine" && got.err != nil {
+					goRefused[index] = true
+				}
 				if pass > 0 || arm.name != "engine" {
 					continue
 				}
@@ -264,19 +295,29 @@ func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, a
 				switch {
 				case got.err != nil:
 					route = "refused"
-					refused++
+					refused[index] = true
 				case got.whole != "":
 					route = "whole_text"
 				case got.cut > 0:
 					route = "part_of_the_block"
 				}
-				r.tellChange("upload", index+1, ch, route, wordOf(got.whole), got.pieces)
+				r.tellChange("upload", index+1, ch, route, wordOf(got.whole), got.pieces, all)
 				answers[index].upload = &got
 			}
 		}
 	}
 	r.value("upload", h.doc, len(changes), samples, "engine", "go 1", "go 2")
-	tell("ANSWERS", field{"kind", word("upload")}, field{"doc", h.doc}, field{"start", r.start}, field{"alone", alone}, field{"changes", len(changes)}, field{"refused", refused})
+	all.tell("upload", h.doc)
+	both, goTakes := 0, 0
+	for index, one := range refused {
+		if one {
+			both++
+			if !goRefused[index] {
+				goTakes++
+			}
+		}
+	}
+	tell("ANSWERS", field{"kind", word("upload")}, field{"doc", h.doc}, field{"start", r.start}, field{"alone", alone}, field{"changes", len(changes)}, field{"refused", both}, field{"only_go_takes", goTakes})
 }
 
 // compared holds each answer against the editor's code over the whole new text, which it reads once
@@ -302,7 +343,7 @@ func (r *realRun) compared(doc int, changes []realChange, answers []answered) {
 			judge("edit", r.sameEdit(*p, edited))
 		}
 		if got := answers[index].upload; got != nil {
-			judge("upload", r.sameUpload(ch.stored, *got, whole))
+			judge("upload", r.sameUpload(ch, *got, whole))
 		}
 	}
 	for _, kind := range []string{"edit", "upload"} {
@@ -312,8 +353,34 @@ func (r *realRun) compared(doc int, changes []realChange, answers []answered) {
 	}
 }
 
+// canonical is what the engine makes of a block's text alone.
+func (r *realRun) canonical(ch realChange, text string) (ownBlock, bool) {
+	got := spell(r.engine, "", text, ch.stored.notesOf(text), ch.before())
+	if got.Content == nil {
+		return ownBlock{}, false
+	}
+	return ownBlock{blocksOf(got.Content)[0], got.Markdown}, true
+}
+
+// settled says whether the changed block was stored as the engine writes it. One that the Go copy
+// wrote keeps its spelling outside the change, so its answer is held against the engine's by what the
+// engine makes of it.
+func (r *realRun) settled(ch realChange) bool {
+	was := ch
+	was.is, was.new = ch.was, ch.old
+	own, ok := r.canonical(was, ch.old)
+	return ok && own.text == ch.old && own.block.Equal(ch.was)
+}
+
 func (r *realRun) sameEdit(p plannedEdit, read uploaded) word {
 	got := p.answer
+	if !r.settled(p.realChange) {
+		own, ok := r.canonical(p.realChange, got.text)
+		if !ok {
+			return "the_text_reads_otherwise"
+		}
+		got.block, got.text = own.block, own.text
+	}
 	if r.plant {
 		got.text += " "
 	}
@@ -339,7 +406,7 @@ func (r *realRun) sameEdit(p plannedEdit, read uploaded) word {
 	return "same"
 }
 
-func (r *realRun) sameUpload(stored *subject, got, whole uploaded) word {
+func (r *realRun) sameUpload(ch realChange, got, whole uploaded) word {
 	switch {
 	case (whole.err == nil) != (got.err == nil):
 		return "one_of_the_two_is_refused"
@@ -348,11 +415,26 @@ func (r *realRun) sameUpload(stored *subject, got, whole uploaded) word {
 	case len(whole.blocks) != len(got.blocks):
 		return "another_number_of_blocks"
 	}
+	settled := r.settled(ch)
 	for index, block := range got.blocks {
+		if slices.Contains(ch.stored.tree.Children, block) {
+			if block.Type != whole.blocks[index].Type {
+				return "another_kind_of_block"
+			}
+			continue
+		}
+		text := got.texts[index]
+		if !settled {
+			own, ok := r.canonical(ch, text)
+			if !ok {
+				return "the_text_reads_otherwise"
+			}
+			block, text = own.block, own.text
+		}
 		if !block.Equal(whole.blocks[index]) {
 			return "another_tree"
 		}
-		if r.plant || withoutIDs(got.texts[index]) != withoutIDs(whole.texts[index]) {
+		if r.plant || withoutIDs(text) != withoutIDs(whole.texts[index]) {
 			return "another_text"
 		}
 	}
@@ -362,8 +444,8 @@ func (r *realRun) sameUpload(stored *subject, got, whole uploaded) word {
 func (r *realRun) run(histories []*history, edits, uploads bool) {
 	for _, h := range histories {
 		tell("DOC", field{"doc", h.doc}, field{"bytes", h.bytes}, field{"versions", h.versions}, field{"same", h.same}, field{"unread", h.unread},
-			field{"several_blocks", h.several}, field{"one_block", len(h.picked)}, field{"changed_blocks", len(h.changes)})
-		own := newOwn(r.engine, r.given)
+			field{"several_blocks", h.several}, field{"one_block", len(h.picked)}, field{"same_text", h.sameText}, field{"changed_blocks", len(h.changes)})
+		own := newOwn(r.engine, r.given, h)
 		found, alone := h.counted()
 		changes := own.changes(found)
 		own.tell(h.doc)

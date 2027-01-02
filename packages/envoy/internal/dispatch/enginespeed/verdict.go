@@ -44,6 +44,8 @@ const noise = 10
 // fullStarts is how many starts decide at the bound itself. Fewer decide only at half or twice it.
 const fullStarts = 10
 
+var takesLine = regexp.MustCompile(`ANSWERS kind=(\w+) doc=(\d+) .* only_go_takes=(\d+)$`)
+
 var valueLine = regexp.MustCompile(`VALUE kind=(\w+) doc=(\d+) start=\d+ value=(\S+) control=(\S+)$`)
 
 // tellVerdicts reads the values of many starts and judges each document by the mean's 95% range.
@@ -53,9 +55,18 @@ func tellVerdicts(from io.Reader) {
 		number int
 	}
 	values, controls := map[document][]float64{}, map[document][]float64{}
+	onlyGo := map[document]int{}
 	lines := bufio.NewScanner(from)
 	lines.Buffer(make([]byte, 1<<20), 1<<24)
 	for lines.Scan() {
+		if found := takesLine.FindStringSubmatch(lines.Text()); found != nil {
+			number, err := strconv.Atoi(found[2])
+			check(err)
+			count, err := strconv.Atoi(found[3])
+			check(err)
+			onlyGo[document{found[1], number}] += count
+			continue
+		}
 		found := valueLine.FindStringSubmatch(lines.Text())
 		if found == nil {
 			continue
@@ -82,6 +93,8 @@ func tellVerdicts(from io.Reader) {
 			below, above = below/2, above*2
 		}
 		switch {
+		case onlyGo[key] > 0:
+			verdict = "no"
 		case key.kind == "upload" && math.Abs(control) > noise:
 			verdict = "decides_nothing"
 		case mean+half <= below:
@@ -90,6 +103,6 @@ func tellVerdicts(from io.Reader) {
 			verdict = "no"
 		}
 		tell("VERDICT", field{"kind", wordOf(key.kind)}, field{"doc", key.number}, field{"starts", len(values[key])}, field{"mean", mean}, field{"from", mean - half}, field{"to", mean + half},
-			field{"bound", bounds[key.kind]}, field{"control", control}, field{"control_from", control - controlHalf}, field{"control_to", control + controlHalf}, field{"verdict", verdict})
+			field{"bound", bounds[key.kind]}, field{"control", control}, field{"control_from", control - controlHalf}, field{"control_to", control + controlHalf}, field{"only_go_takes", onlyGo[key]}, field{"verdict", verdict})
 	}
 }

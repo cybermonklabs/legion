@@ -5,6 +5,7 @@ import {
   EngineHost,
   type EngineRequest,
   type UploadPart,
+  type WrittenBlock,
   type WrittenPart,
 } from "../src/engine-host.js";
 import { serverBlockSchema } from "./block-schema-fixture";
@@ -158,6 +159,47 @@ describe("upload", () => {
     expect(table?.content.map(({ content }) => content?.length)).toEqual([2, 3]);
   });
 
+  test("reads a line break in inline code as the space that the writer puts there", () => {
+    const written = upload({ markdown: "a `b\n**c` d", opens: false });
+    expect(written).toMatchObject({ same: true, markdown: "a `b **c` d" });
+    expect(upload({ markdown: written.markdown, opens: false }).content).toEqual(written.content);
+    expect(upload({ markdown: "a `b\nc` d", opens: false })).toMatchObject({
+      same: true,
+      markdown: "a `b\nc` d",
+    });
+  });
+
+  test.each([
+    "snake_case, a__b, x_é and 2_3",
+    "\\_a, b\\_ and c\\_**d**",
+    "a\\\\\\_b",
+    "# one_two",
+    "| a_b |\n| --- |\n| **c_d** |",
+  ])("writes an underscore with a backslash only outside a word: %s", (markdown) => {
+    expect(upload({ markdown, opens: false })).toMatchObject({ same: true, markdown });
+  });
+
+  test.each([
+    ["**one <br> two**", "**one** <br> **two**"],
+    ["*one&#x20;*(two)", "*one* (two)"],
+    ["~~one <i>two</i> three~~", "~~one~~ <i>~~two~~</i> ~~three~~"],
+    [
+      "[one <b>two</b> three](https://example.test)",
+      "[one](https://example.test) <b>[two](https://example.test)</b> [three](https://example.test)",
+    ],
+    ["**one *two* <br> three**", "**one *two*** <br> **three**"],
+    ["***one* <br> two**", "***one*** <br> **two**"],
+    ["***one* *two* three**", "***one*** ***two*** **three**"],
+    ["| a |\n| --- |\n| **one <br> two** |", "| a |\n| --- |\n| **one** <br> **two** |"],
+  ])(
+    "takes the space at the edge of a mark out of it, as the written text does: %s",
+    (given, markdown) => {
+      const written = upload({ markdown: given, opens: false });
+      expect(written).toMatchObject({ same: true, markdown });
+      expect(upload({ markdown, opens: false }).content).toEqual(written.content);
+    }
+  );
+
   test("reads a label that no footnote has as plain text", () => {
     const unnamed = upload({ markdown: "See this[^a].", opens: false });
     expect(texts(unnamed.content)).toEqual(["See this[^a]."]);
@@ -178,6 +220,66 @@ describe("edit blocks", () => {
     });
     expect(parts).toMatchObject([{ markdown: "The **slow** brown *fox*", same: true }]);
     expect(texts(parts[0]?.content)).toEqual(["The ", "slow", " brown ", "fox"]);
+  });
+
+  test.each([true, false])(
+    "leaves out a space at the end of a cell, which its text cannot hold: %s",
+    (uncut) => {
+      const markdown = "| a |\n| --- |\n| one |";
+      const block = read(markdown).content?.[0] as DocumentJSON;
+      const change = { from: 14, to: 14, with: " two " };
+      const { parts } = answer<{ readonly parts: readonly WrittenBlock[] }>({
+        op: "edit blocks",
+        blocks: [{ block, markdown, changes: [change], uncut }],
+      });
+      const [written] = parts;
+      expect(written?.same).toBe(true);
+      const own = written?.pieces?.[0] ?? written;
+      expect(own?.markdown.endsWith(uncut ? "| one two |" : "one two")).toBe(true);
+      expect(texts(own?.content).at(-1)).toBe("one two");
+    }
+  );
+
+  test("writes a letter beside struck text that begins or ends with a sign so that it stays struck", () => {
+    const struck = (text: string) => ({ text, type: "text", marks: [{ type: "strike_through" }] });
+    const plain = (text: string) => ({ text, type: "text" });
+    const block = {
+      type: "paragraph",
+      content: [plain("a b "), struck("(one)"), plain(" c")],
+    };
+    const markdown = "a b ~~(one)~~ c";
+    const changes = [
+      { from: 3, to: 5, with: "x" },
+      { from: 10, to: 11, with: "" },
+    ];
+    const [written] = (
+      host.call({ op: "edit blocks", blocks: [{ block, markdown, changes, uncut: true }] }) as {
+        parts: WrittenBlock[];
+      }
+    ).parts;
+    expect(written).toMatchObject({
+      same: true,
+      markdown: "a &#x78;~~(one)~~&#x63;",
+      content: [{ content: [plain("a x"), struck("(one)"), plain("c")] }],
+    });
+  });
+
+  test("puts a footnote's reference into bold text without the mark", () => {
+    const markdown = "The **quick and early** fox";
+    const block = read(markdown).content?.[0] as DocumentJSON;
+    const { parts } = answer<{ readonly parts: readonly WrittenPart[] }>({
+      op: "edit blocks",
+      blocks: [
+        {
+          block,
+          markdown,
+          changes: [{ from: 10, to: 10, with: "[^a]" }],
+          footnotes: ["a"],
+          uncut: true,
+        },
+      ],
+    });
+    expect(parts).toMatchObject([{ markdown: "The **quick**[^a] **and early** fox", same: true }]);
   });
 
   test("refuses new text that is not one line of words", () => {

@@ -182,6 +182,13 @@ func (h *holder) upload(r reader, block *pmdoc.Node, next string, letterFrom int
 	return out, got.cut, true
 }
 
+// afterAList says whether the typed block now begins with another list and stands after a list: in the
+// whole document such a list takes the other bullet.
+func (s *subject) afterAList(block int, next *pmdoc.Node) bool {
+	return block > 0 && isList(s.tree.Children[block-1]) && len(next.Children) > 0 && isList(next.Children[0]) &&
+		(len(s.tree.Children[block].Children) == 0 || next.Children[0] != s.tree.Children[block].Children[0])
+}
+
 // changeInside makes a change of a typed block in the blocks of it that the change touches.
 func changeInside(engine *mdengine.Engine, op string, given blockGiven, notes []string, c *clock) (writtenBlock, bool) {
 	if given.change.Uncut {

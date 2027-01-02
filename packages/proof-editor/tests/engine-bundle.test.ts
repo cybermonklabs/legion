@@ -14,11 +14,16 @@ const { dispatchEngine } = globalThis as unknown as {
 
 const call = (request: unknown) => JSON.parse(dispatchEngine.call(JSON.stringify(request)));
 
+async function waitFor(ready: () => boolean): Promise<void> {
+  for (let turn = 0; turn < 10_000 && !ready(); turn++) await Promise.resolve();
+  expect(ready()).toBe(true);
+}
+
 beforeEach(async () => {
   dispatchEngine.install(JSON.stringify(serverBlockSchema));
   const unready = { error: { message: "no block schema is installed" } };
   expect(call({ op: "read", markdown: "x" })).toMatchObject(unready);
-  while (!dispatchEngine.ready()) await Bun.sleep(0);
+  await waitFor(() => dispatchEngine.ready());
 });
 
 describe("the bundle's entry", () => {
@@ -45,8 +50,7 @@ describe("the bundle's entry", () => {
 
   test("throws from ready what building the editor threw", async () => {
     dispatchEngine.install(JSON.stringify({}));
-    await Bun.sleep(0);
-    expect(() => dispatchEngine.ready()).toThrow();
+    await expect(waitFor(() => dispatchEngine.ready())).rejects.toThrow();
     expect(call({ op: "read", markdown: "x" })).toMatchObject({
       error: { message: "no block schema is installed" },
     });
@@ -61,9 +65,10 @@ describe("the built file", () => {
     }
     runInContext(await buildEngineBundle(), engine);
     runInContext("dispatchEngine.install(schemaJSON)", engine);
-    while (!runInContext("dispatchEngine.ready()", engine)) await Bun.sleep(0);
+    await waitFor(() => runInContext("dispatchEngine.ready()", engine));
     const block = { type: "paragraph", content: [{ type: "text", text: "One & two words" }] };
-    const given = { block, markdown: "One \\& two words", from: 7, to: 10, with: "**2**" };
+    const changes = [{ from: 7, to: 10, with: "**2**" }];
+    const given = { block, markdown: "One \\& two words", changes };
     const request = JSON.stringify({ op: "edit blocks", blocks: [given] });
     const answer = runInContext(`dispatchEngine.call(${JSON.stringify(request)})`, engine);
     expect(JSON.parse(answer)).toMatchObject({ parts: [{ same: true }] });

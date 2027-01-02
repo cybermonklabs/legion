@@ -13,7 +13,7 @@ var oddWords = []string{
 func (w *writer) richParagraph(footnote bool) string {
 	var out []string
 	for range 15 + w.random.IntN(60) {
-		switch w.random.IntN(26) {
+		switch w.random.IntN(30) {
 		case 0:
 			out = append(out, "`"+w.word()+"`")
 		case 1:
@@ -44,6 +44,17 @@ func (w *writer) richParagraph(footnote bool) string {
 			if w.random.IntN(4) == 0 {
 				out = append(out, w.word()+"\\\n"+w.word())
 			}
+		case 26:
+			mark := []string{"**", "*", "~~", "_"}[w.random.IntN(4)]
+			out = append(out, mark+w.words(1+w.random.IntN(3))+" <br> "+w.words(1+w.random.IntN(3))+mark)
+		case 27:
+			mark := []string{"**", "*", "~~"}[w.random.IntN(3)]
+			out = append(out, mark+w.word()+"&#x20;"+mark+" "+w.word(), mark+"&#x20;"+w.word()+mark)
+		case 28:
+			mark := []string{"**", "*", "~~", "_", "__"}[w.random.IntN(5)]
+			out = append(out, mark+w.underscored()+" "+w.underscored()+mark, w.underscored())
+		case 29:
+			out = append(out, "["+w.underscored()+"](https://example.com/"+w.underscored()+")", "_"+w.underscored(), w.underscored()+"_")
 		case 14, 15:
 			out = append(out, w.phrase())
 		default:
@@ -52,4 +63,8 @@ func (w *writer) richParagraph(footnote bool) string {
 	}
 	out = slices.Insert(out, w.random.IntN(len(out)+1), w.phrase())
 	return strings.Join(out, " ")
+}
+
+func (w *writer) underscored() string {
+	return w.word() + []string{"_", "__", "\\_", "_\\_", "_1_"}[w.random.IntN(5)] + w.word()
 }

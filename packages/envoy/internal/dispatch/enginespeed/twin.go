@@ -7,12 +7,13 @@ import (
 	"strings"
 )
 
-// shape is how a version changed one typed block, in numbers alone: the bytes of the block, of the
+// shape is how a version changed one typed block or table, in numbers alone: the bytes of the block, of the
 // paragraph in it that changed, from the first changed letter to the last, of the changed places, how
-// many of those there are, by how much the block grew, and whether its number of blocks changed.
+// many of those there are, by how much the block grew, whether its number of blocks changed, and
+// whether it is a table.
 type shape struct {
 	block, inner, span, changed, places, grown int
-	several                                    bool
+	several, table                             bool
 }
 
 func shapesOf(list string) []shape {
@@ -24,7 +25,7 @@ func shapesOf(list string) []shape {
 			check(err)
 			numbers = append(numbers, number)
 		}
-		out = append(out, shape{numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6] == 1})
+		out = append(out, shape{numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6] == 1, len(numbers) > 7 && numbers[7] == 1})
 	}
 	return out
 }
@@ -63,8 +64,49 @@ func (w *writer) paragraphs(size int) []string {
 	return out
 }
 
+// tableTwin is a table with long cells before and after a change of the shape, which adds a row if it
+// changes one place and the table grew by as much.
+func (w *writer) tableTwin(sh shape) (old, next string) {
+	row := func(cell string) string { return "| " + w.word() + " | " + w.words(3) + " | " + cell + " |" }
+	head := "| " + w.word() + " | " + w.word() + " | " + w.word() + " |\n| --- | --- | --- |"
+	added := sh.places == 1 && sh.grown > 0 && sh.grown*10 >= sh.changed*9
+	if added {
+		lines := []string{head}
+		for length := sh.changed; length < sh.block; length += len(lines[len(lines)-1]) + 1 {
+			lines = append(lines, row(w.stretch(min(300+w.random.IntN(2700), max(sh.block-length, 100)))))
+		}
+		old = strings.Join(lines, "\n")
+		return old, old + "\n" + row(w.stretch(max(sh.changed-40, 20)))
+	}
+	gone, come := (sh.changed-max(sh.grown, 0))/sh.places, (sh.changed+min(sh.grown, 0))/sh.places
+	first := w.random.IntN(max(sh.block-sh.span, 1))
+	place := 0
+	was, is := []string{head}, []string{head}
+	for length := len(head); length < sh.block || place < sh.places; {
+		size := 300 + w.random.IntN(2700)
+		before := w.stretch(100)
+		cells := [2]string{before, before}
+		for ; place < sh.places && length+size > first+place*sh.span/sh.places; place++ {
+			kept := w.stretch(100 + w.random.IntN(200))
+			cells[0] += " " + strings.TrimSpace(w.stretch(gone)+" "+kept)
+			w.ending = "en"
+			cells[1] += " " + strings.TrimSpace(w.stretch(come)+" "+kept)
+			w.ending = ""
+		}
+		after := " " + w.stretch(max(size-len(cells[0]), 20))
+		line := row("CELL")
+		was = append(was, strings.Replace(line, "CELL", cells[0]+after, 1))
+		is = append(is, strings.Replace(line, "CELL", cells[1]+after, 1))
+		length += len(was[len(was)-1]) + 1
+	}
+	return strings.Join(was, "\n"), strings.Join(is, "\n")
+}
+
 // twin is a typed block before and after a change of the shape.
 func (w *writer) twin(sh shape) (old, next string) {
+	if sh.table {
+		return w.tableTwin(sh)
+	}
 	oldBytes, nextBytes := sh.changed-max(sh.grown, 0), sh.changed+min(sh.grown, 0)
 	between := 0
 	if sh.places > 1 {

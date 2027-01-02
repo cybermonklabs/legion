@@ -186,6 +186,80 @@ describe("a piece of a block", () => {
     expect(pieces).toBe(2);
   });
 
+  test.each([
+    ["edit blocks", "gate", "road"],
+    ["upload blocks", "gate", "road"],
+    ["upload blocks", "*gate*", "_road_ <br>"],
+  ] as const)(
+    "is a cell of a table that has no plain word around the change: %s, %s by %s",
+    (op, old, next) => {
+      const long = Array.from({ length: 40 }, (_, at) => `\`c${at}\`**b${at}** `).join("");
+      const on = stored(
+        `| a | b |\n| :--- | --- |\n| ${long} | ${long}*gate* ${long} |\n|  | ${long} |`
+      );
+      const inTree = (text: string) => {
+        let found = 0;
+        on.doc.descendants((node, position) => {
+          if (node.isText && node.text === text) found = position;
+        });
+        return found;
+      };
+      const from = op === "edit blocks" ? inTree(old) : on.markdown.indexOf(old);
+      const changes = [{ from, to: from + old.length, with: next }];
+      const cut = change(op, on, changes);
+      expect(cut.pieces).toBe(1);
+      expectSame(cut, change(op, on, changes, { uncut: true }), op);
+    }
+  );
+
+  test.each([
+    ["edit blocks", { starts: false, ends: true, nested: true }, " and [more", " and \\[more"],
+    [
+      "upload blocks",
+      { starts: false, ends: true, nested: true },
+      " and **more**",
+      " and **more**",
+    ],
+    ["edit blocks", { starts: true, ends: false, nested: false }, "# two", "\\# two"],
+  ] as const)(
+    "is the whole stretch of a paragraph that the server cut out: %s, %p",
+    (op, inside, next, text) => {
+      const words = inside.starts ? "one road " : " the road.";
+      const block = { type: "paragraph", content: [{ type: "text", text: words }] };
+      const at = inside.starts ? { from: 0, to: 3 } : { from: 9, to: 9 };
+      const by = op === "edit blocks" ? 1 : 0;
+      const changes = [{ from: at.from + by, to: at.to + by, with: next }];
+      const given = { block, markdown: words, changes, inside, pieceOnly: true };
+      const { parts } = host.call({ op, blocks: [given], ids }) as { parts: WrittenBlock[] };
+      const edge = { from: inside.starts ? 0 : 1, to: inside.starts ? 8 : 10 };
+      expect(parts[0]?.pieces).toMatchObject([
+        {
+          start: 1,
+          inner: edge,
+          written: edge,
+          markdown: inside.starts ? `${text} road` : `the road${text}.`,
+        },
+      ]);
+    }
+  );
+
+  test("is none for a line break that an upload puts into a heading", () => {
+    const words = "the early road past the gate and the river ".repeat(4);
+    const on = stored(`# ${words}lantern ${words.trim()}`);
+    const from = on.markdown.indexOf("lantern");
+    const changes = [{ from, to: from + 7, with: "one\ntwo" }];
+    const given = {
+      block: on.doc.child(0).toJSON() as DocumentJSON,
+      markdown: on.markdown,
+      changes,
+      pieceOnly: true,
+    };
+    const answer = host.call({ op: "upload blocks", blocks: [given], ids }) as {
+      parts: WrittenBlock[];
+    };
+    expect(answer.parts[0]?.pieces).toBeUndefined();
+  });
+
   test("gives the same block as the whole one, wherever the changes stand", () => {
     const random = generator(20270102);
     const pick: Pick = (items) =>

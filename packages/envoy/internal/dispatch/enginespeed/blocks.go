@@ -23,6 +23,7 @@ type changedBlock struct {
 	Footnotes []string        `json:"footnotes,omitempty"`
 	Uncut     bool            `json:"uncut,omitempty"`
 	PieceOnly bool            `json:"pieceOnly,omitempty"`
+	Inside    *inside         `json:"inside,omitempty"`
 }
 
 // ends is where the first of the changes starts and the last one ends.
@@ -215,37 +216,53 @@ func changeBlocks(engine *mdengine.Engine, op string, shares int, given []blockG
 }
 
 func callBlocks(engine *mdengine.Engine, op string, given []blockGiven, own []int, out []writtenBlock, c *clock) error {
-	narrowed := map[int]fewRows{}
-	asked := make([]blockGiven, len(own))
-	c.part("cut the rows", func() {
+	type share struct {
+		table      *tableParts
+		first, end int
+	}
+	shares := make([]share, len(own))
+	var asked []blockGiven
+	tables := 0
+	c.part("cut the cells", func() {
 		for at, index := range own {
-			small, rows, ok := fewRowsOf(given[index], op)
-			if asked[at] = small; ok {
-				narrowed[at] = rows
+			shares[at].first = len(asked)
+			if table, ok := tableOf(given[index], op); ok {
+				shares[at].table, tables = table, tables+1
+				asked = append(asked, table.given...)
+			} else {
+				asked = append(asked, given[index])
 			}
+			shares[at].end = len(asked)
 		}
 	})
 	written, failures, err := askBlocks(engine, op, asked, c)
-	if err != nil && len(narrowed) == 0 {
+	if err != nil && tables == 0 {
 		return err
 	}
 	var again []int
 	for at, index := range own {
-		rows, small := narrowed[at]
-		if err == nil && failures[at] == nil && small {
-			if whole, ok := rows.into(written[at]); ok {
-				out[index] = whole
-				continue
+		one := shares[at]
+		if one.table != nil {
+			if err == nil && !slices.ContainsFunc(failures[one.first:one.end], func(failure error) bool { return failure != nil }) {
+				var whole writtenBlock
+				ok := false
+				c.part("place", func() { whole, ok = one.table.into(written[one.first:one.end]) })
+				if ok {
+					out[index] = whole
+					continue
+				}
 			}
-		}
-		if small || err != nil {
 			again = append(again, index)
 			continue
 		}
-		if failures[at] != nil {
-			return failures[at]
+		if err != nil {
+			again = append(again, index)
+			continue
 		}
-		out[index] = written[at]
+		if failures[one.first] != nil {
+			return failures[one.first]
+		}
+		out[index] = written[one.first]
 	}
 	if len(again) == 0 {
 		return nil
@@ -268,14 +285,85 @@ func callBlocks(engine *mdengine.Engine, op string, given []blockGiven, own []in
 	return nil
 }
 
+// askBlocks asks for the changes of blocks in windows, and for the blocks whose windows do not give
+// them once more as a whole.
 func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock) ([]writtenBlock, []error, error) {
-	r := request{Op: op, Blocks: make([]changedBlock, len(given))}
-	c.part("hand over", func() {
+	type share struct {
+		windows []*window
+		first   int
+	}
+	shares := make([]share, len(given))
+	r := request{Op: op}
+	c.part("find the windows", func() {
 		for index, one := range given {
-			r.Blocks[index] = one.change
-			r.Blocks[index].Block, r.Blocks[index].Markdown = blockJSON(one.block), one.text
+			shares[index] = share{windowsOf(one, op), len(r.Blocks)}
+			for _, w := range shares[index].windows {
+				r.Blocks = append(r.Blocks, w.given(one))
+			}
+			if shares[index].windows == nil {
+				r.Blocks = append(r.Blocks, one.handed())
+			}
 		}
 	})
+	got, err := askChanged(engine, r, c)
+	if err != nil {
+		return nil, nil, err
+	}
+	out, failures := make([]writtenBlock, len(given)), make([]error, len(given))
+	var again []int
+	c.part("place", func() {
+		for index, one := range given {
+			own := shares[index]
+			answered := got[own.first]
+			if own.windows != nil {
+				answered = writtenPart{Same: true}
+				for at, w := range own.windows {
+					part := got[own.first+at]
+					if len(part.Pieces) != 1 {
+						answered.Pieces = nil
+						break
+					}
+					answered.Pieces = append(answered.Pieces, w.moved(part.Pieces[0]))
+				}
+			}
+			switch {
+			case len(answered.Pieces) > 0 || own.windows == nil && !one.change.PieceOnly:
+				out[index], failures[index] = one.placed(answered)
+			case !one.change.PieceOnly:
+				again = append(again, index)
+			}
+		}
+	})
+	if len(again) == 0 {
+		return out, failures, nil
+	}
+	c.count("asked again")
+	r.Blocks = nil
+	c.part("hand over", func() {
+		for _, index := range again {
+			r.Blocks = append(r.Blocks, given[index].handed())
+		}
+	})
+	got, err = askChanged(engine, r, c)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.part("place", func() {
+		for at, index := range again {
+			out[index], failures[index] = given[index].placed(got[at])
+		}
+	})
+	return out, failures, nil
+}
+
+// handed is the change with its whole block.
+func (g blockGiven) handed() changedBlock {
+	out := g.change
+	out.Block, out.Markdown = blockJSON(g.block), g.text
+	return out
+}
+
+func askChanged(engine *mdengine.Engine, r request, c *clock) ([]writtenPart, error) {
 	var encoded []byte
 	c.part("request", func() { encoded = encodeRequest(r) })
 	c.size("request bytes", len(encoded))
@@ -289,19 +377,10 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 	var err error
 	c.part("decode", func() { got, err = decodeAnswer(answered) })
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	c.steps(got.Steps)
-	out, failures := make([]writtenBlock, len(given)), make([]error, len(given))
-	c.part("place", func() {
-		for index, one := range given {
-			if one.change.PieceOnly && len(got.Parts[index].Pieces) == 0 {
-				continue
-			}
-			out[index], failures[index] = one.placed(got.Parts[index])
-		}
-	})
-	return out, failures, nil
+	return got.Parts, nil
 }
 
 func (g blockGiven) placed(written writtenPart) (writtenBlock, error) {
@@ -478,11 +557,13 @@ func (w *writer) changesIn(within span) []oneChange {
 // compareBlocks changes generated blocks at any place, inside marks too, and holds what the engine
 // answers from a piece against what it answers from the whole block.
 func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int) {
-	holdersFrom = 1
+	holdersFrom, windowsFrom = 1, 1
 	w := &writer{random: rand.New(rand.NewPCG(seed, 11))}
 	type tally struct{ changes, cut, several, differ, refused int }
 	tallies := map[string]*tally{}
 	notes := []string{"note"}
+	type refusal struct{ refused, goTakes int }
+	refusals := map[string]*refusal{}
 	for range count {
 		got, err := ask(engine, request{Op: "upload", Parts: []part{{Markdown: w.richBlock(), Footnotes: notes}}})
 		if err != nil || len(got.Parts[0].Content) != 1 || !got.Parts[0].Same {
@@ -537,6 +618,19 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int) {
 				t.changes++
 				if cutErr != nil && wholeErr != nil {
 					t.refused++
+					why, where, goTakes := whyRefused(engine, op, block, text, change)
+					name := op + " in a " + block.Type + ": " + why
+					r := refusals[name]
+					if r == nil {
+						r = &refusal{}
+						refusals[name] = r
+					}
+					r.refused++
+					if goTakes {
+						if r.goTakes++; r.goTakes <= show {
+							fmt.Printf("ONLY GO TAKES %s\n--- changed %v\n--- %s\n--- stored\n%s\n", name, change.Changes, where, text)
+						}
+					}
 					continue
 				}
 				t.cut++
@@ -557,6 +651,9 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int) {
 		t := tallies[key]
 		fmt.Printf("CUT %s: changes %d, from pieces %d, from several %d, differ %d, refused both ways %d\n", key, t.changes, t.cut, t.several, t.differ, t.refused)
 	}
+	for _, key := range slices.Sorted(maps.Keys(refusals)) {
+		fmt.Printf("REFUSED %s: %d, the Go copy takes %d\n", key, refusals[key].refused, refusals[key].goTakes)
+	}
 }
 
 func (w *writer) textblockIn(block *pmdoc.Node) (start, size int) {
@@ -564,7 +661,7 @@ func (w *writer) textblockIn(block *pmdoc.Node) (start, size int) {
 	var all []found
 	var walk func(node *pmdoc.Node, at int)
 	walk = func(node *pmdoc.Node, at int) {
-		if isText(node) {
+		if isText(node) && !slices.ContainsFunc(node.Children, isText) {
 			all = append(all, found{at + 1, sizeOf(node) - 2})
 			return
 		}

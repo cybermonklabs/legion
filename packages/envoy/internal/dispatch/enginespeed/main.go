@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "paragraph", "answers, paragraph, batches, blocks, parts, uploads, table, heap, first calls, choose, spell, real edits, real uploads, real edits and uploads, real replay, twin, verdict")
+	mode := flag.String("mode", "paragraph", "answers, paragraph, batches, blocks, parts, uploads, table, heap, first calls, choose, spell, real edits, real uploads, real edits and uploads, real replay, real refusals, real spellings, twin, verdict")
 	sizes := flag.String("sizes", "2000,10000,27000,50000,100000,640000", "paragraph sizes in bytes")
 	around := flag.Int("document", 1<<20, "document size in bytes")
 	count := flag.Int("n", 200, "changes for each case")
@@ -95,6 +95,16 @@ func main() {
 		check(err)
 		r := &realRun{engine: engine, start: *start, calls: *calls, compare: *compare, plant: *plant, goEdits: *goEdits}
 		r.run([]*history{twinHistory(doc, *around, shapesOf(*shapes))}, true, true)
+	case "real refusals":
+		histories, _ := readHistories(os.Stdin, false)
+		for _, h := range histories {
+			tellRefusals(engine, h)
+		}
+	case "real spellings":
+		histories, _ := readHistories(os.Stdin, false)
+		for _, h := range histories {
+			tellSpellings(engine, h)
+		}
 	case "real replay":
 		warmUp(engine, *instances, *warmth)
 		histories, given := readHistories(os.Stdin, true)

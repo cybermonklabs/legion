@@ -9,7 +9,7 @@ import (
 // replay makes each of the newest versions again from the one before it, with all that it changed,
 // once as an edit and once as an upload.
 func (r *realRun) replay(h *history) {
-	own := newOwn(r.engine, r.given)
+	own := newOwn(r.engine, r.given, h)
 	arms := []struct {
 		name string
 		r    reader
@@ -87,7 +87,7 @@ func (r *realRun) editOf(older, newer *subject, groups []group) (blocks int, edi
 				continue
 			}
 			block := g.older[at]
-			ch := realChange{blockChange{was: older.tree.Children[block], is: newer.tree.Children[index], old: older.text(block), new: newer.text(index)}, older, block}
+			ch := realChange{blockChange{was: older.tree.Children[block], is: newer.tree.Children[index], old: older.text(block), new: newer.text(index)}, older, block, false}
 			if p, _, ok := r.planned(ch, ch, 0); ok {
 				plans = append(plans, p)
 				continue

@@ -223,7 +223,7 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 		if next, ok := s.nextOf(text, place); ok {
 			block := s.tree.Children[place.first]
 			if h := holderOf(r, block, s.text(place.first), s.notes); h != nil {
-				if written, _, ok := h.upload(r, block, next, letterFrom, skip, c); ok {
+				if written, _, ok := h.upload(r, block, next, letterFrom, skip, c); ok && !s.afterAList(place.first, written.block) {
 					out.cut, out.pieces = out.cut+1, out.pieces+written.pieces
 					read[index] = &done{[]*pmdoc.Node{written.block}, []string{written.text}}
 				}
@@ -267,7 +267,7 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 		}
 		for at, got := range r.readAll(texts, c) {
 			index, p := open[at], parts[at]
-			lead, tail, blocks := s.holds(p, got)
+			lead, tail, blocks := s.holds(r, p, got)
 			if p.opening && len(got.texts) > 0 {
 				got.texts = got.texts[1:]
 			}
@@ -435,7 +435,7 @@ func (w *writer) mutate(text string) string {
 }
 
 func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64, show int) {
-	holdersFrom = 1
+	holdersFrom, windowsFrom = 1, 1
 	w := &writer{random: rand.New(rand.NewPCG(seed, 7))}
 	silent := func() *clock { return newClock() }
 	type tally struct{ uploads, parts, whole, grown, differ, cut int }

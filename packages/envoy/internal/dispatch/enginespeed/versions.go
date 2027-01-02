@@ -68,6 +68,9 @@ type realChange struct {
 	blockChange
 	stored *subject
 	block  int
+	// goSpelled says that the stored text of the block is the Go copy's, which the engine writes
+	// otherwise.
+	goSpelled bool
 }
 
 // counted answers the changes that a document is judged on: those of versions that changed just one
@@ -95,8 +98,11 @@ type history struct {
 	unread     int
 	several    int
 	sizes      []int
+	sameText   int
 	changes    []realChange
 	last       *subject
+	newest     *subject
+	respelled  bool
 	lastNumber int
 	picked     []int
 	every      bool
@@ -141,6 +147,9 @@ func (h *history) add(v version) {
 			return
 		}
 		h.last = subjectFrom(got.blocks, got.texts)
+		if h.newest == nil {
+			h.newest = h.last
+		}
 		return
 	}
 	got := h.last.uploadParts(goReader{}, v.Text, largeNeighbour, "", newClock())
@@ -186,10 +195,14 @@ func (h *history) add(v version) {
 	}
 	flush(len(h.last.tree.Children))
 	change := func(newer, older int, alone bool) {
+		if next.text(older) == h.last.text(newer) {
+			h.sameText++
+			return
+		}
 		h.changes = append(h.changes, realChange{blockChange{
 			doc: v.Doc, alone: alone, was: next.tree.Children[older], is: h.last.tree.Children[newer],
 			old: next.text(older), new: h.last.text(newer), size: len(v.Text),
-		}, next, older})
+		}, next, older, false})
 	}
 	if v.Number != newer+1 {
 		h.last = next
@@ -202,8 +215,11 @@ func (h *history) add(v version) {
 	case len(groups) == 0:
 		h.same++
 	case len(groups) == 1 && len(groups[0].newer) == 1 && len(groups[0].older) == 1:
+		before := len(h.changes)
 		change(groups[0].newer[0], groups[0].older[0], true)
-		h.picked = append(h.picked, newer)
+		if len(h.changes) > before {
+			h.picked = append(h.picked, newer)
+		}
 	default:
 		h.several++
 		for _, one := range groups {

@@ -13,6 +13,7 @@ export interface Piece {
   readonly starts: boolean;
   readonly ends: boolean;
   readonly nested: boolean;
+  readonly cell: boolean;
 }
 
 interface Place {
@@ -156,7 +157,107 @@ function pieceOf(
     starts: before === undefined,
     ends: after === undefined,
     nested,
+    cell: false,
   };
+}
+
+export interface Inside {
+  readonly starts: boolean;
+  readonly ends: boolean;
+  readonly nested: boolean;
+}
+
+export function pieceInside(textblock: ProseMirrorNode, markdown: string, inside: Inside): Piece {
+  const { starts, ends } = inside;
+  const within = (length: number) => ({ from: starts ? 0 : 1, to: ends ? length : length - 1 });
+  return {
+    ...inside,
+    textblock,
+    start: 1,
+    inner: within(textblock.content.size),
+    written: within(markdown.length),
+    cell: false,
+  };
+}
+
+export function cellsOfLine(line: string): Range[] | undefined {
+  if (!line.startsWith("| ") || !line.endsWith(" |")) return undefined;
+  const cells: Range[] = [];
+  let from = 2;
+  for (let at = 2; at < line.length; at++) {
+    if (line[at] === "\\") at++;
+    else if (line[at] === "|") {
+      if (at < from + 1 || line[at - 1] !== " ") return undefined;
+      cells.push({ from, to: at - 1 });
+      from = at + 2;
+    }
+  }
+  return from === line.length + 1 ? cells : undefined;
+}
+
+function cellWith(
+  markdown: string,
+  doc: ProseMirrorNode,
+  holds: (start: number, size: number, written: Range) => boolean
+): Piece | undefined {
+  const table = doc.child(0);
+  if (table.type.name !== "table") return undefined;
+  const lines = markdown.split("\n");
+  if (lines.length !== table.childCount + 1) return undefined;
+  let line = 0;
+  let found: Piece | undefined;
+  table.forEach((row, rowAt, index) => {
+    const text = lines[index === 0 ? 0 : index + 1] as string;
+    const places = cellsOfLine(text);
+    if (found === undefined && places?.length === row.childCount) {
+      row.forEach((cell, cellAt, column) => {
+        const { from, to } = places[column] as Range;
+        const written = { from: line + from, to: line + to };
+        const start = rowAt + cellAt + 4;
+        const textblock = cell.firstChild;
+        if (cell.childCount !== 1 || textblock?.type.name !== "paragraph") return;
+        const { size } = textblock.content;
+        if (!holds(start, size, written)) return;
+        const inner = { from: 0, to: size };
+        found = {
+          textblock,
+          start,
+          inner,
+          written,
+          starts: true,
+          ends: true,
+          nested: true,
+          cell: true,
+        };
+      });
+    }
+    line += text.length + 1 + (index === 0 ? (lines[1] as string).length + 1 : 0);
+  });
+  return found;
+}
+
+export function cellOfEdit(
+  markdown: string,
+  doc: ProseMirrorNode,
+  change: Range
+): Piece | undefined {
+  return cellWith(
+    markdown,
+    doc,
+    (start, size) => change.from >= start && change.to <= start + size
+  );
+}
+
+export function cellOfUpload(
+  markdown: string,
+  doc: ProseMirrorNode,
+  change: Range
+): Piece | undefined {
+  return cellWith(
+    markdown,
+    doc,
+    (_start, _size, written) => change.from >= written.from && change.to <= written.to
+  );
 }
 
 export function pieceOfEdit(

@@ -134,7 +134,7 @@ func longestRising(pairs [][2]int) [][2]int {
 var (
 	definition = regexp.MustCompile(`^[\s>\-+*\d.)]*\[[^\]]*\]:`)
 	colons     = regexp.MustCompile(`^[\s>]*(:{3,})(.*)$`)
-	reference  = regexp.MustCompile(`\[\^([^\]\s]+)\]`)
+	reference  = regexp.MustCompile(`\[\^([^\[\]\s]+)\]`)
 )
 
 func colonLines(lines []string) []string {
@@ -291,8 +291,8 @@ type given struct {
 	text       string
 	first, end int
 	lead, tail int
-	standLead  bool
-	standTail  bool
+	standLead  []bool
+	standTail  []bool
 	notes      int
 	opening    bool
 }
@@ -301,11 +301,36 @@ type given struct {
 // a part, since reading it would cost more than the part.
 const largeNeighbour = 4096
 
-// standsIn says whether a letter can stand for the block: a paragraph ends and begins by itself,
-// and one that calls no footnote reads the same whatever becomes of a definition.
-func (s *subject) standsIn(block, from int) bool {
+// standFor gives a short text that can stand for the block, or nothing: a letter for a paragraph or a
+// table, which end and begin by themselves, and for a list one of a single letter with the marker that
+// its text begins with. A block that calls no footnote reads the same whatever becomes of a definition.
+func (s *subject) standFor(block, from int) string {
 	text := s.text(block)
-	return s.tree.Children[block].Type == "paragraph" && len(text) >= from && !strings.Contains(text, "[^")
+	if len(text) < from || strings.Contains(text, "[^") {
+		return ""
+	}
+	switch s.tree.Children[block].Type {
+	case "paragraph", "table":
+		return "z"
+	case "bullet_list", "ordered_list":
+		if marker, _, ok := strings.Cut(text, " "); ok {
+			return marker + " z"
+		}
+	}
+	return ""
+}
+
+// chainOf is the text of some stored blocks, with what stands for each that is large.
+func (s *subject) chainOf(first, end, from int) (string, []bool) {
+	texts, stands := make([]string, 0, end-first), make([]bool, 0, end-first)
+	for block := first; block < end; block++ {
+		stand := s.standFor(block, from)
+		if stands = append(stands, stand != ""); stand == "" {
+			stand = s.text(block)
+		}
+		texts = append(texts, stand)
+	}
+	return strings.Join(texts, "\n\n"), stands
 }
 
 // partOf is a stretch with its neighbours: whole blocks as the stored text has them, or a paragraph
@@ -320,13 +345,16 @@ func (s *subject) partOf(text string, place stretch, before, after, letterFrom i
 			p.lead++
 		}
 	}
-	if p.lead > 0 {
-		if before == 1 && p.lead == 1 && s.standsIn(place.first-1, letterFrom) {
-			out.WriteString("z")
-			p.standLead = true
-		} else {
-			out.WriteString(s.rendered.Markdown[s.tops[place.first-p.lead].from:s.tops[place.first-1].to])
+	standFrom := func(reach int) int {
+		if reach > 1 {
+			return 1 << 30
 		}
+		return letterFrom
+	}
+	if p.lead > 0 {
+		var chain string
+		chain, p.standLead = s.chainOf(place.first-p.lead, place.first, standFrom(before))
+		out.WriteString(chain)
 	}
 	out.WriteString(middle)
 	last := len(s.tops)
@@ -337,12 +365,9 @@ func (s *subject) partOf(text string, place stretch, before, after, letterFrom i
 		}
 	}
 	if p.tail > 0 {
-		if after == 1 && p.tail == 1 && s.standsIn(place.end, letterFrom) {
-			out.WriteString("z")
-			p.standTail = true
-		} else {
-			out.WriteString(s.rendered.Markdown[s.tops[place.end].from:s.tops[place.end+p.tail-1].to])
-		}
+		var chain string
+		chain, p.standTail = s.chainOf(place.end, place.end+p.tail, standFrom(after))
+		out.WriteString(chain)
 	}
 	p.text = out.String()
 	if skip != "opening" && p.lead > 0 && opensWithDashes(p.text) {
@@ -371,7 +396,7 @@ type readPart struct {
 }
 
 // holds says whether the neighbours of the part came out as they are stored, and the blocks between.
-func (s *subject) holds(p given, got readPart) (lead, tail bool, blocks []*pmdoc.Node) {
+func (s *subject) holds(r reader, p given, got readPart) (lead, tail bool, blocks []*pmdoc.Node) {
 	if p.opening && got.err == nil {
 		if len(got.blocks) == 0 || !isStand(got.blocks[0]) {
 			return false, false, nil
@@ -383,13 +408,8 @@ func (s *subject) holds(p given, got readPart) (lead, tail bool, blocks []*pmdoc
 		return false, false, nil
 	}
 	lead, tail = true, true
-	for index := range p.lead {
-		want := s.tree.Children[p.first-p.lead+index]
-		if p.standLead {
-			lead = lead && isStand(got.blocks[index])
-		} else if !got.blocks[index].Equal(want) || got.texts[index] != s.text(p.first-p.lead+index) {
-			lead = false
-		}
+	for index, stand := range p.standLead {
+		lead = lead && s.stands(r, p.first-p.lead+index, stand, got.blocks[index], got.texts[index])
 	}
 	for index := range p.notes {
 		if got.blocks[count-p.notes+index].Type != "footnote_definition" {
@@ -397,14 +417,46 @@ func (s *subject) holds(p given, got readPart) (lead, tail bool, blocks []*pmdoc
 		}
 	}
 	own := count - p.notes - p.tail
-	for index := range p.tail {
-		if p.standTail {
-			tail = tail && isStand(got.blocks[own+index])
-		} else if !got.blocks[own+index].Equal(s.tree.Children[p.end+index]) || got.texts[own+index] != s.text(p.end+index) {
-			tail = false
-		}
+	for index, stand := range p.standTail {
+		tail = tail && s.stands(r, p.end+index, stand, got.blocks[own+index], got.texts[own+index])
 	}
 	return lead, tail, got.blocks[p.lead:own]
+}
+
+// stands says whether an unchanged block came out of a part as it is stored. Its text need not be the
+// stored one, which another writer may have spelled, unless it is a list whose marker keeps it apart
+// from the list beside it. Where its blocks are not the stored ones either, they must be what the
+// reader makes of the stored text alone.
+func (s *subject) stands(r reader, block int, stand bool, got *pmdoc.Node, text string) bool {
+	stored, was := s.tree.Children[block], s.text(block)
+	if isList(stored) {
+		marker, _, _ := strings.Cut(strings.TrimLeft(was, "0123456789"), " ")
+		if !strings.HasPrefix(strings.TrimLeft(text, "0123456789"), marker+" ") {
+			return false
+		}
+	}
+	if stand {
+		if !isList(stored) {
+			return isStand(got)
+		}
+		return got.Type == stored.Type && len(got.Children) == 1 && len(got.Children[0].Children) == 1 && isStand(got.Children[0].Children[0])
+	}
+	if got.Equal(stored) {
+		return true
+	}
+	if _, whole := r.(goReader); whole || got.Type != stored.Type {
+		return false
+	}
+	alone := r.read(s.withNotes(was), newClock())
+	return alone.err == nil && len(alone.blocks) > 0 && got.Equal(alone.blocks[0])
+}
+
+// withNotes is the text with a definition of each footnote that it calls.
+func (s *subject) withNotes(text string) string {
+	for _, label := range s.notesOf(text) {
+		text += "\n\n[^" + label + "]: z"
+	}
+	return text
 }
 
 func isStand(block *pmdoc.Node) bool {
