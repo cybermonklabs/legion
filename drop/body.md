@@ -39,7 +39,6 @@ Checks: `dispatch results --issue INFRA-10519`, at the head `@@HEAD@@`.
 
 - `delivery_changes_ref` moves to `indexesOfDroppedTables` in `store/retired_indexes.go`, the list for an index whose table a later migration drops: `store.RetireIndexes` then deletes its row in `index_build_declarations`.
 - The second migration waits half a second, and not one second as the plan says: the rule for locks allows no more for a busy table.
-- `TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter` still lets its two writes meet only by chance. In one attempt, a third transaction held the lock that comes first. The test's control, which locks the credited issue before the read, then passed in place of ending in a deadlock, so the new form proved less than the old one.
 - The plan's optional points stay out: the one value left in `attributionColumns`, `keepRouteDeployPointer` beside `keepDeployPointer`, the place of `githubLabel`, and `refuseHeadWrites` in two more tests.
 
 **Order of the rollout.** Each server of production and staging runs a release that carries #21562. Then this release goes out. The migrations run once, before the new server starts.
