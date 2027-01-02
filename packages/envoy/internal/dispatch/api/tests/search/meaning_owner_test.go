@@ -30,7 +30,7 @@ var meaningOwnerRoutes = append(slices.Clone(termsOwnerRoutes),
 
 const (
 	meaningOwnerFull    = "bob"
-	meaningOwnerLimited = "carol"
+	meaningOwnerLimited = apitest.AccessRestricted
 	meaningOwnerProbe   = "quoinwhistle"
 )
 

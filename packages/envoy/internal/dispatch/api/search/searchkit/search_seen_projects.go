@@ -24,17 +24,17 @@ func queueSearchSeen(batch *pgx.Batch, seen *searchSeen) {
 }
 
 func (s searchSeen) within(projects []string) []string {
-	if !s.limited {
+	if !s.limited || slices.Contains(s.projects, "*") {
 		return projects
 	}
 	if projects == nil {
-		return slices.DeleteFunc(slices.Clone(s.projects), func(project string) bool { return project == "*" })
+		return slices.Clone(s.projects)
 	}
 	return slices.DeleteFunc(slices.Clone(projects), func(project string) bool { return !slices.Contains(s.projects, project) })
 }
 
 const searchSeenReadSQL = `
-   where case a.kind
+   where current_user <> '` + store.RequestRole + `' or case a.kind
            when 'issue' then exists (select from public.issues seen where seen.key = a.id)
            when 'document' then exists (select from public.artifacts seen where seen.id = a.artifact_id)
            when 'comment' then exists (select from public.comments seen where seen.id = case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)

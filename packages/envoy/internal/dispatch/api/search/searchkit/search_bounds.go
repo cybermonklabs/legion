@@ -261,7 +261,11 @@ func (s *Server) beginSearchScan(ctx context.Context, scan []string, bound time.
 	} else {
 		batch := &pgx.Batch{}
 		for _, setting := range settings {
-			batch.Queue(setting)
+			for _, one := range strings.Split(setting, ";") {
+				if one = strings.TrimSpace(one); one != "" {
+					batch.Queue(one)
+				}
+			}
 		}
 		queueSearchSeen(batch, seen)
 		err = tx.SendBatch(ctx, batch).Close()
