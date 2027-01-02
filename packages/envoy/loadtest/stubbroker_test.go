@@ -567,6 +567,56 @@ func TestStubBrokerDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
 	}
 }
 
+func TestStubBrokerDrawsItsIntrospectionsFromTheTimesTheSampleMeasured(t *testing.T) {
+	t.Parallel()
+	slow := brokerRequestLine("2026-11-30T10:00:00Z", "GET", "/api/v1/credential-requests", 200, 9000, 0, 0, 0)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("dispatch-account"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parsed := func(times *stubSampleTimes) (stubBrokerOptions, error) {
+		raw, err := json.Marshal(stubSample{Day: "2026-11-30", Source: "a test", Lines: mustRaw(t, slow), Introspections: times})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "sample.json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return stubBrokerArgs([]string{"-token-file", tokenFile, "-sample", path})
+	}
+	opts, err := parsed(&stubSampleTimes{Source: "the day's sign-in checks", Milliseconds: []float64{11, 29.5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "token introspection delays are drawn from 2 measured times: the day's sign-in checks"; opts.answerTime.Why != want {
+		t.Errorf("the answer time says %q, want %q", opts.answerTime.Why, want)
+	}
+	if opts.answerTime.Answers != 1 || opts.answerTime.P50Seconds != 9 {
+		t.Errorf("the lines' answer time is %+v, want the one line's 9 s: the measured introspections are no line of the sample", opts.answerTime)
+	}
+	drawn := map[time.Duration]bool{}
+	for range 100 {
+		drawn[opts.draws.draw(stubBrokerIntrospect)] = true
+	}
+	if want := map[time.Duration]bool{11 * time.Millisecond: true, 29500 * time.Microsecond: true}; !maps.Equal(drawn, want) {
+		t.Errorf("the introspections waited %v, want each of %v and no time of a request line", drawn, want)
+	}
+	if got := opts.draws.draw(stubBrokerGrants); got != 9*time.Second {
+		t.Errorf("a route with no line of its own waited %s, want the lines' 9s", got)
+	}
+	for name, times := range map[string]*stubSampleTimes{
+		"no source":            {Milliseconds: []float64{11}},
+		"no time":              {Source: "a test"},
+		"a time of zero":       {Source: "a test", Milliseconds: []float64{11, 0}},
+		"a time over a minute": {Source: "a test", Milliseconds: []float64{60_001}},
+	} {
+		if _, err := parsed(times); err == nil || !strings.Contains(err.Error(), "introspection") {
+			t.Errorf("introspections with %s gave %v, want a refusal that names them", name, err)
+		}
+	}
+}
+
 const brokerCallsFile = "broker-calls-2026-11-30.json"
 
 type brokerCalls struct {
