@@ -10,6 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { callerMiseEnvironment } from "@legion/test-fixtures/mise-environment";
@@ -17,12 +18,13 @@ import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
+import { memoryThen, rigWorkRoot } from "./rig-work-root";
 import { JUDGE_OMP, JUDGE_OMP_ENVIRONMENT, rowLimit } from "./test-limit";
 
 rowWaits(fileLimit(rowLimit(JUDGE_OMP)));
 
 const scratch = temporaryDirectory("skill-scenarios-judge", {
-  root: process.env.TEST_TMPDIR,
+  root: rigWorkRoot(import.meta.file, memoryThen(process.env.TEST_TMPDIR ?? tmpdir())),
   real: true,
 });
 const operatorHome = path.join(scratch, "operator-home");

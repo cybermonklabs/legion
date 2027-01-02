@@ -37,6 +37,7 @@ type Store struct {
 	mu     sync.Mutex
 	closed bool
 	listen *pgxpool.Pool
+	aside  *pgxpool.Pool
 }
 
 type TokenMinter func(ctx context.Context, endpoint, user string) (string, error)
@@ -81,6 +82,9 @@ func New(ctx context.Context, setting, databaseURL string, opts ...Option) (*Sto
 		return nil, pgdsn.ConnectError(setting, databaseURL, err)
 	}
 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "default_transaction_isolation", "read committed")
+	// The statement that reads each token of a large introspection is priced far above what it costs, and
+	// PostgreSQL would compile it again at each call, for longer than it runs.
+	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "jit", "off")
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	for _, opt := range opts {
 		opt(config)
@@ -97,10 +101,8 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-const listenerPoolSize = 1
-
 func (s *Store) Listener(ctx context.Context) (*pgx.Conn, error) {
-	pool, err := s.listenerPool()
+	pool, err := s.besidePool(&s.listen)
 	if err != nil {
 		return nil, err
 	}
@@ -113,24 +115,28 @@ func (s *Store) Listener(ctx context.Context) (*pgx.Conn, error) {
 
 var ErrClosed = errors.New("store is closed")
 
-func (s *Store) listenerPool() (*pgxpool.Pool, error) {
+// Aside is a pool of one connection beside Pool, for what has to reach the database also while requests hold
+// each connection of Pool. Close closes it too.
+func (s *Store) Aside() (*pgxpool.Pool, error) { return s.besidePool(&s.aside) }
+
+func (s *Store) besidePool(kept **pgxpool.Pool) (*pgxpool.Pool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, ErrClosed
 	}
-	if s.listen != nil {
-		return s.listen, nil
+	if *kept != nil {
+		return *kept, nil
 	}
 	config := s.Pool.Config().Copy()
-	config.MaxConns = listenerPoolSize
+	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
-		return nil, fmt.Errorf("open the listener connection pool: %w", err)
+		return nil, fmt.Errorf("open a connection beside the pool: %w", err)
 	}
-	s.listen = opened
+	*kept = opened
 	return opened, nil
 }
 
@@ -141,11 +147,13 @@ func (s *Store) Close() {
 		return
 	}
 	s.closed = true
-	listen := s.listen
-	s.listen = nil
+	beside := []*pgxpool.Pool{s.listen, s.aside}
+	s.listen, s.aside = nil, nil
 	s.mu.Unlock()
-	if listen != nil {
-		listen.Close()
+	for _, pool := range beside {
+		if pool != nil {
+			pool.Close()
+		}
 	}
 	s.Pool.Close()
 }

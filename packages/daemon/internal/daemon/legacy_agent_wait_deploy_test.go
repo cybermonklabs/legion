@@ -73,7 +73,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 // The fixture writes old data with readers that still require these columns.
 var planColumnMigrations = map[int]bool{
 	20261224115612: true, 20261224115613: true, 20261224115614: true, issueStoppedByMigration: true, 20261228153523: true,
-	migrations.MergeHeadConfirmation: true,
+	migrations.MergeHeadConfirmation: true, 20270101215501: true,
 }
 
 func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *testing.T) {

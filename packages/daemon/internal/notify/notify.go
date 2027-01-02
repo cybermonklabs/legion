@@ -33,6 +33,14 @@ var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 
 var ErrPublishRefused = errors.New("the listener refused the publish")
 
+// ErrRequestTooLarge marks a publish answered 413 with no reason of the listener's in its body:
+// something on the way to the listener refused the request for its size. The listener has not
+// refused the message itself (ErrMessageRefused), so the message may be sent again, but the same
+// bytes are refused again, while a smaller message goes. A request that the NATS server of the
+// daemon's connection does not take for its length, on the way to the role service, carries it
+// too (tooLargeForTheWay).
+var ErrRequestTooLarge = errors.New("the request is too large for the way to the listener")
+
 const (
 	ReasonHolderLapsed = roleholder.HolderLapsed
 	StateLive          = "live"
@@ -317,6 +325,9 @@ func typedPublishError(failure fault.EnvoyDelivery, status int, refusal error) e
 		case fault.EnvoyReceiptTimeout, fault.EnvoyDeliveryFailed:
 			return fmt.Errorf("%w: %w", refusal, ErrNotDelivered{Reason: failure.Code, Holder: failure.Holder, EventID: failure.EventID})
 		}
+	}
+	if status == http.StatusRequestEntityTooLarge {
+		return fmt.Errorf("%w: %w", refusal, ErrRequestTooLarge)
 	}
 	return refusal
 }

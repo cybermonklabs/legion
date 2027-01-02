@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 // RetryInterval is the pause between two runs of the migrations that did not apply them all: a
@@ -25,10 +26,10 @@ type Config struct {
 	// URL is the base URL of ClickHouse's HTTP interface.
 	URL string
 	// Schema is the login the migrations run as.
-	Schema Login
+	Schema eventstoreaccess.Login
 	// Read is the login Dispatch's reads of the views run as (Reader), a user of the role
 	// legion_dispatch_reader; with no user, Dispatch reads no view and shows no flow number.
-	Read Login
+	Read eventstoreaccess.Login
 }
 
 // Enabled reports whether the deployment configures ClickHouse.
@@ -70,7 +71,7 @@ type Visibility struct {
 // slow or refusing never stops the boot or holds readiness: each failed run is one ERROR
 // line, FailedLine, and everything else serves.
 func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time.Duration) bool {
-	client := NewClient(cfg.URL, cfg.Schema)
+	client := eventstoreaccess.NewClient(cfg.URL, cfg.Schema)
 	for {
 		applied, err := Migrate(ctx, client, lock)
 		if err == nil {
@@ -88,15 +89,19 @@ func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time
 }
 
 // Snapshot keeps the snapshot rows of events.project_visibility at what Dispatch's database holds.
-type Snapshot struct{ client *Client }
+type Snapshot struct{ client *eventstoreaccess.Client }
 
 // NewSnapshot answers the snapshot rows of cfg's ClickHouse. Its Update works beside Run's
 // migrations, so a run that waits for a silent replica leaves the rows current.
-func NewSnapshot(cfg Config) *Snapshot { return &Snapshot{client: NewClient(cfg.URL, cfg.Schema)} }
+func NewSnapshot(cfg Config) *Snapshot {
+	return &Snapshot{client: eventstoreaccess.NewClient(cfg.URL, cfg.Schema)}
+}
 
 // IsUnmigrated reports whether err is ClickHouse's answer about a store whose first migrations have
 // not run: it has no such database, or no such table.
-func IsUnmigrated(err error) bool { return IsCode(err, 81) || IsCode(err, 60) }
+func IsUnmigrated(err error) bool {
+	return eventstoreaccess.IsCode(err, 81) || eventstoreaccess.IsCode(err, 60)
+}
 
 // Update stores a snapshot row for each project that read answers otherwise than the store holds
 // it, or that has no snapshot row yet, and returns how many it stored. It compares with the store,
@@ -162,7 +167,7 @@ type heldVisibility struct {
 	HasSnapshot  uint8    `json:"has_snapshot"`
 }
 
-func heldVisibilities(ctx context.Context, client *Client) (map[string]heldVisibility, error) {
+func heldVisibilities(ctx context.Context, client *eventstoreaccess.Client) (map[string]heldVisibility, error) {
 	answer, err := client.Query(ctx, heldVisibilitiesStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read each project's visibility the event store holds: %w", err)
@@ -190,7 +195,7 @@ type snapshotRow struct {
 
 // StoreSnapshot inserts projects into events.project_visibility as snapshot rows (is_snapshot 1),
 // each with its repositories, in one insert; none is no insert.
-func StoreSnapshot(ctx context.Context, client *Client, projects []Visibility) error {
+func StoreSnapshot(ctx context.Context, client *eventstoreaccess.Client, projects []Visibility) error {
 	if len(projects) == 0 {
 		return nil
 	}

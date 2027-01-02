@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -131,6 +133,9 @@ type brokerTokens struct {
 	verifier atomic.Pointer[ciphertoken.Verifier]
 	logger   *slog.Logger
 
+	untold     *metrics.Counter
+	saidUntold sync.Once
+
 	proofs   *spentProofs
 	replicas int
 	options  []spentProofOption
@@ -201,6 +206,8 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		ServesDelegation:    true,
 		AsksCurrentProjects: true,
 		AsksStoredPath:      true,
+		ServesSession:       servesSession,
+		ServesUntold:        b.servesUntold,
 		Address:             listenerSourceAddress,
 		HTTP:                httpClient,
 		WaitArm:             arm,
@@ -271,6 +278,33 @@ func ensureSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStr
 	})
 }
 
+var (
+	servingMethods = map[string]string{subscribeRoute: http.MethodPost, relaySocketPattern: http.MethodGet}
+
+	servingRoutes = func() *http.ServeMux {
+		routes := http.NewServeMux()
+		for pattern := range servingMethods {
+			routes.Handle(pattern, http.NotFoundHandler())
+		}
+		return routes
+	}()
+)
+
+func servesSession(r *http.Request) bool {
+	_, pattern := servingRoutes.Handler(r)
+	method, serves := servingMethods[pattern]
+	return serves && r.Method == method
+}
+
+const servesUntoldMetric = "envoy_listener_serves_untold_total"
+
+func (b *brokerTokens) servesUntold() {
+	b.untold.Inc()
+	b.saidUntold.Do(func() {
+		cmp.Or(b.logger, slog.Default()).Warn("listener: the auth service does not let this listener's account say which sessions it is about to serve, so a session without a mail path keeps none while this listener serves it; it is logged once and counted on " + servesUntoldMetric)
+	})
+}
+
 func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Verified, error) {
 	verifier := b.verifier.Load()
 	if verifier == nil {
@@ -310,14 +344,21 @@ func sameCheckWaitBrokerCaller(current, admitted ciphertoken.Caller) bool {
 	}
 	current.Projects, admitted.Projects = nil, nil
 	current.Consented, admitted.Consented = nil, nil
-	current.NotHeldUntil, admitted.NotHeldUntil = time.Time{}, time.Time{}
+	for _, caller := range []*ciphertoken.Caller{&current, &admitted} {
+		caller.NotHeldUntil, caller.ProjectsCheckedAt = time.Time{}, 0
+		caller.StoredPath, caller.StoredPathPlace, caller.OnlyPath = "", nil, ""
+		caller.PathProblem, caller.PathInstall, caller.ListDiffers = "", "", ""
+	}
 	return reflect.DeepEqual(current, admitted)
 }
 
-func (b *brokerTokens) registerGauges(met *metrics.Registry) {
+func (b *brokerTokens) registerMetrics(met *metrics.Registry) {
 	if b == nil {
 		return
 	}
+	b.untold = met.NewCounter(servesUntoldMetric,
+		"Registrations and relay sockets that this listener could not tell the auth service of before it served them, since its account lacks the right, counted once for each question to the auth service")
+	b.untold.Declare()
 	ciphertoken.RegisterGauges(met, "envoy_listener", "this listener", b.verifier.Load)
 }
 

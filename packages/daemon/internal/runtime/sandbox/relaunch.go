@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -69,6 +70,10 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 		state, connected := r.launchers.State(spec.Claim, prev.Sandbox.PodUID)
 		if connected && state.LastExit != nil && state.LastExit.Generation == prev.Sandbox.Generation &&
 			state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
+			if runtime.Of(spec.Backend) == runtime.BackendOmp {
+				return runtime.Locator{}, fmt.Errorf("resume %s: the session database does not have its Oh My Pi conversation %s, and Legion opens no other one in its place; `legion claims retry --claim %s --fresh-session` starts a new one",
+					spec.Claim, cmp.Or(spec.ResumeSession, spec.ResumeSessionID, spec.ResumeSessionFile), spec.Claim)
+			}
 			return runtime.Locator{}, runtime.ErrSessionFileMissing
 		}
 	}
@@ -203,11 +208,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("read the issue sandbox for its native task start", err)
 		}
 	}
-	if s.mode() != modeSuspended && ownedBy(pod, s.UID) && frozen(pod) {
+	if s.mode() != modeSuspended && ownedBy(pod, s.UID) && r.frozen(pod) {
 		if pod, err = r.apiPod(bounded, s.Name); err != nil {
 			return fail("read its pod, whose launcher no longer answers", err)
 		}
-		if ownedBy(pod, s.UID) && frozen(pod) {
+		if ownedBy(pod, s.UID) && r.frozen(pod) {
 			if s, err = r.endFrozenPod(bounded, s, pod); err != nil {
 				return fail("end its pod, whose launcher no longer answers", err)
 			}
@@ -301,7 +306,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			replacement = volumeReset(s, pod)
 		}
 	}
-	if replacement != "" && l.runsCodex() && (spec.ResumeSessionFile != "" ||
+	if replacement != "" && l.runsCodexBridge() && (spec.ResumeSessionFile != "" ||
 		(spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation)) {
 		return fail("keep the Codex session home", fmt.Errorf("its issue volume cannot be reused: %s", replacement))
 	}
@@ -344,7 +349,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		lacks = runtime.JudgedLack(podLack(pod, slot, judged), judged, spec.Role)
 	}
 	waitForSlot := nativeTaskStart && live && lacks.Any()
-	if !replace && !waitForSlot && l.runsCodex() {
+	if !replace && !waitForSlot && l.runsCodexBridge() {
 		_, otherImage := imageDrift(pod, r.image)
 		if !ownsKeptVolume(s) || otherImage {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
@@ -456,10 +461,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	trades := l.trades(r)
-	if r.captureSessionEvidence && !trades && l.runsOMP() {
+	if r.captureSessionEvidence && !trades && l.runsOMPBridge() {
 		return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session; release or replace the old staging pod")
 	}
-	if !trades {
+	if !trades && l.runsOMPBridge() {
 		l.omp = ompInputs{}
 	}
 	if err := l.ompResumeRefusal(); err != nil {
@@ -728,7 +733,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
 	}
-	l.ompRules = session.NestedFiles
+	l.ompRules, l.envoyProgram = session.NestedFiles, session.EnvoyProgram
 	command := launcherCommand(l, r)
 	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
 		dir, err := workspace.TaskDir(l.workspace, task.Name)
@@ -736,6 +741,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("locate its assigned worktree", err)
 		}
 		command.Agent.Directory = dir
+	}
+	if l.spec.AgentProgram == shimwire.AgentProgramCodex && len(command.Agent.Beside) == 0 {
+		if _, otherImage := imageDrift(pod, r.image); otherImage {
+			return fail("bring Codex its messages", &runtime.AwaitingPodRound{
+				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+				Reason: fmt.Sprintf("pod %s runs an earlier worker image, which has no program of Envoy's to run beside Codex", pod.Name),
+			})
+		}
+		return fail("bring Codex its messages", errCodexMessages)
 	}
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
@@ -1105,7 +1119,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 }
 
 func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {
-	if !l.resumesOMP() {
+	if !l.resumesOMP() || l.spec.AgentProgram != "" {
 		return nil
 	}
 	mismatch := r.workerImageDrift(pod)
@@ -1288,7 +1302,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 		if blocked := r.keptPodBlocked(view.pod); blocked != "" {
 			return false, errors.New(blocked)
 		}
-		if frozen(view.pod) {
+		if r.frozen(view.pod) {
 			return false, fmt.Errorf("the launcher of its pod %s on node %s no longer answers", view.pod.Name, view.pod.Spec.NodeName)
 		}
 		if _, ready := r.launchers.State(loc.Claim, loc.Sandbox.PodUID); ready {
@@ -1605,7 +1619,7 @@ func (l launch) checkIssueVolume(s *sandbox) error {
 			return errors.New("a kept issue volume requires a non-virtual microVM")
 		}
 	}
-	if l.runsCodex() && l.virtual != nil && (s == nil || !ownsKeptVolume(s)) {
+	if l.runsCodexBridge() && l.virtual != nil && (s == nil || !ownsKeptVolume(s)) {
 		return errCodexVolume
 	}
 	return nil
@@ -2442,6 +2456,12 @@ func ownedBySandbox(refs []metav1.OwnerReference, uid types.UID) bool {
 
 func (r *Runtime) lockPod(ctx context.Context, sandbox string) (func(), error) {
 	return r.takeTurn(ctx, r.podTurns, sandbox)
+}
+
+func (r *Runtime) turnHeld(sandbox string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.podTurns[sandbox]) != 0
 }
 
 func (r *Runtime) tryLockPod(sandbox string) (func(), bool) {

@@ -165,6 +165,8 @@ func Serve(ctx context.Context, opts Options) error {
 	}
 	c.checkHistory(ctx)
 	c.schedule.end(fetched == nil)
+	soonest, _ := c.schedule.next()
+	opts.Log("the first fetch and the check after it ended: the next fetch starts no sooner than " + soonest.UTC().Format(time.RFC3339))
 	for {
 		at, fetch := c.schedule.next()
 		next := c.clock.NewTimerAt(at)
