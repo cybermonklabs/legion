@@ -593,13 +593,14 @@ def daemon_test_parts(daemon_test_env):
 
     go_test_part(
         name = "daemon_unsaved_projects_test",
-        size = "medium",
+        size = "small",
+        timeout = "short",
         of = "daemon_test",
         args = [
             "-test.run",
             anchored(_UNSAVED_PROJECTS),
         ],
-        deadline = 120,
+        deadline = 60,
         images = [],
         services = ["postgres"],
         shared = True,
