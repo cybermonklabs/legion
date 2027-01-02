@@ -544,7 +544,6 @@ import {
   type ProgramBeside,
   programBesideAt,
   registryBeside,
-  roleHeldBeside,
   subscribeNoticeBeside,
   unsubscribeBeside,
 } from "../src/program-beside";
@@ -11520,16 +11519,6 @@ function installRoleClaimBridge(
         throw error;
       }
     }
-    if (program !== undefined) {
-      await roleHeldBeside(program, whileHolding, () => {
-        refuseBridgeWhileStopping(targetSessionID, whileHolding, "notice subscription");
-        if (!sessionOpen(targetSessionID)) {
-          throw new Error(
-            `Envoy has no active session for Legion notice subscription: ${targetSessionID}`
-          );
-        }
-      });
-    }
     await registrationState.roleMoves.settled();
     refuseClaimWhileStopping(whileHolding);
     if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
@@ -13687,7 +13676,7 @@ function installEnvoyToolExecute(
           }
           const beside = program && (await programFor(context));
           if (beside !== undefined) {
-            const { session, topics, role: _role, ...row } = await beside.session(signal);
+            const { session, topics, ...row } = await beside.session(signal);
             return toolSuccess(
               JSON.stringify(
                 { session_id: session, ...row, topics: topics.map(({ topic }) => topic) },
