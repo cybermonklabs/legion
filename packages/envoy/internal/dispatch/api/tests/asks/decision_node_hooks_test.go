@@ -87,7 +87,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	decided := "::::decision{#d1 shaped=\"" + shaped + "\" from_ask=\"dispatch://" + issue.Key + "/ask/" + askID +
 		"\" uncertainty=\"low\" uncertainty_reason=\"A client that needs streaming would change it.\" decided_by=\"bob\"}\nWe chose REST.\n\n" +
 		":::reading{#g1}\nThe agent reads it as REST for every service.\n:::\n::::\n\n"
-	upload := decided + ":::decision{#u1 decided_by=\"bob\"}\nThe upload decides.\n:::\n"
+	upload := decided + ":::decision{#u1 decided_by=\"bob\" kept_by=\"user:mallory\" kept_text_sum=\"forged\"}\nThe upload decides.\n:::\n"
 	apitest.UploadAs(t, handler, issue.Key, "choices.md", upload, "alice")
 	decisions := apitest.ReadDecisionDocument(t, database, issue.Key, "choices-md")
 	d1 := decisions.Address("d1")
@@ -130,7 +130,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	apitest.RequireValue(t, database, decisions.Address("u1"), refs.ValueUncertaintyReason, "")
 
 	apitest.RequireAgentWrite(t, "an agent's upload", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-		"name": "agent.md", "content": ":::decision{#s1 decided_by=\"alice\"}\nThe agent decides.\n:::\n", "actor": apitest.SessionActor(),
+		"name": "agent.md", "content": ":::decision{#s1 decided_by=\"alice\" kept_by=\"user:mallory\" kept_text_sum=\"forged\"}\nThe agent decides.\n:::\n", "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
 	agent := apitest.ReadDecisionDocument(t, database, issue.Key, "agent-md")
 	apitest.RequireDecidedByNode(t, database, "an agent's upload claiming alice", agent.Address("s1"), graphstore.KindSession, apitest.DecidingSession)
@@ -205,7 +205,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	apitest.UploadAs(t, handler, issue.Key, "editor.md", "The editor decides.\n", "alice")
 	editor := apitest.ReadDecisionDocument(t, database, issue.Key, "editor-md")
 	paragraph := testserver.BlockIDsByText(t, handler, editor.Id)["The editor decides."]
-	testserver.EditIssueDocument(t, handler, issue.Key, "editor-md", []map[string]any{{"op": "retype", "block": paragraph, "type": "decision", "attributes": map[string]any{"decided_by": "bob"}}})
+	testserver.EditIssueDocument(t, handler, issue.Key, "editor-md", []map[string]any{{"op": "retype", "block": paragraph, "type": "decision", "attributes": map[string]any{"decided_by": "bob", "kept_by": "mallory", "kept_text_sum": "forged"}}})
 	requireDecidedBy(t, database, "the editor operation", editor.Address(paragraph), "alice")
 	apitest.RequireValue(t, database, editor.Address(paragraph), refs.ValueUncertainty, "")
 	testserver.EditIssueDocument(t, handler, issue.Key, "editor-md", []map[string]any{
@@ -220,7 +220,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	requireDecidedBy(t, database, "another writer's edit of the decision's words", editor.Address(paragraph), "alice")
 
 	apitest.RequireAgentWrite(t, "an agent's editor operation", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/editor-md/edits", map[string]any{
-		"ops":   []map[string]any{{"op": "insert", "after": "end", "markdown": ":::decision{#s2 decided_by=\"alice\"}\nThe agent's edit decides.\n:::\n"}},
+		"ops":   []map[string]any{{"op": "insert", "after": "end", "markdown": ":::decision{#s2 decided_by=\"alice\" kept_by=\"user:mallory\" kept_text_sum=\"forged\"}\nThe agent's edit decides.\n:::\n"}},
 		"actor": apitest.SessionActor(),
 	}), http.StatusOK)
 	apitest.RequireDecidedByNode(t, database, "an agent's editor operation claiming alice", editor.Address("s2"), graphstore.KindSession, apitest.DecidingSession)
@@ -260,6 +260,11 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	}
 	requireDecidedBy(t, database, "a browser's settlement claiming carol", browser.Address("b1"), "alice")
 	requireLiveDecisionAttributes(t, database, peer, browser.Id, "b1", map[string]any{"decided_by": "alice"})
+
+	var claimed int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_tuples where kind in ('kept_by', 'kept_text_sum')`).Scan(&claimed); err != nil || claimed != 0 {
+		t.Errorf("decisions written with kept_by and kept_text_sum left %d tuples of those kinds (%v), want none", claimed, err)
+	}
 }
 
 func requireLiveDecisionAttributes(t *testing.T, database *store.Store, peer *apitest.SyncedPeer, artifactID, id string, want map[string]any) {

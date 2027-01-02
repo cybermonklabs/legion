@@ -135,6 +135,7 @@ func TestIssueRowSecurityActivationSchedulesNoRewriteFill(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, fixture.Tables)
 	fixture.Verify(t, database, "filled")
 	if done, err := database.KeyFillsDone(ctx); err != nil || !done {
-		t.Errorf("KeyFillsDone after all scheduled fills = %t (%v), want true", done, err)
+		left, _ := keyFillsLeft(ctx, database.Pool)
+		t.Errorf("KeyFillsDone after all scheduled fills = %t (%v) with %q left, want true", done, err, left)
 	}
 }

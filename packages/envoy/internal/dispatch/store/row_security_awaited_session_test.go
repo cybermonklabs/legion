@@ -128,7 +128,6 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"agent_sessions_row_security_propagate":    "the row is there",
 	"agent_sessions_row_security_stamp":        "the row is there",
 	"artifact_reviews_row_security_stamp":      "a review is about a document, which has a project",
-	"decision_keeps_row_security_stamp":        "a person writes it",
 	"going_request_sources_row_security_stamp": "the source of an agent without a row waits, as TestARowWithoutItsSourceIsNotFinished shows",
 	"going_requests_row_security_stamp":        "a person writes it",
 	"going_runs_row_security_stamp":            "a person writes it",

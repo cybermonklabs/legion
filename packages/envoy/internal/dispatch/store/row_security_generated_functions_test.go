@@ -338,7 +338,7 @@ func generatedStatements(t *testing.T) []string {
 		}
 	}
 	statements = slices.DeleteFunc(statements, func(statement string) bool {
-		return strings.Contains(statement, "answer_agreements_row_security_stamp")
+		return strings.Contains(statement, "answer_agreements_row_security_stamp") || strings.Contains(statement, "decision_keeps_row_security_stamp")
 	})
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)

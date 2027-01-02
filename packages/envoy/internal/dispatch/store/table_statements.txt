@@ -35,7 +35,7 @@ access_losses delivery | each loss of access that the secrets broker has still t
 agent_read_tokens actor | the personal tokens that can only read | until agent_tokens holds its rows, then INFRA-10507 deletes it | into agent_tokens
 agent_sessions actor | the agent sessions: the project of each, the projects that its tokens listed, and its person while nobody else has used it
 agent_tokens actor | the personal tokens with which a person's programs act
-agreements judgement | that a person, or an agent for them, agrees with one answer or with one decision as its text was then | replaces decision_keeps
+agreements judgement | that a person, or an agent for them, agrees with one answer or with one decision as its text was then | nearest artifact_reviews: it judges a whole version of a document, and a person agrees with one decision in it or with an answer outside it
 anchor_artifact_spelling_fill duty | how far the older places of comments and questions are brought to one spelling | until that is done in every database, then INFRA-10507 deletes it
 applied_deliveries event | the deliveries from GitHub and Envoy whose effect was applied, so that none is applied twice
 architecture_snapshots observation | the architecture notes of a repository as one commit holds them
@@ -123,7 +123,6 @@ core_outage_items node | each outage that the Legion daemon of a project reporte
 dashboard_assets text | the files of the web app
 dashboard_build_assets link | which files belong to which build of the web app
 dashboard_builds node | the builds of the web app that are or were in use
-decision_keeps judgement | that a person keeps a decision, and the digest of the text that the decision had then | until no server that reads it can start any more, then INFRA-10514 deletes it | into agreements
 definitions text | each explanation of words that a person asked the model for
 delivery_changes event | each recent change of a pull request, a CI run, an evaluation or another fact that an open delivery page shows | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 delivery_changes_pending duty | the changes of facts about issues and evaluations that still wait for their place in delivery_changes | until no release reads or writes the delivery record, then INFRA-10519 deletes it
