@@ -1,21 +1,21 @@
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -43,7 +43,7 @@
+@@ -45,7 +45,7 @@
+ 	c.oweSubagentGap(s, list, m, work)
  	st := &starting{list: list, work: work}
  	change := list.Entry.Change
+-	known := st.moved() && s.row.FromChange == change
++	known := st.moved() && s.row.Change == change
  	switch {
--	case st.moved() && s.row.FromChange == change:
-+	case st.moved() && s.row.Change == change:
+ 	case known && s.row.FromListLogSeq == list.Entry.Seq, (known || !st.moved()) && !c.isFirstList(list):
  		return
- 	case !st.moved() && look.FirstRowAt(nil, c.logID, list.asEntry(), 0).Lost:
- 		return
-@@ -97,7 +97,7 @@
+@@ -99,7 +99,7 @@
  	entry := st.list.Entry
  	b := s.behind
  	switch {
 -	case st.moved() && s.row.FromChange != entry.Change:
 +	case st.moved() && s.row.Change != entry.Change:
  		c.askMove(s, st)
- 	case st.moved() || c.servedIn(s, entry.Change) || b != nil && b.mark.ListWriteID == entry.WriteID && b.mark.Reason == native.FanoutBehindMailWaited:
+ 	case b != nil && b.owesFromBefore(entry):
  		c.endStart(s)

@@ -20,18 +20,20 @@ import (
 // the claim has to be checked before Run is called again. That Run goes on behind the last message that this
 // one has settled for each session.
 func (p *Pass) Run(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
-	var marks sync.WaitGroup
-	defer marks.Wait()
-	defer cancel()
-	marks.Go(func() { p.rewriteMarks(ctx) })
+	ctx, end := context.WithCancelCause(ctx)
+	var beside sync.WaitGroup
+	defer beside.Wait()
+	defer end(nil)
 	p.pace.begin()
+	beside.Go(func() { p.rewriteMarks(ctx) })
+	beside.Go(func() { end(p.readOwn(ctx)) })
 	for {
-		if err := p.await(ctx); err != nil {
-			return err
+		err := p.await(ctx)
+		if err == nil {
+			err = p.pass(ctx)
 		}
-		if err := p.pass(ctx); err != nil {
-			return err
+		if err != nil {
+			return cmp.Or(context.Cause(ctx), err)
 		}
 	}
 }
@@ -75,20 +77,24 @@ func (p *Pass) pass(ctx context.Context) error {
 	routes := route.New(p.d.Lists, p.d.Visible, append(slices.Clone(p.d.Routing), route.TopicsOf(ofSlice))...)
 	routes.Owns(func(name string) bool { return p.onPass(name) != nil })
 	var from uint64
+	var prepaid bool
 	for _, s := range p.waiting() {
 		if from != 0 && (s.from < from || s.from > from+p.cfg.JoinDistance) {
 			continue
 		}
+		paid := s.prepaid
 		if p.board(ctx, routes, s) && from == 0 {
-			from = s.from
+			from, prepaid = s.from, paid
 		}
 	}
 	if from == 0 {
 		return nil
 	}
 	defer p.endPass()
-	if err := p.block(ctx); err != nil {
-		return err
+	if !prepaid {
+		if err := p.block(ctx); err != nil {
+			return err
+		}
 	}
 	reader, err := p.d.Open(ctx, from)
 	if err != nil {
@@ -105,6 +111,14 @@ func (p *Pass) read(ctx context.Context, routes *route.State, reader Reader, nex
 	var read uint64
 	var bytes int
 	for {
+		for ; bytes >= p.cfg.BlockBytes; bytes -= p.cfg.BlockBytes {
+			if p.givesWay(next) {
+				return nil
+			}
+			if err := p.block(ctx); err != nil {
+				return err
+			}
+		}
 		p.admit(ctx, routes, next)
 		if next > read {
 			var err error
@@ -135,11 +149,7 @@ func (p *Pass) read(ctx context.Context, routes *route.State, reader Reader, nex
 		}
 		m.LogID = p.cfg.LogID
 		p.d.Slice.Read(m)
-		for bytes += storedBytes(m); bytes >= p.cfg.BlockBytes; bytes -= p.cfg.BlockBytes {
-			if err := p.block(ctx); err != nil {
-				return err
-			}
-		}
+		bytes += storedBytes(m)
 		verdict, entry, err := p.apply(ctx, routes, m)
 		if err != nil {
 			return err
@@ -185,6 +195,22 @@ func (p *Pass) apply(ctx context.Context, routes *route.State, m route.Message) 
 	}
 }
 
+func (p *Pass) givesWay(next uint64) bool {
+	readable, now := p.d.RightsReadable(), p.cfg.Clock.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	waits := false
+	for _, s := range p.sessions {
+		waits = waits || s.near && s.waits(readable, now) && s.from > next+p.cfg.JoinDistance
+	}
+	for _, s := range p.sessions {
+		if waits && s.on {
+			s.after = p.passes + 1
+		}
+	}
+	return waits
+}
+
 func (p *Pass) admit(ctx context.Context, routes *route.State, next uint64) {
 	readable, now := p.d.RightsReadable(), p.cfg.Clock.Now()
 	p.mu.Lock()
@@ -203,6 +229,11 @@ func (p *Pass) admit(ctx context.Context, routes *route.State, next uint64) {
 }
 
 func (p *Pass) board(ctx context.Context, routes *route.State, s *session) bool {
+	entries, err := p.listsOf(ctx, s)
+	return p.boardBy(ctx, routes, s, entries, err)
+}
+
+func (p *Pass) listsOf(ctx context.Context, s *session) ([]route.ListEntry, error) {
 	p.mu.Lock()
 	var storedAt int64
 	if s.from == s.mark.LogSeq {
@@ -210,30 +241,38 @@ func (p *Pass) board(ctx context.Context, routes *route.State, s *session) bool 
 	}
 	mark := s.markAt(s.mark.LogID, s.from, storedAt, s.list)
 	p.mu.Unlock()
-	entries, err := p.d.History.At(ctx, s.name, mark)
-	return p.boardBy(ctx, routes, s, entries, err)
+	return p.d.History.At(ctx, s.name, mark)
 }
 
 // boardBy takes what History answered for the session from its next message on.
 func (p *Pass) boardBy(ctx context.Context, routes *route.State, s *session, entries []route.ListEntry, err error) bool {
+	if !p.takeLists(ctx, routes, s, entries, err) {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s.on, s.noRights, s.prepaid, s.after = true, false, false, p.passes+1
+	return true
+}
+
+func (p *Pass) takeLists(ctx context.Context, routes *route.State, s *session, entries []route.ListEntry, err error) bool {
 	var unread *UnreadError
 	if errors.As(err, &unread) {
 		err = p.tellUnread(ctx, s, unread, entries)
 	}
 	if err != nil {
-		slog.WarnContext(ctx, "fanout: the lists of a session that is behind cannot be read and are tried again",
-			"slice", p.cfg.Slice, "session", s.name, "log_seq", s.from, "error", err)
-	} else {
-		routes.Load(entries)
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err != nil {
-		s.notBefore = p.cfg.Clock.Now().Add(p.cfg.RetryEvery)
+		p.again(ctx, s, "fanout: the lists of a session that is behind cannot be read and are tried again", err)
 		return false
 	}
-	s.on, s.noRights, s.after = true, false, p.passes+1
+	routes.Load(entries)
 	return true
+}
+
+func (p *Pass) again(ctx context.Context, s *session, what string, err error) {
+	slog.WarnContext(ctx, what, "slice", p.cfg.Slice, "session", s.name, "log_seq", s.from, "error", err)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s.notBefore = p.cfg.Clock.Now().Add(p.cfg.RetryEvery)
 }
 
 // follow reads the lists behind a handover that leads the chain of a boarded session to a name without an entry, since
@@ -267,8 +306,6 @@ func (p *Pass) follow(ctx context.Context, routes *route.State, m route.Message,
 }
 
 func (p *Pass) hand(m route.Message, verdict route.Verdict, entry *route.ListEntry) {
-	of := make(map[string]*owed)
-	var names []string
 	p.mu.Lock()
 	p.readSeq, p.readAt = m.Seq, m.StoredAt
 	if entry != nil {
@@ -276,14 +313,22 @@ func (p *Pass) hand(m route.Message, verdict route.Verdict, entry *route.ListEnt
 			s.list = listOf(m, *entry)
 		}
 	}
+	p.mu.Unlock()
+	p.give(m, verdict, p.owes)
+}
+
+func (p *Pass) give(m route.Message, verdict route.Verdict, owes func(name string, seq uint64) *session) {
+	of := make(map[string]*owed)
+	var names []string
+	p.mu.Lock()
 	for _, name := range verdict.Behind {
-		if s := p.owes(name, m.Seq); s != nil {
+		if s := owes(name, m.Seq); s != nil {
 			s.on, s.from, s.fromAt = false, m.Seq, m.StoredAt
 			s.noRights, s.notBefore = true, p.cfg.Clock.Now().Add(p.cfg.RetryEvery)
 		}
 	}
 	for _, c := range verdict.Copies {
-		s := p.owes(c.Session, m.Seq)
+		s := owes(c.Session, m.Seq)
 		if s == nil {
 			continue
 		}
@@ -297,7 +342,7 @@ func (p *Pass) hand(m route.Message, verdict route.Verdict, entry *route.ListEnt
 		s.unwritten++
 	}
 	for _, drop := range verdict.Dropped {
-		if s := p.owes(drop.Session, m.Seq); s != nil && drop.Reason == route.DropUnreadable && of[s.name] == nil {
+		if s := owes(drop.Session, m.Seq); s != nil && drop.Reason == route.DropUnreadable && of[s.name] == nil {
 			o := &owed{logID: m.LogID, seq: m.Seq, at: m.StoredAt, list: s.list}
 			of[s.name], names = o, append(names, s.name)
 			s.handed = append(s.handed, o)
@@ -339,7 +384,7 @@ func (p *Pass) stored(s *session, o *owed, err error) {
 	if s.joined {
 		p.dropLocked(s)
 	}
-	p.wakeUp()
+	p.wakeUp(s)
 }
 
 func (p *Pass) handBack(ctx context.Context, through uint64) (uint64, error) {

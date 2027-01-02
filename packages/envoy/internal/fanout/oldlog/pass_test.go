@@ -79,6 +79,8 @@ type memoryLog struct {
 	opened   []uint64
 	writes   int
 	listed   map[string]string
+	first    uint64
+	gone     uint64
 }
 
 func (l *memoryLog) add(subject string, header map[string][]string, body []byte) uint64 {
@@ -316,7 +318,7 @@ func newPassRig(t *testing.T, cfg Config) *passRig {
 	cfg.Clock, cfg.LogID = clock, memoryLogID
 	r.Pass = New(cfg, Dependencies{
 		Open: r.log.open, StoredAt: func(_ context.Context, seq uint64) (time.Time, error) { return r.log.storedAt(seq), nil },
-		Lists: fanouttest.FixtureLists{}, Visible: r.rights, History: r.history, Slice: r.slice,
+		Lists: fanouttest.FixtureLists{}, Visible: r.rights, History: r.history, Own: r.log, Slice: r.slice,
 		RightsReadable: r.rights.read,
 		Lost: func(session string, turn uint64, hole *logread.Hole) {
 			r.lost <- lostRange{session: session, turn: turn, first: hole.First, last: hole.Last}

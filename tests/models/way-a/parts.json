@@ -348,7 +348,7 @@
     },
     {
       "name": "way_a_recovery.qnt",
-      "sha256": "77aa36054aa680d9ab1bb7c4f1f31f6a532dbe7486af89f6d3382242fd162dea",
+      "sha256": "1fb90f822f04fa9eedc02e5f721318e8a73fdaa7f0416240ebb604a40303b8fc",
       "modules": ["wayARecovery"]
     },
     {

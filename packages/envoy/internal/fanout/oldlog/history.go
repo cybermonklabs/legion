@@ -125,8 +125,13 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 			if err := v.readKnown(ctx); err != nil && !errors.Is(err, ErrListUnreadable) {
 				return nil, err
 			}
-			if i := slices.IndexFunc(v.known, func(e Listed) bool { return e.Entry.WriteID == entry.WriteID }); i >= 0 {
-				entry.StoredAt = v.known[i].Entry.StoredAt
+			if entry.StoredAt, err = v.markedAt(ctx, mark); errors.Is(err, ErrListAged) {
+				if unread.Names[name] = err; v.above != nil {
+					unread.Next = &v.above.Entry
+				}
+				continue
+			} else if err != nil {
+				return nil, err
 			}
 			entry.FirstSeq, entry.Seq, entry.OwnSeq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom, mark.ListLogSeq
 			entries = append(entries, entry)
@@ -178,13 +183,7 @@ func (w *walk) find(ctx context.Context) (*route.ListEntry, error) {
 	if err := w.readKnown(ctx); err != nil {
 		return nil, err
 	}
-	for i := range w.known {
-		if w.counts(w.known[i]) {
-			break
-		}
-		w.above = &w.known[i]
-	}
-	if w.above == nil {
+	if w.nearest(); w.above == nil {
 		if len(w.known) == 0 {
 			return nil, nil
 		}
@@ -207,6 +206,47 @@ func (w *walk) find(ctx context.Context) (*route.ListEntry, error) {
 		}
 		w.above = before
 	}
+}
+
+func (w *walk) nearest() {
+	for i := range w.known {
+		if w.counts(w.known[i]) {
+			return
+		}
+		w.above = &w.known[i]
+	}
+}
+
+func (w *walk) markedAt(ctx context.Context, mark native.FanoutBehind) (int64, error) {
+	if i := slices.IndexFunc(w.known, func(e Listed) bool { return e.Entry.WriteID == mark.ListWriteID }); i >= 0 {
+		return w.known[i].Entry.StoredAt, nil
+	}
+	entry, err := w.stores.Entry(ctx, mark.ListLogSeq)
+	if err == nil && entry.Entry.WriteID == mark.ListWriteID {
+		return entry.Entry.StoredAt, nil
+	}
+	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+		return 0, err
+	}
+	for _, named := range []*native.FanoutListEntry{w.row.List, w.row.PreviousList} {
+		if named != nil && named.WriteID == mark.ListWriteID {
+			return named.StoredAt, nil
+		}
+	}
+	for w.nearest(); w.above != nil; {
+		if w.above.Entry.WriteBefore == mark.ListWriteID {
+			return 0, nil
+		}
+		before, err := w.before(ctx, *w.above)
+		switch {
+		case errors.Is(err, ErrListAged), errors.Is(err, ErrListUnreadable), err == nil && before == nil, err == nil && w.counts(*before):
+			return 0, ErrListAged
+		case err != nil:
+			return 0, err
+		}
+		w.above = before
+	}
+	return 0, ErrListAged
 }
 
 func (w *walk) readKnown(ctx context.Context) error {
@@ -242,6 +282,9 @@ func (w *walk) readKnown(ctx context.Context) error {
 func (w *walk) counts(e Listed) bool { return first(e) <= w.at && e.Entry.Seq != w.at }
 
 func (w *walk) start(e Listed, before *Listed) (uint64, bool) {
+	if taken := w.row.FromListLogSeq; taken != 0 && (taken < first(e) || taken > e.Entry.Seq) {
+		return 0, false
+	}
 	if e.From.LogID == "" || e.Entry.Seq == w.at || w.row.FromChange != e.Entry.Change || before != nil && before.Entry.Change == e.Entry.Change {
 		return 0, false
 	}

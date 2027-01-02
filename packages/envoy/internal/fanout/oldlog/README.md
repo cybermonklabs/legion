@@ -18,7 +18,8 @@ It ends with `ErrLogChanged` when the reader gives a message of another log than
 
 - `Join` is made for the slice's `Marked` call. It runs on the slice's goroutine and does not block.
 - `Run` calls `Read` for each message that the pass reads, before any copy of it, so that the slice compares its number and time with the log again. `Read` does not block.
-- `Run` calls `Owed`, `CaughtUp`, `Lost` and `History.At` on its own goroutine, and `RewriteBehind` on a second one, so a slow mark write holds up no reading.
+- `Run` calls `CaughtUp` on its own goroutine, and `RewriteBehind` on a second one, so a slow mark write holds up no reading.
+- A third one reads new sessions' own mail. It and `Run`'s own goroutine both judge, and both call `Read`, `Owed`, `Lost` and `History.At`. No session is with both at one time.
 - The slice calls `done` on its goroutine once per handed message.
 - `Values` can be read from any goroutine.
 
@@ -26,6 +27,7 @@ It ends with `ErrLogChanged` when the reader gives a message of another log than
 
 - One pass runs at a time. It starts at the session whose turn is next: the one that has waited longest since its last turn, and among equals the one with the lowest mark.
 - A session joins a pass when its mail starts at the pass's next number or at most 10,000 above it. Any other session waits until the pass ends and then gets its own.
+- A pass gives way where a session waits that is too far above it to join and whose mail starts within 10,000 of its own first list, since that one needs little of the log. It does so only behind a block that it has read, so a row of such sessions cannot hold it at one place. Its sessions then wait behind that one and go on where they stood.
 - A session that had a turn and comes back goes behind those that still wait for one, so a mailbox that refuses again and again keeps no other session from its turn, and gets its own each time the older ones have had theirs.
 - A message is routed under the log's complete identity, as on the main reading, so one without an id of its own gets the same message id from both.
 - Each message is judged at its own log number, by the lists that counted there. The rights are asked at that time and never taken from the main reading.
@@ -34,6 +36,18 @@ It ends with `ErrLogChanged` when the reader gives a message of another log than
 - A mark moves at most once a minute, to the last message whose copies and rows are all stored, with the list that counted there and that message's stored time.
 - When the reader is set back, each session leaves the pass as at its limit of unwritten copies. The next `Run` goes on behind the last message that this one has settled for it, also one that was not for it, and with the list that counted there. That position is kept in memory alone, so a new owner of the slice goes on at the stored mark.
 - A message that the slice gives back ends the session's turn. A later turn starts again from the mark, and answers to an earlier turn count for nothing.
+
+## A new session's own mail
+
+From before its first list a new session is owed the mail on its own five names, and nothing else.
+The pass reads those messages one by one at the log's leader, and nothing of the log between them.
+After the last of them the session boards an ordinary pass at the number behind its list, with that list in force, so its topics count from the list on.
+A mark that stands at the list or above it owes no such message.
+A list that renews an earlier one stands for that one here.
+
+- The pass reads one message of each such session in turn, beside a running pass, so neither waits for the other's end.
+- These messages are judged like those of a pass, but by a state of their own, since a later number would put the other sessions' lists in force too early.
+- The slice has found the numbers of these messages before the session's `Join`. The pass reads each one and then the log's identity, and takes no message from under another identity. A number without a message is a hole of the log.
 
 ## The lists at an old number
 
@@ -48,6 +62,8 @@ Where the pass itself reads a handover to a name whose list it does not know, it
 It does the same where the handover leads to a session of the pass, since the names that the other one had replaced now lead there too.
 It does not ask for the successor again, whose record names every session that hands over to it next.
 A walk that ends at an entry which ended by its age, or which is not there, gives no list for that name.
+A mark does not say when its list was stored. Where neither the log nor the row tells it, that list counts up to the next one that names it, and without such a next one it has ended.
+A session that comes back after the first list of its move has ended can name the same start again, and its new list counts from its own number.
 The pass then hands over one `chain_not_readable` before the session's first copy, and copies nothing by that name's lists.
 A store that gives no answer ends no walk: the session waits, and the pass asks again.
 
@@ -64,6 +80,8 @@ The pass calls `CaughtUp` only after `Owed` for every message up to that number,
 The hub's budget is 4 old blocks a second, and each of the 8 slices has an eighth of it, however many programs run.
 One pass starts a block at most every 2 seconds, and a new `Run` waits those 2 seconds first, so a slice that moves between programs brings no second budget.
 A pass's start costs one block, and each further 8 MiB of stored messages costs one more.
+A new session's own messages take blocks of the same budget in turn with the running pass: one for the first, and one for each further message more than 1,000 numbers above the last one charged.
+A message at most 1,000 numbers below the list costs none, since the log's servers have just given it to every slice, and the pass that the session boards behind its list starts without one.
 A message's stored size is taken from its subject, headers and body and the store's own 30 bytes, 34 with headers.
 The estimate can miss one block per pass, since a pass can start inside a block, and the reader asks for up to half a block ahead of the pass.
 

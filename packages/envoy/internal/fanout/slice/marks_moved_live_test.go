@@ -202,7 +202,7 @@ func TestAMarkMovedPastEndedMailFollowsTheListThatCountsThere(t *testing.T) {
 			return logread.StoredAt(ctx, rig.js, bus.Stream, seq)
 		},
 		Lists: second.d.Lists, Visible: second.d.Visible, Routing: second.d.Routing, History: oldlog.NewWalker(rigStores{rig}),
-		Slice: second.Runner, RightsReadable: func() bool { return true }, Lost: second.Lost,
+		Own: second.OwnMail(), Slice: second.Runner, RightsReadable: func() bool { return true }, Lost: second.Lost,
 	})
 	second.begin()
 	last := rig.publish(other, "after the takeover")

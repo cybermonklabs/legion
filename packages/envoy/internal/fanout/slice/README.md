@@ -104,6 +104,7 @@ The same entry written back gives no gap, and the row takes its new number as bo
 The place passes an entry only after the row names it and each gap that it gives is stored.
 A copy keeps the mailbox name and the list number of the list that judged it, also where it waits while a newer list comes.
 A list without a project of the one before it gives one `project_removed` word for that project, before any copy by the new list.
+A list that had ended by age when the new one came removes nothing.
 The row tells of the word only once the mailbox holds it, so a stop in between leaves the word owed.
 
 ## Where a session's mail starts
@@ -118,16 +119,43 @@ The mark comes first, then the row's `from_change` with the list's own number as
 Only `from_change` says that a start was taken, so a later list of the same stay starts nothing.
 If the log does not know the identity in `from`, the start is the log's first message, after the gap `before_first_copy`.
 
-For a new session the slice counts the direct mail that waits, by five names, and keeps the counts in the mark.
-The first list counts from the first of these messages.
-Before the pass hears of the mark, the slice looks at what still stands of the counted mail.
-If some has ended, `before_first_copy` goes before the first copy; above 1,000 waiting messages, a higher first number of the log is enough for that.
-A new owner makes the same comparison from the counts in the mark.
+A session has a first list also when it comes back after its last one has ended by age, whether or not it ever moved.
+For a first list the slice counts the direct mail on the session's five names, and keeps the counts in the mark.
+They never change, and while a mark holds them the session is owed only its own direct mail from before the list.
+What waits lies above the last message that the session's row names, and behind the end of the list entry that the row named before, 72 hours after the log stored that one.
+The first list counts from there, but only for the mail on those names.
+Its topics count from its own number.
 A session for which nothing waits gets no mark.
+
+The mark is stored before the slice searches for these messages, so the place goes on meanwhile.
+The row names the list only after that: the next owner reads a start without a mark again, and from a row that names the new list it could not tell where the last one had ended.
+Until the search has its answer, the age of what the slice owes counts from the list. The number in the mark is only the lowest one that can be owed, so it is as old as the log.
+A mark that stands already spares the count only where it owes the same stay's mail from below the list.
+Each owner that holds such a mark searches once, and compares what it finds with the counts before the pass hears of the mark.
+If it finds fewer, it first looks at its own place, since a leader that has lost messages finds fewer too, and another server can still hold them.
+A sign of loss stops the slice, and the search is made again once the sign is settled.
+Without one a gap goes before the next copy: `before_first_copy`, or `stood_still` where the session has copies already.
+It names the number below the next message that stands.
+Then the mark rises to that one.
+Once the last of them is served, the mark is written without the counts, and the list counts from its own number.
+Where the log was recovered and the counts go past what it has kept, the gap is `stood_still`, since other messages can stand where counted ones were lost.
+
+The log's leader goes through each block of the log between two messages of a name, and a search goes on there after fan-out has given it up.
+So a process has one search under way at a time, and each has 5 minutes.
+One that gets no answer, also because its connection ended, keeps its place until they are over.
+The session's next one goes out only on a connection that still has 5 minutes, and goes on from what was found.
+Until one has its answer the session waits, and no try gives its mail up.
+A name's newest message comes from an index, and up to 100 messages from the list on are read one by one where the newest lies within 10,000 numbers of it.
+Those need no search.
+
+A return can find older mail still in line, because the mailboxes refused it from before the end of the list.
+Then its mark stays as it is, and the session gets what was in line.
+The direct mail from between the end of the list and the return is not copied, and the gap `list_chain_broken` tells of it.
+Where such copies wait without a mark, the start waits until they are stored, and then finds that mail too.
 
 A subagent's message that is read before its parent's first list is only noted in the row, with its number and time.
 That list then gives `subagent_mail_before_list` before the first copy.
-The list counts from the first direct message that waited, so the subagent's messages above that one are copied with it, and those below it are not.
+The subagent's messages from before the list are told and not copied, also where direct mail waited for the same list.
 This gap and its row name no log number, so it hides no direct mail that waited longer.
 
 ## The two places
