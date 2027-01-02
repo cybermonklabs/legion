@@ -5,6 +5,7 @@ package humadoc
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -256,8 +257,11 @@ func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, err
 	content := map[string]any{}
 	switch body.Kind {
 	case routing.BodyNone:
-		if facts.Huma.RequestBody == nil {
+		switch {
+		case facts.Huma.RequestBody == nil:
 			return nil, nil
+		case !facts.Policy.Undecoded:
+			return nil, errors.New("its Huma states a RequestBody, and nothing reads one: give the input a Body, or state Undecoded where the module reads the request")
 		}
 		for media := range facts.Huma.RequestBody.Content {
 			content[media] = map[string]any{}

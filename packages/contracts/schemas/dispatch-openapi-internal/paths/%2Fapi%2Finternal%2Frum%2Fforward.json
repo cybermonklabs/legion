@@ -13,6 +13,13 @@
         }
       }
     ],
+    "requestBody": {
+      "description": "The batch as the library wrote it. Dispatch sends it on unread, with the request's Content-Type.",
+      "content": {
+        "*/*": {}
+      },
+      "required": true
+    },
     "responses": {
       "default": {
         "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
