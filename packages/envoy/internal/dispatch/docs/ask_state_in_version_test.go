@@ -143,7 +143,7 @@ func TestTheStateOfAQuestionAloneChangesNoBlockOfTheIndex(t *testing.T) {
 	}
 	for _, statement := range []string{
 		`update document_blocks set text_sha256 = $2 where artifact_id = $1 and block_id = 'region' and $3 <> ''`,
-		`update document_block_texts set text = $3 where artifact_id = $1 and block_id = 'region' and $2 <> ''`,
+		`update document_block_texts set kept_text = $3 where artifact_id = $1 and block_id = 'region' and $2 <> ''`,
 	} {
 		if changed, err := service.store.Pool.Exec(context.Background(), statement, artifactID, refs.BlockTextSum(question), question); err != nil || changed.RowsAffected() != 1 {
 			t.Fatalf("%s changed %d rows: %v", statement, changed.RowsAffected(), err)
