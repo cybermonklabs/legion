@@ -21,7 +21,8 @@ The list from `skill://dispatch-decision-support` is not reference material: use
 - **No coined terms.** Use the standard names for everything.
   This does not mean "avoid jargon". Technical jargon is how domain experts communicate concisely.
   A name that only your project uses is its standard name there: keep it, and say what it means.
-  For a requirement number, say what the requirement asks for.
+  Before you send, find each such name in the ask: requirement numbers, roles, events and the names that you gave to parts of your design.
+  Say what each one is, not only what it does in this case. For a requirement number, say what the requirement asks for.
   Do not use vague verbs such as "names" and "pays". Say the literal thing.
 
 - **In the right section of the spec.** Put each question in context, in the section that it is about.
