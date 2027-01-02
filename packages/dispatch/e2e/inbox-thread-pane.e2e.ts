@@ -37,6 +37,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openInboxDrawer } from "./pick-writes";
+import { expectClearPresses } from "./press-areas";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -636,6 +637,7 @@ test("by touch at 1280 px, in the drawer, a tap on the lower edge of the fold of
     const fold = card.getByRole("button", { name: "Show 4 earlier replies" });
     const markRead = card.getByRole("button", { exact: true, name: "Mark read" });
     await markRead.scrollIntoViewIfNeeded();
+    await expectClearPresses(fold, "the fold of earlier replies");
     const foldBox = await fold.boundingBox();
     const markBox = await markRead.boundingBox();
     if (foldBox === null || markBox === null) throw new Error("the fold or Mark read has no box");
@@ -647,6 +649,10 @@ test("by touch at 1280 px, in the drawer, a tap on the lower edge of the fold of
       card.getByRole("button", { name: "Show fewer replies" }),
       "the tap opened the fold"
     ).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      card.getByRole("button", { name: "Show fewer replies" }).locator("svg"),
+      "the fold's triangle turns"
+    ).toHaveCSS("rotate", "90deg");
   } finally {
     await alice.close();
   }

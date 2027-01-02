@@ -936,10 +936,13 @@ for (const [width, height] of [
     });
     try {
       const page = await context.newPage();
-      const ofTask = /^Steps and runs · ./;
+      const ofTasks = [
+        "Steps and runs · Read the issue's open asks and draw them.",
+        "Steps and runs · Sort the drawn asks by urgency, then drop the answered ones.",
+      ];
       for (const [path, words] of [
         [`/issues/${issue.key}/plan`, ["Steps and runs", "Steps and runs", "Other task runs"]],
-        [`/issues/${issue.key}/plan?issue_page=new`, [ofTask, ofTask, "Other task runs"]],
+        [`/issues/${issue.key}/plan?issue_page=new`, [...ofTasks, "Other task runs"]],
         [`/issues/${issue.key}/artifacts`, ["References (1)", "Referenced by (1)"]],
       ] as const) {
         await page.goto(path);
