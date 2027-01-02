@@ -363,7 +363,7 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
 `
 		answer = "select true, " + meaningItemRows(k.name+"_exact")
 	case meaningRowsItem:
-		own = 4
+		own = 5
 		body, answer = k.rowsSQL(param, source+`, q
    where true`+tests)
 	case meaningCandidatesItem:

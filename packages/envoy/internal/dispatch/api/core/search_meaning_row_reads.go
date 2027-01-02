@@ -20,10 +20,11 @@ func (q *meaningQueue) cutsFirst(arm *meaningVectorArmKind) bool {
 
 func (k *meaningVectorArmKind) rowsSQL(param func(int) string, tests string) (body, answer string) {
 	return k.name + `_candidates as (
-  select ` + k.selection + `, v.distance, v.n
+  select ` + k.selection + `, coalesce(v.distance, (select c.embedding <=> $9::vector::halfvec(1536) from meaning_vectors c
+           where c.project_key = v.project_key and c.project_key = any(` + param(4) + `::text[]) and c.kind = '` + k.kind + `' and c.id = v.id)) as distance, v.n
     from unnest(` + param(0) + `::text[], ` + param(1) + `::text[], ` + param(2) + `::text[], ` + param(3) + `::float8[]) with ordinality as v(project_key, id, owner_id, distance, n)` + k.reads + tests + `
 ),
-` + k.projection, `select true, jsonb_build_object('passed', (select jsonb_agg(n) from ` + k.name + `_candidates),
+` + k.projection, `select true, jsonb_build_object('passed', (select jsonb_agg(jsonb_build_array(n, distance)) from ` + k.name + `_candidates),
   'shown', (select jsonb_agg(to_jsonb(a)) from ` + k.name + ` a(` + meaningArmColumnNames + `)))::text`
 }
 
