@@ -3110,6 +3110,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
   await api.removeAskFollower("ask-1", "planner/1", keyed("press-3"));
   await api.disconnectGitHubAccount(keyed("press-4"));
   await api.revokeAgentToken("token-1", keyed("press-5"));
+  await api.releaseIssueClaim("CORE-1", keyed("press-6"));
 
   expect(
     stub.requests.map(({ init, path }) => ({
@@ -3133,9 +3134,9 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
     },
     {
       keepalive: true,
-      key: null,
+      key: "press-3",
       method: "DELETE",
-      path: "/api/v1/asks/ask-1/followers/planner%2F1",
+      path: "/api/v2/asks/ask-1/followers/planner%2F1",
     },
     { keepalive: true, key: "press-4", method: "DELETE", path: "/api/v2/me/github-account" },
     {
@@ -3144,6 +3145,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
       method: "DELETE",
       path: "/api/v2/tokens/token-1",
     },
+    { keepalive: true, key: null, method: "DELETE", path: "/api/v1/issues/CORE-1/claim" },
   ]);
 });
 

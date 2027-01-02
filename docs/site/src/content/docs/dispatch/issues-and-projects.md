@@ -492,8 +492,8 @@ and the change may be made twice. The corner says so. A change whose answer was 
 refused on its next try before Dispatch has looked for the first one, for example because you may no
 longer see the issue. The first try may have been saved then, so the corner lists the change as
 **Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For
-some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
-refusal shown after a lost answer reads that way.
+some changes, such as a pin, Dispatch does not look for the first try at all, so every refusal shown
+after a lost answer reads that way.
 
 The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
 **Discard** there changes what the page says too. If a **Retry** of a change that a reload interrupted
