@@ -626,7 +626,7 @@ func TestABodyThatCannotBeReadIsRefusedByItsMember(t *testing.T) {
 func TestHumaRefusesAKeyThatItsInputDoesNotHold(t *testing.T) {
 	binding := Bind(Operation[struct{}, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/bare"}, Policy: Policy{Versions: OnlyV2}},
 		func(context.Context, *struct{}) (*struct{}, error) { return &struct{}{}, nil }, Hooks{})
-	binding.shape.keys = []inputField{{name: "passed", field: reflect.StructField{Type: reflect.TypeFor[string]()}}}
+	binding.facts.PassedOver = func(*http.Request) error { return nil }
 	handler := serveRead(t, false, binding)
 	for target, status := range map[string]int{"/api/v2/bare?session=s": http.StatusNoContent, "/api/v2/bare?session=s&passed=1": http.StatusBadRequest} {
 		if answer := sendRead(handler, target, "", nil); answer.Code != status {

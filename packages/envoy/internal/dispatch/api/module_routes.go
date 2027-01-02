@@ -52,6 +52,9 @@ func operationRoute(binding routing.Binding, version core.ApiVersion) (core.ApiR
 	facts := binding.Facts()
 	route, served := humaserve.RouteAt(facts, version)
 	route.Ref, route.Hooks = core.OperationRouteRef(facts), binding.Hooks()
+	if route.HumaReads {
+		route.PassedOver = facts.PassedOver
+	}
 	return route, served
 }
 

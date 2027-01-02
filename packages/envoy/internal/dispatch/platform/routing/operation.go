@@ -105,7 +105,9 @@ func (op Operation[I, O]) Ref() OperationRef {
 // (Binding.AtServedAddress), HumaReadsV2 that its decoder gave the /api/v2 address of these up
 // (Binding.HumaReadsV2), and Reader is who reads the request at the version that At placed the
 // operation at. Register registers the operation of facts on an API that serves nothing, for the
-// document: its handler answers nothing.
+// document: its handler answers nothing. PassedOver refuses a request for what Huma would read past or read
+// wrongly. A write's Idempotency-Key is looked up behind it, since a part of the query that nobody can read
+// is not in the digest that tells a repeat from another request.
 type OperationFacts struct {
 	Ref      OperationRef
 	Module   string
@@ -121,7 +123,8 @@ type OperationFacts struct {
 	HumaReadsV2  bool
 	Reader       Reader
 
-	Register func(api huma.API, facts OperationFacts)
+	Register   func(api huma.API, facts OperationFacts)
+	PassedOver func(*http.Request) error
 }
 
 // Reader is who reads the parameters and the body of an operation's requests at one version.
@@ -148,6 +151,7 @@ func (op Operation[I, O]) Facts() OperationFacts {
 		Register: func(api huma.API, facts OperationFacts) {
 			register(api, facts, shape, func(context.Context, *I) (*O, error) { return nil, nil }, func(context.Context) (*O, error) { return nil, nil })
 		},
+		PassedOver: func(request *http.Request) error { return shape.passedOver(request, !op.Policy.NoSession) },
 	}
 	if shape.query != nil {
 		facts.Query = reflect.Zero(shape.query).Interface()
