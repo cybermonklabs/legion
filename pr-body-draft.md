@@ -6,7 +6,7 @@
 - A save looks up its links in `text_links` and writes only the ones that it adds, drops or dates.
 - The two newest readers moved over too: the search for an issue key (`refs/closure.go`) and the page of a node (`refs/node_edges.go`).
 - Triggers on `text_links` write the same change into `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` and the facts, in the same transaction. So a server of the build before reads right, in the roll and after a rollback.
-- `dispatch migrate` ends the copy that #21870 began: it builds each text that is still open. `/readyz` names `pass text-links-copy` until that is done. Once this build serves alone, the daily comparison begins again.
+- `dispatch migrate` ends the copy that #21870 began: it builds each text that is still open. `/readyz` names `pass text-links-copy` until that is done. Once this build serves alone, the jobs of `text_links` and of `text_editions` each begin their daily comparison anew, and the next release waits for both.
 - The API names a part of a question, a part of a comment and a finding of a lens `block`. Before, some answers said `ask_block`, `comment_block` or `lens_block`.
 - The job that stored passages is gone, with its lease.
 
@@ -34,7 +34,7 @@
 - **The slow save of a very large text is accepted** ([decision](dispatch://INFRA-10504/comment/b8f0f216-3051-4b8e-867f-4ec49cefa539)): the triggers stay as they are until the release that drops the old tables.
 - **The old names stay** in the old tables, the facts, `graph_ties` and the node registry. They are translated at two places alone: where `text_links` is read or written, and in the API.
 - **Lock order:** only the holder of a text's lock writes the facts of its links. So the trigger may write them before the event is appended.
-- **Two migrations run SQL from text.** Each of the three statements was read for `migrationsReadByHand`, and none writes a projected table.
+- **Two migrations run SQL from text.** Each of the five statements was read for `migrationsReadByHand`, and none writes a projected table. The guard now takes a function of the database too when its body stands word for word in a migration that was read so.
 
 ## Contract change census
 
@@ -46,7 +46,7 @@ Searches: `git grep -nE 'ask_block|comment_block|lens_block'` and `git grep -nE 
 |`text_links`|each save (`refs/text_links_write.go`)|the lists and counts of links, `graph_ties`, `dispatch census --store`|
 |`refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` and the facts of the links|the triggers `text_links_back_*` of `20270102080002`; for a part with a decision `20270102080003`|a server of the build before. This build reads none of the four tables|
 |`table_copies`, `table_copy_open`|`dispatch migrate`, the triggers, the daily comparison|the same; `/readyz` names `pass text-links-copy` until each text is built; an operator, as `backfills.md` says|
-|the lease `reference excerpt reconciliation`, `store.ConnectionsPerProcess` (140)|none: the loop is gone|`dispatchConnectionsPerPod` of the infra component changes with it|
+|the lease `reference excerpt reconciliation`, `store.ConnectionsPerProcess` (one lower)|none: the loop is gone|`dispatchConnectionsPerPod` of the infra component changes with it|
 
 Rollout: `dispatch migrate` runs before the new servers serve, as in each release. No other order. A rollback is an image rollback: the build before reads the four tables, which the triggers keep right.
 
