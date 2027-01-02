@@ -71,8 +71,8 @@ func TestAServerHandlesTheTextOfFilesAsItsCopyDoes(t *testing.T) {
 		settings []string
 		want     string
 	}{
-		{[]string{"DISPATCH_FILE_SEARCH=all"}, "DISPATCH_FILE_SEARCH=all DISPATCH_VERSION_PASS=off\n"},
-		{[]string{"DISPATCH_FILE_SEARCH=off", "DISPATCH_VERSION_PASS=on"}, "DISPATCH_FILE_SEARCH=off DISPATCH_VERSION_PASS=off\n"},
+		{[]string{"DISPATCH_FILE_SEARCH=all"}, "DISPATCH_FILE_SEARCH=all DISPATCH_VERSION_PASS=off DISPATCH_TABLE_COPIES=off\n"},
+		{[]string{"DISPATCH_FILE_SEARCH=off", "DISPATCH_VERSION_PASS=on", "DISPATCH_TABLE_COPIES=on"}, "DISPATCH_FILE_SEARCH=off DISPATCH_VERSION_PASS=off DISPATCH_TABLE_COPIES=off\n"},
 	} {
 		station := &onesource.Station{Dir: t.TempDir(), Settings: append([]string{asServer + "=says"}, c.settings...), Program: func(onesource.Build) string { return self }, Deferred: time.Second}
 		serving, err := station.Serve(context.Background(), "head", "api", "postgres://nowhere")

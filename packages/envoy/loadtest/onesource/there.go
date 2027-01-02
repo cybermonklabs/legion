@@ -847,41 +847,58 @@ func (t *There) Going(ctx context.Context) (rows int64, err error) {
 	return rows, err
 }
 
-// Anew ends the pod of the database, which its owner then makes again, so that a build finds no page in
-// memory that an earlier one has read. The checkpoint before it makes the end short: a server that has to
-// recover starts to count from nothing.
+// Anew starts the database again inside its pod, which keeps its address, so that a build finds no page in
+// memory that an earlier one has read: neither the server's own nor those that the machine keeps of its
+// files. The checkpoint before it makes the end short: a server that has to recover starts to count from
+// nothing.
 func (t *There) Anew(ctx context.Context) error {
 	began := time.Now()
-	old, err := t.got(ctx, "get", "pod", t.Postgres, "-o", "jsonpath={.metadata.uid}")
+	old, err := t.got(ctx, "get", "pod", t.Postgres, "-o", startOfTheDatabase)
 	if err != nil {
 		return Fail("the pod of the database", err)
 	}
-	if err := t.on(ctx, func(db *pgx.Conn) error { _, err := db.Exec(ctx, "checkpoint"); return err }); err != nil {
+	var files string
+	if err := t.on(ctx, func(db *pgx.Conn) error {
+		if _, err := db.Exec(ctx, "checkpoint"); err != nil {
+			return err
+		}
+		return db.QueryRow(ctx, "select current_setting('data_directory')").Scan(&files)
+	}); err != nil {
 		return Fail("a checkpoint", err)
 	}
-	if _, err := t.got(ctx, "delete", "pod", t.Postgres); err != nil {
-		return Fail("ending the pod of the database", err)
+	if _, err := t.got(ctx, "exec", t.Postgres, "-c", "postgres", "--", "sh", "-c", endsTheDatabase); err != nil {
+		return Fail("ending the server of the database", err)
 	}
 	for end := time.Now().Add(databaseWithin); ; {
-		now, err := t.got(ctx, "get", "pod", t.Postgres, "-o", "jsonpath={.metadata.uid}")
+		now, err := t.got(ctx, "get", "pod", t.Postgres, "-o", startOfTheDatabase)
 		if err == nil && len(now) > 0 && !bytes.Equal(now, old) {
 			err = t.on(ctx, func(db *pgx.Conn) error { return db.Ping(ctx) })
 			if err == nil {
-				t.Log.Say("the database started anew", Millis("took", time.Since(began)))
-				return nil
+				break
 			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if time.Now().After(end) {
-			return Fail("the database does not come back", cmp.Or(err, error(Refuse("its pod is the old one"))))
+			return Fail("the database does not come back", cmp.Or(err, error(Refuse("its server is the old one"))))
 		}
 		if err := pause(ctx, t.lookEvery()); err != nil {
 			return err
 		}
 	}
+	if _, err := t.got(ctx, "exec", t.Postgres, "-c", "postgres", "--", "sh", "-c", forgetsTheFiles, "sh", files); err != nil {
+		return Fail("letting go of the files of the database", err)
+	}
+	t.Log.Say("the database started anew", Millis("took", time.Since(began)))
+	return nil
 }
+
+const (
+	startOfTheDatabase = `jsonpath={.status.containerStatuses[?(@.name=="postgres")].containerID}`
+	endsTheDatabase    = `(sleep 1; kill -INT 1) >/dev/null 2>&1 &`
+	forgetsTheFiles    = `find "$1" -type f -size +7k -exec sh -c 'for f; do dd if="$f" iflag=nocache count=0 status=none || [ ! -e "$f" ] || exit 1; done' sh {} +`
+)
 
 // Tables counts what has changed in each table of the clone, and says whether a half has run on it before.
 func (t *There) Tables(ctx context.Context) (tables map[string]TableRows, ran bool, err error) {

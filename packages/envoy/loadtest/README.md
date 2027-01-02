@@ -1011,7 +1011,8 @@ A half whose copy does not come in time has failed.
 Where the cluster file names one Secret for both halves, they run one after the other on one copy.
 The second half then finds what the load and the writes of the first one left: the result names for each table how many rows that added, changed and deleted.
 Short answers of the first half and a difference that its servers left do not stop the second half.
-Where the cluster file also names the pod of the database as `postgres`, that pod is ended and comes back after a `vacuum (analyze)` before each build that is measured, so that no build finds the pages that an earlier one read in memory.
+Where the cluster file also names the pod of the database as `postgres`, its server starts again inside that pod after a `vacuum (analyze)` before each build that is measured, and the machine lets go of the files of the database, so that no build finds the pages that an earlier one read in memory.
+The pod keeps its address, which the Secret has to name: the guard of the target refuses the address of a Service.
 
 A write leaves rows behind, also a deleted comment.
 So the writes go to open issues, and the largest document of no issue, that no list measures.
@@ -1227,7 +1228,7 @@ With `THEN`, which has the form of `BUILDS`, both scripts run the program once m
 The short answers of the first run may still be there, so the second one runs with `-own-short-answers`.
 With `-stops-on` it shows instead, each in a new small database, that the last build's migrations stop on each fault of `-stop` and name its row.
 
-Both programs start each server with `DISPATCH_VERSION_PASS=off`.
+Both programs start each server with `DISPATCH_VERSION_PASS=off` and `DISPATCH_TABLE_COPIES=off`.
 The environment file has to say `DISPATCH_FILE_SEARCH=all` or `DISPATCH_FILE_SEARCH=off`, as the copy was made, and both programs refuse a file that says neither.
 `on_clone.sh` takes it as `FILE_SEARCH`; `stored.sh` gives `all`, as its databases of made-up rows need it.
 In the cluster `up` needs both, each with a `--dispatch-env` of its own.

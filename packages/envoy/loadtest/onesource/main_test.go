@@ -49,7 +49,7 @@ func TestMain(m *testing.M) {
 			fmt.Println("versions: schema_migrations records 3 versions: 3 record what this build records of their file, 0 refuse")
 			os.Exit(0)
 		}
-		fmt.Printf("DISPATCH_FILE_SEARCH=%s DISPATCH_VERSION_PASS=%s\n", os.Getenv("DISPATCH_FILE_SEARCH"), os.Getenv("DISPATCH_VERSION_PASS"))
+		fmt.Printf("DISPATCH_FILE_SEARCH=%s DISPATCH_VERSION_PASS=%s DISPATCH_TABLE_COPIES=%s\n", os.Getenv("DISPATCH_FILE_SEARCH"), os.Getenv("DISPATCH_VERSION_PASS"), os.Getenv("DISPATCH_TABLE_COPIES"))
 		runs(works)
 		if mode == "says" {
 			fmt.Println(`{"message":"dispatch: version pass deferred"}`)

@@ -109,7 +109,7 @@ func (s *Station) Serve(ctx context.Context, build Build, role, dsn string) (*Se
 	from := s.logSize(name)
 	said := func(words string) [][]byte { return s.logged(name, from, words) }
 	process, err := Start(name, s.Dir, s.Program(build), slices.Concat(s.Settings, []string{"DATABASE_URL=" + dsn, "DISPATCH_LISTEN_HOST=127.0.0.1",
-		fmt.Sprintf("DISPATCH_PORT=%d", port), "DISPATCH_SERVER_URL=" + base, "DISPATCH_ROLES=" + role, "DISPATCH_MIGRATE_STEP=on", "DISPATCH_VERSION_PASS=off"}))
+		fmt.Sprintf("DISPATCH_PORT=%d", port), "DISPATCH_SERVER_URL=" + base, "DISPATCH_ROLES=" + role, "DISPATCH_MIGRATE_STEP=on", "DISPATCH_VERSION_PASS=off", "DISPATCH_TABLE_COPIES=off"}))
 	if err != nil {
 		return nil, err
 	}

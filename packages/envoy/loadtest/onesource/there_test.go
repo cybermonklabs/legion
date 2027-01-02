@@ -57,6 +57,12 @@ wait) ;;
 exec)
   shift; [ "$1" != -i ] || shift
   pod=$1; shift 4
+  if [ "$pod" = postgres-0 ]; then
+    echo "$*" >>"$F/asked-of-postgres"
+    [[ "$*" != *"kill -INT 1"* ]] || [ ! -e "$F/pod/postgres-0-next" ] || mv "$F/pod/postgres-0-next" "$F/pod/postgres-0"
+    [[ "$*" = *"kill -INT 1"* ]] || [ ! -e "$F/keeps" ] || { echo "a-planted-word" >&2; exit 1; }
+    exit 0
+  fi
   if [[ -e "$F/late" && "$*" = *setsid* ]]; then
     rm "$F/late"; "$@"; echo "Unable to connect to the server" >&2; exit 1
   fi
@@ -934,23 +940,31 @@ func TestAnHourWhoseLoadFailedIsBroken(t *testing.T) {
 	}
 }
 
-func TestTheDatabaseIsThereAgainOnceItsPodIsAnotherOne(t *testing.T) {
+func TestTheDatabaseIsThereAgainOnceItsServerIsAnotherOne(t *testing.T) {
 	t.Parallel()
 	c := inCluster(t)
 	if _, err := c.Clone(t.Context(), 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	c.Postgres = "postgres-0"
-	c.write(t, "pod/postgres-0", "a-uid")
-	c.write(t, "pod/postgres-0-next", "another-uid")
+	c.write(t, "pod/postgres-0", "a-container")
+	c.write(t, "pod/postgres-0-next", "another-container")
 	if err := c.Anew(t.Context()); err != nil {
-		t.Errorf("with a pod of another uid the database is not there: %v", err)
+		t.Errorf("with another server in the pod the database is not there: %v", err)
 	}
-	c.write(t, "pod/postgres-0-next", "another-uid")
+	asked, err := os.ReadFile(filepath.Join(c.dir, "asked-of-postgres"))
+	if ends, forgets := strings.Index(string(asked), "kill -INT 1"), strings.Index(string(asked), "iflag=nocache"); err != nil || ends < 0 || forgets < ends {
+		t.Errorf("the pod was asked for %q, %v; want the end of the server and then its files out of the memory", asked, err)
+	}
+	c.write(t, "keeps", "")
+	c.write(t, "pod/postgres-0-next", "a-third-container")
+	if err := c.Anew(t.Context()); err == nil || strings.Contains(err.Error(), "a-planted-word") {
+		t.Errorf("the machine keeps the files of the database in memory, and the start says %v", err)
+	}
 	ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
 	defer stop()
 	if err := c.Anew(ctx); err == nil {
-		t.Error("the old pod counts as a new start of the database")
+		t.Error("the old server counts as a new start of the database")
 	}
 }
 
