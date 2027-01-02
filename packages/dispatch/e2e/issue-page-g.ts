@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 
 import type { Actor, ArtifactUploadResponse } from "../web/src/api/types";
+import { TREE_WORDS } from "../web/src/features/conversation-tree/tree-words";
 import {
   BLOCK_TYPE_NAMES,
   CONTROL_LABELS,
@@ -89,9 +90,30 @@ export async function openIssue(page: Page, key: string): Promise<void> {
   await expectOpeningLanded(page);
 }
 
+const CONVERSATION_PANEL = "#issue-conversation-panel";
+
+const PAGE_ROW = [
+  "[data-tree-row]",
+  '[role="tree"] [role="treeitem"]',
+  '[data-testid="verification-check"]',
+  `${CONVERSATION_PANEL} [data-turn]`,
+].join(", ");
+
+export function shownView(page: Page): Locator {
+  return issuePage(page).locator('[role="tabpanel"]:not([hidden])');
+}
+
 export async function expectIssuePageDrawn(page: Page): Promise<void> {
   await expect(issuePage(page), "the page draws no [data-issue-page] root").toHaveCount(1);
-  await expect(tree(page), 'the page draws no role="tree" named "Issue tree"').toHaveCount(1);
+  const shown = shownView(page);
+  await expect(shown, "the page shows no view").toHaveCount(1);
+  if ((await shown.getAttribute("id")) !== CONVERSATION_PANEL.slice(1)) return;
+  await expect(
+    shown
+      .getByRole("tree", { exact: true, name: TREE_WORDS.treeLabel })
+      .or(shown.locator('section[aria-label="Conversation"]')),
+    "Conversation draws neither its tree nor today's conversation"
+  ).toBeVisible();
 }
 
 export async function expectViewDrawn(page: Page, preset: Preset): Promise<void> {
@@ -155,9 +177,9 @@ export async function expectOpeningLanded(page: Page, { timeout = 0 } = {}): Pro
     .poll(
       () =>
         page.evaluate(
-          ({ landed, nodeRow }) => {
+          ({ landed, page: root, row }) => {
             const active = document.activeElement;
-            if (active?.closest(nodeRow)) return landed;
+            if (active?.closest(row) && active.closest(root)) return landed;
             if (active === null) return "nothing";
             const id = active.id === "" ? "" : `#${active.id}`;
             const testId = active.getAttribute("data-testid");
@@ -168,7 +190,7 @@ export async function expectOpeningLanded(page: Page, { timeout = 0 } = {}): Pro
               label === null ? "" : `[aria-label=${label}]`,
             ].join("");
           },
-          { landed: LANDED_ON_A_ROW, nodeRow: SELECTORS.nodeRow }
+          { landed: LANDED_ON_A_ROW, page: SELECTORS.issuePage, row: PAGE_ROW }
         ),
       { message: "the page opened with the focus on no row of its own", timeout }
     )
