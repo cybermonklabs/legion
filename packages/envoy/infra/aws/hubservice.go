@@ -2,6 +2,7 @@ package aws
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
@@ -18,6 +19,8 @@ const (
 	hubServiceTaskRole  = "-task-role"
 	hubServiceExecution = "-execution-role"
 )
+
+var ecsFamily = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 type hubService struct {
 	what, container, program     string
@@ -61,6 +64,9 @@ func (s hubService) validate(name string) error {
 	}
 	if longest := s.namePrefix + name + hubServiceExecution; len(longest) > iamRoleNameMax {
 		return core.InputErrorf("namePrefix", "the role name %q is longer than the %d characters that IAM takes: shorten namePrefix or the component's name", longest, iamRoleNameMax)
+	}
+	if family := s.namePrefix + name; !ecsFamily.MatchString(family) {
+		return core.InputErrorf("namePrefix", "namePrefix and the component's name give %q, which ECS does not take as the name of a task: use letters, digits, - and _ alone", family)
 	}
 	return refuseServiceTag(s.baseTags)
 }
@@ -178,6 +184,9 @@ func oneMoreTask(tasks int) int { return 100 + (100+tasks-1)/tasks }
 func (s hubService) tokenContainer() string { return s.container + "-nats-token" }
 
 func (s hubService) containers(natsURLs []string, logGroup, region string) (string, error) {
+	if len(natsURLs) == 0 {
+		return "", core.InputErrorf("natsUrls", "natsUrls needs at least one URL")
+	}
 	if err := core.CheckTokenURLs("natsUrls", natsURLs); err != nil {
 		return "", err
 	}
