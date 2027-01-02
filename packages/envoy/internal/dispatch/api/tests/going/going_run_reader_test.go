@@ -133,6 +133,45 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 	}
 }
 
+func TestARunCallsNoHolderEndedWhileNoAbsenceIsKnown(t *testing.T) {
+	t.Parallel()
+	sessions := &apitest.NativeSessions{}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: testserver.RosterListenerURL(t, &apitest.FakeRoster{}), EnvoyDirectory: testserver.NativeDirectory(sessions),
+	})
+	issue := testserver.CreateTestIssue(t, handler, "HELD", "An issue that a native session holds")
+	apitest.SeedExec(t, database, "a claim of the issue", `
+		update issues set claimed_by = '{"kind":"session","id":"ses-native"}', claimed_at = now() where key = $1`, issue)
+	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	run := apitest.StartCommandBarRun(t, handler, "alice")
+	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "absence"})
+	if err != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, err)
+	}
+	requireHolder := func(readService, state string, absenceUnknown bool) {
+		t.Helper()
+		testserver.ExpireStoredRoster(t, served)
+		answer, err := client.Call(t.Context(), agentwire.CallRequest{
+			Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster, Arguments: json.RawMessage(`{}`),
+		})
+		var told going.GoingRosterForTest
+		if err != nil || json.Unmarshal(answer.Body, &told) != nil || len(told.Sessions) != 1 ||
+			told.Sessions[0].State != state || told.AbsenceUnknown != absenceUnknown {
+			t.Errorf("with the read service %s the run is told %d %s, %v, want the holder %s and absence_unknown %t",
+				readService, answer.Status, answer.Body, err, state, absenceUnknown)
+		}
+	}
+	sessions.Stand(apitest.ReadServiceAway(), nil)
+	requireHolder("away", "unknown", true)
+	sessions.Stand(apitest.ReadServiceBack(), nil)
+	requireHolder("back", "gone", false)
+}
+
 func TestAToolOfARunNamesOnlyAnIssueItsPersonSees(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})

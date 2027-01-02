@@ -166,11 +166,8 @@ func (s *Server) NamedSessions(ctx context.Context, roster core.RouteRoster, ids
 	return append(slices.DeleteFunc(roster.SessionIDsIn(newestHeartbeatFirst), func(id string) bool { return !named[id] }), recorded...), nil
 }
 
-// agentStateUnknown is the state of a session while the listener gives no roster to say whether it runs.
-const agentStateUnknown = "unknown"
-
 // sessionsTold answers the session of each id, in the order of ids. One that the roster does not list
-// has ended, unless the listener gave no roster to tell by.
+// has ended, unless the listener gave no roster to tell by or no absence is known.
 func (s *Server) sessionsTold(ctx context.Context, roster core.RouteRoster, ids []string) ([]envoy.Session, error) {
 	listed := roster.SessionsOf(ids)
 	if len(listed) == len(ids) {
@@ -180,17 +177,13 @@ func (s *Server) sessionsTold(ctx context.Context, roster core.RouteRoster, ids 
 	if err != nil {
 		return nil, fmt.Errorf("read the titles of sessions that are not listed: %w", err)
 	}
-	state := envoy.StateGone
-	if !roster.Answered {
-		state = agentStateUnknown
-	}
 	told := make([]envoy.Session, 0, len(ids))
 	for _, id := range ids {
 		if roster.Lists(id) {
 			told, listed = append(told, listed[0]), listed[1:]
 			continue
 		}
-		told = append(told, envoy.Session{SessionID: id, Title: titles[id], Roles: []string{}, Capabilities: []string{}, State: state})
+		told = append(told, envoy.Session{SessionID: id, Title: titles[id], Roles: []string{}, Capabilities: []string{}, State: roster.StateOf(id)})
 	}
 	return told, nil
 }
@@ -295,6 +288,11 @@ type agentStateRow struct {
 	HeldMessages *core.HeldMessages `json:"held_messages,omitempty"`
 }
 
+type agentStatePage struct {
+	core.Page[agentStateRow] `dispatch:"private"`
+	AbsenceUnknown           bool `json:"absence_unknown,omitempty"`
+}
+
 func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[core.AgentStatesQuery](r)
 	if err := core.CheckAgentStatesQuery(query); err != nil {
@@ -372,7 +370,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 			page.Items[index].HeldMessages = held[row.SessionID]
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, page)
+	core.WriteJSON(w, http.StatusOK, agentStatePage{Page: page, AbsenceUnknown: roster.AbsenceUnknown()})
 }
 
 const sessionsHeldStatement = `

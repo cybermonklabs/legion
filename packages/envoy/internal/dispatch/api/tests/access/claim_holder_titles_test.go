@@ -241,7 +241,7 @@ func TestTheSentenceOnAnUnreadHolderGivesItsTitleOnlyToWhoMaySeeIt(t *testing.T)
 		if told {
 			holder += " (" + claimedAsTitle + ")"
 		}
-		if want := "the Envoy listener did not say whether " + holder + " is still working"; sentence != want {
+		if want := "Envoy did not say whether " + holder + " is still working"; sentence != want {
 			t.Errorf("%s: %q, want %q", what, sentence, want)
 		}
 	})

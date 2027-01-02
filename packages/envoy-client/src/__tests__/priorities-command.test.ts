@@ -143,6 +143,8 @@ let patchRefusal: { readonly code: string; readonly error: string } | undefined;
 
 let readFields: Record<string, unknown> = {};
 
+let absenceUnknown = false;
+
 const SET_WITH_NO_REVISION_REFUSED =
   "this write changes 2 of the issue's advances relations and carries no revision: a write with no revision asserts or retracts one relation at a time, and a whole-set write carries the revision the read it is answering returned, which is 8 here";
 
@@ -225,13 +227,19 @@ const server = Bun.serve({
       return Response.json({ ...issueBody(), ...readFields });
     }
     if (pathname === "/api/v2/agents/states") {
+      const silent = { state: "unresponsive", last_seen: Date.parse("2026-10-05T00:10:00Z") };
       const items = searchParams.getAll("id").map((id) => ({
         session_id: id,
         title: `Running ${id}`,
-        state: "live",
-        last_seen: null,
+        ...(absenceUnknown ? silent : { state: "live", last_seen: null }),
       }));
-      return Response.json({ items, total: items.length, limit: 100, offset: 0 });
+      return Response.json({
+        items,
+        total: items.length,
+        limit: 100,
+        offset: 0,
+        ...(absenceUnknown ? { absence_unknown: true } : {}),
+      });
     }
     if (pathname === "/api/v1/issues/DSP-1/events") return Response.json([]);
     if (pathname === "/api/v1/issues/DSP-1/coverage") return Response.json({ gaps: [] });
@@ -251,6 +259,7 @@ beforeEach(() => {
   ownAdvances = ["ship-the-daemon"];
   patchRefusal = undefined;
   readFields = {};
+  absenceUnknown = false;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -511,6 +520,31 @@ describe("dispatch priorities", () => {
     const line = stdout.split("\n").find((each) => each.startsWith("- DSP-9 "));
     expect(line).toContain(` · claimed by Running ses-holder since ${at} · `);
     expect(line).toContain(" · moved to backlog 2026-10-01T00:00:00Z by Running ses-mover · ");
+  });
+
+  test("a fault's claim is not called takeable while nobody can tell whether its holder runs", async () => {
+    const at = "2026-10-05T00:00:00Z";
+    const [fault, ...rest] = recorded.priority_work_parked.issues ?? [];
+    if (fault === undefined) throw new Error("the recorded answer has no issue under a priority");
+    priorities = {
+      ...recorded,
+      priority_work_parked: {
+        ...recorded.priority_work_parked,
+        issues: [
+          { ...fault, claim: { actor: { kind: "session", id: "ses-holder" }, at } },
+          ...rest,
+        ],
+      },
+    };
+    absenceUnknown = true;
+
+    const { stdout } = await run(["priorities"]);
+
+    const line = stdout.split("\n").find((each) => each.startsWith("- DSP-9 "));
+    expect(line).toContain(
+      ` · claimed by Running ses-holder since ${at} · liveness unknown (Envoy can't tell right now whether it is running, so the claim may not be free; try again in a few minutes) · `
+    );
+    expect(line).not.toContain("takeable at");
   });
 
   test("a fault that no session holds names the session that moved it by the start of its id, and asks for no session", async () => {

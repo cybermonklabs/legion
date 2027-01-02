@@ -160,7 +160,7 @@ func TestACallWhoseCallerLeavesBetweenItsTriesWarnsOfNothing(t *testing.T) {
 			make func(context.Context, *Client) error
 		}{
 			{"the list of agents", true, func(ctx context.Context, client *Client) error {
-				_, err := client.Sessions(ctx)
+				_, _, err := client.Sessions(ctx)
 				return err
 			}},
 			{"the list of subscribers", true, func(ctx context.Context, client *Client) error {

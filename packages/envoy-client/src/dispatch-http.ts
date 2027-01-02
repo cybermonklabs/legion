@@ -136,6 +136,7 @@ import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-internal";
 import {
   type AcceptedCommentDelivery,
+  type AgentStatePage,
   type AgentStateRow,
   type AnswerAskStateInput,
   type ApprovalRequestV2,
@@ -164,7 +165,6 @@ import {
   type MilestoneWritten,
   type NodeOperationsInput,
   type NodeOperationsWritten,
-  type PageOfAgentStateRow,
   type PageOfArchitectureSource,
   type PageOfArtifactReviewRead,
   type PageOfArtifactV2,
@@ -2441,16 +2441,21 @@ export class DispatchClient {
     );
   }
 
-  async agentStates(sessions: readonly string[]): Promise<readonly AgentStateRow[]> {
+  async agentStates(
+    sessions: readonly string[]
+  ): Promise<{ readonly absenceUnknown: boolean; readonly rows: readonly AgentStateRow[] }> {
     const named = [...new Set(sessions)].filter(referenceTargetFits);
     const pages = await Promise.all(
       Array.from({ length: Math.ceil(named.length / KNOWN_SESSIONS_MAX) }, (_, page) =>
-        this.#json<PageOfAgentStateRow>("GET", ["api", "v2", "agents", "states"], undefined, {
+        this.#json<AgentStatePage>("GET", ["api", "v2", "agents", "states"], undefined, {
           id: named.slice(page * KNOWN_SESSIONS_MAX, (page + 1) * KNOWN_SESSIONS_MAX),
         })
       )
     );
-    return pages.flatMap((page) => page.items ?? []);
+    return {
+      absenceUnknown: pages.some((page) => page.absence_unknown === true),
+      rows: pages.flatMap((page) => page.items ?? []),
+    };
   }
 
   async whoami(): Promise<WhoamiResponse> {

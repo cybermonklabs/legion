@@ -829,6 +829,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.sessionsOverEnvoy {
 		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_DELIVERY", "envoy"))
 	}
+	if s.nativeFollowers {
+		appEnv = append(appEnv, valueEnv("DISPATCH_NATIVE_FOLLOWERS", "on"))
+	}
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
 	}

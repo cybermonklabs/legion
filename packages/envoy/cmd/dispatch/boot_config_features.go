@@ -131,6 +131,14 @@ func collectDeliveries(env settingValues, boot *bootConfig, problems *settingPro
 	if boot.SessionDelivery, calls = deliveryValue(env, sessionDeliverySetting, sessionDeliveryEnvoy, *boot, problems); calls {
 		callerAt(sessionDeliverySetting+"="+sessionDeliveryEnvoy, "Envoy's endpoints for sessions", *boot, problems)
 	}
+	var err error
+	switch boot.NativeFollowers, err = settingOn(env, nativeFollowersSetting); {
+	case err != nil:
+		problems.invalid(nativeFollowersSetting, err)
+	case boot.NativeFollowers && boot.SessionDelivery == deliveryListener:
+		problems.group("conflict", fmt.Errorf("%s=on requires %s=%s; set both, or unset %s",
+			nativeFollowersSetting, sessionDeliverySetting, sessionDeliveryEnvoy, nativeFollowersSetting), nativeFollowersSetting, sessionDeliverySetting)
+	}
 }
 
 func deliveryValue(env settingValues, setting, native string, boot bootConfig, problems *settingProblems) (value string, calls bool) {

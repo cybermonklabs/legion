@@ -40,7 +40,8 @@ export function dispatch_issues() {
         .describe(
           "List open issues with this route status. live means a running session holds the route. " +
             "holder_unresponsive means the holder missed heartbeats and messages wait for it. " +
-            "no_holder means the role has no holder or the routed session is gone. unknown means Envoy did not answer. " +
+            "no_holder means the role has no holder or the routed session is gone. " +
+            "unknown means Envoy did not answer, or cannot tell right now which agents are running. " +
             "The session list can be up to five seconds old. Check again after ten minutes before treating a missing holder as gone."
         )
         .optional(),

@@ -98,12 +98,16 @@ function response(body: unknown, status = 200): Response {
 }
 
 function agentStates(...rows: readonly Partial<AgentStateRow>[]): Response {
-  return response({
+  return response(agentStatePage(rows));
+}
+
+function agentStatePage(rows: readonly Partial<AgentStateRow>[]) {
+  return {
     items: rows.map((row) => ({ state: "live", last_seen: null, ...row })),
     total: rows.length,
     limit: KNOWN_SESSIONS_MAX,
     offset: 0,
-  });
+  };
 }
 
 function pageOf(items: readonly unknown[]) {
@@ -4567,12 +4571,13 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("an unresponsive holder's claim says since when it is silent and when it becomes takeable", async () => {
+  test("an unresponsive holder's claim says since when it is silent and when it becomes takeable, unless nobody can tell whether it runs", async () => {
+    let states: Record<string, unknown> = agentStatePage([
+      { session_id: "session-stalled", title: "Live registry title" },
+    ]);
     const serve = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v2/agents/states") {
-        return agentStates({ session_id: "session-stalled", title: "Live registry title" });
-      }
+      if (target.pathname === "/api/v2/agents/states") return response(states);
       if (target.pathname === "/api/v2/issues/DSP-1") {
         return response({
           key: "DSP-1",
@@ -4615,20 +4620,28 @@ describe("executeDispatchTool", () => {
       if (target.pathname === LINKS_PATH) return response(emptyGraph("issue"));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
-    const stalled = await executeDispatchTool({
-      tool: "dispatch_read",
-      args: { issue: "DSP-1" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: serve as typeof fetch,
-    });
+    const read = () =>
+      executeDispatchTool({
+        tool: "dispatch_read",
+        args: { issue: "DSP-1" },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: serve as typeof fetch,
+      });
+    const stalled = await read();
     expect(stalled.text).toContain(
       "Claimed by: Live registry title since 2026-09-24T06:00:00Z · unresponsive since 2026-09-24T06:30:00Z, takeable at 2026-09-24T06:50:00Z\n"
     );
     expect(stalled.text).not.toContain("not running");
+
+    states = { ...states, absence_unknown: true };
+    const unjudged = await read();
+    expect(unjudged.text).toContain(
+      "Claimed by: Live registry title since 2026-09-24T06:00:00Z · liveness unknown (Envoy can't tell right now whether it is running, so the claim may not be free; try again in a few minutes)\n"
+    );
   });
 
   test("dispatch_issues passes each optional filter through, omits absent ones, and returns the documented row shape", async () => {
@@ -5047,6 +5060,32 @@ describe("executeDispatchTool", () => {
       );
     });
 
+    test("an absence nobody can tell leaves only the live holders judged", async () => {
+      const silentSince = Date.parse("2026-09-24T06:30:00Z");
+      const { lines } = await listed(moreThanOneRead, (ids) =>
+        response({
+          ...agentStatePage(
+            ids
+              .filter((id) => id !== "ses-7")
+              .map((id) => ({
+                session_id: id,
+                title: `Running ${id}`,
+                ...(id === "ses-0" ? {} : { state: "unresponsive", last_seen: silentSince }),
+              }))
+          ),
+          ...(ids.includes("ses-0") ? { absence_unknown: true } : {}),
+        })
+      );
+
+      expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual(
+        moreThanOneRead.map(({ claim }) =>
+          claim.actor.id === "ses-0"
+            ? "claimed by Running ses-0 since 2026-09-24T06:00:00Z"
+            : `claimed by ${claim.actor.id === "ses-7" ? "Stamped" : "Running"} ${claim.actor.id} since 2026-09-24T06:00:00Z · liveness unknown (Envoy can't tell right now whether it is running, so the claim may not be free; try again in a few minutes)`
+        )
+      );
+    });
+
     test("an id too long to ask for stays out of the one request, and the running holder beside it keeps its title", async () => {
       const tooLong = "s".repeat(MAX_REFERENCE_TARGET_BYTES + 1);
 
@@ -5065,7 +5104,7 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("dispatch_issues tells a route whose listener is refilling from one whose listener did not answer", async () => {
+  test("dispatch_issues tells a refilling listener, one that did not answer and an absence nobody can tell apart", async () => {
     const row = (key: string, reason: string | null) => ({
       key,
       title: key,
@@ -5087,8 +5126,13 @@ describe("executeDispatchTool", () => {
     });
     const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
       response({
-        issues: [row("ACME-1", "refilling"), row("ACME-2", "unreachable"), row("ACME-3", null)],
-        total: 3,
+        issues: [
+          row("ACME-1", "refilling"),
+          row("ACME-2", "unreachable"),
+          row("ACME-3", null),
+          row("ACME-4", "absence_unknown"),
+        ],
+        total: 4,
         limit: 50,
         offset: 0,
       });
@@ -5108,12 +5152,14 @@ describe("executeDispatchTool", () => {
       "ACME-1 [todo] ACME-1 · route role:sre (the Envoy listener's agent list is refilling, so whether it reaches anyone is unknown; try again in a moment)",
       "ACME-2 [todo] ACME-2 · route role:sre (the Envoy listener did not answer, so whether it reaches anyone is unknown)",
       "ACME-3 [todo] ACME-3 · route role:sre (the Envoy listener did not answer, so whether it reaches anyone is unknown)",
+      "ACME-4 [todo] ACME-4 · route role:sre (Envoy can't tell right now which agents are running, so whether it reaches anyone is unknown; try again in a few minutes)",
     ]);
     expect(result.details).toMatchObject({
       issues: [
         { key: "ACME-1", route_status_reason: "refilling" },
         { key: "ACME-2", route_status_reason: "unreachable" },
         { key: "ACME-3", route_status_reason: null },
+        { key: "ACME-4", route_status_reason: "absence_unknown" },
       ],
     });
   });

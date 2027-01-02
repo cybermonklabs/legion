@@ -33,12 +33,17 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, q core.Queryer, holder
 	if errors.Is(err, envoy.ErrNotFound) {
 		return HolderLiveness{fetched: true}, nil
 	}
+	// While no absence is known, a viewer who is not told of the holder gets what they get of a live one. Any other
+	// answer would tell them that it does not run.
+	if errors.Is(err, envoy.ErrAbsenceUnknown) && !s.ToldOfHolder(ctx, q, viewer, holder.Actor.ID) {
+		return HolderLiveness{fetched: true, holder: &envoy.Session{SessionID: holder.Actor.ID, State: envoy.StateLive}}, nil
+	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
 			refusal := core.Errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say whether %s is still working", s.ClaimHolderFor(ctx, q, viewer, holder.Actor, ""))
+				"Envoy did not say whether %s is still working", s.ClaimHolderFor(ctx, q, viewer, holder.Actor, ""))
 			return HolderLiveness{}, core.DependencyRefusal(ctx, err, refusal, func() {
-				s.Log().Warn("dispatch: the Envoy listener did not say whether a claim's holder is still working",
+				s.Log().Warn("dispatch: Envoy did not say whether a claim's holder is still working",
 					append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 			})
 		}
