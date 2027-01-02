@@ -12,8 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -173,10 +177,7 @@ func (p *dispatchProcess) readVersionMarkdown(t *testing.T, artifactID string, n
 
 const closingAskSpec = "Context\n\n:::ask{#ship-it urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-const (
-	closingAskOpen     = `#ship-it urgency="med" multiple="false"}`
-	closingAskResolved = `#ship-it urgency="med" multiple="false" state="resolved"}`
-)
+const closingAskStateless = `#ship-it urgency="med" multiple="false"}`
 
 const closedSettlementWithin = 4 * time.Minute
 
@@ -273,8 +274,8 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	requireAskWithdrawn(t, pair.b, issueKey, askID, "after the close")
 	requireClosedText := func(what, text string) {
 		t.Helper()
-		if !strings.Contains(text, "Context late") || !strings.Contains(text, closingAskResolved) {
-			t.Fatalf("%s of the closed issue does not hold bob's keystroke and the ask block resolved:\n%s", what, text)
+		if !strings.Contains(text, "Context late") || !strings.Contains(text, closingAskStateless) {
+			t.Fatalf("%s of the closed issue does not hold bob's keystroke and the ask block with no state:\n%s", what, text)
 		}
 	}
 	room, err := roomRendering(t, bob)
@@ -282,19 +283,14 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 		t.Fatalf("read B's room after the close: %v", err)
 	}
 	requireClosedText("B's room", room)
-	agePendingSettlement(t, pair, artifactID)
+	requireClosedText(fmt.Sprintf("version %d", versionBefore), markdownBefore)
 	pair.waitForNoSettlementOwedWithin(t, artifactID, closedSettlementWithin, "the closed issue's spec")
-	version, markdown, authors := latestVersion(t, pair.database, artifactID)
-	if version <= versionBefore {
-		t.Fatalf("the closed issue's spec owes no settlement, yet its latest version is %d, the one the close left", version)
-	}
-	requireClosedText(fmt.Sprintf("version %d", version), markdown)
-	if credited := decodeAuthors(t, version, authors); len(credited) != 0 {
-		t.Fatalf("version %d, which the closed issue's settlement wrote of the close's write alone, credits %s, want no one", version, authors)
-	}
 	requireAskWithdrawn(t, pair.a, issueKey, askID, "once the closed issue's spec settled")
 	requireAskWithdrawn(t, pair.b, issueKey, askID, "once the closed issue's spec settled")
 	requireClosedText("the stored document", storedText(t, pair, artifactID))
+	if version, markdown, _ := latestVersion(t, pair.database, artifactID); version != versionBefore {
+		t.Fatalf("the closed issue's spec settled to version %d, want %d, the one the close left: a close changes no word of it\n%s", version, versionBefore, markdown)
+	}
 
 	pair.b.patchIssueStatus(t, issueKey, "todo")
 	if ask := pair.a.readAsk(t, askID); ask.State != "open" || ask.Resolution != nil {
@@ -302,7 +298,7 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	}
 	requireEnded(t, bob, "reopening the issue through B left bob's read-only tab on B connected", pair.b)
 	bob = reconnectWithScope(t, pair.b, "bob", artifactID, "read-write", "bob's tab on B, reconnected after the reopen")
-	if reopened, err := roomRendering(t, bob); err != nil || !strings.Contains(reopened, closingAskOpen) {
+	if reopened, err := roomRendering(t, bob); err != nil || !strings.Contains(reopened, closingAskStateless) {
 		t.Fatalf("B's room of the reopened issue does not hold the ask block with no state (%v):\n%s", err, reopened)
 	}
 	if err := typeAtEnd(bob, " again"); err != nil {
@@ -331,18 +327,33 @@ func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 	if before == 0 {
 		t.Fatalf("A reads no version of the spec after the close, so no version after it can be told from one before it")
 	}
-	if !settlementOwed(t, pair.database, issue.artifactID) {
-		t.Fatalf("the close left the spec owing no settlement, so no settlement on the closed issue has anything to write")
-	}
 	requireAskWithdrawn(t, pair.a, issue.key, issue.askID, "after the close")
+	late, err := pmdoc.Parse("Stored after the close.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := docs.AppendStoredChangeForTest(t.Context(), pair.database, issue.artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+		tree, err := pmdoc.ReadInTransaction(transaction, fragment)
+		if err != nil {
+			return err
+		}
+		tree.Children = append(tree.Children, late.Children...)
+		return pmdoc.Update(transaction, fragment, tree)
+	}); err != nil {
+		t.Fatalf("store an edit that reached the store after the close: %v", err)
+	}
+	if !settlementOwed(t, pair.database, issue.artifactID) {
+		t.Fatalf("the edit stored after the close left the spec owing no settlement, so no settlement on the closed issue has anything to write")
+	}
 	agePendingSettlement(t, pair, issue.artifactID)
 	pair.waitForNoSettlementOwedWithin(t, issue.artifactID, closedSettlementWithin, "the closed issue's spec")
 	newest := pair.a.newestVersionNumber(t, issue.artifactID)
 	if newest <= before {
 		t.Fatalf("the closed issue's spec owes no settlement, yet A reads version %d as its newest, the close having left %d", newest, before)
 	}
-	if markdown := pair.a.readVersionMarkdown(t, issue.artifactID, newest); !strings.Contains(markdown, "Context late") || !strings.Contains(markdown, closingAskResolved) {
-		t.Fatalf("version %d of the closed issue's spec, as A reads it, does not hold bob's keystroke and the ask block resolved:\n%s",
+	if markdown := pair.a.readVersionMarkdown(t, issue.artifactID, newest); !strings.Contains(markdown, "Context late") ||
+		!strings.Contains(markdown, "Stored after the close.") || !strings.Contains(markdown, closingAskStateless) {
+		t.Fatalf("version %d of the closed issue's spec, as A reads it, does not hold bob's keystroke, the edit stored after the close and the ask block with no state:\n%s",
 			newest, markdown)
 	}
 	requireAskWithdrawn(t, pair.a, issue.key, issue.askID, "once the closed issue's spec settled")
