@@ -13,7 +13,7 @@ import type {
   MyReplyThreadRow,
   UserIssueState,
 } from "@legion/contracts";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -54,6 +54,7 @@ import {
   userStateQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { readContext } from "../../api/read-purpose";
 import { PanelShown } from "../../components/KeptPanel";
@@ -135,7 +136,7 @@ function seededClient(seed: {
   readonly replies?: readonly MyReplyRow[];
   readonly roots?: readonly CommentRead[];
 }): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: {
       queries: {
         gcTime: Number.POSITIVE_INFINITY,
@@ -1508,6 +1509,108 @@ test("the open thread a complete refetch leaves out stays in the list, Closed as
   rerender({ open: "c-3", section: "all" });
   rerender({ open: "c-3", section: "agents" });
   expect(list.current.rows.map(entryRecord), "in another section").not.toContain("c-3");
+});
+
+test("the open thread its read takes out of Waiting on me stays in the list without its Unread mark until the reader closes it", () => {
+  const client = seededClient({ replies: [unread("message", "healthy-message")] });
+  type Props = { readonly open: string | undefined };
+  const { rerender, result: list } = renderHook(
+    ({ open }: Props) => useIssueThreads(ISSUE, "waiting", "alice", open),
+    { ...within(client), initialProps: { open: "healthy-message" } as Props }
+  );
+  const drawn = () =>
+    list.current.rows.map((entry) => [
+      entryRecord(entry),
+      entry.row.kind === "thread" ? entry.row.thread.unread : undefined,
+      entry.thread?.unread,
+      entry.unread,
+    ]);
+  expect(drawn()).toEqual([["healthy-message", true, true, undefined]]);
+
+  act(() =>
+    client.setQueryData(dashboardRepliesQuery(ISSUE.key).queryKey, {
+      as_of: "2026-11-26T12:01:00Z",
+      limit: 50,
+      offset: 0,
+      rows: [],
+      total: 0,
+    })
+  );
+  expect(drawn(), "once its read takes it out").toEqual([
+    ["healthy-message", false, false, undefined],
+  ]);
+  const kept = list.current.rows[0];
+  rerender({ open: "healthy-message" });
+  expect(list.current.rows[0], "the kept row on the next draw").toBe(kept);
+
+  rerender({ open: undefined });
+  expect(drawn(), "once the reader closes it").toEqual([]);
+});
+
+test("an open thread retains Unread when pagination displaces it without a read", async () => {
+  const answer = Promise.withResolvers<CommentThreadPage>();
+  const next = spyOn(api, "listCommentThreads").mockReturnValue(answer.promise);
+  try {
+    const older = othersThread("c-3", 3, []);
+    const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+    const client = seededClient({ events: [writtenBy(5, "c-3")] });
+    client.setQueryData(userStateQuery().queryKey, { [ISSUE.key]: issueState(4) });
+    client.setQueryData(
+      key,
+      page([commentThread("c-5", 5), commentThread("c-4", 4), older], true, positionOf("c-3", 3))
+    );
+    const { result: list } = renderHook(
+      () => useIssueThreads(ISSUE, "all", "alice", "c-3"),
+      within(client)
+    );
+    const mark = () => {
+      const row = list.current.rows.find((entry) => entryRecord(entry) === "c-3")?.row;
+      return row?.kind === "thread" ? [row.thread.unread, row.thread.unread_count] : undefined;
+    };
+    expect(mark(), "before the unrelated update").toEqual([true, 1]);
+
+    await act(async () => {
+      client.setQueryData(
+        key,
+        page(
+          [commentThread("c-6", 6), commentThread("c-5", 5), commentThread("c-4", 4)],
+          true,
+          positionOf("c-4", 4)
+        )
+      );
+    });
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    expect(list.current.loadingMore).toBe(true);
+    expect(mark(), "while pagination refills and the read position is unchanged").toEqual([
+      true,
+      1,
+    ]);
+
+    await act(async () => answer.resolve({ before: null, remaining: 0, threads: [older] }));
+    await waitFor(() => expect(list.current.loadingMore).toBe(false));
+    expect(mark(), "once the older page has returned").toEqual([true, 1]);
+  } finally {
+    next.mockRestore();
+  }
+});
+
+test("an open thread that newer unread ones push out of a full Waiting on me keeps its Unread mark", () => {
+  const client = seededClient({ replies: [unread("message", "healthy-message")] });
+  const { result: list } = renderHook(
+    () => useIssueThreads(ISSUE, "waiting", "alice", "healthy-message"),
+    within(client)
+  );
+  act(() =>
+    client.setQueryData(dashboardRepliesQuery(ISSUE.key).queryKey, {
+      as_of: "2026-11-26T12:01:00Z",
+      limit: 50,
+      offset: 0,
+      rows: [],
+      total: 51,
+    })
+  );
+  const row = list.current.rows.find((entry) => entryRecord(entry) === "healthy-message")?.row;
+  expect(row?.kind === "thread" ? row.thread.unread : undefined).toBe(true);
 });
 
 type OpenKind = "ask" | "comment" | "message";

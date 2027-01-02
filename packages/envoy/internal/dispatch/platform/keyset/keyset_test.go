@@ -341,6 +341,18 @@ func TestTheNextPageKeepsTheQueryAndTakesAnotherLimit(t *testing.T) {
 	}
 }
 
+func TestAPageWithNoRowsIsEmptyAndNotNil(t *testing.T) {
+	t.Parallel()
+	order := keyset.Order{Name: "number", Fixed: true, Columns: []keyset.Column{{Type: keyset.Integer}}}
+	for name, read := range map[string]func(keyset.Page, []thing, func(thing) keyset.Place) ([]thing, *string){"Cut": keyset.Cut[thing], "Sort": keyset.Sort[thing]} {
+		for _, limit := range []int{0, 2} {
+			if rows, next := read(open(t, order, path, limit), nil, placeOf); rows == nil || len(rows) != 0 || next != nil {
+				t.Errorf("%s of no rows at limit %d answers %#v, next %v, want an empty page and no next one", name, limit, rows, next)
+			}
+		}
+	}
+}
+
 func TestATokenIsTakenOnlyForTheListAndTheQueryThatMadeIt(t *testing.T) {
 	t.Parallel()
 	order := keyset.Order{Name: "words", Columns: []keyset.Column{

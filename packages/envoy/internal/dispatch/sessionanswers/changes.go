@@ -350,10 +350,9 @@ func readableDirectEvent(viewerParam string) string {
 // holds. The test sits in the select list, and touchedSources materializes these rows before it
 // reads it, so none of it reaches the scan, whose where clause then implies the predicate of no
 // partial index of events that it could AND in and read whole: a where clause that held the
-// person's actor implies those of events_person_words_destinations and
-// events_person_words_with_declines, which hold the
-// session's whole window, and one that held the asks' types to ask.answered and ask.resolved
-// implies that of events_issue_ask_turns, which holds every ask turn of every issue.
+// person's actor implies that of events_person_words_with_declines, which holds the words of every
+// person, and one that held the asks' types to ask.answered and ask.resolved implies that of
+// events_issue_ask_turns, which holds every ask turn of every issue.
 var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$3") + `
 		union all` + touchedEventsOf(`('comment.created')`, "$4") + `
 		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$5")

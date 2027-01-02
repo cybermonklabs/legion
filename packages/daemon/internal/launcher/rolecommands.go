@@ -305,6 +305,9 @@ func (m *manager) awaitRoleCommand(ctx context.Context, command roleCommand, wai
 	go func() { done <- wait() }()
 	select {
 	case err := <-done:
+		if err != nil && ctx.Err() != nil && !errors.Is(err, errCommandLeft) {
+			return ctx.Err()
+		}
 		return err
 	case <-ctx.Done():
 	}

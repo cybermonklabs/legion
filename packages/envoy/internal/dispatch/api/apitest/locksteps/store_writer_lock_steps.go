@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -804,7 +805,7 @@ func (r *StoreWriterRig) DocumentEdit() apitest.StoreWriter {
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			paragraph := r.fresh("A paragraph the lock steps edit adds, number")
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+r.Document+"/edits", map[string]any{
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/artifacts/"+r.Document+"/edits", map[string]any{
 					"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": paragraph + "."}},
 				}, "alice"), http.StatusOK)
 			}}
@@ -1076,7 +1077,7 @@ func NewStoreWriterRigServing(t *testing.T, register testserver.RegisterServer) 
 	callDeps := deps
 	callDeps.Store = rig.CallStore
 	call := http.NewServeMux()
-	testcleanup.Add(t, api.Register(call, t.Context(), callDeps).Wait)
+	testcleanup.Add(t, app.MountAPI(call, t.Context(), callDeps).Wait)
 	rig.call = call
 	rig.Direct = testserver.DirectServer(callDeps)
 

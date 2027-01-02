@@ -1,7 +1,6 @@
 // Package ohmypi is the file of the agent program Oh My Pi: how it starts, and what its messages and its
-// conversation mean. It speaks ACP itself. The launcher asks it for the turns that its agent starts itself, such as
-// one for the end of a background job, and Oh My Pi tells their start and end, and the agent's background jobs, in
-// messages of its own (OhMyPi.Capabilities).
+// conversation mean. It speaks ACP itself. A turn is a prompt and its answer, or one that Oh My Pi starts
+// itself, such as one for the end of a background job.
 package ohmypi
 
 import (
@@ -23,11 +22,15 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-const unknownSession = "ACP session not found"
+const (
+	unknownSession = "ACP session not found"
+	closedSession  = -32002
+)
 
 var errUnwritten = errors.New("Oh My Pi did not say that it has written the turn")
 
@@ -40,10 +43,11 @@ var errUnwritten = errors.New("Oh My Pi did not say that it has written the turn
 // RoleText is the file with the role's text. Model is the model, or empty for the one of Oh My Pi's own
 // settings. ToolServers are the tool servers that the agent gets beside those of its own settings.
 //
-// Oh My Pi keeps its conversation in the sessions database, because the launcher does not see the files in the
-// home of a role. Sessions is the URL by which the launcher itself reaches that database, where the launcher
-// serves the role's way to it. Without it, the launcher reads the URL from the file that the environment
-// names for Oh My Pi.
+// The environment says whether Oh My Pi keeps its conversation in the sessions database or in a file. SeesFiles is
+// true where the launcher sees the files in the home of the role, as in a tmux pane. In a pod it does not, so there
+// the conversation must be in the database. Sessions is the URL by which the launcher itself reaches that database,
+// where the launcher serves the role's way to it. Without it, the launcher reads the URL from the file that the
+// environment names for Oh My Pi.
 type Settings struct {
 	Program     []string
 	Environment []string
@@ -53,15 +57,18 @@ type Settings struct {
 	Model       string
 	ToolServers []acp.McpServer
 	Sessions    string
+	SeesFiles   bool
 }
 
 // OhMyPi is Oh My Pi, for one run. The launcher reaches the sessions database by databaseURL, or by the URL in
-// databaseFile when that is empty.
+// databaseFile when that is empty. When sessionsDir is not empty, the conversation is in a file below it instead.
 type OhMyPi struct {
 	settings     Settings
 	agentDir     string
 	databaseURL  string
 	databaseFile string
+	sessionsDir  string
+	disk         rows.Disk
 
 	mu        sync.Mutex
 	conn      *acpclient.Conn
@@ -71,22 +78,18 @@ type OhMyPi struct {
 	unwritten bool
 	missed    time.Time // when the last turn ended, if its rows could not be read then
 	compacted bool
-	jobs      []job // the agent's background jobs, as Oh My Pi's last list (_omp/jobs) names them
+	own       *ownEnd // how the turn ended that Oh My Pi started itself, until Ending reads it
+	jobs      []agentrun.Job
 }
 
-// What Oh My Pi tells a client that takes the turns of its agent (Capabilities): the start and the end of each turn
-// that its agent starts itself, and the agent's background jobs after each change.
-const (
-	jobsMethod      = "_omp/jobs"
-	turnStartMethod = "_omp/turn/start"
-	turnEndMethod   = "_omp/turn/end"
-)
-
-// job is one background job of the agent, as _omp/jobs names it.
-type job struct {
-	ID    string `json:"id"`
-	Type  string `json:"type"`
-	Label string `json:"label"`
+type ownEnd struct {
+	StopReason acp.StopReason `json:"stopReason"`
+	Error      *struct {
+		Message string `json:"message"`
+		Data    struct {
+			Status int `json:"httpStatus"`
+		} `json:"data"`
+	} `json:"error"`
 }
 
 // Prepare finds Oh My Pi's directories and gives the program for one run.
@@ -100,14 +103,23 @@ func Prepare(settings Settings) (*OhMyPi, error) {
 	if err != nil {
 		return nil, err
 	}
-	file := env[ompsessions.DSNFileVariable]
+	o := &OhMyPi{settings: settings, agentDir: agentDir, disk: rows.Disk{Sync: rows.Sync}, read: map[string]bool{}, paid: map[string]bool{}}
+	storage := env[ompsessions.StorageVariable]
+	if storage == ompsessions.FileStorage && settings.SeesFiles {
+		if o.sessionsDir, err = ompdirs.SessionsDir(env, settings.Directory); err != nil {
+			return nil, err
+		}
+		return o, nil
+	}
+	o.databaseURL, o.databaseFile = settings.Sessions, env[ompsessions.DSNFileVariable]
 	switch {
-	case env[ompsessions.StorageVariable] != ompsessions.SQLStorage:
-		return nil, fmt.Errorf("the launcher reads a conversation of Oh My Pi only in the sessions database, and this start does not have %s=%s", ompsessions.StorageVariable, ompsessions.SQLStorage)
-	case settings.Sessions == "" && file == "":
+	case storage != ompsessions.SQLStorage:
+		return nil, fmt.Errorf("the launcher cannot read the conversation of Oh My Pi where this start keeps it, %s=%s: it needs %s, or in a tmux pane also %s",
+			ompsessions.StorageVariable, storage, ompsessions.SQLStorage, ompsessions.FileStorage)
+	case o.databaseURL == "" && o.databaseFile == "":
 		return nil, fmt.Errorf("%s=%s, and %s names no file", ompsessions.StorageVariable, ompsessions.SQLStorage, ompsessions.DSNFileVariable)
 	}
-	return &OhMyPi{settings: settings, agentDir: agentDir, databaseURL: settings.Sessions, databaseFile: file, read: map[string]bool{}, paid: map[string]bool{}}, nil
+	return o, nil
 }
 
 // Skills names Oh My Pi's own directory of skills.
@@ -179,9 +191,8 @@ func (o *OhMyPi) Settle(ctx context.Context) error {
 	return err
 }
 
-// Capabilities ask Oh My Pi for the turns that its agent starts itself (_meta.omp.agentTurns). Without them, the end of
-// a background job waits for the next prompt, and Oh My Pi tells nothing of the jobs. With them, it tells the start and
-// the end of each such turn, and the agent's background jobs after each change (Extension).
+// Capabilities ask for the turns that Oh My Pi starts itself. Without the flag it holds each of them back
+// until the next prompt.
 func (o *OhMyPi) Capabilities() acp.ClientCapabilities {
 	return acp.ClientCapabilities{Meta: acp.Meta{"omp": json.RawMessage(`{"agentTurns":true}`)}}
 }
@@ -190,6 +201,9 @@ func (o *OhMyPi) Capabilities() acp.ClientCapabilities {
 func (o *OhMyPi) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
+
+// PlanSetting names the mode, which has the plan mode as one of its values.
+func (o *OhMyPi) PlanSetting() acp.SessionConfigId { return "mode" }
 
 // Asks is false: Oh My Pi does not say when it asks the model, so each of its turns counts as asking it.
 func (o *OhMyPi) Asks() bool { return false }
@@ -204,55 +218,53 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 // answer.
 func (o *OhMyPi) Keeps() bool { return true }
 
-// Update has nothing to say of a turn: Oh My Pi tells the turns of its agent in messages of its own (Extension).
+// Update says nothing: the lines of Oh My Pi say which turns it starts itself and which jobs run.
 func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
 
-// Extension reads what Oh My Pi tells a client that takes the turns of its agent. A turn that the agent starts itself
-// begins with _omp/turn/start and ends with _omp/turn/end; so does what the run of a prompt does after the prompt's
-// answer. _omp/jobs names each background job of the agent that runs or whose result the conversation does not have
-// yet, so it takes the place of the list before. A list with no array of jobs changes nothing, so that a broken one
-// can only hold the actor, never free it.
-func (o *OhMyPi) Extension(method string, params json.RawMessage) agentrun.Signal {
-	switch method {
-	case turnStartMethod:
-		return agentrun.Signal{Running: true}
-	case turnEndMethod:
-		return agentrun.Signal{Idle: true}
-	case jobsMethod:
-	default:
-		return agentrun.Signal{}
-	}
-	var message struct {
-		Jobs *[]job `json:"jobs"`
-	}
-	if json.Unmarshal(params, &message) != nil || message.Jobs == nil {
-		return agentrun.Signal{}
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.jobs = slices.Clone(*message.Jobs)
-	return agentrun.Signal{Jobs: true}
-}
-
-// Background gives the jobs of Oh My Pi's last list (_omp/jobs): each job that runs, and each whose result waits to go
-// into the conversation. Oh My Pi gives the model each result itself, in a turn of its own, so the runner gives none.
+// Background gives the jobs of Oh My Pi's newest list. After a restart Oh My Pi does not tell the agent of them, so
+// the runner does.
 func (o *OhMyPi) Background() []agentrun.Job {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	var jobs []agentrun.Job
-	for _, each := range o.jobs {
-		jobs = append(jobs, agentrun.Job{ID: "omp-" + each.ID, Name: strings.TrimSpace(each.Type + " " + each.Label)})
-	}
-	return jobs
+	return slices.Clone(o.jobs)
 }
 
-// Busy says that Oh My Pi's last list names a background job of the agent: one that runs, or one whose result waits
-// to go into the conversation, for which Oh My Pi starts a turn itself.
-func (o *OhMyPi) Busy() bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return len(o.jobs) > 0
+// Extension reads where a turn begins and ends that Oh My Pi starts itself, and the list of all background jobs
+// that run, which Oh My Pi sends after each change. The ID of a job starts again with each process of Oh My Pi.
+func (o *OhMyPi) Extension(method string, params json.RawMessage) agentrun.Signal {
+	switch method {
+	case "_omp/turn/start":
+		return agentrun.Signal{Running: true}
+	case "_omp/jobs":
+		var list struct {
+			Jobs []struct {
+				ID      string `json:"id"`
+				Label   string `json:"label"`
+				Started int64  `json:"startedAt"`
+			} `json:"jobs"`
+		}
+		if json.Unmarshal(params, &list) != nil {
+			return agentrun.Signal{}
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.jobs = nil
+		for _, job := range list.Jobs {
+			o.jobs = append(o.jobs, agentrun.Job{ID: fmt.Sprintf("job:%s:%d", job.ID, job.Started), Name: fmt.Sprintf("%s (%s)", job.ID, job.Label)})
+		}
+	case "_omp/turn/end":
+		var end ownEnd
+		_ = json.Unmarshal(params, &end)
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.own = &end
+		return agentrun.Signal{Result: true}
+	}
+	return agentrun.Signal{}
 }
+
+// Busy is false: the list of Oh My Pi names a job until its result is in the conversation.
+func (o *OhMyPi) Busy() bool { return false }
 
 // Nested is false: the launcher does not ask Oh My Pi for the updates of subagents.
 func (o *OhMyPi) Nested(acpclient.Update) bool { return false }
@@ -267,6 +279,11 @@ func (o *OhMyPi) Nested(acpclient.Update) bool { return false }
 // Oh My Pi 18 answers it for each error with the word refused too, such as a refused connection or a rate limit,
 // which can pass. Such an error has a row that is not marked as a refusal. So without the rows the launcher does not
 // know whether a new try can help.
+//
+// A turn that Oh My Pi started itself ends as its own line says, and nobody waited for its rows.
+//
+// When a tool goes on after a cancel, Oh My Pi closes its conversation after some seconds and lives on. It then says of
+// each prompt that it knows no such conversation. Only a new start can go on with it, so that turn was interrupted.
 func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Ending {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -275,12 +292,21 @@ func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Endi
 	if !o.unwritten {
 		work, err = o.since(atTheEnd)
 	}
-	o.missed, o.compacted = time.Time{}, work.compacted
-	if err != nil {
+	own := o.own
+	o.missed, o.compacted, o.own = time.Time{}, work.compacted, nil
+	if err != nil || own != nil {
 		o.missed = time.Now()
+	}
+	if own != nil {
+		response.StopReason = own.StopReason
+		if own.Error != nil && !work.failed {
+			work.failed, work.status, work.message = true, own.Error.Data.Status, own.Error.Message
+		}
 	}
 	ending := journal.Ending{Reason: launcherwire.EndReasonCompleted, Model: work.model, CostUSD: work.cost}
 	switch {
+	case failure != nil && closed(failure):
+		ending.Reason = launcherwire.EndReasonInterrupted
 	case failure != nil:
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, turnError(failure, work)
 	case response.StopReason == acp.StopReasonCancelled:
@@ -304,6 +330,11 @@ func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Endi
 		}
 	}
 	return ending
+}
+
+func closed(failure error) bool {
+	refused, answered := errors.AsType[*acp.RequestError](failure)
+	return answered && refused.Code == closedSession
 }
 
 // turnError reads the error with which Oh My Pi 19 answers a prompt. What it says of a new try goes before what the
