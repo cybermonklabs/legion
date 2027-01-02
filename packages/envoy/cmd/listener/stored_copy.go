@@ -104,6 +104,9 @@ func sameTopic(held, asked string) bool {
 	if held == asked {
 		return true
 	}
+	if session := contracts.SubjectSession(held); session != "" {
+		return session == contracts.SubjectSession(asked)
+	}
 	role, isRole := roleframe.RoleOfTopic(held)
 	other, _ := roleframe.RoleOfTopic(asked)
 	return isRole && role == other
