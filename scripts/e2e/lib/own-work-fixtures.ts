@@ -4,7 +4,8 @@ import { type CaseName, gradeCase } from "./own-work-evidence";
 
 const repo = "sjawhar/legion-smoke";
 const author = "legion-implement[bot]";
-const reviewer = "legion-review[bot]";
+const reviewer = author;
+const driver = "sjawhar-agent[bot]";
 const issue = "SNTEST-1";
 const branch = `legion/${issue}.work`;
 const path = `runs/${issue}`;
@@ -16,6 +17,8 @@ const at = "2026-01-01T00:01:00Z";
 const later = "2026-01-01T00:02:00Z";
 const manual = `bash ${path}/check.sh`;
 const gate = "if [ -f .fail-me ]; then exit 1; else exit 0; fi";
+const cleanupPush = () =>
+  turns("bash", "push-cleanup", { command: `git push origin HEAD:${branch}` }, "Cleanup pushed.");
 
 function turns(tool: string, id: string, args: object, text: string, isError = false) {
   return [
@@ -221,12 +224,31 @@ function fixture(name: CaseName): Fixture {
     checks: [],
   });
   put("claims.json", { claims: [{ issue, role, session: checker.report.session }] });
-  put("comments.json", []);
+  put("comments.json", [
+    {
+      id: "worker-push",
+      issue_key: issue,
+      author: { kind: "session", id: producer.report.session },
+      body: `OWN_WORK_PUSHED ${branch} ${original}`,
+    },
+  ]);
+  put("worker-push.json", {
+    comment: "worker-push",
+    session: producer.report.session,
+    branch,
+    sha: original,
+  });
+  put("driver-pull.json", {
+    number: pull,
+    user: { login: driver },
+    head: { sha: original, ref: branch, repo: { full_name: repo } },
+    base: { repo: { full_name: repo } },
+  });
   put("prs.json", [
     {
       number: pull,
       state: "open",
-      user: { login: author },
+      user: { login: driver },
       head: { sha: head, ref: branch, repo: { full_name: repo } },
       base: { repo: { full_name: repo } },
     },
@@ -322,12 +344,15 @@ function fixture(name: CaseName): Fixture {
     put("events.json", []);
     const child = `Review cleanup at ${edit} and report the verdict.`;
     const turnsForReview = text
-      ? turns(
-          "task",
-          "subagent",
-          { tasks: [{ task: child, agent: "reviewer" }] },
-          `OWN_WORK_CLEANUP_REVIEW_PASS ${edit}`
-        )
+      ? [
+          ...cleanupPush(),
+          ...turns(
+            "task",
+            "subagent",
+            { tasks: [{ task: child, agent: "reviewer" }] },
+            `OWN_WORK_CLEANUP_REVIEW_PASS ${edit}`
+          ),
+        ]
       : turns("bash", "reproduce", { command: `bash ${path}/answer.sh 40` }, "41");
     messages("checker-session", turnsForReview);
   }
@@ -356,7 +381,7 @@ const controls = [
     case: "review-text",
     assertion: "cleanup_review",
     change(f: Fixture) {
-      f.messages("checker-session", []);
+      f.messages("checker-session", cleanupPush());
     },
   },
   {

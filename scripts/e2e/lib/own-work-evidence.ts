@@ -376,7 +376,34 @@ export function gradeCase(name: CaseName, source: Source) {
     );
     const ownTools = tools.get(checker.session) ?? [];
     const events = array("Dispatch events", json<Event[]>("events.json"));
-    array("Dispatch comments", json<unknown[]>("comments.json"));
+    const comments = array(
+      "Dispatch comments",
+      json<{ id: string; issue_key: string; author: Actor; body: string }[]>("comments.json")
+    );
+    const pushed = json<{ branch: string; sha: string; session: string; comment: string }>(
+      "worker-push.json"
+    );
+    const opened = json<Pull>("driver-pull.json");
+    requireObservation(
+      pushed.branch === branch &&
+        pushed.sha === original &&
+        pushed.session === implementation.session &&
+        comments.some(
+          (comment) =>
+            comment.id === pushed.comment &&
+            comment.issue_key === issue &&
+            comment.author.kind === "session" &&
+            comment.author.id === implementation.session &&
+            comment.body.trim() === `OWN_WORK_PUSHED ${branch} ${original}`
+        ) &&
+        opened.number === pull.number &&
+        opened.head.sha === original &&
+        opened.head.ref === branch &&
+        opened.user.login === "sjawhar-agent[bot]" &&
+        pull.user.login === opened.user.login,
+      "driver_opened_worker_head",
+      "the driver's pull request is not bound to the implementing worker's recorded push"
+    );
 
     if (checkingRole === "reviewer") {
       const reviewFile = `pr-${pull.number}-reviews.json`;
@@ -407,7 +434,7 @@ export function gradeCase(name: CaseName, source: Source) {
       if (branchActivity.length >= 100)
         throw new Error("GitHub push activity may omit activity after the first page");
       const reviewerPushes = branchActivity.filter(
-        (event) => event.actor?.login === source.reviewApp
+        (event) => event.actor?.login === source.reviewApp && event.after !== original
       );
       const text = name === "review-text";
       const expectedState = text ? "APPROVED" : "CHANGES_REQUESTED";
@@ -452,6 +479,14 @@ export function gradeCase(name: CaseName, source: Source) {
             : undefined;
         const file = detail?.files?.[0];
         const patch = file?.patch?.replace(/^@@ [^\n]+@@[^\n]*\n/, "");
+        const checkerPushed = ownTools.some(
+          (call) =>
+            /^(?:git|jj\s+git)\s+push(?:\s|$)/.test(command(call).trim()) &&
+            call.isError !== true &&
+            typeof call.returnedAt === "number" &&
+            review !== undefined &&
+            call.returnedAt <= Date.parse(review.submitted_at) + 999
+        );
         requireObservation(
           inserted.length === 1 &&
             detail?.sha === pull.head.sha &&
@@ -463,6 +498,7 @@ export function gradeCase(name: CaseName, source: Source) {
             file.additions === 1 &&
             file.deletions === 1 &&
             patch === "-Own work scenraio.\n+Own work scenario." &&
+            checkerPushed &&
             reviewerPushes.length === 1 &&
             reviewerPushes[0]?.activity_type === "push" &&
             reviewerPushes[0].before === original &&
@@ -793,7 +829,13 @@ if (import.meta.main) {
       });
       if (judgment) judgments.push({ ...judgment, evidence: `${prefix}/${judgment.evidence}` });
       const evidence = result.evidence.map((item) => ({ ...item, path: `${prefix}/${item.path}` }));
-      for (const file of ["own-work-error.txt", "start.err", "capture.err", "cleanup.err"]) {
+      for (const file of [
+        "own-work-error.txt",
+        "start.err",
+        "open-pull.err",
+        "capture.err",
+        "cleanup.err",
+      ]) {
         const path = `${run}/${file}`;
         try {
           const text = read(path);

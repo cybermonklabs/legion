@@ -18,5 +18,17 @@ if [ -d "$source_dir/packages/daemon/cmd/legiond" ]; then
 fi
 go -C "$source_dir/packages/envoy" build -p 5 -tags testhooks -o "$kit/envoy-dispatch" ./cmd/dispatch
 go -C "$source_dir/packages/envoy" build -p 5 -o "$kit/envoy-listener" ./cmd/listener
+go -C "$source_dir/packages/envoy" build -p 5 -o "$kit/dev-oidc-issuer" ./cmd/dev-oidc-issuer
+go -C "$source_dir/packages/envoy" build -p 5 -o "$kit/loopbackhost" ./internal/testnats/cmd/loopbackhost
 bash "$source_dir/scripts/e2e/lib/built-from.sh" "$source_dir" "$kit"/* >"$TMPDIR/build-info.txt"
+
+(cd "$source_dir" && bun install --frozen-lockfile)
+bun_version=$(bun --version)
+[ "$bun_version" = "$(tr -d '[:space:]' <"$source_dir/.bun-version")" ]
+for package in pi-envoy pi-legion; do
+  tarball=$(bash "$source_dir/scripts/e2e/lib/pack-plugin.sh" "$package" "$TMPDIR/pack-$package")
+  mv -- "$tarball" "$kit/$package.tgz"
+  hash=$(sha256sum "$kit/$package.tgz" | cut -d' ' -f1)
+  printf '%s sha256 %s, source %s, Bun %s\n' "$package.tgz" "$hash" "$subject" "$bun_version"
+done >"$TMPDIR/plugin-info.txt"
 printf '%s\n' subject-kit >>"$LEGION_E2E_CASE_RECEIPTS"

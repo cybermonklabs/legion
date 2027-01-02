@@ -1280,9 +1280,6 @@ agent_key_file=${LEGION_E2E_ANTHROPIC_KEY_FILE:-}
   fail "LEGION_E2E_MODEL_ROUTE=key-file needs LEGION_E2E_ANTHROPIC_KEY_FILE, a readable file holding the model endpoint's key"
 check_repository
 read_github_route
-if [ "$scenario" = v-own-work ] && [[ $proof_case != test-* ]] && [ "$github_route" != broker ]; then
-  fail "v-own-work needs the rig's existing separate review App for exact-head GitHub approvals"
-fi
 if [ "$scenario" = v-forward-judge ] && [[ -z $proof_case || $proof_case == review-wait ]]; then
   forward_judge_prerequisites
 fi
@@ -1292,6 +1289,7 @@ if [[ $scenario = v-forward-judge || $scenario = v-own-work ]] && [ "$model_rout
 fi
 if [[ $scenario = v-forward-judge || $scenario = v-own-work ]]; then
   [ -n "$kit" ] || fail "the role proof needs a prebuilt --kit with a generation-pinned provenance file"
+  kit=$(realpath -e -- "$kit") && [ -d "$kit" ] || fail "--kit is not an existing directory"
   provenance=${LEGION_E2E_KIT_PROVENANCE:-}
   [ -f "$provenance" ] || fail "LEGION_E2E_KIT_PROVENANCE must name the kit's provenance file"
   commit=$(git -C "$source_root" rev-parse HEAD) || fail "cannot read --source's commit"
@@ -1301,7 +1299,7 @@ if [[ $scenario = v-forward-judge || $scenario = v-own-work ]]; then
     fail "cannot read the subject's commit signature record"
   jq -e --arg commit "$commit" '.sha == $commit and .verification.verified and .verification.reason == "valid"' \
     "$evidence/source-verification.json" >/dev/null || fail "GitHub could not verify the subject's commit signature"
-  kit_binaries=(legion envoy-dispatch envoy-listener)
+  kit_binaries=(legion envoy-dispatch envoy-listener dev-oidc-issuer loopbackhost)
   [ ! -d "$source_root/packages/daemon/cmd/legiond" ] || kit_binaries+=(legiond)
   cp -- "$provenance" "$evidence/kit-provenance.json"
   jq -e --arg commit "$commit" '.commit == $commit and (.archive.uri | test("^gs://[^#]+#[0-9]+$"))
@@ -1315,9 +1313,18 @@ if [[ $scenario = v-forward-judge || $scenario = v-own-work ]]; then
       "$evidence/kit-provenance.json" >/dev/null || fail "prebuilt digest does not match $binary"
     if [ "$binary" = envoy-listener ]; then verified_listener_digest=$digest; fi
   done
+  for package in pi-envoy pi-legion; do
+    tarball=$kit/$package.tgz
+    [ -f "$tarball" ] && [ ! -L "$tarball" ] || fail "the prebuilt kit has no regular $package.tgz"
+    digest=$(sha256sum "$tarball" | cut -d' ' -f1)
+    jq -e --arg name "$package.tgz" --arg digest "$digest" '.plugins[$name] == $digest' \
+      "$evidence/kit-provenance.json" >/dev/null || fail "prebuilt digest does not match $package.tgz"
+  done
   kit_verified=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binaries[@]/#/$kit/}") ||
     fail "the prebuilt kit contains a mixed or unstamped source revision"
   printf '%s\n' "$kit_verified" >"$evidence/build-info.txt"
+  dispatch_identity_issuer_bin=$kit/dev-oidc-issuer
+  prebuilt_loopbackhost=$kit/loopbackhost
 fi
 if [ -n "$ci_delivery" ]; then
   command -v openssl >/dev/null || fail "the CI delivery rig needs openssl for its disposable App key"
@@ -1356,6 +1363,10 @@ if [ "$scenario" != relay-control ]; then
   read_app_logins
   realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
   require_proof_human
+  if [ "$scenario" = v-own-work ] &&
+    { [ "$proof_human" = "$implement_app_login" ] || [ "$proof_human" = "$review_app_login" ]; }; then
+    fail "v-own-work needs a proof driver distinct from the worker GitHub actors"
+  fi
   note_github_route
 fi
 gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
@@ -1418,7 +1429,7 @@ start_docker_postgres
 note "Postgres on ${pg_url##*@} (container $rig_postgres_id)"
 dispatch_identity_start
 dispatch_broker_start
-claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
+claim_nats_host "$work" "${prebuilt_loopbackhost:-}" || fail "no loopback address could be claimed for NATS and the listener (above)"
 listener_host=$nats_host
 start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
@@ -1427,14 +1438,18 @@ if [ "$scenario" != relay-control ]; then
   dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
   dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
 
-  [ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+  if [ -z "${kit_verified:-}" ] && [ ! -d "$source_root/node_modules" ]; then
+    (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+  fi
   pin=$(<"$source_root/.omp-pin")
   mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
   for package in pi-envoy pi-legion; do
+    plugin_input=()
+    if [ -n "${kit_verified:-}" ]; then plugin_input=(--tarball "$kit/$package.tgz"); fi
     (
       cd "$source_root" &&
         bash "$source_root/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$omp_home" \
-          --dest "$work/$package" --omp "$pin"
+          --dest "$work/$package" --omp "$pin" "${plugin_input[@]}"
     ) >"$work/$package.manifest"
   done
   case $scenario in

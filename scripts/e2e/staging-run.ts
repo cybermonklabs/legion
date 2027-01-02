@@ -33,7 +33,9 @@ type Wire = {
   pull_request?: number;
   default_branch: string;
   head: { ref: string; sha: string; repo?: { full_name: string } };
-  base: { repo: { full_name: string } };
+  base: { ref?: string; repo: { full_name: string } };
+  user?: { login: string };
+  object?: { sha: string };
 };
 type Target = { mode: string; dispatch: string; project: string; repo: string; github: string };
 type Manifest = {
@@ -287,6 +289,63 @@ export function ownsBranch(run: Manifest, branch: unknown): branch is string {
           branch.slice(stem.length + 1)
         )))
   );
+}
+
+export async function openOwnWorkPull(
+  run: Manifest,
+  branch: string,
+  commit: string,
+  author: string,
+  call: (
+    target: Target,
+    path: string,
+    method?: string,
+    body?: unknown
+  ) => Promise<
+    Partial<Pick<Wire, "default_branch" | "ref" | "object" | "number" | "user" | "head" | "base">>
+  > = github
+) {
+  const target = run.target;
+  requireInput(
+    target.mode === "single-node" &&
+      target.repo === "sjawhar/legion-smoke" &&
+      /^\[staging-run (review-text|review-behavior|test-author-pass|test-ineffective) /.test(
+        run.title
+      ) &&
+      ownsBranch(run, branch) &&
+      /^[0-9a-f]{40}$/.test(commit) &&
+      author === "sjawhar-agent[bot]",
+    "own-work can open only its fixture branch as the proof driver"
+  );
+  const repo = `repos/${target.repo}`;
+  const repository = await call(target, repo);
+  const base = repository.default_branch;
+  requireInput(base && branch !== base, "GitHub returned no separate default branch");
+  const ref = await call(target, `${repo}/git/ref/heads/${encodeURIComponent(branch)}`);
+  requireInput(
+    ref.ref === `refs/heads/${branch}` && ref.object?.sha === commit,
+    "the implementer's pushed head does not match the recorded commit"
+  );
+  const pull = await call(target, `${repo}/pulls`, "POST", {
+    title: `test: independent work ${run.issue}`,
+    body: `Dispatch: ${run.issue}`,
+    head: branch,
+    base,
+    draft: false,
+  });
+  requireInput(
+    typeof pull.number === "number" &&
+      Number.isSafeInteger(pull.number) &&
+      pull.number > 0 &&
+      pull.user?.login === author &&
+      pull.head?.ref === branch &&
+      pull.head.sha === commit &&
+      pull.head.repo?.full_name === target.repo &&
+      pull.base?.ref === base &&
+      pull.base.repo.full_name === target.repo,
+    "GitHub returned a pull request with a different author, branch, or commit"
+  );
+  return { ...pull, number: pull.number };
 }
 
 export async function requireUnusedProject(
@@ -619,7 +678,7 @@ async function main() {
   const [action, ...args] = process.argv.slice(2);
   if (!action || action === "--help") {
     console.log(
-      "staging-run.ts create|start|watch|capture|track-branch|track-pr|update-verification|cleanup --run-dir DIR"
+      "staging-run.ts create|start|watch|capture|track-branch|track-pr|open-own-work-pull|update-verification|cleanup --run-dir DIR"
     );
     return;
   }
@@ -642,6 +701,7 @@ async function main() {
     capture: ["label", "session"],
     "track-pr": ["number"],
     "track-branch": ["name"],
+    "open-own-work-pull": ["name", "commit", "author"],
     "update-verification": ["verification-file"],
     cleanup: ["abort"],
   };
@@ -670,6 +730,7 @@ async function main() {
       session: { type: "string", multiple: true },
       number: single,
       name: single,
+      author: single,
       abort: boolean,
     },
   });
@@ -788,6 +849,17 @@ async function main() {
           "only an unclosed test issue may start"
         );
         result = await setStatus("todo", ["--labels-add", "legion"]);
+        break;
+      }
+      case "open-own-work-pull": {
+        requireInput(
+          v.name && v.commit && v.author && run.pulls.length === 0,
+          "open-own-work-pull needs a branch, a commit, an author and an unopened fixture"
+        );
+        const pull = await openOwnWorkPull(run, v.name, v.commit, v.author);
+        run.pulls.push(pull.number);
+        if (!run.branches.includes(v.name)) run.branches.push(v.name);
+        result = pull;
         break;
       }
       case "update-verification": {

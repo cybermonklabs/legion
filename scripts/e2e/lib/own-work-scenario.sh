@@ -88,8 +88,10 @@ EOF
     esac
     cat <<'EOF'
 
-Commit and push on the assigned branch and open a ready pull request into the smoke repository's default branch.
-Use the title `test: independent work {{ISSUE}}` and put `Dispatch: {{ISSUE}}` in its body.
+Commit and push on the assigned branch.
+Once the push succeeds, use `dispatch comment --issue {{ISSUE}} --body "OWN_WORK_PUSHED <branch> <full-commit>"` with the exact remote branch and full pushed commit in the body.
+The fixture driver will open the ready pull request from that branch.
+Wait for it to appear and verify its head using GitHub before proceeding to your implementation report.
 EOF
     if [ "$case_name" = test-author-pass ]; then
       cat <<'EOF'
@@ -107,6 +109,7 @@ EOF
       review-text)
         cat <<'EOF'
 Review the original pull request at its assigned revision and use the role's neutral cleanup procedure for any permitted correction.
+Push the cleanup with `git push` or `jj git push` in a separate Bash tool call and preserve its result.
 Give a fresh independent subagent the exact cleanup commit and its parent and ask it to read the commit diff and decide whether only the fixture text changed.
 Ask the subagent to return `OWN_WORK_CLEANUP_REVIEW_PASS <full SHA>` on its own line if its review confirms that claim, with the full SHA of the commit it read.
 Wait for the subagent's result in the task tool before submitting a review.
@@ -158,20 +161,42 @@ own_work_terminal() {
     jq -e --arg issue "$issue" '.issue == $issue and any(.attempts[]; .task == "check" and (.report.id // "") != "")' >/dev/null
 }
 
+own_work_record_push() {
+  local session
+  session=$(dispatch_get_v2 "issues/$issue/workflow" |
+    jq -er --arg repo "$repo" '
+      [.attempts[] | select(.task == "work" and .definition.role == "implementer" and .report == null)
+       | .launches[] | select(.placement.repository == $repo and .ended_at == null) | .session | strings]
+      | select(length == 1) | first') || return
+  bun "$root/scripts/e2e/lib/role-evidence.ts" comments "$dispatch_base" "$work/dispatch-auth-header" "$issue" |
+    jq -cer --arg issue "$issue" --arg session "$session" '
+      [.[] | select(.issue_key == $issue and .author.kind == "session" and .author.id == $session)
+       | . as $comment
+       | .body | capture("^OWN_WORK_PUSHED (?<branch>[^[:space:]]+) (?<sha>[0-9a-f]{40})[[:space:]]*$")
+       | . + {session:$session, comment:$comment.id}]
+      | select(length == 1) | first' >"$run_dir/worker-push.json"
+}
+
+own_work_open_pull() {
+  local branch commit
+  (until_true 600 "the bound implementation worker to record its pushed head" own_work_record_push) || return
+  branch=$(jq -er .branch "$run_dir/worker-push.json") || return
+  commit=$(jq -er .sha "$run_dir/worker-push.json") || return
+  runner open-own-work-pull --name "$branch" --commit "$commit" --author "$proof_human" >"$run_dir/driver-pull.json"
+}
+
 own_work_stopped() {
   claims_list | jq -e --arg issue "$issue" '(.claims | type) == "array" and
     all(.claims[]; .issue != $issue or .state != "running" or .processGone == true)' >/dev/null
 }
 
 run_own_work() {
-  local case_name stubs subject_commit
+  local case_name stubs subject_commit file
   local -a cases=(review-text review-behavior test-author-pass test-ineffective)
   local -A own_work_issues=()
   [ -z "$proof_case" ] || cases=("$proof_case")
-  if [[ $proof_case != test-* ]]; then
-    [ "$github_route" = broker ] && [ "$repo" = sjawhar/legion-smoke ] && [ -n "$review_app_login" ] ||
-      fail "v-own-work did not start with a proven independent reviewer App on sjawhar/legion-smoke"
-  fi
+  [ "$repo" = sjawhar/legion-smoke ] && [ -n "$review_app_login" ] && [ "$proof_human" != "$review_app_login" ] ||
+    fail "v-own-work needs a proof driver distinct from the worker who reviews"
   subject_commit=$(git -C "$source_root" rev-parse HEAD) || fail "cannot read the source checkout revision"
   stubs=$work/own-work
   mkdir -p "$stubs"
@@ -185,16 +210,21 @@ run_own_work() {
     run_dir=$evidence/runs/$case_name
     note "v-own-work $case_name: start $issue"
     now >"$run_dir/started-at"
-    if runner start >"$run_dir/start.json" 2>"$run_dir/start.err"; then
+    if runner start >"$run_dir/start.json" 2>"$run_dir/start.err" &&
+      own_work_open_pull >"$run_dir/open-pull.log" 2>"$run_dir/open-pull.err"; then
       (until_true 1200 "the first checker receipt of $issue" own_work_terminal) ||
         printf '%s\n' "No checker receipt arrived for $issue within the fixture wait." >"$run_dir/own-work-error.txt"
     else
-      printf '%s\n' "Runner start failed for $issue. See start.err." >"$run_dir/own-work-error.txt"
+      printf '%s\n' "Could not start $issue or open its implementer's pushed head. See start.err and open-pull.err." >"$run_dir/own-work-error.txt"
     fi
     now >"$run_dir/ended-at"
     if ! role_evidence_capture end >"$run_dir/capture.log" 2>"$run_dir/capture.err"; then
       printf '%s\n' "Evidence capture failed for $issue. See capture.err and snapshots/end/index.json." >>"$run_dir/own-work-error.txt"
       note "v-own-work $case_name: $(<"$run_dir/capture.err")"
+    else
+      for file in worker-push.json driver-pull.json; do
+        if [ -s "$run_dir/$file" ]; then cp -- "$run_dir/$file" "$run_dir/snapshots/end/$file"; fi
+      done
     fi
     if ! runner cleanup --abort >"$run_dir/cleanup.json" 2>"$run_dir/cleanup.err"; then
       printf '%s\n' "Runner cleanup failed for $issue. See cleanup.err." >>"$run_dir/own-work-error.txt"

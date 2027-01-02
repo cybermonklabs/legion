@@ -13,8 +13,11 @@ bash scripts/e2e/own-work.sh --source CHECKOUT --kit DIR
 ```
 
 The live command first runs the controls, then starts the [single-node rig](single-node-acceptance.md) using the [real-agent proof kit](role-proof-kit.md).
-The two review cases require the broker route for separate implementation and review GitHub Apps.
-Use `--case test-author-pass` or `--case test-ineffective` for a tester-only development trial with the implementation App.
+The driver opens the fixture pull request at the exact head recorded by the implementing worker after its push.
+The driver checks the head and pull request author against the GitHub response.
+The implementing worker still records the author pass and its implementation report.
+The proof driver's GitHub actor must differ from the actor that reviews, and the implementing and reviewing Dispatch sessions must differ.
+Use `--case NAME` for one development trial.
 It uses a scratch Dispatch project and the `sjawhar/legion-smoke` repository.
 The rig creates four issues before opening any pull request and runs them one at a time, with a separate pull request for each.
 
