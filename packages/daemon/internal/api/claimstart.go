@@ -308,7 +308,7 @@ func (s *server) startNeedsSlot(ctx context.Context, c supervise.Claim) (bool, e
 		return false, err
 	}
 	_, waits, err := s.restartedIssue(ctx, c.Issue, working)
-	return waits != nil, err
+	return waits != nil && s.pool == nil, err
 }
 
 func (s *server) restartedIssue(ctx context.Context, issue string, working phase.Phase) (recorded *record.Issue, waits *slotWait, err error) {
