@@ -27,7 +27,7 @@ case $program in omp | claude-code | codex) ;; *) echo "--program is omp, claude
 started=$SECONDS
 note() { printf '%s %4ss  %s\n' "$(date -u +%H:%M:%S)" "$((SECONDS - started))" "$*"; }
 fail() { said=$*; exit 2; }
-verdict=UNKNOWN said=''
+verdict=UNKNOWN said='' judged=''
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
@@ -42,7 +42,7 @@ person=kind-proof-operator@example.com
 database_image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 
 [ "$(uname -m)" = x86_64 ] || fail "the gVisor release and the programs it builds are for x86_64, and this machine is $(uname -m)"
-for tool in docker go git kubectl curl jq bun openssl zstd tar envsubst; do
+for tool in docker go git kubectl curl jq bun openssl zstd tar; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 [ -d "$root/node_modules" ] || fail "run \`bun install --frozen-lockfile\` at the checkout's root first"
@@ -50,7 +50,7 @@ done
 script='' steps=''
 if [ "$case" != up ]; then
   line=$(sed -n "s/^alone //; / --program $program / { / --case $case\( \|\$\)/p; }" "$root"/scripts/e2e/agent-*.runs |
-    { [ -n "$run" ] && grep -E -- " --run $run( |\$)" || sed -n 1p; } | sed -n 1p)
+    { if [ -n "$run" ]; then grep -E -- " --run $run( |\$)"; else sed -n 1p; fi; } | sed -n 1p)
   [ -n "$line" ] || fail "no file scripts/e2e/agent-*.runs has the case $case${run:+ with the run $run} for $program"
   script=${line%% *}
   spec=$(sed -n 's/.* --spec-file \([^ ]*\).*/\1/p' <<<"$line")
@@ -88,7 +88,7 @@ collect() {
 }
 
 cleanup() {
-  local status=$? child
+  local child status
   trap '' INT TERM
   trap - EXIT
   set +e
@@ -99,9 +99,9 @@ cleanup() {
   kind_sandbox_teardown 0 "$evidence" || echo "the cluster was not removed" >&2
   kind_sandbox_remove_container "$database"
   sudo -n rm -rf "$work" 2>/dev/null || rm -rf "$work" 2>/dev/null || echo "could not remove $work" >&2
-  case $status in
-    0) verdict=PASS said=${said:-the case holds} ;;
-    1) verdict=FAIL said=${said:-the case does not hold} ;;
+  case $judged in
+    0) verdict=PASS status=0 said=${said:-the case holds} ;;
+    1) verdict=FAIL status=1 said=${said:-the case does not hold} ;;
     *) verdict=UNKNOWN status=2 said=${said:-a step of the system did not work} ;;
   esac
   note "the evidence is in $evidence"
@@ -111,6 +111,15 @@ cleanup() {
 control_applied=
 trap cleanup EXIT
 trap 'said="it was ended by a signal"; exit 2' INT TERM
+
+filled() {
+  local text name
+  text=$(<"$1")
+  for name in PODS_REACH LEGION_E2E_IMAGE PROJECT PASS_THROUGH BROKER_URL ACP_ROLES; do
+    text=${text//"\${$name}"/${!name}}
+  done
+  printf '%s\n' "$text"
+}
 
 answers() {
   local url=$1 seconds=$2
@@ -246,8 +255,10 @@ answers "http://127.0.0.1:8770/repos/$repository" 30 || { tail -n 20 "$evidence/
 
 note "the pass-through"
 kind_k_within 60 -n legion create configmap agent-staging --from-file="$root/scripts/e2e/agent-staging.ts" >/dev/null
-PODS_REACH=$reach LEGION_E2E_IMAGE=$worker envsubst '$PODS_REACH $LEGION_E2E_IMAGE' <"$root/scripts/e2e/kind-case/agent-staging.yaml" |
-  kind_k_within 60 apply -f - >/dev/null
+# shellcheck disable=SC2034 # filled reads each of these by its name
+PODS_REACH=$reach LEGION_E2E_IMAGE=$worker PROJECT=$project PASS_THROUGH=$pass_through BROKER_URL=$kind_broker_url \
+  ACP_ROLES=${KIND_CASE_ACP_ROLES:-implementer}
+filled "$root/scripts/e2e/kind-case/agent-staging.yaml" | kind_k_within 60 apply -f - >/dev/null
 
 note "the daemon"
 (
@@ -262,17 +273,18 @@ note "the daemon"
 )
 kind_k_within 60 -n legion create secret generic legion-daemon-files --from-file="$work/daemon" >/dev/null
 kind_k_within 60 -n legion create secret generic "legion-$token-providers" --from-file=SESSION_DSN="$work/session-dsn" >/dev/null
-export PODS_REACH=$reach LEGION_E2E_IMAGE=$worker PROJECT=$project PASS_THROUGH=$pass_through BROKER_URL=$kind_broker_url
-export ACP_ROLES=${KIND_CASE_ACP_ROLES:-implementer}
-envsubst '$PODS_REACH $LEGION_E2E_IMAGE $PROJECT $PASS_THROUGH $BROKER_URL $ACP_ROLES' <"$root/scripts/e2e/kind-case/legion.yaml" >"$work/legion.yaml"
+filled "$root/scripts/e2e/kind-case/legion.yaml" >"$work/legion.yaml"
 case $program in
   claude-code) printf 'worker_backends: {implementer: claude}\n' >>"$work/legion.yaml" ;;
   codex) printf 'worker_backends: {implementer: codex}\n' >>"$work/legion.yaml" ;;
 esac
+if [ "$case" = hung-call ]; then
+  printf 'tool_call_limit_seconds: 120\nmodel_call_limit_seconds: 240\nwait_call_limit_seconds: 480\n' >>"$work/legion.yaml"
+fi
 cp "$work/legion.yaml" "$evidence/legion.yaml"
 kind_k_within 60 -n legion create configmap legion-config --from-file=legion.yaml="$work/legion.yaml" --dry-run=client -o yaml |
   kind_k_within 60 apply -f - >/dev/null
-envsubst '$PODS_REACH $LEGION_E2E_IMAGE $PROJECT $PASS_THROUGH $BROKER_URL' <"$root/scripts/e2e/kind-case/daemon.yaml" | kind_k_within 60 apply -f - >/dev/null
+filled "$root/scripts/e2e/kind-case/daemon.yaml" | kind_k_within 60 apply -f - >/dev/null
 kind_k_within 60 -n kube-system get configmap coredns -o json |
   jq '.data.Corefile |= sub("\\.:53 \\{\n"; ".:53 {\n    rewrite name exact github.com github-standin.legion.svc.cluster.local\n    rewrite name exact api.github.com github-standin.legion.svc.cluster.local\n    rewrite name exact uploads.github.com github-standin.legion.svc.cluster.local\n    rewrite name exact codeload.github.com github-standin.legion.svc.cluster.local\n")' |
   kind_k_within 60 apply -f - >/dev/null 2>&1
@@ -297,15 +309,14 @@ STAGING_RUN_SCRATCH_TOKEN=$(<"$(address .dispatch.token_file)")
 KIND_CASE_MODEL_LOG=$evidence/model.jsonl KIND_CASE_GITHUB_LOG=$evidence/github.jsonl KIND_CASE_NODE=$kind_node
 export STAGING_RUN_DISPATCH_BIN STAGING_RUN_SCRATCH_TOKEN KIND_CASE_MODEL_LOG KIND_CASE_GITHUB_LOG KIND_CASE_NODE
 
-judged=0
+answered=0
 if [ "$case" = up ]; then
   note "one agent takes its task"
-  "$root/scripts/e2e/kind-case/up.sh" "$evidence/case" 2>&1 | tee "$evidence/case.log" || judged=$?
+  "$root/scripts/e2e/kind-case/up.sh" "$evidence/case" 2>&1 | tee "$evidence/case.log" || answered=$?
 else
   note "$line"
   "$root/scripts/e2e/$script" --program "$program" --case "$case" ${run:+--run "$run"} ${spec:+--spec-file "$root/scripts/e2e/$spec"} \
-    --run-dir "$evidence/case" 2>&1 | tee "$evidence/case.log" || judged=$?
+    --run-dir "$evidence/case" 2>&1 | tee "$evidence/case.log" || answered=$?
 fi
 said=$(sed -n '$p' "$evidence/case.log")
-[ "$judged" -le 2 ] || judged=2
-exit "$judged"
+judged=$answered
