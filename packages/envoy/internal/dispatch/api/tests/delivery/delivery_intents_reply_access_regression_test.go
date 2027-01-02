@@ -270,8 +270,8 @@ func TestUnpinnedRoleRouteStillAcceptsTheLiveHoldersReply(t *testing.T) {
 func TestMentionReplyDuringSendUsesTheRelaysPin(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
-	listener, listenerState := apitest.NewMentionListenerOn(t, clock.Now)
-	landed, release := listenerState.HoldAnswer("s1")
+	listener := apitest.NewMentionListener(t)
+	landed, release := listener.HoldAnswer("s1")
 	defer release()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Reply before receipt", "before")

@@ -35,6 +35,13 @@ func (e *Envoy) AnswerPublish(answer http.HandlerFunc) {
 	e.publish = answer
 }
 
+// AnswerRoleSend has answer be the answer of the listener to each send for a role, which is recorded as sent.
+func (e *Envoy) AnswerRoleSend(answer http.HandlerFunc) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.roleSend = answer
+}
+
 // AnswerEachRole is AnswerRole for every role that has no answer of its own.
 func (e *Envoy) AnswerEachRole(answer http.HandlerFunc) { e.AnswerRole("", answer) }
 
@@ -130,8 +137,12 @@ func (e *Envoy) takeRoleSend(w http.ResponseWriter, r *http.Request, request lis
 	e.stored[id] = true
 	send.EventID = cmp.Or(send.EventID, "event-of-"+send.Key)
 	e.sends = append(e.sends, send)
-	landed := e.landed
+	landed, answer := e.landed, e.roleSend
 	e.mu.Unlock()
+	if answer != nil {
+		answer(w, r)
+		return
+	}
 	if landed != nil {
 		if err := landed(r.Context(), send); err != nil {
 			WriteJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: err.Error(), Code: listenerwire.CodeMaybeStored})

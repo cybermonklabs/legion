@@ -112,8 +112,8 @@ func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 
 	for _, delivery := range deliveries {
 		sends := rig.listened.sendsOf(delivery.body)
-		if len(sends) != 1 || sends[0].idempotencyKey != delivery.intent.DedupeID {
-			t.Errorf("the stand-in took %q of %s, want one send under the intent's dedupe id %q", sends, delivery.name, delivery.intent.DedupeID)
+		if len(sends) != 1 || sends[0].Send.Key != delivery.intent.DedupeID {
+			t.Errorf("Envoy took %q of %s, want one send under the intent's dedupe id %q", sends, delivery.name, delivery.intent.DedupeID)
 		}
 	}
 	rig.requireMessageCreated(t, message.body, message.post, testwait.Receive(t, "the direct message to answer", answered))
@@ -232,7 +232,7 @@ func requireSweepSendsNothing(t *testing.T, rig *intentRig, when string, deliver
 	requireSentOnce := func() {
 		for _, delivery := range deliveries {
 			if sends := rig.listened.sendsOf(delivery.body); len(sends) > 1 {
-				t.Fatalf("%s, this build's delivery sweep sent %s again: the stand-in took %q", when, delivery.name, sends)
+				t.Fatalf("%s, this build's delivery sweep sent %s again: Envoy took %q", when, delivery.name, sends)
 			}
 		}
 	}

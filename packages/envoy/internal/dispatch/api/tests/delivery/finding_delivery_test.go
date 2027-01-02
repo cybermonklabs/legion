@@ -3,13 +3,9 @@
 package delivery_test
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.T) {
@@ -43,31 +39,12 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 		t.Run(fmt.Sprintf("the fix is %s, its session gone %t", row.fix, row.gone), func(t *testing.T) {
 			t.Parallel()
 			f := testserver.NewHeldFinding(t)
-			var mu sync.Mutex
-			var sent []string
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-					var send listenerwire.SendRequest
-					if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
-						t.Errorf("decode a send: %v", err)
-					}
-					mu.Lock()
-					sent = append(sent, send.IdempotencyKey)
-					mu.Unlock()
-					core.WriteJSON(w, http.StatusOK, map[string]string{
-						"event_id": "envelope-finding", "recipient": apitest.TourRecipient,
-						"recipient_state": dispatchenvoy.StateLive, "state": dispatchenvoy.SendStateConnected,
-					})
-				case r.URL.Path == "/v1/registry/"+apitest.TourRecipient && !row.gone:
-					core.WriteJSON(w, http.StatusOK, apitest.ReadAsBeforeLiveRow(apitest.TourRecipient, "fixer", []string{"steer", "aside", "btw"}))
-				default:
-					core.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "no live session " + apitest.TourRecipient, "state": dispatchenvoy.StateGone})
-				}
-			}))
-			t.Cleanup(listener.Close)
+			listener := envoytest.New(t)
+			if !row.gone {
+				listener.Set(envoytest.Live(apitest.TourRecipient, "fixer", "steer", "aside", "btw"))
+			}
 			publisher := conversations.NewAgentPublishRecorder()
-			(*api.ServerDepsForTest(f.Served)).Envoy = dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
+			(*api.ServerDepsForTest(f.Served)).Envoy = listener.Direct(dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
 			(*api.ServerDepsForTest(f.Served)).AgentPublisher = publisher
 			bound := model.IntentSendWindow
 			if row.gone {
@@ -84,10 +61,8 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 				f.RelayCheckedPast(t, bound)
 			}
 
-			mu.Lock()
-			defer mu.Unlock()
-			if !slices.Equal(sent, slices.Repeat([]string{f.Intent.DedupeID}, row.sends)) {
-				t.Errorf("the listener took the sends %q, want %d of %q", sent, row.sends, f.Intent.DedupeID)
+			if sent := apitest.KeysOf(listener); !slices.Equal(sent, slices.Repeat([]string{f.Intent.DedupeID}, row.sends)) {
+				t.Errorf("Envoy took the sends %q, want %d of %q", sent, row.sends, f.Intent.DedupeID)
 			}
 			if published := publisher.Published(); len(published) != row.published {
 				t.Errorf("the queue took %+v, want %d", published, row.published)

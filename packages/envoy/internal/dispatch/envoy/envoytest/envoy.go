@@ -191,12 +191,14 @@ type Envoy struct {
 	roles      map[string]string
 	answers    map[string]http.HandlerFunc
 	publish    http.HandlerFunc
+	roleSend   http.HandlerFunc
 	around     func() func()
 	before     []func(context.Context, Call) error
 	landed     func(context.Context, Send) error
 	calls      []Call
 	sends      []Send
 	stored     map[string]bool
+	held       map[string]bool
 	resolved   map[string]Send
 }
 
@@ -207,7 +209,7 @@ func New(t testing.TB, sessions ...Session) *Envoy {
 	t.Helper()
 	e := &Envoy{
 		t: t, sessions: map[string]Session{}, follows: map[string]Follow{}, successors: map[string]listenerwire.SessionSuccessors{},
-		roles: map[string]string{}, answers: map[string]http.HandlerFunc{}, stored: map[string]bool{}, resolved: map[string]Send{},
+		roles: map[string]string{}, answers: map[string]http.HandlerFunc{}, stored: map[string]bool{}, held: map[string]bool{}, resolved: map[string]Send{},
 	}
 	e.Set(sessions...)
 	server := httptest.NewServer(http.HandlerFunc(e.serveListener))
@@ -320,6 +322,13 @@ func (e *Envoy) SetFollow(session string, follow Follow) {
 	e.follows[session] = follow
 }
 
+// AlreadyHolds has the stream hold each message to session before it comes, so that each is a repeat.
+func (e *Envoy) AlreadyHolds(session string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.held[session] = true
+}
+
 // Following is the topics that session follows.
 func (e *Envoy) Following(session string) []string {
 	e.mu.Lock()
@@ -387,11 +396,11 @@ func (e *Envoy) Asked() []string {
 	return asked
 }
 
-// Each is each call so far that asked ask, in order, also one that failed.
+// Each is each call so far that asked ask, or that asked anything for "", in order, also one that failed.
 func (e *Envoy) Each(ask string) []Call {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return slices.DeleteFunc(slices.Clone(e.calls), func(call Call) bool { return call.Ask != ask })
+	return slices.DeleteFunc(slices.Clone(e.calls), func(call Call) bool { return ask != "" && call.Ask != ask })
 }
 
 // Calls is how many calls so far asked ask, of session where it is not empty.

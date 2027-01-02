@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1179,19 +1180,20 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	t.Parallel()
 	const late = 40 * time.Millisecond
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
+	holder := envoytest.Live("ses-sre", "worker")
+	holder.Roles = []string{"sre"}
+	listener := envoytest.New(t, holder)
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskEverySession {
+			return nil
 		}
 		select {
 		case <-time.After(late):
-		case <-r.Context().Done():
-			return
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
-	}))
-	testcleanup.Add(t, listener.Close)
+	})
 	logged, logger := apitest.ServerLog()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastTheRun, Logger: logger})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))), (*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(served))) = 0, 0, apitest.PastTheRun
@@ -1206,7 +1208,7 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	rows := apitest.DecodeBody[[]apitest.RoutedIssue](t, routed)
 	row := slices.IndexFunc(rows, func(issue apitest.RoutedIssue) bool { return issue.Key == key })
 	if row < 0 || apitest.ReachText(rows[row].RouteStatus, rows[row].RouteHolder) != "live ses-sre" {
-		t.Fatalf("the list of TEST reads %+v, want %s live ses-sre: the read did not read the listener's answer", rows, key)
+		t.Fatalf("the list of TEST reads %+v, want %s live ses-sre: the read did not read Envoy's answer", rows, key)
 	}
 	unrouted := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACCESS", nil, "alice")
 	if unrouted.Code != http.StatusOK {

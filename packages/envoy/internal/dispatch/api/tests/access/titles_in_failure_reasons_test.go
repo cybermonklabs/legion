@@ -27,9 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -43,69 +42,51 @@ const (
 	reasonRole       = "role:legion-hidden-tester"
 )
 
-type reasonState struct {
-	state string
-	seen  time.Time
-}
-
+// reasonListener is an Envoy whose sessions are those that titles names, each seen now where seen does not say
+// when.
 type reasonListener struct {
+	*envoytest.Envoy
+
 	mu       sync.Mutex
 	titles   map[string]string
-	states   map[string]reasonState
+	seen     map[string]time.Time
 	roles    map[string][]string
 	steers   string
 	down     bool
 	onLookup func()
 }
 
+func newReasonListener(t *testing.T, titles map[string]string) *reasonListener {
+	t.Helper()
+	l := &reasonListener{Envoy: envoytest.New(t)}
+	l.Before(func(_ context.Context, call envoytest.Call) error {
+		l.mu.Lock()
+		down, onLookup := l.down, l.onLookup
+		l.mu.Unlock()
+		if call.Ask == envoytest.AskPresent && onLookup != nil {
+			onLookup()
+		}
+		if down {
+			return envoytest.Unavailable("no responders")
+		}
+		return nil
+	})
+	l.set(func(l *reasonListener) { l.titles = titles })
+	return l
+}
+
 func (l *reasonListener) set(change func(*reasonListener)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.Forget(slices.Collect(maps.Keys(l.titles))...)
 	change(l)
-}
-
-func (l *reasonListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	l.mu.Lock()
-	titles, steers, down, onLookup := maps.Clone(l.titles), l.steers, l.down, l.onLookup
-	states, roles := maps.Clone(l.states), maps.Clone(l.roles)
-	l.mu.Unlock()
-	answer := func(status int, body any) {
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(body)
-	}
-	record := func(session string) map[string]any {
-		modes := []string{"btw"}
-		if session == steers {
-			modes = append(modes, "steer")
+	for id, title := range l.titles {
+		session := envoytest.Live(id, title, "btw").SeenAt(l.seen[id])
+		if id == l.steers {
+			session.Capabilities = append(session.Capabilities, "steer")
 		}
-		listed, set := states[session]
-		if !set {
-			listed = reasonState{state: envoy.StateLive, seen: time.Now()}
-		}
-		return map[string]any{"session_id": session, "title": titles[session], "dir": "/srv", "machine_id": "a-machine",
-			"roles": append([]string{}, roles[session]...), "capabilities": modes, "state": listed.state, "last_seen": listed.seen.UnixMilli()}
-	}
-	session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/")
-	if lookup && onLookup != nil {
-		onLookup()
-	}
-	switch {
-	case down:
-		answer(http.StatusServiceUnavailable, map[string]any{"error": "the listener cannot read its registry"})
-	case lookup && titles[session] != "":
-		answer(http.StatusOK, record(session))
-	case lookup:
-		answer(http.StatusNotFound, map[string]any{"error": "no live session " + session})
-	case r.URL.Path == "/v1/sessions":
-		sessions := []map[string]any{}
-		for _, session := range slices.Sorted(maps.Keys(titles)) {
-			sessions = append(sessions, record(session))
-		}
-		answer(http.StatusOK, sessions)
-	case r.URL.Path == "/v1/interests/":
-		answer(http.StatusOK, []any{})
-	default:
-		answer(http.StatusNotFound, map[string]any{"error": "not found"})
+		session.Dir, session.MachineID, session.Roles = "/srv", "a-machine", l.roles[id]
+		l.Set(session)
 	}
 }
 
@@ -124,12 +105,10 @@ type reasonWorld struct {
 func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reasonWorld)) *reasonWorld {
 	t.Helper()
 	own := uuid.NewString()
-	w := &reasonWorld{listener: &reasonListener{titles: map[string]string{
+	w := &reasonWorld{listener: newReasonListener(t, map[string]string{
 		apitest.SightHiddenSession: reasonTitle, reasonOtherAgent: reasonTitle, own: reasonTitle, reasonOpenAgent: reasonOpenTitle,
-	}}}
-	server := httptest.NewServer(w.listener)
-	testcleanup.Add(t, server.Close)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true, Tracer: tracer})
+	})}
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: w.listener.URL, NoAgentPublisher: true, Tracer: tracer})
 	w.member = reasonReader{name: "a member of the agent's project", login: apitest.SightControl, told: true}
 	w.outsider = reasonReader{name: "an outsider", login: apitest.SightOutsider}
 	w.restricted = reasonReader{name: "a restricted member", login: apitest.SightRestricted}

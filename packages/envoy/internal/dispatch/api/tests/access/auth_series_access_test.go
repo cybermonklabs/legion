@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roundtrip"
 )
 
@@ -244,14 +246,7 @@ func TestReadsBesideEachOtherAreObservedForTheTimeTheyTookTogether(t *testing.T)
 // hold; serveRead keeping the run's context as it is gives the agent's read a timer of its own.
 func TestARostersVisibilityReadIsObservedForItsRequestAndNotForAnAgentsRun(t *testing.T) {
 	t.Parallel()
-	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(`[{"session_id":"ses-first","title":"First fixture","last_seen":100}]`))
-	}))
-	testcleanup.Add(t, envoy.Close)
+	listener := envoytest.New(t, envoytest.Live("ses-first", "First fixture"))
 	registry := metrics.New()
 	timers := make(chan *core.AuthTimeForTest, 8)
 	held := apitest.NewHeldStatement(t, access.RosterSessionsSQL)
@@ -259,19 +254,19 @@ func TestARostersVisibilityReadIsObservedForItsRequestAndNotForAnAgentsRun(t *te
 		timers <- core.AuthTimeOfForTest(ctx)
 		return true
 	}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoy.URL, Metrics: registry, Tracer: held})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Metrics: registry, Tracer: held})
+	agents, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { agents.Close(clock.Real(), time.Now().Add(time.Second)) })
 	apitest.CreateReferenceAPIProject(t, handler, "ROST")
 	apitest.CreateReferenceAPIProject(t, handler, "HIDE")
 	apitest.SeedExec(t, database, "a project of another person's made private", `update projects set owner = 'bob', visibility = 'private' where key = 'HIDE'`)
 	apitest.SeedExec(t, database, "the sessions' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, database, "the session's project", `insert into session_projects (session_id, project_key) values ('ses-first', 'ROST')`)
 	run := apitest.StartCommandBarRun(t, handler, "alice")
-	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	client := agentwire.Client{Path: agents.Path(), Secret: agents.Secret()}
 	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "roster"})
 	if err != nil || claim.Run == nil || claim.Run.ID != run {
 		t.Fatalf("claim the run %s: %+v %v", run, claim, err)
@@ -322,16 +317,13 @@ func (r slowPodReader) Bindings(ctx context.Context) (map[string]podview.Binding
 func TestTheWaitForThePodsBindingsIsObservedWhereItOnlyDecidesWhatItsCallerSees(t *testing.T) {
 	t.Parallel()
 	const bindingsHeld = time.Second
-	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"ses-of-a-pod","title":"Hidden","last_seen":100},{"session_id":"ses-seen","title":"Seen","last_seen":100}]`))
-	}))
-	testcleanup.Add(t, envoy.Close)
+	listener := envoytest.New(t, envoytest.Live("ses-of-a-pod", "Hidden"), envoytest.Live("ses-seen", "Seen"))
 	registry := metrics.New()
 	pods := slowPodReader{
 		FakePodReader: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-of-a-pod": {Owner: "alice"}, "ses-seen": {Owner: "bob"}}},
 		wait:          func() { testwait.Span(t, bindingsHeld, apitest.WhyAccessIsHeld) },
 	}
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoy.URL, Metrics: registry, PodView: pods})
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Metrics: registry, PodView: pods})
 	apitest.CreateReferenceAPIProject(t, handler, "ROST")
 	apitest.CreateReferenceAPIProject(t, handler, "HIDE")
 	apitest.SeedExec(t, database, "a project of another person's made private", `update projects set owner = 'bob', visibility = 'private' where key = 'HIDE'`)
@@ -408,17 +400,14 @@ func TestAnUndosWriteReadsItsPersonsGrantsInItsObservedAuthTime(t *testing.T) {
 func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, path string
-		label      core.AuthCredentialForTest
-		status     int
-		envoy      func(*testing.T) http.Handler
-		request    func(*testing.T, testserver.TestServerOptions) (http.Handler, *http.Request)
+		name, ask string
+		label     core.AuthCredentialForTest
+		status    int
+		move      *listenerwire.LiveMoveRegistration
+		request   func(*testing.T, testserver.TestServerOptions) (http.Handler, *http.Request)
 	}{
-		{"a session's read of a direct conversation it is not in", "/v1/sessions/s1/successors", core.AuthSharedTokenForTest, http.StatusForbidden,
-			func(t *testing.T) http.Handler {
-				live, sent := true, []map[string]any{}
-				return apitest.SessionListenerHandler(t, &live, &sent)
-			},
+		{"a session's read of a direct conversation it is not in", envoytest.AskSuccessors, core.AuthSharedTokenForTest, http.StatusForbidden,
+			nil,
 			func(t *testing.T, options testserver.TestServerOptions) (http.Handler, *http.Request) {
 				handler, database, _ := testserver.NewTestServer(t, options)
 				created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": "Where is the dashboard?", "delivery": "aside"}, "alice")
@@ -431,14 +420,8 @@ func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
 				request.Header.Set("Authorization", "Bearer agent-token")
 				return handler, request
 			}},
-		{"a box's reservation of its session's move", "/v1/registry/" + apitest.BrokerTestSession, core.AuthBrokerTokenForTest, http.StatusForbidden,
-			func(*testing.T) http.Handler {
-				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]string{
-						"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson, "key_thumbprint": "another-key",
-					})
-				})
-			},
+		{"a box's reservation of its session's move", envoytest.AskRead, core.AuthBrokerTokenForTest, http.StatusForbidden,
+			&listenerwire.LiveMoveRegistration{SessionID: apitest.BrokerTestSession, RegistrationPrincipal: "person:" + apitest.BrokerTestPerson, KeyThumbprint: "another-key"},
 			func(t *testing.T, options testserver.TestServerOptions) (http.Handler, *http.Request) {
 				options.Oidc = apitest.NewServiceTokenIssuer(t).Verifier(t)
 				options.SessionMoveConsumers = []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}}
@@ -449,11 +432,8 @@ func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
 				return rig.Handler, box.Presenting(t, http.MethodPost, "/api/v2/session-moves", "a-box-token",
 					map[string]string{"sandbox_uid": "019a0000-1234-7000-8000-000000000003", "registration_proof": "a-proof"})
 			}},
-		{"a delegated token's reply to a delivery of another session", "/v1/sessions/s1/successors", core.AuthBrokerTokenForTest, http.StatusForbidden,
-			func(t *testing.T) http.Handler {
-				live, sent := true, []map[string]any{}
-				return apitest.SessionListenerHandler(t, &live, &sent)
-			},
+		{"a delegated token's reply to a delivery of another session", envoytest.AskSuccessors, core.AuthBrokerTokenForTest, http.StatusForbidden,
+			nil,
 			func(t *testing.T, options testserver.TestServerOptions) (http.Handler, *http.Request) {
 				rig, caller := testserver.NewBrokerTokenRigOn(t, options, apitest.ServeDelegationForTest), testserver.NewBrokerCaller(t)
 				rig.Broker.SaysRaw("a-delegated-token", apitest.DelegationWireAnswer(t, caller.Jkt, "s2"))
@@ -468,17 +448,24 @@ func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			answers := row.envoy(t)
 			asked, release := make(chan struct{}, 1), make(chan struct{})
 			var holding atomic.Bool
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if holding.Load() && r.URL.Path == row.path {
-					asked <- struct{}{}
-					<-release
+			listener := apitest.SessionListener(t)
+			if row.move != nil {
+				listener.SetLiveMove(row.move.SessionID, *row.move)
+			}
+			listener.Before(func(ctx context.Context, call envoytest.Call) error {
+				if !holding.Load() || call.Ask != row.ask {
+					return nil
 				}
-				answers.ServeHTTP(w, r)
-			}))
-			testcleanup.Add(t, listener.Close)
+				asked <- struct{}{}
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
 			registry := metrics.New()
 			handler, request := row.request(t, testserver.TestServerOptions{Metrics: registry, EnvoyURL: listener.URL})
 			before, sum := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, row.label)

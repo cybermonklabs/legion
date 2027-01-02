@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -53,19 +55,15 @@ type heldRig struct {
 
 func newHeldRig(t *testing.T) heldRig {
 	t.Helper()
-	rig := newHeldRigWith(t, envoy.StateLive)
+	rig := newHeldRigWith(t, time.Now())
 	storetest.TurnRowSecurityOn(t, rig.Database)
 	return rig
 }
 
-func newHeldRigWith(t *testing.T, reporterState string) heldRig {
+func newHeldRigWith(t *testing.T, reporterSeen time.Time) heldRig {
 	t.Helper()
-	reporter := apitest.StatesSession(heldSession, apitest.StatesSeen)
-	reporter["state"] = reporterState
-	listenerURL, _ := testserver.NewFakeListener(t, nil, []map[string]any{
-		reporter, apitest.StatesSession(heldIdle, apitest.StatesSeen),
-	})
-	rig := heldRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listenerURL})}
+	listener := envoytest.New(t, apitest.StatesSession(heldSession).SeenAt(reporterSeen), apitest.StatesSession(heldIdle))
+	rig := heldRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})}
 	apitest.CreateTestProject(t, rig.Handler, apitest.BrokerTestProject)
 	rig.reporter = rig.Agent(t, heldSession, apitest.BrokerTestPerson, "the-reporter's-token")
 	rig.report(t, "the reporter's first use", rig.reporter, 0, "")
@@ -195,7 +193,7 @@ func TestASessionReportsTheMessagesItHoldsAndTheListsShowThem(t *testing.T) {
 
 func TestTheListsShowNoHeldMessagesOfASessionThatIsNotLive(t *testing.T) {
 	t.Parallel()
-	rig := newHeldRigWith(t, envoy.StateUnresponsive)
+	rig := newHeldRigWith(t, time.Now().Add(-10*time.Minute))
 	rig.report(t, "the report", rig.reporter, 2, model.HeldRecordUnsaved)
 	if held, _ := rig.stored(t); held != "2 "+model.HeldRecordUnsaved {
 		t.Fatalf("the session holds %s after the report, want 2 %s", held, model.HeldRecordUnsaved)
@@ -326,7 +324,7 @@ func TestTheHeldColumnsHoldACountAboveZeroWithAReasonOrNeither(t *testing.T) {
 func TestAHeldReportOfASessionWithNoRecordMakesNone(t *testing.T) {
 	t.Parallel()
 	const session = "ses_held_unrecorded"
-	rig := newHeldRigWith(t, envoy.StateLive)
+	rig := newHeldRigWith(t, time.Now())
 	report := rig.Agent(t, session, apitest.BrokerTestPerson, "the unrecorded session's token")
 	path := "/api/v2/agents/" + session
 	mend := breakSessionUse(t, rig.Database, useWriteRefused, session)

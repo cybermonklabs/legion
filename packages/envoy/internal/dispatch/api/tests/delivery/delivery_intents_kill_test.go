@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,7 +34,6 @@ const killBeforeDeliveryCommitEnv = "DISPATCH_TEST_KILL_BEFORE_DELIVERY_COMMIT"
 
 type killCopyMarker struct {
 	Database string `json:"database"`
-	Listener string `json:"listener"`
 	Issue    string `json:"issue"`
 	Body     string `json:"body"`
 }
@@ -40,6 +41,7 @@ type killCopyMarker struct {
 const (
 	killCopyHeld    = "kill copy: the write's transaction held its delivery intents before its commit: "
 	killCopyRefused = "kill copy: the write's transaction held no delivery intent before its commit: "
+	killCopySent    = "kill copy: Envoy took a send: "
 )
 
 const killCopyGuard = 3 * time.Minute
@@ -49,12 +51,11 @@ const killCopyGuard = 3 * time.Minute
 // a relay run afterwards sends nothing (dispatch://INFRA-7343, R1, "a kill of the process before
 // the commit leaves no intent"; plan v9, W1). The test starts a copy of its own binary
 // (-test.run names this test alone, which reads its marker), which writes a comment mentioning a
-// session on this test's
-// database, through this test's listener stand-in. The copy's beforeDeliveryCommit reads the
+// session on this test's database, and says on its standard output what it sent to Envoy. The copy's beforeDeliveryCommit reads the
 // write's intents through the write's own transaction, writes their ids on its standard output and
 // sends the copy SIGKILL. The parent then finds no comment, no attempt and no intent, runs the
 // outbox's relay over the same database (its Deps.Intents this server's Background.RelayIntent),
-// and the stand-in takes no send.
+// and no send reached Envoy from either.
 func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 	t.Parallel()
 	if encoded := os.Getenv(killBeforeDeliveryCommitEnv); encoded != "" {
@@ -66,7 +67,7 @@ func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 	}, nil)
 	rig := newIntentRig(t, "KIL", listener, nil, testserver.TestServerOptions{})
 	marker := killCopyMarker{
-		Database: rig.database.Pool.Config().ConnString(), Listener: rig.listened.url, Issue: rig.issue,
+		Database: rig.database.Pool.Config().ConnString(), Issue: rig.issue,
 		Body: "A comment whose write is killed between its intent and its commit (" + uuid.NewString() + ")",
 	}
 	encoded, err := json.Marshal(marker)
@@ -117,13 +118,16 @@ func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 			unpublished == 0 && pending == 0
 	})
 	var sends []string
-	for _, call := range rig.listened.Since(0) {
-		if call.path == "/v1/messages/send" {
-			sends = append(sends, call.String())
+	for line := range strings.Lines(stdout) {
+		if strings.HasPrefix(line, killCopySent) {
+			sends = append(sends, line)
 		}
 	}
+	for _, call := range slices.Concat(rig.listened.Each(envoytest.AskResolve), rig.listened.Each(envoytest.AskRoleSend)) {
+		sends = append(sends, call.String())
+	}
 	if len(sends) > 0 {
-		t.Fatalf("the stand-in took %q after a write killed before its commit, want no send", sends)
+		t.Fatalf("Envoy took %q after a write killed before its commit, want no send", sends)
 	}
 }
 
@@ -137,8 +141,15 @@ func killBeforeDeliveryCommit(t *testing.T, encoded string) {
 		t.Fatalf("open the parent's database: %v", err)
 	}
 	testcleanup.Add(t, database.Pool.Close)
+	listener := envoytest.New(t, envoytest.Live("s-kill", "kill", "steer"))
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Sends() {
+			fmt.Fprintln(os.Stdout, killCopySent+call.String())
+		}
+		return nil
+	})
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: database, EnvoyURL: marker.Listener, EnvoyTimeout: apitest.PastAnyRun,
+		Store: database, EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun,
 	})
 	(*api.ServerBeforeDeliveryCommitForTest(served)) = func(ctx context.Context, tx pgx.Tx, write core.DeliveryWriteForTest) error {
 		intents, err := testserver.ReadDeliveryIntents(ctx, tx, `post_id = $1`, write.PostID)

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -157,7 +158,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 
 	{
 		const name = "a role mention answered 404 role_not_kept past the role holder wait"
-		release := listener.HoldLookups(t, listenerLookupPath("role:mention-unkept"))
+		release := listener.HoldLookups(t, "role:mention-unkept")
 		id, _ := rig.Mention(t, name, "role:mention-unkept")
 		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.database, "comment_deliveries", "comment_id", id)
 		release()
@@ -165,7 +166,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	}
 	{
 		const name = "a mention whose comment was deleted before its send"
-		release := listener.HoldLookups(t, listenerLookupPath("session:s-comment-deleted"))
+		release := listener.HoldLookups(t, "session:s-comment-deleted")
 		id, _ := rig.Mention(t, name, "session:s-comment-deleted")
 		rig.deleteAs(t, "/api/v1/comments/"+id)
 		release()
@@ -207,7 +208,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 
 	{
 		const name = "a role message answered 404 role_not_kept past the role holder wait"
-		release := listener.HoldLookups(t, listenerLookupPath("role:message-unkept"))
+		release := listener.HoldLookups(t, "role:message-unkept")
 		answered := rig.issueMessageInBackground(t, name, "role:message-unkept")
 		id := rig.messageWithFirstAttempt(t, name, false)
 		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.database, "message_deliveries", "message_id", id)
@@ -217,7 +218,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	}
 	{
 		const name = "an issue message deleted before its send"
-		release := listener.HoldLookups(t, listenerLookupPath("session:s-message-deleted"))
+		release := listener.HoldLookups(t, "session:s-message-deleted")
 		answered := rig.issueMessageInBackground(t, name, "session:s-message-deleted")
 		id := rig.messageWithFirstAttempt(t, name, false)
 		rig.deleteAs(t, "/api/v1/messages/"+id)
@@ -717,7 +718,7 @@ func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeList
 	t.Helper()
 	options := testserver.TestServerOptions{}
 	if listener != nil {
-		options.EnvoyURL = listener.url
+		options.EnvoyURL = listener.URL
 		if fake == nil {
 			options.EnvoyTimeout = apitest.PastAnyRun
 		} else {
@@ -745,7 +746,7 @@ func (rig *readAsBeforeRig) Mention(t *testing.T, body, target string) (string, 
 
 func (rig *readAsBeforeRig) unansweredMention(t *testing.T, body, target string) (string, *httptest.ResponseRecorder) {
 	t.Helper()
-	release := rig.listener.HoldLookups(t, listenerLookupPath(target))
+	release := rig.listener.HoldLookups(t, target)
 	defer release()
 	return rig.Mention(t, body, target)
 }
@@ -866,16 +867,16 @@ type readAsBeforeSession struct {
 	answer       string
 }
 
+// readAsBeforeListener is an Envoy that meets the lookups and the sends of each session as its
+// readAsBeforeSession says.
 type readAsBeforeListener struct {
-	url      string
+	*envoytest.Envoy
 	sessions map[string]readAsBeforeSession
-	roles    map[string]string
 	calls    apitest.ListenerCalls
 
 	mu     sync.Mutex
 	gates  map[string]chan struct{}
 	stalls []readAsBeforeStall
-	keys   map[string]bool
 }
 
 type readAsBeforeStall struct {
@@ -886,190 +887,156 @@ type readAsBeforeStall struct {
 
 func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSession, roles map[string]string) *readAsBeforeListener {
 	t.Helper()
-	listener := &readAsBeforeListener{sessions: sessions, roles: roles, gates: map[string]chan struct{}{}, keys: map[string]bool{}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer listener.calls.Took()()
-		if r.Method == http.MethodGet {
-			listener.mu.Lock()
-			gate := listener.gates[r.URL.Path]
-			listener.mu.Unlock()
-			if gate != nil {
-				select {
-				case <-gate:
-				case <-r.Context().Done():
-					return
+	listener := &readAsBeforeListener{Envoy: envoytest.New(t), sessions: sessions, gates: map[string]chan struct{}{}}
+	for id, session := range sessions {
+		row := envoytest.Live(id, session.title, session.capabilities...)
+		if session.registry == readAsBeforeStopped {
+			row = envoytest.Stopped(id, session.title, time.UnixMilli(apitest.ReadAsBeforeLastSeen), session.capabilities...)
+		}
+		row.MachineID, row.Host = "m1", "m1"
+		if session.registry != readAsBeforeGone {
+			listener.Set(row)
+		}
+		if session.answer == readAsBeforeDuplicate || session.answer == readAsBeforeDuplicateStopped {
+			listener.AlreadyHolds(id)
+		}
+	}
+	for role, holder := range roles {
+		listener.Hold(role, holder)
+	}
+	listener.Around(listener.calls.Took)
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if err := listener.wait(ctx, listener.gateOf(call)); err != nil {
+			return err
+		}
+		if call.LooksUp("") && slices.ContainsFunc(call.Sessions, func(id string) bool { return sessions[id].registry == readAsBeforeUnreadable }) {
+			return envoytest.Unavailable("no responders")
+		}
+		if !call.Sends() {
+			return nil
+		}
+		if err := listener.wait(ctx, listener.stalled(call.Send.Text, attemptOfSend(t, *call.Send))); err != nil {
+			return err
+		}
+		if call.Ask == envoytest.AskResolve {
+			switch sessions[call.Send.Session].answer {
+			case readAsBeforeNoReceiver:
+				return envoytest.Outcome(listenerwire.DispatchOutcomeNoReceiver, "")
+			case readAsBeforeAnswersStopped, readAsBeforeDuplicateStopped:
+				if sessions[call.Send.Session].registry != readAsBeforeStopped {
+					return envoytest.Outcome(listenerwire.DispatchOutcomeStopped, "")
 				}
 			}
 		}
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			listener.writeRegistry(w, r)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
-			listener.writeRole(w, strings.TrimPrefix(r.URL.Path, "/v1/roles/"))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			rows := []map[string]any{}
-			for id, session := range sessions {
-				if session.registry == "" {
-					rows = append(rows, apitest.ReadAsBeforeLiveRow(id, session.title, session.capabilities))
-				}
-			}
-			_ = json.NewEncoder(w).Encode(rows)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			listener.writeSend(t, w, r)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"not found"}`))
+		return listener.refusal(call.Send.Session)
+	})
+	listener.Landed(func(ctx context.Context, send envoytest.Send) error {
+		switch sessions[send.Session].answer {
+		case readAsBeforeMaybeStored:
+			return envoytest.Unacknowledged()
+		case readAsBeforeSilent:
+			defer listener.calls.Holding()()
+			<-ctx.Done()
+			return ctx.Err()
 		}
-	}))
-	testcleanup.Add(t, server.Close)
-	listener.url = server.URL
+		return nil
+	})
+	listener.AnswerRoleSend(func(w http.ResponseWriter, r *http.Request) { listener.answerRoleSend(t, w) })
 	return listener
 }
 
-func (l *readAsBeforeListener) writeRegistry(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
-	session, known := l.sessions[id]
-	withStopped := slices.Contains(strings.Split(r.URL.Query().Get("include"), ","), envoy.StateStopped)
-	switch {
-	case session.registry == readAsBeforeUnreadable:
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"service starting"}`))
-	case !known || session.registry == readAsBeforeGone || (session.registry == readAsBeforeStopped && !withStopped):
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"no live session ` + id + `","state":"gone"}`))
-	case session.registry == readAsBeforeStopped:
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"session_id": id, "state": envoy.StateStopped, "last_seen": apitest.ReadAsBeforeLastSeen,
-			"title": session.title, "capabilities": session.capabilities, "topics": []string{},
-		})
-	default:
-		_ = json.NewEncoder(w).Encode(apitest.ReadAsBeforeLiveRow(id, session.title, session.capabilities))
+func attemptOfSend(t *testing.T, send envoytest.Send) int {
+	t.Helper()
+	var frame struct {
+		Delivery struct {
+			Attempt int `json:"attempt"`
+		} `json:"delivery"`
 	}
-}
-
-func (l *readAsBeforeListener) writeRole(w http.ResponseWriter, role string) {
-	holder, held := l.roles[role]
-	if !held {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"no holder for role ` + role + `","reason":"unclaimed"}`))
-		return
-	}
-	session := l.sessions[holder]
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"role": role, "holder": holder, "title": session.title, "capabilities": session.capabilities,
-		"holder_state": envoy.StateLive, "last_seen": apitest.ReadAsBeforeLastSeen,
-	})
-}
-
-func (l *readAsBeforeListener) writeSend(t *testing.T, w http.ResponseWriter, r *http.Request) {
-	var send listenerwire.SendRequest
-	if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
-		t.Errorf("decode a send: %v", err)
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	attempt := 0
-	if send.Payload != nil {
-		var frame struct {
-			Delivery struct {
-				Attempt int `json:"attempt"`
-			} `json:"delivery"`
-		}
-		if err := json.Unmarshal([]byte(*send.Payload), &frame); err != nil {
+	if send.Payload != "" {
+		if err := json.Unmarshal([]byte(send.Payload), &frame); err != nil {
 			t.Errorf("decode the frame of a send: %v", err)
 		}
-		attempt = frame.Delivery.Attempt
 	}
-	if release := l.stalled(send.Message, attempt); release != nil {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-			return
-		}
+	return frame.Delivery.Attempt
+}
+
+// refusal is the error that the send to session meets before anything is stored.
+func (l *readAsBeforeListener) refusal(session string) error {
+	switch l.sessions[session].answer {
+	case readAsBeforeNoLiveSession:
+		return envoytest.NoSession(session)
+	case readAsBeforeOutage:
+		return envoytest.Unavailable("no responders")
+	case readAsBeforeModeRefused:
+		return envoytest.Refused("session " + session + " (" + l.sessions[session].title + ") does not advertise steer")
+	case readAsBeforeOtherAnswer:
+		return envoytest.BadRequest("message is required")
 	}
-	target := send.TargetSession
-	session := l.sessions[target]
-	if send.ConnectedOnly && session.registry == readAsBeforeStopped {
-		w.WriteHeader(http.StatusConflict)
-		_, _ = w.Write([]byte(`{"error":"the session is stopped"}`))
-		return
-	}
-	envelope := "envelope-" + target + "-" + strconv.Itoa(attempt)
-	answer := map[string]any{
-		"event_id": envelope, "recipient": target, "recipient_state": envoy.StateLive, "state": envoy.SendStateConnected,
-	}
-	switch session.answer {
-	case readAsBeforeNoReceiver:
-		answer["state"] = "no_receiver"
-		delete(answer, "recipient_state")
-	case readAsBeforeAnswersStopped:
-		answer["state"], answer["recipient_state"] = envoy.SendStateStopped, envoy.StateGone
-	case readAsBeforeDuplicate:
-		answer["duplicate"] = true
-	case readAsBeforeDuplicateStopped:
-		answer["state"], answer["recipient_state"], answer["duplicate"] = envoy.SendStateStopped, envoy.StateGone, true
-	case readAsBeforeOncePerKey:
-		l.mu.Lock()
-		repeat := l.keys[target+" "+send.IdempotencyKey]
-		l.keys[target+" "+send.IdempotencyKey] = true
-		l.mu.Unlock()
-		if repeat {
-			answer["duplicate"] = true
-		}
+	return nil
+}
+
+// answerRoleSend is the listener's answer to the newest send for a role.
+func (l *readAsBeforeListener) answerRoleSend(t *testing.T, w http.ResponseWriter) {
+	sends := l.Sends()
+	send := sends[len(sends)-1]
+	envelope := "envelope-" + send.Session + "-" + strconv.Itoa(attemptOfSend(t, send))
+	switch l.sessions[send.Session].answer {
 	case readAsBeforeKept:
-		w.WriteHeader(http.StatusAccepted)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"event_id": "kept-" + envelope, "recipient": target, "holder": "s-took-the-role",
+		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
+			"event_id": "kept-" + envelope, "recipient": send.Session, "holder": "s-took-the-role",
 			"kept": true, "kept_until": apitest.ReadAsBeforeLastSeen,
 		})
-		return
-	case readAsBeforeNoLiveSession:
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"no live session ` + target + `","state":"gone"}`))
-		return
 	case readAsBeforeRoleNotKept:
-		w.WriteHeader(http.StatusNotFound)
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		envoytest.WriteJSON(w, http.StatusNotFound, map[string]any{
 			"error": "no holder for role " + send.Role + "; nothing was kept, because the send names no source_session: " +
 				"a kept copy that no session took within its hour would expire with no notice to its sender",
 			"reason": "unclaimed", "code": listenerwire.CodeRoleNotKept,
 		})
-		return
-	case readAsBeforeOutage:
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"service starting"}`))
-		return
 	case readAsBeforeMaybeStored:
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		envoytest.WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error": "the stream did not acknowledge the publish", "code": listenerwire.CodeMaybeStored,
 		})
-		return
-	case readAsBeforeModeRefused:
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"error":"session ` + target + ` (` + session.title + `) does not advertise steer"}`))
-		return
-	case readAsBeforeOtherAnswer:
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":"message is required"}`))
-		return
-	case readAsBeforeSilent:
-		defer l.calls.Holding()()
-		<-r.Context().Done()
-		return
+	default:
+		envoytest.WriteJSON(w, http.StatusOK, map[string]any{
+			"event_id": envelope, "recipient": send.Session, "recipient_state": envoy.StateLive, "state": envoy.SendStateConnected,
+			"duplicate": send.Duplicate,
+		})
 	}
-	_ = json.NewEncoder(w).Encode(answer)
 }
 
-func (l *readAsBeforeListener) HoldLookups(t *testing.T, path string) func() {
+func (l *readAsBeforeListener) wait(ctx context.Context, held <-chan struct{}) error {
+	if held == nil {
+		return nil
+	}
+	select {
+	case <-held:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l *readAsBeforeListener) gateOf(call envoytest.Call) <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for target, gate := range l.gates {
+		if session, isSession := strings.CutPrefix(target, "session:"); isSession && call.LooksUp(session) || call.Ask == envoytest.AskRole && target == "role:"+call.Role {
+			return gate
+		}
+	}
+	return nil
+}
+
+// HoldLookups holds each question what target is, until release.
+func (l *readAsBeforeListener) HoldLookups(t *testing.T, target string) (release func()) {
 	t.Helper()
 	gate := make(chan struct{})
 	l.mu.Lock()
-	l.gates[path] = gate
+	l.gates[target] = gate
 	l.mu.Unlock()
-	release := sync.OnceFunc(func() {
+	release = sync.OnceFunc(func() {
 		l.mu.Lock()
-		delete(l.gates, path)
+		delete(l.gates, target)
 		l.mu.Unlock()
 		close(gate)
 	})

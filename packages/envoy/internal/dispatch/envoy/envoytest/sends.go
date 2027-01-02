@@ -140,7 +140,7 @@ func (e *Envoy) PublishStoredAck(ctx context.Context, _ string, item listenerwir
 		return envoybus.StoredAck{}, err
 	}
 	e.mu.Lock()
-	send.Duplicate = e.stored[id]
+	send.Duplicate = e.stored[id] || e.held[send.Session]
 	e.stored[id] = true
 	e.sends = append(e.sends, send)
 	sequence, landed := uint64(len(e.sends)), e.landed

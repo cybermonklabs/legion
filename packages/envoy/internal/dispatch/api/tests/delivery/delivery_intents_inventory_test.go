@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -245,7 +246,7 @@ func (c *deliveryCommits) Read(ctx context.Context, tx pgx.Tx, write core.Delive
 	return held
 }
 
-func (rig *inventoryRig) during(rollback bool, send func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, []heldDeliveryWrite, []listenerRequest) {
+func (rig *inventoryRig) during(rollback bool, send func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, []heldDeliveryWrite, []envoytest.Call) {
 	c := rig.commits
 	c.mu.Lock()
 	c.reading, c.rollback = true, rollback
@@ -558,16 +559,16 @@ func (rig *inventoryRig) Check(t *testing.T, row inventoryRow) {
 	}
 }
 
-func requireListenerUntouched(t *testing.T, ending string, broadcast bool, heard []listenerRequest) {
+func requireListenerUntouched(t *testing.T, ending string, broadcast bool, heard []envoytest.Call) {
 	t.Helper()
 	var refused []string
 	for _, call := range heard {
-		if !broadcast || call.method != http.MethodGet || strings.HasPrefix(call.path, "/v1/roles/") {
+		if !broadcast || call.Sends() || call.Ask == envoytest.AskRole {
 			refused = append(refused, call.String())
 		}
 	}
 	if len(refused) > 0 {
-		t.Fatalf("%s: the request called the listener while it ran: %q; a write that makes a delivery sends nothing and resolves no role holder (dispatch://INFRA-7343, R1; its W3)",
+		t.Fatalf("%s: the request called Envoy while it ran: %q; a write that makes a delivery sends nothing and resolves no role holder (dispatch://INFRA-7343, R1; its W3)",
 			ending, refused)
 	}
 }
@@ -733,7 +734,7 @@ func (rig *inventoryRig) checkRepeat(t *testing.T, row keyedRepeatRow) {
 		}
 	}
 	if len(heard) > 0 {
-		t.Errorf("the repeat under the key called the listener: %q, want nothing sent and nothing resolved (dispatch://INFRA-7343, R1)", heard)
+		t.Errorf("the repeat under the key called Envoy: %q, want nothing sent and nothing resolved (dispatch://INFRA-7343, R1)", heard)
 	}
 	if after := testserver.IntentsOf(t, rig.database, posts...); !reflect.DeepEqual(after, intents) {
 		t.Errorf("the repeat under the key left the intents\n  %+v\nwhere the first run committed\n  %+v", after, intents)

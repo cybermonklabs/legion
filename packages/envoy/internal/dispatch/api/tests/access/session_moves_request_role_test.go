@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -35,17 +34,11 @@ func TestARequestManagesASessionMoveAsTheOwner(t *testing.T) {
 	t.Parallel()
 	const proof = "the-box-registration-proof"
 	box := testserver.NewBrokerCaller(t)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession || r.URL.Query().Get("view") != "live-move-registration" {
-			http.NotFound(w, r)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, map[string]string{
-			"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson,
-			"key_thumbprint": box.Jkt, "proof_hash": apitest.MoveProofHash(proof),
-		})
-	}))
-	testcleanup.Add(t, listener.Close)
+	session := envoytest.Live(apitest.BrokerTestSession, "the box's session")
+	session.LiveMove = &listenerwire.LiveMoveRegistration{
+		SessionID: session.ID, RegistrationPrincipal: "person:" + apitest.BrokerTestPerson, KeyThumbprint: box.Jkt, ProofHash: apitest.MoveProofHash(proof),
+	}
+	listener := envoytest.New(t, session)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
@@ -85,18 +78,9 @@ func TestARequestManagesASessionMoveAsTheOwner(t *testing.T) {
 func TestARequestAssignsALegacyMoveAsTheOwner(t *testing.T) {
 	t.Parallel()
 	const account = "system:serviceaccount:agent-sessions:agent-session"
-	var reads atomic.Int32
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession || r.URL.Query().Get("view") != listenerwire.StoppedMoveRegistrationView {
-			http.NotFound(w, r)
-			return
-		}
-		reads.Add(1)
-		core.WriteJSON(w, http.StatusOK, listenerwire.StoppedMoveRegistration{
-			SessionID: apitest.BrokerTestSession, Principal: "service:" + account, KeyThumbprint: "old-key",
-		})
-	}))
-	testcleanup.Add(t, listener.Close)
+	stopped := envoytest.Stopped(apitest.BrokerTestSession, "the legacy session", time.Now().Add(-time.Minute))
+	stopped.StoppedRegistration = &listenerwire.StoppedMoveRegistration{SessionID: stopped.ID, Principal: "service:" + account, KeyThumbprint: "old-key"}
+	listener := envoytest.New(t, stopped)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	watch := core.ServiceSubject{Issuer: "central", Subject: apitest.SessionMoveWatch}
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
@@ -122,8 +106,8 @@ func TestARequestAssignsALegacyMoveAsTheOwner(t *testing.T) {
 	}
 	again := assign()
 	apitest.RequireTaken(t, "assign the legacy session again", again, http.StatusOK)
-	if again.Body.String() != first.Body.String() || reads.Load() != 1 {
-		t.Errorf("the second assignment answers %s after %d reads of the registration, want the first answer %s from the stored move", again.Body, reads.Load(), first.Body)
+	if reads := listener.Calls(envoytest.AskRead, apitest.BrokerTestSession); again.Body.String() != first.Body.String() || reads != 1 {
+		t.Errorf("the second assignment answers %s after %d reads of the registration, want the first answer %s from the stored move", again.Body, reads, first.Body)
 	}
 }
 

@@ -13,14 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAMentionMakesItsSessionKnownOnceTheListenerAnswersForIt(t *testing.T) {
 	t.Parallel()
-	stoppedOrLive := func(t *testing.T) string { return apitest.StoppedAndLive(t).Url }
-	handingOff := func(t *testing.T) string { return apitest.NewStoppedAgentListener(t).URL }
+	stoppedOrLive := func(t *testing.T) *envoytest.Envoy { return apitest.StoppedAndLive(t).Envoy }
+	handingOff := func(t *testing.T) *envoytest.Envoy { return apitest.NewStoppedAgentListener(t).Envoy }
 	known := func(t *testing.T, handler http.Handler, session string) []access.KnownSessionForTest {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet,
@@ -33,35 +34,33 @@ func TestAMentionMakesItsSessionKnownOnceTheListenerAnswersForIt(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		session  string
-		listener func(*testing.T) string
+		listener func(*testing.T) *envoytest.Envoy
 		settles  string
 		want     []access.KnownSessionForTest
 	}{
-		{name: "a session the listener does not know", session: "s-never-held", listener: stoppedOrLive,
+		{name: "a session that Envoy does not know", session: "s-never-held", listener: stoppedOrLive,
 			settles: model.DeliveryStateFailed, want: []access.KnownSessionForTest{}},
-		{name: "a stopped session the listener keeps the mention for", session: "s1", listener: stoppedOrLive,
+		{name: "a stopped session that the stream keeps the mention for", session: "s1", listener: stoppedOrLive,
 			settles: model.DeliveryStateQueued, want: []access.KnownSessionForTest{{SessionID: "s1"}}},
-		{name: "a stopped session the listener hands to its daemon", session: apitest.StoppedAgent, listener: handingOff,
+		{name: "a stopped session that Envoy hands to its daemon", session: apitest.StoppedAgent, listener: handingOff,
 			settles: model.DeliveryStateSent, want: []access.KnownSessionForTest{{SessionID: apitest.StoppedAgent}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			front := newListenerLog(t, tc.listener(t))
+			front := newListenerLog(tc.listener(t))
 			release := front.Hold(t)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: front.url, Relay: true, EnvoyTimeout: apitest.PastAnyRun})
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: front.URL, Relay: true, EnvoyTimeout: apitest.PastAnyRun})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention on its way", "before")
 			target := "session:" + tc.session
 			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 				"body": "Over to dispatch://agent/" + tc.session + ".", "mentions": []map[string]any{{"target": target}},
 			}))
-			lookup := listenerLookupPath(target)
-			testwait.Until(t, "the mention's lookup to reach the listener", func() ([]listenerRequest, bool) {
-				requests := front.Since(0)
-				return requests, slices.ContainsFunc(requests, func(request listenerRequest) bool { return request.path == lookup })
+			testwait.Until(t, "the mention's lookup to reach Envoy", func() ([]string, bool) {
+				return front.Asked(), slices.ContainsFunc(front.Each(""), func(call envoytest.Call) bool { return call.LooksUp(tc.session) })
 			})
 
 			if row := apitest.CommentAttemptRow(t, database, comment.ID, target, 1); row != "pending///" {
-				t.Fatalf("the mention's attempt while the listener holds its lookup = %q, want it pending with no session", row)
+				t.Fatalf("the mention's attempt while Envoy holds its lookup = %q, want it pending with no session", row)
 			}
 			if got := known(t, handler, tc.session); len(got) != 0 {
 				t.Fatalf("known sessions while the mention is pending = %+v, want none: nothing has answered for %s",
