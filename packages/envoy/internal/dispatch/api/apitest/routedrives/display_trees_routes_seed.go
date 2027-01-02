@@ -468,6 +468,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	w.Values["premortemRef"] = url.QueryEscape(premortem.Address)
 	w.Values["riskRef"] = url.QueryEscape(risk.Address)
 	w.Values["constraintRef"] = url.QueryEscape(standard.Address)
+	w.seedConversationReasoning(t, write, placed.ID)
 
 	write("the priority's description, edited once to cite the lens and a pinned block of the spec", http.MethodPatch, "/api/v1/priorities/"+w.Values["priority"],
 		map[string]any{"description": "Every read row is driven, and each **tree** read, as " + lens.Address +
@@ -621,6 +622,38 @@ func (w *DriveWorld) seedRelatedQuestions(
 		}, http.StatusCreated))
 	write("the resolution that question carries", http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve",
 		map[string]any{"kind": "resolved", "reason": "The ledger the **plan** names draws them."}, http.StatusOK)
+}
+
+func (w *DriveWorld) seedConversationReasoning(
+	t *testing.T,
+	write func(what, method, target string, body any, want int) *httptest.ResponseRecorder,
+	placed string,
+) {
+	t.Helper()
+	issue := w.Values["issue"]
+	const block = "ask{#tree-ask urgency=\"med\" multiple=\"false\"}\nWhich **transport** does the tree read?\n\n- REST: Plain *HTTP*\n- gRPC: Streaming\n"
+	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "tree-asks.md", ":::"+block+":::\n")
+	asked := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "tree-ask")
+	write("the answer the tree's ask block carries", http.MethodPost, "/api/v1/asks/"+asked+"/answer",
+		map[string]any{"selected": []string{"REST"}, "text": "REST, until a client **streams**.", "expected_edited_at": nil}, http.StatusOK)
+	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "tree-asks.md",
+		"::::"+block+"\n:::reading{#tree-reading}\nThe tree reads the answer as **REST** for every service.\n:::\n::::\n")
+	testserver.AwaitSettledDocuments(t, w.Raw)
+	write("a requirement under the answered ask block, which draws that ask and its reading in the conversation view", http.MethodPost,
+		"/api/v2/issues/"+issue+"/node-operations", map[string]any{"ops": []map[string]any{{
+			"op": "create", "kind": graphstore.KindRequirement, "text": "Every service speaks **REST**.",
+			"under": "dispatch://" + issue + "/ask/" + asked,
+		}}}, http.StatusOK)
+	for _, on := range []string{"dispatch://" + issue, "dispatch://" + issue + "/ask/" + placed} {
+		premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a pre-mortem on "+on+", with its verdict and a finding", http.MethodPost,
+			"/api/v2/issues/"+issue+"/lenses", map[string]any{
+				"on": on, "kind": graphstore.LensKindPreMortem, "verdict": "The *order* is the risk.",
+				"findings": []string{"The tree draws a **stale** order."},
+			}, http.StatusCreated))
+		write("a risk under the pre-mortem on "+on, http.MethodPost, "/api/v1/issues/"+issue+"/risks", map[string]any{
+			"lens": premortem.Address, "heading": "The **order** drifts.", "early_warning": "Rows *move*.", "prevention": "Keep the **rank**.",
+		}, http.StatusCreated)
+	}
 }
 
 func (w *DriveWorld) seedDecisions(t *testing.T) {
