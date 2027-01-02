@@ -203,32 +203,3 @@ func TestALegionBoardProjectsHiddenIssueReferencesInItsOwnSnapshot(t *testing.T)
 		})
 	}
 }
-
-// TestLegionObservationsHoldToTheGrantsOfTheirOwnSnapshot makes the project private after the route admitted a reader and before the
-// changes are read. The answer is the one of a project that does not exist.
-func TestLegionObservationsHoldToTheGrantsOfTheirOwnSnapshot(t *testing.T) {
-	t.Parallel()
-	hook := &apitest.AfterTheViewerRead{}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
-	apitest.SeedSnapshotReader(t, rig.Database)
-	key := rig.Issue(t, apitest.BrokerTestProject, "Observed work", nil)
-	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, key, legion.FieldPhase, `"implementing"`, time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC))
-	rig.MakePrivate(t)
-	control := testserver.ReadObservationsAs(t, rig, "")
-	apitest.RequireTaken(t, "read the changes of a visible project", control, http.StatusOK)
-	if !strings.Contains(control.Body.String(), key) {
-		t.Fatalf("the changes of a visible project lack %s: %s", key, control.Body)
-	}
-	hook.Act = func() {
-		apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
-	}
-	testserver.AwaitBackgroundWrites(t, rig.Served)
-	hook.Armed.Store(true)
-	response := testserver.ReadObservationsAs(t, rig, "")
-	if !hook.Ran.Load() {
-		t.Fatal("the read did not run the grant-revocation boundary")
-	}
-	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "PROJECT_NOT_FOUND") || strings.Contains(response.Body.String(), key) {
-		t.Errorf("changes after revoke: %d %s, want 404 PROJECT_NOT_FOUND", response.Code, response.Body)
-	}
-}

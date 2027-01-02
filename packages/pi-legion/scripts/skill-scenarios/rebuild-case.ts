@@ -4,7 +4,13 @@ import { z } from "zod";
 import { capturedAtV1, overridesAtV1, withheldPaths } from "./captured-v2";
 import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
 import { ClassificationReply } from "./forward-classification";
-import { CaseBase, CaseClassification, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
+import {
+  CaseBase,
+  CaseClassification,
+  CaseEvidence,
+  namedCase,
+  pullBaseProblem,
+} from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
 import { caseKeys, filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
@@ -124,8 +130,7 @@ function memberRefusal(issue: z.core.$ZodRawIssue): string | undefined {
     .join("; ");
 }
 
-export const CaseAct = z.strictObject({ issue: issueKey, document: nonEmpty, version: positive });
-export type CaseAct = z.infer<typeof CaseAct>;
+const CaseAct = z.strictObject({ issue: issueKey, document: nonEmpty, version: positive });
 
 const PlanningWorld = z.strictObject(
   {
@@ -276,27 +281,6 @@ function refineActs(
     });
 }
 
-function refineSessionEntry(
-  kase: { session: { entry?: string }; world: CaseWorld },
-  context: z.RefinementCtx
-): void {
-  const catchUp = kase.world.task === "catch-up";
-  if (!catchUp && kase.session.entry === undefined)
-    context.addIssue({
-      code: "custom",
-      path: ["session", "entry"],
-      message:
-        'session.entry is required where world.task is not "catch-up": it names the task message the stage reads',
-    });
-  if (catchUp && kase.session.entry !== undefined)
-    context.addIssue({
-      code: "custom",
-      path: ["session", "entry"],
-      message:
-        'session.entry is refused where world.task is "catch-up": the stage reads no task entry of its session',
-    });
-}
-
 function refineCatchUpPatch(
   kase: { patch?: string; world: CaseWorld },
   context: z.RefinementCtx
@@ -320,7 +304,7 @@ export const RebuildCase = z
     commit: commitId,
     patch: nonEmpty.optional(),
     at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
-    session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1).optional() }),
+    session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
     dispatchReads: z
       .array(ReadPath)
       .default([])
@@ -345,16 +329,18 @@ export const RebuildCase = z
         "world.owner must name an issue that stood at the case's time when issue.key is filed in the turn",
     }
   )
+  .refine(({ world }) => world.task !== "catch-up", {
+    path: ["world", "task"],
+    message:
+      'world.task "catch-up" is refused: the stage records no catch-up case, and run takes a bundle of one that was staged before',
+  })
   .superRefine(refineCaseBase)
-  .superRefine(refineActs)
-  .superRefine(refineSessionEntry)
-  .superRefine(refineNamedPlans)
-  .superRefine(refineCatchUpPatch);
+  .superRefine(refineNamedPlans);
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
-export const UNREPRESENTED_PHASES: ReadonlySet<string> = new Set(["unrecorded", "integrating"]);
+const UNREPRESENTED_PHASES: ReadonlySet<string> = new Set(["unrecorded", "integrating"]);
 
-export const UNSEEDED_PHASES: ReadonlyMap<string, string> = new Map([
+const UNSEEDED_PHASES: ReadonlyMap<string, string> = new Map([
   [
     "step",
     "the head daemon's catch-up states the role of its running step (stepRole), which the world does not seed",
@@ -382,7 +368,7 @@ function isCatchUpPhase(phase: unknown): phase is string {
   );
 }
 
-export function ownedKeys(
+function ownedKeys(
   owner: string,
   root: string,
   issues: readonly { key: string; parent: string | null }[]
@@ -395,7 +381,7 @@ export function ownedKeys(
   }
 }
 
-export const CatchUpRecord = z.strictObject({
+const CatchUpRecord = z.strictObject({
   issues: z
     .array(
       WorldIssue.extend({
@@ -417,9 +403,9 @@ export const CatchUpRecord = z.strictObject({
   gates: WorldRequest.shape.gates,
   generation: positive,
 });
-export type CatchUpRecord = z.infer<typeof CatchUpRecord>;
+type CatchUpRecord = z.infer<typeof CatchUpRecord>;
 
-export function gateFault(entry: WorldGate): string | undefined {
+function gateFault(entry: WorldGate): string | undefined {
   if (!entry.unregistered && (entry.artifact === undefined || entry.version === undefined))
     return `the catch-up's ${entry.step} gate is registered and names no document or no version`;
   if (entry.pending && entry.basis?.ask === undefined)

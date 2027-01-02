@@ -53,6 +53,8 @@ The repository contains no defaults for those inputs.
 bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records -- /path/to/submit-and-wait
 ```
 
+`stage` refuses a case whose `world.task` is `catch-up`; `run` and the owner cases still take a bundle of one that was staged before.
+
 The command after `--` is the trusted Job submitter: it receives the bundle URI in `SKILL_REBUILD_INPUT` and must return only when every Job using that object has finished, including after a failure.
 
 In the build Job, download the object in the trusted setup step, then run:

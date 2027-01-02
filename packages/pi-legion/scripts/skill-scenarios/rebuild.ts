@@ -20,19 +20,8 @@ import {
   checkoutDetached,
   checkoutFrom,
   fetchPublic,
-  MainAtRefusal,
-  mainAtWith,
   REPOSITORY,
 } from "./case-patch";
-import {
-  type ActWrite,
-  caseMoment,
-  catchUpRecord,
-  issueRead,
-  PresentReadFailure,
-  recordedTree,
-} from "./catch-up-capture";
-import { CatchUpRefusal } from "./catch-up-refusal";
 import {
   type CredentialScan,
   type ScanResult,
@@ -51,8 +40,6 @@ import {
   captureMode,
   type DispatchCapture,
   type FollowReads,
-  type PresentAnswer,
-  presentRead,
 } from "./dispatch-capture";
 import { append, dispatchReplayStandIn, keptWrite } from "./dispatch-replay";
 import type { CapturedRead, StandInFault } from "./owner-cases-contracts";
@@ -66,7 +53,7 @@ import {
   plansAtTheCut,
 } from "./planning-capture";
 import { outRefusal, parseInstant } from "./production-dispatch";
-import { type CatchUpRecord, RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
+import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
 import type { ParserBuilt } from "./scored-runs-contracts";
 import { notCapturedAnswer } from "./stand-in-answers";
@@ -80,7 +67,6 @@ type Staging = {
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
-  mainAt: (at: string) => Promise<string>;
   parser: (commit: string) => Promise<ParserBuildCheck>;
   blockSchema: (commit: string, directory: string) => Promise<string>;
   dispatch: (
@@ -89,7 +75,6 @@ type RebuildDependencies = {
     at: string,
     follow?: FollowReads
   ) => Promise<DispatchCapture>;
-  present: (env: Environment, route: string) => Promise<PresentAnswer>;
   transcript: (sessionPath: string) => AsyncIterable<string>;
   repositoryId: (name: string) => Promise<number>;
   scan: (file: string) => Promise<ScanResult>;
@@ -107,17 +92,6 @@ type CaseEvent =
   | { event: "parser"; result: "refused"; commit: string; reason: string }
   | { event: "scan"; result: ScanResult | "unavailable"; rules?: readonly string[] }
   | { event: "scan"; result: "refused"; policy: typeof BET_992; path: string }
-  | { event: "moment"; result: "refused"; at: string; moment: string; act: ActWrite }
-  | { event: "commit"; result: "refused"; at: string; commit: string; main: string }
-  | {
-      event: "commit";
-      result: "refused" | "unavailable";
-      at: string;
-      commit: string;
-      reason: string;
-    }
-  | { event: "catch-up"; result: "refused"; reason: string }
-  | { event: "present"; result: "unavailable"; path: string; reason: string }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
 
 function sha256(text: string): string {
@@ -231,72 +205,9 @@ export async function rebuild(
   await mkdir(output, { recursive: true, mode: 0o700 });
   const record = (event: CaseEvent) =>
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
-  const capturing = async <T>(step: () => Promise<T>): Promise<T> => {
-    try {
-      return await step();
-    } catch (error) {
-      if (error instanceof PresentReadFailure) {
-        const { route, reason } = error;
-        await record({ event: "present", result: "unavailable", path: route, reason });
-        throw new Error(`case ${input.id} cannot read Dispatch's present: ${error.message}`);
-      }
-      if (!(error instanceof CatchUpRefusal)) throw error;
-      await record({ event: "catch-up", result: "refused", reason: error.message });
-      throw new Error(
-        `case ${input.id} refused: its catch-up cannot be written as of its moment: ${error.message}`
-      );
-    }
-  };
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-rebuild-"));
   try {
-    const catchUpActs =
-      input.world.moment === "planning" && input.world.task === "catch-up"
-        ? (input.world.acts ?? [])
-        : undefined;
-    const present = (route: string) => deps.present(env, route);
-    const { owner } = caseKeys(input);
-    if (catchUpActs !== undefined) {
-      const { moment, act } = await capturing(() => caseMoment(catchUpActs, present));
-      if (parseInstant(input.at) !== parseInstant(moment)) {
-        await record({ event: "moment", result: "refused", at: input.at, moment, act });
-        throw new Error(
-          `case ${input.id} does not start at its moment: its at is ${input.at}, and its moment is ${moment}, 1 µs before its earliest act, version ${act.version} of ${act.issue}'s ${act.document}, written at ${act.writtenAt}`
-        );
-      }
-    }
-    const tree =
-      catchUpActs === undefined
-        ? undefined
-        : await capturing(() => recordedTree(owner, input.at, present));
-    const memberReads = [...(tree?.members.keys() ?? [])].map(issueRead);
     const served = servedCommit(input.world);
-    if (catchUpActs !== undefined) {
-      const main = await deps.mainAt(input.at).catch(async (error: unknown) => {
-        const reason = error instanceof Error ? error.message : String(error);
-        await record({
-          event: "commit",
-          result: error instanceof MainAtRefusal ? "refused" : "unavailable",
-          at: input.at,
-          commit: input.commit,
-          reason,
-        });
-        throw new Error(
-          `case ${input.id} commit ${input.commit} cannot be checked against main at its moment ${input.at}: ${reason}`
-        );
-      });
-      if (main !== input.commit) {
-        await record({
-          event: "commit",
-          result: "refused",
-          at: input.at,
-          commit: input.commit,
-          main,
-        });
-        throw new Error(
-          `case ${input.id} commit ${input.commit} is not main at its moment ${input.at}: ${main}`
-        );
-      }
-    }
     if (input.world.writes === "answered") {
       const commit = served ?? input.commit;
       const parser = await deps.parser(commit);
@@ -315,6 +226,7 @@ export async function rebuild(
     ];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
+    const { owner } = caseKeys(input);
     const checked = filedPlans(input).has(input.issue.key) ? owner : input.issue.key;
     const issue = `/api/v1/issues/${checked}`;
     let capture: DispatchCapture;
@@ -324,7 +236,7 @@ export async function rebuild(
     try {
       capture = await deps.dispatch(
         env,
-        [...new Set([issue, `${issue}/comments`, ...input.dispatchReads, ...memberReads])],
+        [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
         input.at,
         input.world.moment === "planning" ? (answers) => caseWorldReads(input, answers) : undefined
       );
@@ -387,22 +299,7 @@ export async function rebuild(
       withheld.set(read.path, reason);
       await record({ event: "withheld", path: read.path, reason });
     }
-    let catchUp: CatchUpRecord | undefined;
-    if (tree !== undefined) {
-      const session = deps.transcript(input.session.path);
-      const reads = {
-        present,
-        atCut: (paths: readonly string[], cut: string) => deps.dispatch(env, paths, cut),
-      };
-      catchUp = await capturing(() =>
-        catchUpRecord({ id: input.id, owner, at: input.at }, tree, dispatch, session, reads)
-      );
-    }
-    const { entry } = input.session;
-    const task =
-      entry === undefined
-        ? undefined
-        : await readTask(deps.transcript(input.session.path), entry, input.at);
+    const task = await readTask(deps.transcript(input.session.path), input.session.entry, input.at);
     const staged: StagedCase = {
       version: 1,
       id: input.id,
@@ -410,8 +307,7 @@ export async function rebuild(
       commit: input.commit,
       patch: input.patch,
       at: input.at,
-      ...(task === undefined ? {} : { task }),
-      ...(catchUp === undefined ? {} : { catchUp }),
+      task,
       dispatch: dispatch.filter((read) => !withheld.has(read.path)),
       withheld: [...withheld.keys()],
       world: input.world,
@@ -888,12 +784,10 @@ async function main(): Promise<void> {
   };
   await rebuild(kase, directory, process.env, {
     fetchCommits: fetchPublic,
-    mainAt: mainAtWith(process.env),
     parser: checkParserBuild,
     blockSchema: (commit, repository) =>
       caseGit(repository, ["show", `${commit}:${BLOCK_SCHEMA_FILE}`]),
     dispatch: captureDispatch,
-    present: presentRead,
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),
     repositoryId: githubRepositoryId,
     scan: (file) => {

@@ -49,7 +49,6 @@ var UnmarkedGates = []string{
 	"select author, now() < ends_at from going_request_facts",
 	"from going_plan_landings where run_id = $1::uuid and (plan, row) in",
 	"select project_key from issues where key = $1",
-	"repeated_observations",
 	"select exists (select 1 from projects where key = $1 and ",
 	"select exists (select from projects p where p.key = any($1::text[])",
 	"select count(*) from issues i join readable_projects p on p.key = i.project_key",

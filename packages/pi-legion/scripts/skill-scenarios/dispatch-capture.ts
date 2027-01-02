@@ -24,8 +24,6 @@ type UncapturedRead = { path: string; code: string };
 
 export type DispatchCapture = { answers: CapturedRead[]; uncaptured: UncapturedRead[] };
 
-export type CutRead = (paths: readonly string[], cut: string) => Promise<DispatchCapture>;
-
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: string } {
@@ -93,15 +91,6 @@ function stageCredentials(
         },
     process.cwd()
   );
-}
-
-export type PresentAnswer = { status: number; body: string };
-
-export async function presentRead(env: Environment, route: string): Promise<PresentAnswer> {
-  const { url, credential } = await stageCredentials(env, undefined);
-  const response = await dispatchGet(credential, fetch, `${url}${route}`);
-  if (outage(response.status)) throw new Error(`Dispatch GET ${route} answered ${response.status}`);
-  return { status: response.status, body: await response.text() };
 }
 
 export async function captureDispatch(

@@ -130,7 +130,6 @@ var sightShownAt = map[string]string{
 	"planted54history":                              "GET /api/v1/agents/{session_id}/stream/history",
 	"planted55guest":                                "GET /api/v2/asks",
 	"planted55name":                                 "GET /api/v1/people",
-	"planted56held":                                 "GET /api/v2/projects/{key}/legion/observations",
 	"planted57pod":                                  "GET /api/v1/agents/pods",
 	"planted58program":                              "GET /api/v1/deploys",
 	"planted58url":                                  "GET /api/v1/deploys",
@@ -213,6 +212,7 @@ var sightNotWhilePublic = map[string]string{
 
 var sightNeverShown = map[string]string{
 	"planted46outsiderword": "the outsider alone reads the words they looked up; the seeds hold that they do while HIDDEN is public",
+	"planted56held":         "the admission blocks leave out why a daemon holds an issue, and an issue's own read gives the reason only for a child that waits to start",
 	"planted111stage":       "the board shows nobody a stage of a private project, its member neither, and says so in its note",
 	"planted122outsiderrow": "the outsider alone reads their own run; the seeds hold that it shows them this while HIDDEN is public",
 	"planted92request":      "no row gives back the words of a question to the command bar, not even to the person who asked",

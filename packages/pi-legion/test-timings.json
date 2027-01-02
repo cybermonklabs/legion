@@ -35,7 +35,6 @@
     "scripts/skill-scenarios/label-checkouts.test.ts": 245,
     "scripts/skill-scenarios/label-comments.test.ts": 79,
     "scripts/skill-scenarios/label-features.test.ts": 3484,
-    "scripts/skill-scenarios/main-at.test.ts": 72,
     "scripts/skill-scenarios/owner-cases-rig.test.ts": 25326,
     "scripts/skill-scenarios/owner-cases-score.test.ts": 4778,
     "scripts/skill-scenarios/owner-cases-shell.test.ts": 13605,

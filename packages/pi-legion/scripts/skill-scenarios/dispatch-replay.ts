@@ -140,7 +140,7 @@ async function bodyOf(
   }
 }
 
-export function goTime(nanos: bigint): string {
+function goTime(nanos: bigint): string {
   const fraction = (nanos % 1_000_000_000n).toString().padStart(9, "0").replace(/0+$/, "");
   const second = new Date(Number(nanos / 1_000_000_000n) * 1000).toISOString().slice(0, 19);
   return `${second}${fraction === "" ? "" : `.${fraction}`}Z`;
