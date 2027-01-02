@@ -27,6 +27,7 @@ const (
 	reaperStreamWarning  = "session reaper could not read the notification stream's state"
 	reaperDeleteWarning  = "session reaper kept a record it could not delete"
 	reaperDeletedWarning = "session reaper deleted the record of a session that reached the gone horizon with no clean stop"
+	reaperEndedNotice    = "session reaper deleted the record of a session whose path has ended"
 )
 
 type SessionReaper struct {
@@ -112,7 +113,11 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 		}
 		reaper.Reaped.Inc()
 		reaper.StoredAfterLastSeen.Add(int64(stored))
-		r.logger().Warn(reaperDeletedWarning,
+		level, deletion := slog.LevelWarn, reaperDeletedWarning
+		if judged.entry.PathEnded() {
+			level, deletion = slog.LevelInfo, reaperEndedNotice
+		}
+		r.logger().Log(ctx, level, deletion,
 			slog.String("session_id", judged.sessionID),
 			slog.Int64("last_seen", judged.entry.UpdatedAt),
 			slog.String("age", now.Sub(time.UnixMilli(judged.entry.UpdatedAt)).String()),

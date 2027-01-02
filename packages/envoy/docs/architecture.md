@@ -2867,6 +2867,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
   The login's word alone says so, and it counts before every record of the session's moves.
   A message to such a session goes to Legion's daemon, as one to a session on the old path whose agent has stopped.
   That holds from this answer on: the listener marks the session's registration entry, and every listener counts the entry as gone from then on (`session.SessionEntry.PathEnded`).
+  The session reaper deletes such an entry at its next pass, within a minute unless the interval is set otherwise, and messages still go to the daemon after that.
 
 - `registry_unavailable` (`subscribeHandler`): the read or the write of the session's entry failed, answered with the store's error: 503 where the bus gave no answer, and 403 where the NATS server refuses the listener that read or write; fault-only
 

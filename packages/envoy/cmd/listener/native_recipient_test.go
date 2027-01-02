@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -88,6 +89,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		movesLate                           = "ses_moves_while_held"
 		ended, endedBack                    = "ses_agent_path_ended", "ses_agent_back_path_ended"
 		endedStays, endedBackStays          = "ses_agent_registered_path_ended", "ses_agent_registered_back_path_ended"
+		endedReaped                         = "ses_agent_reaped_path_ended"
 	)
 	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	records := followMoves(t, relay.sessionConsumerRig)
@@ -107,7 +109,8 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	putLegionAgent(t, agents, legionAgentEntry(endedBack, "INFRA-311", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(endedStays, "INFRA-312", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(endedBackStays, "INFRA-313", "implementer"))
-	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, agent, returned, unreadableAgent, moved, back, movedAgain, ended, endedBack, endedStays, endedBackStays)
+	putLegionAgent(t, agents, legionAgentEntry(endedReaped, "INFRA-314", "implementer"))
+	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, agent, returned, unreadableAgent, moved, back, movedAgain, ended, endedBack, endedStays, endedBackStays, endedReaped)
 	records.put(t, moved, moveEnded(native.SideNative, false))
 	for _, sessionID := range []string{movedAlone, stays, staysRuns} {
 		records.put(t, sessionID, moveEnded(native.SideNative, false))
@@ -126,12 +129,20 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	}
 	registered(endedStays)
 	registered(endedBackStays)
-	for _, sessionID := range []string{ended, endedBack, endedStays, endedBackStays} {
+	registered(endedReaped)
+	for _, sessionID := range []string{endedReaped, ended, endedBack, endedStays, endedBackStays} {
 		if side := records.delivery.askSide(testwait.Context(t), sessionID, &sessionpath.Told{Path: "ended"}).Side; side != sessionpath.NotOld {
 			t.Fatalf("the side of %s, whose path has ended, is %d", sessionID, side)
 		}
 		if err := records.delivery.settleHandedOverOnce(testwait.Context(t), sessionID); err != nil {
 			t.Fatalf("tell the other listeners that the path of %s has ended: %v", sessionID, err)
+		}
+		if sessionID != endedReaped {
+			continue
+		}
+		rig.deps.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{Known: rig.deps.known, KnownWrites: rig.deps.checkCounters.KnownSessionReapWrites})
+		if _, err := rig.deps.sessions.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+			t.Fatalf("the session reaper left the entry of %s: %v", sessionID, err)
 		}
 	}
 	records.put(t, movedAgain, moveEnded(native.SideNative, false))
@@ -212,6 +223,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		{endedBack, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
 		{endedStays, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
 		{endedBackStays, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
+		{endedReaped, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
 		{movedAgain, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{unreadable, "", "", http.StatusServiceUnavailable, 0, 0, http.StatusServiceUnavailable},
 		{unreadableAgent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
