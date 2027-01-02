@@ -112,3 +112,11 @@ The log of a run is `gs://theorem-build-io/out/legion/<run>/pod.log`, also when 
 - Red runs of the others: `20270102T130028Z-781da7c0e18d-7aaa` (four faults at once, each found) and `20270102T130255Z-d292cc5a51b5-400b` (the hand-over as it was, found).
 - All of it on the newest base: `20270102T125753Z-3f62983830bc-4f65`, 65 of 66. `//:ci_selector_dropped_tests_test` runs out of its 60 s again. `run13.sh sel` and `selmain` run it alone on the change and on its base.
 - 13 A on part 6's new head `645943bf65a3`: `291da481caf6d5b38e60ccb8728fb668cecdcf5e` (`refs/keep/alone2-p13n`), one conflict in a list of `cmd/cipherd/BUILD.bazel`. Nothing has run on it.
+
+## What waits for what, 13:45Z
+
+- **`small-repairs-4`:** head `8a6b970b2caeafd6e88dc9511f8054c9a815a82f`, reported to Main. Main writes when #23032, #23205 and #23319 are on `main` (about 16:00Z to 16:30Z). Then: `small4/onto.sh` without its four joins (pick the commits `alone2-s4A6`, `B6`, `C6`, `E6` onto `main`), `run13.sh s4`, fill `@MAIN@` and `@HEAD@` in `small4/body.md`, and report.
+- The stricter test finds both faults: 4 of 4 and 3 of 3, run `20270102T131643Z-8a6b970b2cae-8291`, 9 of 9 with the two `read-alone` ones.
+- `//:ci_selector_dropped_tests_test` alone: 31.2 s on the change (`20270102T132018Z-8a6b970b2cae-399a`), 25.2 s on the base (`20270102T132157Z-1e7b8eb26304-3d07`). Main asked for two more of each. `sel4.sh` runs them as `sel2`, `selmain2`, `sel3`, `selmain3`. If my rows in the selector cost the 6 s, the description has to say so.
+- **The count in the log** (`952fac246c44`) waits for #23156 on `main`.
+- **13 A:** part 6 gets one more commit this afternoon. Its two looks are then called `database` and `keys`, `settingnames.All()` names only what the program reads (so `ENVOY_LOGIN_WITHOUT_CIPHER` has to come back with the code of 13 A), and each try to open the platforms has a context of its own. Move 13 A only after Main's word. `291da481caf6` runs as `run14.sh p13k`.
