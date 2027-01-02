@@ -1913,6 +1913,7 @@ Where a message is stored, the migration `20270102020000_messages_left` refuses 
 
 - `the pass over what the messages say of their writers has not ended`.
   Run `envoy-dispatch migrate` of that release again until it logs that `moved-post-writers-copy` has its receipt.
+  A receipt from before that release made comments of the messages does not count.
   Until then it logs `stopped_at`, the post that it could not finish.
 
 - `the key fill stands between the messages and their comments`.
