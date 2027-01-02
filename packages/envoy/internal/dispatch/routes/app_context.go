@@ -133,6 +133,7 @@ type AppContextOptions struct {
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
 	Telemetry                *telemetry.Reader
+	ActivityExperiments      bool
 	TrustedProxyRanges       []netip.Prefix
 	ConversationFrameOrigins []string
 	ConversationTreeOff      bool
@@ -237,6 +238,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		BuildCommit:              opts.BuildCommit,
 		DashboardAssets:          dashboardAssets,
 		Telemetry:                opts.Telemetry,
+		ActivityExperiments:      opts.ActivityExperiments,
 
 		ChecksDepsInput:    opts.ChecksDepsInput,
 		IssuesDepsInput:    opts.IssuesDepsInput,

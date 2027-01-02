@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "experiment": {
+      "$ref": "#/components/schemas/ExperimentPage"
+    },
     "hours": {
       "$ref": "#/components/schemas/HoursPage"
     },

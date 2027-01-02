@@ -1,0 +1,1159 @@
+{
+  "request": "GET /api/v2/activity?project=EXP&from=2027-01-01T00:00:00Z&to=2027-01-01T04:00:00Z&by=experiment&label=experiment:alpha-01&include=numbers&change_at=2027-01-01T02:00:00Z",
+  "answer": {
+    "items": [
+      {
+        "key": "experiment:alpha-01",
+        "title": "alpha-01",
+        "parent": null,
+        "experiment": {
+          "id": "alpha-01",
+          "label": "experiment:alpha-01",
+          "issues": 2,
+          "numbers": {
+            "sessions": {
+              "total": 3,
+              "named": 2,
+              "subagents": 1
+            },
+            "sessions_unknown": null,
+            "first_seen": "2027-01-01T00:00:00Z",
+            "last_seen": "2027-01-01T03:30:00Z",
+            "data_to": "2027-01-01T05:00:00Z",
+            "data_to_unknown": null,
+            "read_short": null,
+            "delivered": {
+              "merged_pulls": null,
+              "merged_pulls_unknown": {
+                "reason": "not_read",
+                "detail": "The merge facts are never read."
+              },
+              "last_merged_at": null,
+              "points": null,
+              "points_unknown": {
+                "reason": "no_grader_data",
+                "detail": "Dispatch reads no grader count of the experiment"
+              },
+              "functions": null,
+              "functions_unknown": {
+                "reason": "no_grader_data",
+                "detail": "Dispatch reads no grader count of the experiment"
+              }
+            },
+            "cost": {
+              "usd": null,
+              "usd_unknown": {
+                "reason": "unpriced_call",
+                "detail": "a model call in the window has no price"
+              },
+              "model_calls": 5,
+              "unpriced": 1,
+              "calls_unknown": null
+            },
+            "open_ms": 21600000,
+            "open_ms_unknown": null,
+            "states": {
+              "interrupted": 600000,
+              "message_wait": 2400000,
+              "model": 6600000,
+              "parked": 6300000,
+              "poll_loop": 900000,
+              "stalled": 900000,
+              "tool_work": 3300000,
+              "unknown_tool_kind": 600000
+            },
+            "parts": {
+              "work": 9900000,
+              "waiting": 9600000,
+              "stalled": 900000,
+              "interrupted": 600000,
+              "outside_classifier": 0,
+              "unknown": 600000,
+              "ci_wait": null,
+              "merge_queue_wait": null,
+              "person_wait": null
+            },
+            "parts_unknown": [
+              {
+                "part": "ci_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "merge_queue_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "person_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              }
+            ],
+            "roles": [
+              {
+                "role": "implementer",
+                "sessions": 2,
+                "named": 1,
+                "subagents": 1,
+                "open_ms": 10800000,
+                "states": {
+                  "interrupted": 600000,
+                  "message_wait": 2400000,
+                  "model": 3900000,
+                  "tool_work": 3300000,
+                  "unknown_tool_kind": 600000
+                },
+                "parts": {
+                  "work": 7200000,
+                  "waiting": 2400000,
+                  "stalled": 0,
+                  "interrupted": 600000,
+                  "outside_classifier": 0,
+                  "unknown": 600000,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "usd": 4.9,
+                "usd_unknown": null,
+                "model_calls": 3,
+                "unpriced": 0
+              },
+              {
+                "role": "architect",
+                "sessions": 1,
+                "named": 1,
+                "subagents": 0,
+                "open_ms": 10800000,
+                "states": {
+                  "model": 2700000,
+                  "parked": 6300000,
+                  "poll_loop": 900000,
+                  "stalled": 900000
+                },
+                "parts": {
+                  "work": 2700000,
+                  "waiting": 7200000,
+                  "stalled": 900000,
+                  "interrupted": 0,
+                  "outside_classifier": 0,
+                  "unknown": 0,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "usd": null,
+                "usd_unknown": {
+                  "reason": "unpriced_call",
+                  "detail": "a model call in the window has no price"
+                },
+                "model_calls": 2,
+                "unpriced": 1
+              }
+            ],
+            "tools": [
+              {
+                "class": "lean build",
+                "ms": 1800000,
+                "starts": 1,
+                "work_ms": null
+              },
+              {
+                "class": "git",
+                "ms": 1500000,
+                "starts": 2,
+                "work_ms": null
+              },
+              {
+                "class": "shell (class not recorded)",
+                "ms": 600000,
+                "starts": 1,
+                "work_ms": null
+              }
+            ],
+            "tools_unknown": null,
+            "tools_work_unknown": {
+              "reason": "not_recorded",
+              "detail": "the session hours give no tool work by class"
+            },
+            "hours": [
+              {
+                "hour": "2027-01-01T00:00:00Z",
+                "open_ms": 5400000,
+                "states": {
+                  "message_wait": 1800000,
+                  "model": 2100000,
+                  "parked": 900000,
+                  "tool_work": 600000
+                },
+                "usd": 6.5,
+                "usd_unknown": null,
+                "model_calls": 2,
+                "unpriced": 0,
+                "merges": null,
+                "merges_unknown": {
+                  "reason": "not_read",
+                  "detail": "The merge facts are never read."
+                },
+                "sessions": 2
+              },
+              {
+                "hour": "2027-01-01T01:00:00Z",
+                "open_ms": 9000000,
+                "states": {
+                  "message_wait": 600000,
+                  "model": 2700000,
+                  "parked": 3600000,
+                  "tool_work": 2100000
+                },
+                "usd": 3.4,
+                "usd_unknown": null,
+                "model_calls": 2,
+                "unpriced": 0,
+                "merges": null,
+                "merges_unknown": {
+                  "reason": "not_read",
+                  "detail": "The merge facts are never read."
+                },
+                "sessions": 3
+              },
+              {
+                "hour": "2027-01-01T02:00:00Z",
+                "open_ms": 5400000,
+                "states": {
+                  "interrupted": 600000,
+                  "model": 1800000,
+                  "parked": 1800000,
+                  "tool_work": 600000,
+                  "unknown_tool_kind": 600000
+                },
+                "usd": null,
+                "usd_unknown": {
+                  "reason": "unpriced_call",
+                  "detail": "a model call in the window has no price"
+                },
+                "model_calls": 1,
+                "unpriced": 1,
+                "merges": null,
+                "merges_unknown": {
+                  "reason": "not_read",
+                  "detail": "The merge facts are never read."
+                },
+                "sessions": 2
+              },
+              {
+                "hour": "2027-01-01T03:00:00Z",
+                "open_ms": 1800000,
+                "states": {
+                  "poll_loop": 900000,
+                  "stalled": 900000
+                },
+                "usd": 0.0,
+                "usd_unknown": null,
+                "model_calls": 0,
+                "unpriced": 0,
+                "merges": null,
+                "merges_unknown": {
+                  "reason": "not_read",
+                  "detail": "The merge facts are never read."
+                },
+                "sessions": 1
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "total": 1,
+    "total_unknown": null,
+    "limit": 50,
+    "offset": 0,
+    "window": {
+      "from": "2027-01-01T00:00:00Z",
+      "to": "2027-01-01T04:00:00Z"
+    },
+    "telemetry": {
+      "state": "configured",
+      "note": null
+    },
+    "experiment": {
+      "cut": "2027-01-01T06:00:00Z",
+      "comparison": {
+        "form": "before_after",
+        "change_at": "2027-01-01T02:00:00Z",
+        "method": {
+          "periods": 4,
+          "smallest_open_hours": {},
+          "rule": "A difference is real only when its size is above the threshold of a calibration record that holds at most 5% false alarms in every held-out experiment and detects at least half of the doubled values; no record meets both today, so every measure is not verifiable."
+        },
+        "selections": [
+          {
+            "experiment": "alpha-01",
+            "from": "2027-01-01T00:00:00Z",
+            "to": "2027-01-01T02:00:00Z",
+            "points": null,
+            "points_reason": "Dispatch reads no grader count of the experiment",
+            "functions": null,
+            "functions_reason": "Dispatch reads no grader count of the experiment",
+            "merges": null,
+            "merges_reason": "The merge facts are never read.",
+            "work_ms": 7500000,
+            "work_ms_reason": null,
+            "usd": 9.9,
+            "usd_reason": null,
+            "open_ms": 14400000,
+            "open_ms_reason": null,
+            "parts": {
+              "work": 7500000,
+              "waiting": 6900000,
+              "stalled": 0,
+              "interrupted": 0,
+              "outside_classifier": 0,
+              "unknown": 0,
+              "ci_wait": null,
+              "merge_queue_wait": null,
+              "person_wait": null
+            },
+            "parts_unknown": [
+              {
+                "part": "ci_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "merge_queue_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "person_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              }
+            ],
+            "tools": [
+              {
+                "class": "git",
+                "ms": 1500000,
+                "starts": 2,
+                "work_ms": null
+              },
+              {
+                "class": "lean build",
+                "ms": 1200000,
+                "starts": 1,
+                "work_ms": null
+              }
+            ],
+            "tools_work_unknown": {
+              "reason": "not_recorded",
+              "detail": "the session hours give no tool work by class"
+            },
+            "roles": [
+              {
+                "role": "implementer",
+                "work_ms": 6600000
+              },
+              {
+                "role": "architect",
+                "work_ms": 900000
+              }
+            ],
+            "periods": [
+              {
+                "from": "2027-01-01T00:00:00Z",
+                "to": "2027-01-01T00:30:00Z",
+                "points": null,
+                "points_reason": "Dispatch reads no grader count of the experiment",
+                "functions": null,
+                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "merges": null,
+                "merges_reason": "The merge facts are never read.",
+                "work_ms": 1800000,
+                "work_ms_reason": null,
+                "usd": 1.5,
+                "usd_reason": null,
+                "open_ms": 1800000,
+                "open_ms_reason": null,
+                "parts": {
+                  "work": 1800000,
+                  "waiting": 0,
+                  "stalled": 0,
+                  "interrupted": 0,
+                  "outside_classifier": 0,
+                  "unknown": 0,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "parts_unknown": [
+                  {
+                    "part": "ci_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "merge_queue_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "person_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  }
+                ],
+                "tools": [
+                  {
+                    "class": "git",
+                    "ms": 600000,
+                    "starts": 1,
+                    "work_ms": null
+                  }
+                ],
+                "tools_work_unknown": {
+                  "reason": "not_recorded",
+                  "detail": "the session hours give no tool work by class"
+                },
+                "roles": [
+                  {
+                    "role": "implementer",
+                    "work_ms": 1800000
+                  }
+                ]
+              },
+              {
+                "from": "2027-01-01T00:30:00Z",
+                "to": "2027-01-01T01:00:00Z",
+                "points": null,
+                "points_reason": "Dispatch reads no grader count of the experiment",
+                "functions": null,
+                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "merges": null,
+                "merges_reason": "The merge facts are never read.",
+                "work_ms": 900000,
+                "work_ms_reason": null,
+                "usd": 5.0,
+                "usd_reason": null,
+                "open_ms": 3600000,
+                "open_ms_reason": null,
+                "parts": {
+                  "work": 900000,
+                  "waiting": 2700000,
+                  "stalled": 0,
+                  "interrupted": 0,
+                  "outside_classifier": 0,
+                  "unknown": 0,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "parts_unknown": [
+                  {
+                    "part": "ci_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "merge_queue_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "person_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  }
+                ],
+                "tools": [],
+                "tools_work_unknown": {
+                  "reason": "not_recorded",
+                  "detail": "the session hours give no tool work by class"
+                },
+                "roles": [
+                  {
+                    "role": "architect",
+                    "work_ms": 900000
+                  },
+                  {
+                    "role": "implementer",
+                    "work_ms": 0
+                  }
+                ]
+              },
+              {
+                "from": "2027-01-01T01:00:00Z",
+                "to": "2027-01-01T01:30:00Z",
+                "points": null,
+                "points_reason": "Dispatch reads no grader count of the experiment",
+                "functions": null,
+                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "merges": null,
+                "merges_reason": "The merge facts are never read.",
+                "work_ms": 2100000,
+                "work_ms_reason": null,
+                "usd": 3.4,
+                "usd_reason": null,
+                "open_ms": 4500000,
+                "open_ms_reason": null,
+                "parts": {
+                  "work": 2100000,
+                  "waiting": 2400000,
+                  "stalled": 0,
+                  "interrupted": 0,
+                  "outside_classifier": 0,
+                  "unknown": 0,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "parts_unknown": [
+                  {
+                    "part": "ci_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "merge_queue_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "person_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  }
+                ],
+                "tools": [],
+                "tools_work_unknown": {
+                  "reason": "not_recorded",
+                  "detail": "the session hours give no tool work by class"
+                },
+                "roles": [
+                  {
+                    "role": "implementer",
+                    "work_ms": 2100000
+                  },
+                  {
+                    "role": "architect",
+                    "work_ms": 0
+                  }
+                ]
+              },
+              {
+                "from": "2027-01-01T01:30:00Z",
+                "to": "2027-01-01T02:00:00Z",
+                "points": null,
+                "points_reason": "Dispatch reads no grader count of the experiment",
+                "functions": null,
+                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "merges": null,
+                "merges_reason": "The merge facts are never read.",
+                "work_ms": 2700000,
+                "work_ms_reason": null,
+                "usd": 0.0,
+                "usd_reason": null,
+                "open_ms": 4500000,
+                "open_ms_reason": null,
+                "parts": {
+                  "work": 2700000,
+                  "waiting": 1800000,
+                  "stalled": 0,
+                  "interrupted": 0,
+                  "outside_classifier": 0,
+                  "unknown": 0,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "parts_unknown": [
+                  {
+                    "part": "ci_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "merge_queue_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "person_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  }
+                ],
+                "tools": [
+                  {
+                    "class": "lean build",
+                    "ms": 1200000,
+                    "starts": 1,
+                    "work_ms": null
+                  },
+                  {
+                    "class": "git",
+                    "ms": 900000,
+                    "starts": 1,
+                    "work_ms": null
+                  }
+                ],
+                "tools_work_unknown": {
+                  "reason": "not_recorded",
+                  "detail": "the session hours give no tool work by class"
+                },
+                "roles": [
+                  {
+                    "role": "implementer",
+                    "work_ms": 2700000
+                  },
+                  {
+                    "role": "architect",
+                    "work_ms": 0
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "experiment": "alpha-01",
+            "from": "2027-01-01T02:00:00Z",
+            "to": "2027-01-01T04:00:00Z",
+            "points": null,
+            "points_reason": "Dispatch reads no grader count of the experiment",
+            "functions": null,
+            "functions_reason": "Dispatch reads no grader count of the experiment",
+            "merges": null,
+            "merges_reason": "The merge facts are never read.",
+            "work_ms": 2400000,
+            "work_ms_reason": null,
+            "usd": null,
+            "usd_reason": "a model call in the window has no price",
+            "open_ms": 7200000,
+            "open_ms_reason": null,
+            "parts": {
+              "work": 2400000,
+              "waiting": 2700000,
+              "stalled": 900000,
+              "interrupted": 600000,
+              "outside_classifier": 0,
+              "unknown": 600000,
+              "ci_wait": null,
+              "merge_queue_wait": null,
+              "person_wait": null
+            },
+            "parts_unknown": [
+              {
+                "part": "ci_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "merge_queue_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "person_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              }
+            ],
+            "tools": [
+              {
+                "class": "lean build",
+                "ms": 600000,
+                "starts": 0,
+                "work_ms": null
+              },
+              {
+                "class": "shell (class not recorded)",
+                "ms": 600000,
+                "starts": 1,
+                "work_ms": null
+              }
+            ],
+            "tools_work_unknown": {
+              "reason": "not_recorded",
+              "detail": "the session hours give no tool work by class"
+            },
+            "roles": [
+              {
+                "role": "architect",
+                "work_ms": 1800000
+              },
+              {
+                "role": "implementer",
+                "work_ms": 600000
+              }
+            ],
+            "periods": [
+              {
+                "from": "2027-01-01T02:00:00Z",
+                "to": "2027-01-01T02:30:00Z",
+                "points": null,
+                "points_reason": "Dispatch reads no grader count of the experiment",
+                "functions": null,
+                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "merges": null,
+                "merges_reason": "The merge facts are never read.",
+                "work_ms": 600000,
+                "work_ms_reason": null,
+                "usd": 0.0,
+                "usd_reason": null,
+                "open_ms": 3600000,
+                "open_ms_reason": null,
+                "parts": {
+                  "work": 600000,
+                  "waiting": 1800000,
+                  "stalled": 0,
+                  "interrupted": 600000,
+                  "outside_classifier": 0,
+                  "unknown": 600000,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "parts_unknown": [
+                  {
+                    "part": "ci_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "merge_queue_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "person_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  }
+                ],
+                "tools": [
+                  {
+                    "class": "lean build",
+                    "ms": 600000,
+                    "starts": 0,
+                    "work_ms": null
+                  },
+                  {
+                    "class": "shell (class not recorded)",
+                    "ms": 600000,
+                    "starts": 1,
+                    "work_ms": null
+                  }
+                ],
+                "tools_work_unknown": {
+                  "reason": "not_recorded",
+                  "detail": "the session hours give no tool work by class"
+                },
+                "roles": [
+                  {
+                    "role": "implementer",
+                    "work_ms": 600000
+                  },
+                  {
+                    "role": "architect",
+                    "work_ms": 0
+                  }
+                ]
+              },
+              {
+                "from": "2027-01-01T02:30:00Z",
+                "to": "2027-01-01T03:00:00Z",
+                "points": null,
+                "points_reason": "Dispatch reads no grader count of the experiment",
+                "functions": null,
+                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "merges": null,
+                "merges_reason": "The merge facts are never read.",
+                "work_ms": 1800000,
+                "work_ms_reason": null,
+                "usd": null,
+                "usd_reason": "a model call in the window has no price",
+                "open_ms": 1800000,
+                "open_ms_reason": null,
+                "parts": {
+                  "work": 1800000,
+                  "waiting": 0,
+                  "stalled": 0,
+                  "interrupted": 0,
+                  "outside_classifier": 0,
+                  "unknown": 0,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "parts_unknown": [
+                  {
+                    "part": "ci_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "merge_queue_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "person_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  }
+                ],
+                "tools": [],
+                "tools_work_unknown": {
+                  "reason": "not_recorded",
+                  "detail": "the session hours give no tool work by class"
+                },
+                "roles": [
+                  {
+                    "role": "architect",
+                    "work_ms": 1800000
+                  }
+                ]
+              },
+              {
+                "from": "2027-01-01T03:00:00Z",
+                "to": "2027-01-01T03:30:00Z",
+                "points": null,
+                "points_reason": "Dispatch reads no grader count of the experiment",
+                "functions": null,
+                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "merges": null,
+                "merges_reason": "The merge facts are never read.",
+                "work_ms": 0,
+                "work_ms_reason": null,
+                "usd": 0.0,
+                "usd_reason": null,
+                "open_ms": 1800000,
+                "open_ms_reason": null,
+                "parts": {
+                  "work": 0,
+                  "waiting": 900000,
+                  "stalled": 900000,
+                  "interrupted": 0,
+                  "outside_classifier": 0,
+                  "unknown": 0,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "parts_unknown": [
+                  {
+                    "part": "ci_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "merge_queue_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "person_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  }
+                ],
+                "tools": [],
+                "tools_work_unknown": {
+                  "reason": "not_recorded",
+                  "detail": "the session hours give no tool work by class"
+                },
+                "roles": [
+                  {
+                    "role": "architect",
+                    "work_ms": 0
+                  }
+                ]
+              },
+              {
+                "from": "2027-01-01T03:30:00Z",
+                "to": "2027-01-01T04:00:00Z",
+                "points": null,
+                "points_reason": "Dispatch reads no grader count of the experiment",
+                "functions": null,
+                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "merges": null,
+                "merges_reason": "The merge facts are never read.",
+                "work_ms": 0,
+                "work_ms_reason": null,
+                "usd": 0.0,
+                "usd_reason": null,
+                "open_ms": 0,
+                "open_ms_reason": null,
+                "parts": {
+                  "work": 0,
+                  "waiting": 0,
+                  "stalled": 0,
+                  "interrupted": 0,
+                  "outside_classifier": 0,
+                  "unknown": 0,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "parts_unknown": [
+                  {
+                    "part": "ci_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "merge_queue_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  },
+                  {
+                    "part": "person_wait",
+                    "reason": "not_recorded",
+                    "detail": "no record the reader may read gives this wait"
+                  }
+                ],
+                "tools": [],
+                "tools_work_unknown": {
+                  "reason": "not_recorded",
+                  "detail": "the session hours give no tool work by class"
+                },
+                "roles": []
+              }
+            ]
+          }
+        ],
+        "measures": [
+          {
+            "measure": "points_per_agent_hour",
+            "baseline": null,
+            "baseline_reason": "Dispatch reads no grader count of the experiment",
+            "compared": null,
+            "compared_reason": "Dispatch reads no grader count of the experiment",
+            "difference": null,
+            "spread": null,
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (Dispatch reads no grader count of the experiment).",
+            "verdict": "not_verifiable",
+            "reason": "There is no measured minimum for grader counts."
+          },
+          {
+            "measure": "points_per_dollar",
+            "baseline": null,
+            "baseline_reason": "Dispatch reads no grader count of the experiment",
+            "compared": null,
+            "compared_reason": "Dispatch reads no grader count of the experiment",
+            "difference": null,
+            "spread": null,
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (Dispatch reads no grader count of the experiment).",
+            "verdict": "not_verifiable",
+            "reason": "There is no measured minimum for grader counts."
+          },
+          {
+            "measure": "functions_per_agent_hour",
+            "baseline": null,
+            "baseline_reason": "Dispatch reads no grader count of the experiment",
+            "compared": null,
+            "compared_reason": "Dispatch reads no grader count of the experiment",
+            "difference": null,
+            "spread": null,
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (Dispatch reads no grader count of the experiment).",
+            "verdict": "not_verifiable",
+            "reason": "There is no measured minimum for grader counts."
+          },
+          {
+            "measure": "functions_per_dollar",
+            "baseline": null,
+            "baseline_reason": "Dispatch reads no grader count of the experiment",
+            "compared": null,
+            "compared_reason": "Dispatch reads no grader count of the experiment",
+            "difference": null,
+            "spread": null,
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (Dispatch reads no grader count of the experiment).",
+            "verdict": "not_verifiable",
+            "reason": "There is no measured minimum for grader counts."
+          },
+          {
+            "measure": "merged_pulls_per_agent_hour",
+            "baseline": null,
+            "baseline_reason": "The merge facts are never read.",
+            "compared": null,
+            "compared_reason": "The merge facts are never read.",
+            "difference": null,
+            "spread": null,
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (The merge facts are never read).",
+            "verdict": "not_verifiable",
+            "reason": "The merge facts are never read."
+          },
+          {
+            "measure": "part_share:work",
+            "baseline": 0.5208333333333334,
+            "baseline_reason": null,
+            "compared": 0.3333333333333333,
+            "compared_reason": null,
+            "difference": -0.18750000000000006,
+            "spread": 0.75,
+            "spread_reason": null,
+            "verdict": "not_verifiable",
+            "reason": "False alarms and detection have not been measured for this measure, form and period length."
+          },
+          {
+            "measure": "part_share:waiting",
+            "baseline": 0.4791666666666667,
+            "baseline_reason": null,
+            "compared": 0.375,
+            "compared_reason": null,
+            "difference": -0.10416666666666669,
+            "spread": 0.75,
+            "spread_reason": null,
+            "verdict": "not_verifiable",
+            "reason": "False alarms and detection have not been measured for this measure, form and period length."
+          },
+          {
+            "measure": "part_share:stalled",
+            "baseline": 0.0,
+            "baseline_reason": null,
+            "compared": 0.125,
+            "compared_reason": null,
+            "difference": 0.125,
+            "spread": 0.0,
+            "spread_reason": null,
+            "verdict": "not_verifiable",
+            "reason": "The spread is 0: the measure has the same value in every period, so it gives no size for chance."
+          },
+          {
+            "measure": "part_share:interrupted",
+            "baseline": 0.0,
+            "baseline_reason": null,
+            "compared": 0.08333333333333333,
+            "compared_reason": null,
+            "difference": 0.08333333333333333,
+            "spread": 0.0,
+            "spread_reason": null,
+            "verdict": "not_verifiable",
+            "reason": "The spread is 0: the measure has the same value in every period, so it gives no size for chance."
+          },
+          {
+            "measure": "part_share:outside_classifier",
+            "baseline": 0.0,
+            "baseline_reason": null,
+            "compared": 0.0,
+            "compared_reason": null,
+            "difference": 0.0,
+            "spread": 0.0,
+            "spread_reason": null,
+            "verdict": "not_verifiable",
+            "reason": "The spread is 0: the measure has the same value in every period, so it gives no size for chance."
+          },
+          {
+            "measure": "part_share:unknown",
+            "baseline": 0.0,
+            "baseline_reason": null,
+            "compared": 0.08333333333333333,
+            "compared_reason": null,
+            "difference": 0.08333333333333333,
+            "spread": 0.0,
+            "spread_reason": null,
+            "verdict": "not_verifiable",
+            "reason": "The spread is 0: the measure has the same value in every period, so it gives no size for chance."
+          },
+          {
+            "measure": "part_share:ci_wait",
+            "baseline": null,
+            "baseline_reason": "no record the reader may read gives this wait",
+            "compared": null,
+            "compared_reason": "no record the reader may read gives this wait",
+            "difference": null,
+            "spread": null,
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (no record the reader may read gives this wait).",
+            "verdict": "not_verifiable",
+            "reason": "no record the reader may read gives this wait"
+          },
+          {
+            "measure": "part_share:merge_queue_wait",
+            "baseline": null,
+            "baseline_reason": "no record the reader may read gives this wait",
+            "compared": null,
+            "compared_reason": "no record the reader may read gives this wait",
+            "difference": null,
+            "spread": null,
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (no record the reader may read gives this wait).",
+            "verdict": "not_verifiable",
+            "reason": "no record the reader may read gives this wait"
+          },
+          {
+            "measure": "part_share:person_wait",
+            "baseline": null,
+            "baseline_reason": "no record the reader may read gives this wait",
+            "compared": null,
+            "compared_reason": "no record the reader may read gives this wait",
+            "difference": null,
+            "spread": null,
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (no record the reader may read gives this wait).",
+            "verdict": "not_verifiable",
+            "reason": "no record the reader may read gives this wait"
+          },
+          {
+            "measure": "tool_share:git",
+            "baseline": null,
+            "baseline_reason": "the session hours give no tool work by class",
+            "compared": null,
+            "compared_reason": "the session hours give no tool work by class",
+            "difference": null,
+            "spread": null,
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (the session hours give no tool work by class).",
+            "verdict": "not_verifiable",
+            "reason": "the session hours give no tool work by class"
+          },
+          {
+            "measure": "tool_share:lean build",
+            "baseline": null,
+            "baseline_reason": "the session hours give no tool work by class",
+            "compared": null,
+            "compared_reason": "the session hours give no tool work by class",
+            "difference": null,
+            "spread": null,
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (the session hours give no tool work by class).",
+            "verdict": "not_verifiable",
+            "reason": "the session hours give no tool work by class"
+          },
+          {
+            "measure": "tool_share:shell (class not recorded)",
+            "baseline": null,
+            "baseline_reason": "the session hours give no tool work by class",
+            "compared": null,
+            "compared_reason": "the session hours give no tool work by class",
+            "difference": null,
+            "spread": null,
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (the session hours give no tool work by class).",
+            "verdict": "not_verifiable",
+            "reason": "the session hours give no tool work by class"
+          },
+          {
+            "measure": "role_share:architect",
+            "baseline": 0.12,
+            "baseline_reason": null,
+            "compared": 0.75,
+            "compared_reason": null,
+            "difference": 0.63,
+            "spread": 1.0,
+            "spread_reason": null,
+            "verdict": "not_verifiable",
+            "reason": "False alarms and detection have not been measured for this measure, form and period length."
+          },
+          {
+            "measure": "role_share:implementer",
+            "baseline": 0.88,
+            "baseline_reason": null,
+            "compared": 0.25,
+            "compared_reason": null,
+            "difference": -0.63,
+            "spread": 1.0,
+            "spread_reason": null,
+            "verdict": "not_verifiable",
+            "reason": "False alarms and detection have not been measured for this measure, form and period length."
+          }
+        ]
+      }
+    }
+  }
+}

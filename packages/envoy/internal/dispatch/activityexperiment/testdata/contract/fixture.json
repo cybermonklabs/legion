@@ -1,0 +1,145 @@
+{
+  "project": "EXP",
+  "now": "2027-01-01T06:00:00Z",
+  "data_to": "2027-01-01T05:00:00Z",
+  "data_from": "2026-12-31T00:00:00Z",
+  "issues": [
+    {
+      "key": "EXP-1",
+      "labels": ["experiment:alpha-01"]
+    },
+    {
+      "key": "EXP-2",
+      "labels": ["experiment:alpha-01"]
+    },
+    {
+      "key": "EXP-3",
+      "labels": ["experiment:beta-01"]
+    },
+    {
+      "key": "EXP-4",
+      "labels": []
+    }
+  ],
+  "pulls": [
+    {
+      "repo": "acme/alpha",
+      "number": 11,
+      "issue": "EXP-1",
+      "state": "merged",
+      "merged_at": 1798767000000
+    },
+    {
+      "repo": "acme/alpha",
+      "number": 12,
+      "issue": "EXP-2",
+      "state": "merged",
+      "merged_at": 1798771500000
+    },
+    {
+      "repo": "acme/alpha",
+      "number": 13,
+      "issue": "EXP-1",
+      "state": "open",
+      "merged_at": null
+    },
+    {
+      "repo": "acme/beta",
+      "number": 21,
+      "issue": "EXP-3",
+      "state": "merged",
+      "merged_at": 1798764600000
+    },
+    {
+      "repo": "acme/beta",
+      "number": 22,
+      "issue": "EXP-3",
+      "state": "merged",
+      "merged_at": 1798766400000
+    },
+    {
+      "repo": "acme/beta",
+      "number": 23,
+      "issue": "EXP-3",
+      "state": "merged",
+      "merged_at": 1798767600000
+    }
+  ],
+  "sessions": [
+    {
+      "id": "s1",
+      "experiment": "alpha-01",
+      "role": "implementer",
+      "agent": "",
+      "runs": [
+        ["model", 1798761600000, 1798762800000],
+        ["tool_work", 1798762800000, 1798763400000],
+        ["message_wait", 1798763400000, 1798765800000],
+        ["model", 1798765800000, 1798767600000],
+        ["tool_work", 1798767600000, 1798769400000],
+        ["unknown_tool_kind", 1798769400000, 1798770000000],
+        ["interrupted", 1798770000000, 1798770600000]
+      ],
+      "actions": [
+        ["git", 1798762800000, 1798763400000],
+        ["lean build", 1798767600000, 1798769400000],
+        ["shell (class not recorded)", 1798769400000, 1798770000000]
+      ],
+      "calls": [[1798761600000, 1.5], [1798765800000, 3.0]]
+    },
+    {
+      "id": "s2",
+      "experiment": "alpha-01",
+      "role": "implementer",
+      "agent": "task",
+      "runs": [
+        ["model", 1798766100000, 1798767000000],
+        ["tool_work", 1798767000000, 1798767900000]
+      ],
+      "actions": [["git", 1798767000000, 1798767900000]],
+      "calls": [[1798766100000, 0.4]]
+    },
+    {
+      "id": "s3",
+      "experiment": "alpha-01",
+      "role": "architect",
+      "agent": "",
+      "runs": [
+        ["model", 1798763400000, 1798764300000],
+        ["parked", 1798764300000, 1798770600000],
+        ["model", 1798770600000, 1798772400000],
+        ["stalled", 1798772400000, 1798773300000],
+        ["poll_loop", 1798773300000, 1798774200000]
+      ],
+      "actions": [],
+      "calls": [[1798763400000, 5.0], [1798770600000, null]]
+    },
+    {
+      "id": "s4",
+      "experiment": "beta-01",
+      "role": "implementer",
+      "agent": "",
+      "runs": [
+        ["model", 1798761600000, 1798763400000],
+        ["tool_work", 1798763400000, 1798765200000],
+        ["model", 1798765200000, 1798766400000],
+        ["message_wait", 1798766400000, 1798768800000],
+        ["parked", 1798768800000, 1798774200000]
+      ],
+      "actions": [["lean build", 1798763400000, 1798765200000]],
+      "calls": [[1798761600000, 2.0], [1798765200000, 1.0]]
+    },
+    {
+      "id": "s5",
+      "experiment": "beta-01",
+      "role": "implementer",
+      "agent": "task",
+      "runs": [
+        ["model", 1798765800000, 1798766400000],
+        ["tool_work", 1798766400000, 1798767600000]
+      ],
+      "actions": [["git", 1798766400000, 1798767600000]],
+      "calls": [[1798765800000, 0.5]]
+    }
+  ]
+}
