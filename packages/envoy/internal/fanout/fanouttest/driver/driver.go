@@ -416,8 +416,12 @@ func (d *Driver) closes() error {
 	left := d.Leave()
 	d.stop()
 	d.work.Wait()
-	machine, err := d.machine()
-	err = errors.Join(left, err, d.record.whole(MachineFile, machine), d.record.close(), d.logFile.Close())
+	machine, unmeasured := d.machine()
+	err := d.record.close()
+	if err == nil {
+		err = d.record.whole(MachineFile, machine)
+	}
+	err = errors.Join(left, unmeasured, err, d.logFile.Close())
 	if first := d.failed.Load(); first != nil {
 		err = errors.Join(*first, err)
 	}

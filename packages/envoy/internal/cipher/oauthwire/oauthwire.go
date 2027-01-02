@@ -641,9 +641,12 @@ type SessionPath struct {
 // rests on none. Request is the token's own. Credential is the machine login's, the Dispatch
 // sign-in's or the Google machine's. SignIn is a person's sign-in on a machine. Registration is a
 // session's registration for its pod, by the pod's uid and the session, or for its pane, by the
-// machine and the session.
+// machine and the session. Pod or Account is whose platform token was traded for the token, where an
+// end of the operator can name it, and Issued is the second in which Google made the account's.
 type TokenRecords struct {
 	Request, Credential, SignIn, Registration string
+	Pod, Account                              string
+	Issued                                    int64
 }
 
 // MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST

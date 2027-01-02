@@ -196,6 +196,7 @@ go_test(
         "agentreports_test.go",
         "agentroute_test.go",
         "agentrun_test.go",
+        "agentshell_test.go",
         "agentstart_test.go",
         "agentstopped_test.go",
         "agentstray_linux_test.go",
@@ -333,6 +334,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/agentruntest",
+        "//packages/daemon/internal/agentrun/codex",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",

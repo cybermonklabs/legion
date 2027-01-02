@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -163,18 +164,18 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 
 	tick := reconcileBlockIndex(t, service, "")
 
-	if tick.Texts == 0 || tick.Items != 0 || tick.ItemBlocks != 0 {
+	if tick.Texts == 0 || tick.Items != 0 {
 		t.Fatalf("tick = %#v, want the item edges of it written by the whole grammar's drain", tick)
 	}
 	if tick.OwedTexts != 0 {
 		t.Fatalf("tick = %#v, want nothing owed an index with the whole grammar", tick)
 	}
-	if owed := owedTexts(t, database); len(owed) != 0 {
-		t.Fatalf("the queue holds %v after the tick, want it empty", owed)
+	if owed := owedTexts(t, database); !slices.Equal(owed, []string{"message " + message}) {
+		t.Fatalf("the queue holds %v after the tick, want the message's own row alone, which the older build drains", owed)
 	}
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
-	assertRef(t, database, "message", message, "ask", ask, refsGrammarWritten)
+	assertRef(t, database, "comment", message, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "ask", standing, "issue", "CORE-2", refsGrammarWritten)
 	// The ask q1 settles writes its question's edge as well: the spec's block index, as a build
 	// with no block index left it, holds no block q1 (refs.AskBlockHeldSQL), and the spec's text does

@@ -195,14 +195,6 @@ func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 	}
 }
 
-func indexOwedComment(t *testing.T, database *store.Store, id string) {
-	t.Helper()
-	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool.Begin,
-		refs.OwedItemBlock{Kind: refs.ItemComment, ID: id}, apitest.TestOrigins); err != nil || !indexed {
-		t.Fatalf("the reconciliation indexed comment %s = %v (%v), want it indexed", id, indexed, err)
-	}
-}
-
 func TestCommentBodyETagMovesWithTheBlockIndexAtOneRevision(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -228,7 +220,7 @@ func TestCommentBodyETagMovesWithTheBlockIndexAtOneRevision(t *testing.T) {
 		t.Fatalf("the read naming %s while the comment is owed: status=%d body=%s, want 304", owedETag, response.Code, response.Body.String())
 	}
 
-	indexOwedComment(t, database, comment.ID)
+	apitest.IndexAsOwed(t, database, refs.ItemComment, comment.ID)
 	apitest.RequireCommentBlocks(t, database, comment.ID, "the index of the unchanged body", "b1@1 b2@1", revision)
 	response := commentBodyGet(t, handler, comment.ID, owedETag, false)
 	if response.Code != http.StatusOK {
@@ -316,7 +308,7 @@ func TestCommentBodyPutAtAnETagReadWhileOwedIsRefusedOnceTheIndexRuns(t *testing
 		t.Fatalf("the read while owed answers indexed %v, blocks %s; want not indexed, with no blocks", owed.Indexed, describeBodyBlocks(owed.Blocks))
 	}
 
-	indexOwedComment(t, database, comment.ID)
+	apitest.IndexAsOwed(t, database, refs.ItemComment, comment.ID)
 	apitest.RequireCommentBlocks(t, database, comment.ID, "the index of the unchanged body", "b1@1 b2@1", 1)
 	before := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID)
 	_, current := testserver.CommentBodyRead(t, handler, comment.ID)
@@ -514,7 +506,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				if err := database.Pool.QueryRow(ctx, `
 					select count(*) from pg_stat_activity
 					where datname = current_database() and `+lockwaittest.Waiting+` and query = $1
-				`, conversations.ItemBlockRowsQueriesForTest[refs.ItemComment]).Scan(&waiting); err != nil {
+				`, conversations.ItemBlockRowsQueryForTest).Scan(&waiting); err != nil {
 					t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 				}
 				return waiting, waiting > 0

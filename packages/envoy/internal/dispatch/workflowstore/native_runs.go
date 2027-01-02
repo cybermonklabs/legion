@@ -16,10 +16,12 @@ import (
 )
 
 // NativeRun is a native attempt as a step record. Undated names the members of the record whose
-// value at the cut of the read no record gives.
+// value at the cut of the read no record gives. OfItsStep says that only the run's step record shows
+// that Dispatch held it at the cut.
 type NativeRun struct {
 	model.StepRecord
-	Undated []string
+	Undated   []string
+	OfItsStep bool
 }
 
 // IssueNativeRuns reads every native attempt of an issue of project that a reader who sees the projects
@@ -30,8 +32,10 @@ type NativeRun struct {
 //
 // With a cut it reads them as they stood then: an attempt from its start, or from the import that
 // brought it, a report from its acceptance, and a launch's end from the end's own time. An attempt
-// that a continued import brought counts for the places of the others and is left out, since that
-// import has no time and the attempt's step record, which was there before it, answers for the run. No
+// that a continued import brought is OfItsStep until a report of it is accepted, since that import has no
+// time. Until then the attempt's step record, which was there before it, answers for the run, and the
+// attempt gives its id alone: its end, its model and its result are Undated where its launch had ended
+// by then, is retired or is not the only one. No
 // record gives the time of a launch's confirmation, its retirement or its execution model, of a task's
 // decision, or of the moment at which a task let an attempt go or left the plan.
 func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string, cut *time.Time, plans []MadePlan, visible func(string) bool) ([]NativeRun, error) {
@@ -53,13 +57,16 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 		launch := cmp.Or(shownLaunch(attempt), &AttemptLaunch{Retired: facts.attemptOfSlot[attempt.TaskKey] != attempt.ID})
 		run := NativeRun{StepRecord: *projection.step(attempt, launch, projection.generation(attempt))}
 		if cut != nil {
-			if facts.continued[attempt.ID] {
-				continue
-			}
 			if run.EndedAt != nil && run.EndedAt.After(*cut) {
 				run.EndedAt = nil
 			}
 			unreported := attempt.Report == nil
+			if run.OfItsStep = unreported && facts.continued[attempt.ID]; run.OfItsStep {
+				run.Undated = nativeRunUnknowns{latestLaunch: run.EndedAt != nil || launch.Retired || len(attempt.Launches) > 1}.members()
+				run.StepRecord = model.StepRecord{ID: run.ID}
+				runs = append(runs, run)
+				continue
+			}
 			run.Undated = nativeRunUnknowns{
 				launch: unreported && len(attempt.Launches) > 0, latestLaunch: unreported && len(attempt.Launches) > 1,
 				report: facts.undatedReports[attempt.ID], model: run.Model != "", result: !unreported || launch.Retired || len(attempt.Launches) == 0,

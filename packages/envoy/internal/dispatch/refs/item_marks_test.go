@@ -63,7 +63,7 @@ func TestTheMarksOfAnItemStandInBothPlaces(t *testing.T) {
 		id   string
 	}{{ItemComment, id}, {ItemAsk, ask.ID}} {
 		w.save(func(s *editionsSave) {
-			if owed, err := IndexItemIfOwed(t.Context(), s.tx, item.kind, item.id, testOrigins); err != nil || !owed {
+			if owed, err := reindexFormsOwed(t.Context(), s.tx, item.kind, item.id); err != nil || !owed {
 				t.Fatalf("index %s %s: %v, %v", item.kind, item.id, owed, err)
 			}
 		})

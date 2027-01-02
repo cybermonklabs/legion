@@ -266,9 +266,7 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 	if err := h.database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from document_block_versions where version is null),
 		       (select count(*) from block_grammar_owed),
-		       (select count(*) from comment_block_state where owed_at is not null)
-		         + (select count(*) from message_block_state where owed_at is not null)
-		         + (select count(*) from ask_block_state where owed_at is not null),
+		       (select count(*) from refs_forms_owed where kind in ('comment', 'ask')),
 		       (select count(*) from refs_grammar_owed),
 		       (select count(*) from doc_settlements_pending)
 	`).Scan(&owed.documents, &owed.items, &owed.itemBlocks, &owed.texts, &owed.settlements); err != nil {
@@ -398,13 +396,26 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 			}
 			return readWith(fmt.Sprintf("write the block index a starting server would write: %v; the documents owed one:", err), owed), false
 		}
+		forms, err := service.ReconcileOwedItems(reading)
+		if err != nil {
+			if reading.Err() == nil {
+				t.Fatalf("write the indexes of comments and questions a starting server would write: %v", err)
+			}
+			return readWith(fmt.Sprintf("write the indexes of comments and questions a starting server would write: %v; the documents owed one:", err), owed), false
+		}
+		if _, err := service.ReconcileMovedPosts(reading); err != nil {
+			if reading.Err() == nil {
+				t.Fatalf("write the moved posts' texts and windows a starting server would write: %v", err)
+			}
+			return readWith(fmt.Sprintf("write the moved posts' texts and windows a starting server would write: %v; the documents owed one:", err), owed), false
+		}
 		cursors = tick.Cursor
 		documents += tick.Documents
 		items += tick.Items
-		itemBlocks += tick.ItemBlocks
+		itemBlocks += forms.Texts
 		texts += tick.Texts
-		indexed := tick.Documents + tick.Items + tick.ItemBlocks + tick.Texts
-		if tick.OwedDocuments+tick.OwedItems+tick.OwedItemBlocks+tick.OwedTexts == 0 {
+		indexed := tick.Documents + tick.Items + forms.Texts + tick.Texts
+		if tick.OwedDocuments+tick.OwedItems+forms.OwedTexts+tick.OwedTexts == 0 {
 			return withOutput[string]{}, true
 		}
 		if indexed == 0 && tick.LiveAhead > 0 {
@@ -416,7 +427,7 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 			liveAheadTicks = 0
 		}
 		return readWith(fmt.Sprintf("the block index is still owed %d documents, %d items, %d item blocks and %d texts:",
-			tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts), owed), false
+			tick.OwedDocuments, tick.OwedItems, forms.OwedTexts, tick.OwedTexts), owed), false
 	})
 	return documents, items, itemBlocks, texts
 }
@@ -647,7 +658,7 @@ func (p *memoryServer) refuseWriter() error {
 
 func noPassIn(window string, opened time.Time) error {
 	if line, found := passIn(window, opened); found {
-		return fmt.Errorf("the server ran a pass of the block index or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
+		return fmt.Errorf("the server ran a pass of the block index, of the moved posts or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
 	}
 	return nil
 }
@@ -655,7 +666,7 @@ func noPassIn(window string, opened time.Time) error {
 func passIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
 	for _, line := range dispatchlog.EmbeddedServerLines(window) {
-		if !strings.HasPrefix(line.Message, "dispatch: block index") && line.Message != "dispatch: object pass" {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") && !strings.HasPrefix(line.Message, "dispatch: moved posts") && line.Message != "dispatch: object pass" {
 			continue
 		}
 		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {

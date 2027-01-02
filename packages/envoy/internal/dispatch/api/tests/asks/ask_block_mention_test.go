@@ -192,13 +192,7 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	requireOneBacklink(t, handler, database, base, "the answer", answer.Key, "/ask/")
 
 	// The drain of the ask's owed index (planAskIfOwed).
-	if _, err := database.Pool.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('ask', $1::uuid) on conflict do nothing`, ask); err != nil {
-		t.Fatalf("mark the ask's part index owed: %v", err)
-	}
-	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin,
-		refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask}, apitest.TestOrigins); err != nil || !indexed {
-		t.Fatalf("the drain indexed the owed ask = %v (%v), want it indexed", indexed, err)
-	}
+	apitest.IndexAsOwed(t, database, refs.ItemAsk, ask)
 	requireOneBacklink(t, handler, database, base, "the drain of the ask's owed index", question.Key, "/spec#b-")
 	requireOneBacklink(t, handler, database, base, "the drain of the ask's owed index", option.Key, "/spec#b-")
 	requireOneBacklink(t, handler, database, base, "the drain of the ask's owed index", answer.Key, "/ask/")

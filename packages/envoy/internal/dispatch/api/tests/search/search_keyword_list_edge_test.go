@@ -197,9 +197,9 @@ func TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch(t *testing.T) {
 	}
 }
 
-// TestABareRunIDLeadsWithEveryHolderOnTheOneList writes the number into more messages than the one
-// keyword list takes. Each message of the list stands above a row that only its meaning finds, and the
-// total counts the messages past the list too.
+// TestABareRunIDLeadsWithEveryHolderOnTheOneList writes the number into more comments than the one
+// keyword list takes. Each comment of the list stands above a question that only its meaning finds, and
+// the total counts the comments past the list too.
 func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 	t.Parallel()
 	const past = 7
@@ -207,9 +207,9 @@ func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, SearchOneKeywordList: true}})
 	host := apitest.CreateInteractionIssue(t, handler, "DEPTH", "Harbour logbook", "Daily entries.").Key
 	holders := seedSearchMessages(t, database, host, searchkit.SearchKeywordListRows+past)
-	apitest.SeedExec(t, database, "the number in every message", `update messages set body = $2 where id::text = any($1::text[])`, holders, "Run "+searchedRunID+" passed.")
-	near := searchIssueMessage(t, handler, host, "alice", "The quay is quiet.")
-	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+near, apitest.AngledVector(0.99, 2))
+	apitest.SeedExec(t, database, "the number in every comment", `update comments set body = $2 where id::text = any($1::text[])`, holders, "Run "+searchedRunID+" passed.")
+	near := apitest.CreateSearchAsk(t, handler, host, "Is the quay quiet?", "Yes")
+	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+near, apitest.AngledVector(0.99, 2))
 	apitest.ProcessAllPending(t, database, embedder)
 	w := runIDWorld{handler: handler}
 	for keywordsOnly, byMeaning := range map[string][]string{"false": {near}, "true": nil} {
@@ -232,7 +232,7 @@ func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 			held := slices.Clone(ids[:searchkit.SearchKeywordListRows])
 			slices.Sort(held)
 			if len(slices.Compact(held)) != searchkit.SearchKeywordListRows || slices.ContainsFunc(held, func(id string) bool { return !slices.Contains(holders, id) }) {
-				t.Errorf("the first %d results are not as many messages that hold the number", searchkit.SearchKeywordListRows)
+				t.Errorf("the first %d results are not as many comments that hold the number", searchkit.SearchKeywordListRows)
 			}
 		})
 	}

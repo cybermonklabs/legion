@@ -18,7 +18,7 @@ import (
 
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestBackgroundItemIndexesCheckTheSchemaAtTheirActualCommit(t *testing.T) {
-	for _, kind := range []string{"grammar", "blocks", "scope"} {
+	for _, kind := range []string{"grammar", "scope"} {
 		t.Run(kind, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 			database, service := blockIndexService(t)
@@ -32,8 +32,6 @@ func TestBackgroundItemIndexesCheckTheSchemaAtTheirActualCommit(t *testing.T) {
 				switch kind {
 				case "grammar":
 					return service.reindexOwed(ctx, listed[0])
-				case "blocks":
-					return service.indexOwedItemBlocks(ctx, refs.OwedItemBlock{Kind: refs.ItemComment, ID: comment})
 				default:
 					return service.reindexScopeSource(ctx, "comment", comment, refs.ScopeChange{WholeBecause: "a test"})
 				}

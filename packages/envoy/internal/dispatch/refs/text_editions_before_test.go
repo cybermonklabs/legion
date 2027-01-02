@@ -99,3 +99,15 @@ func tombstoneBefore(b *store.WriteBatch, tables itemTables, itemID string) {
 	b.Queue("", `update `+tables.blocks+` set excerpt = '' where `+tables.item+` = $1::uuid and excerpt <> ''`, itemID)
 	b.Queue("", `update `+tables.texts+` set text = null where `+tables.item+` = $1::uuid and text is not null`, itemID)
 }
+
+// itemBlockColumns is rows as the parallel arrays an unnest reads.
+func itemBlockColumns(rows []itemBlockRow) (ids []string, positions []int32, types, sums, excerpts []string) {
+	for _, row := range rows {
+		ids = append(ids, row.id)
+		positions = append(positions, int32(row.position))
+		types = append(types, row.nodeType)
+		sums = append(sums, row.sum)
+		excerpts = append(excerpts, row.excerpt)
+	}
+	return ids, positions, types, sums, excerpts
+}

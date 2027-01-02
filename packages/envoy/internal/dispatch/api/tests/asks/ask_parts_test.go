@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
@@ -499,24 +501,47 @@ func TestAWriteCannotMintOrMoveAnAskPartID(t *testing.T) {
 
 func TestAnAskWhoseIndexIsBehindItsRowCarriesNoWrongPartIDs(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Parts behind the row", "A spec")
-	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Ship on Monday?",
-		map[string]string{"label": "Yes", "description": "Monday."},
-		map[string]string{"label": "No", "description": "Later."})
-	if got := askOptionIDs(testserver.ReadPartAsk(t, handler, ask.ID)); !reflect.DeepEqual(got, []string{"b2", "b3"}) {
-		t.Fatalf("the opened ask's option ids = %v, want b2 and b3", got)
-	}
+	for _, read := range []struct {
+		name string
+		by   func(t *testing.T, handler http.Handler, database *store.Store, ask model.Ask)
+	}{
+		{"the drain reads its words", func(t *testing.T, _ http.Handler, database *store.Store, ask model.Ask) {
+			apitest.IndexAsOwed(t, database, refs.ItemAsk, ask.ID)
+		}},
+		{"a person answers it", func(t *testing.T, handler http.Handler, _ *store.Store, ask model.Ask) {
+			answered := apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"No"}, "")
+			if answered.Answer == nil || !slices.Equal(answered.Answer.Selected, []string{"No"}) {
+				t.Fatalf("the answer of an ask whose index is behind its row = %+v, want No", answered.Answer)
+			}
+		}},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewTestHandlerWithStore(t)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Parts behind the row", "A spec")
+			ask := apitest.CreatePartAsk(t, handler, issue.Key, "Ship on Monday?",
+				map[string]string{"label": "Yes", "description": "Monday."},
+				map[string]string{"label": "No", "description": "Later."})
+			if got := askOptionIDs(testserver.ReadPartAsk(t, handler, ask.ID)); !reflect.DeepEqual(got, []string{"b2", "b3"}) {
+				t.Fatalf("the opened ask's option ids = %v, want b2 and b3", got)
+			}
 
-	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
-		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
+			rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
+				[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
 
-	behind := testserver.ReadPartAsk(t, handler, ask.ID)
-	if got := askOptionIDs(behind); !reflect.DeepEqual(got, []string{"", "b3"}) {
-		t.Fatalf("the option ids of an ask whose index is behind its row = %v, want none for the option no part stands for and b3 for the one the rewording left", got)
-	}
-	if behind.Revision != 1 {
-		t.Fatalf("the ask's revision = %d, want 1, the revision its parts have reached", behind.Revision)
+			behind := testserver.ReadPartAsk(t, handler, ask.ID)
+			if got := askOptionIDs(behind); !reflect.DeepEqual(got, []string{"", ""}) {
+				t.Fatalf("the option ids of an ask whose index is behind its row = %v, want none", got)
+			}
+			if behind.Revision != 1 {
+				t.Fatalf("the ask's revision = %d, want 1, the revision its parts have reached", behind.Revision)
+			}
+
+			read.by(t, handler, database, behind)
+			if got := askOptionIDs(testserver.ReadPartAsk(t, handler, ask.ID)); len(got) != 2 || got[1] != "b3" {
+				t.Fatalf("the option ids after %s = %v, want b3 for the option the rewording left", read.name, got)
+			}
+		})
 	}
 }
 

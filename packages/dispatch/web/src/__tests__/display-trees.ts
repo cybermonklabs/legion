@@ -1,6 +1,5 @@
+import type { DisplayTree } from "@legion/contracts";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
-
-import type { DisplayTree } from "../api/types";
 import { loadedEngine, type MarkdownEngine } from "../features/refs/markdown-engine";
 
 export function displayTree(markdown: string): DisplayTree | undefined {

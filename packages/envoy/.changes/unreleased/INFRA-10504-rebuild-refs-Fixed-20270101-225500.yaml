@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `dispatch rebuild-refs` clears the rows with the kind `scope` in `refs_grammar_owed` only after it marked every document, comment, message and question for a new block index. Before, a run that failed between the two, such as on a deadlock, left neither, and some links of those texts stayed old until the command ran whole.
+  `dispatch rebuild-refs` clears the rows with the kind `scope` in `refs_grammar_owed` only after it marked every document, comment and question for a new block index. Before, a run that failed between the two, such as on a deadlock, left neither, and some links of those texts stayed old until the command ran whole.
 time: 2027-01-01T22:55:00Z
 custom:
   Issue: INFRA-10504
