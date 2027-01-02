@@ -740,18 +740,20 @@ fn a_file_that_changed_while_the_unit_ran() {
     }
 }
 
-/// A cache that links one object into several places: the unit hands its input on, so its old output is another name of the
-/// file that it reads, and the run removes that name. This moves the time of a change of the input, which is no change of
-/// it. A file that somebody may write, or that has a new write time, or that is another one, has changed: its content can
-/// have been another one while the unit ran.
+/// A cache that links one object into several places: while the unit runs, its input gets one more name elsewhere. This moves
+/// the time of a change of the input, which is no change of it. A file that somebody may write, or that has a new write time,
+/// or that is another one, has changed: its content can have been another one while the unit ran. So has one that has no more
+/// names than before: whoever puts another file at the path for a while and then the first one back leaves as many, and who
+/// removes a name leaves fewer.
 #[test]
-fn a_file_that_lost_a_link_while_the_unit_ran() {
+fn a_file_that_got_or_lost_a_link_while_the_unit_ran() {
     let later = || std::thread::sleep(Duration::from_millis(60));
     for question in [file("dir/in"), Question::Tree("dir".to_owned())] {
         for (what, mode, is_kept) in [
-            ("one link less", 0o444, true),
-            ("one link less and one more", 0o444, true),
-            ("one link less, and somebody may write it", 0o644, false),
+            ("one link more", 0o444, true),
+            ("one link less", 0o444, false),
+            ("one link less and one more", 0o444, false),
+            ("one link more, and somebody may write it", 0o644, false),
             ("another write time", 0o444, false),
             ("another file", 0o444, false),
             ("one link alone", 0o444, false),
@@ -774,7 +776,6 @@ fn a_file_that_lost_a_link_while_the_unit_ran() {
                     // The mode once more: the time of a change moves, and the file keeps its one link.
                     "one link alone" => set(&at),
                     "another write time" => {
-                        fs::remove_file(&old).unwrap();
                         fs::set_permissions(&at, fs::Permissions::from_mode(0o644)).unwrap();
                         scratch.write("dir/in", "1");
                         set(&at);
@@ -783,11 +784,13 @@ fn a_file_that_lost_a_link_while_the_unit_ran() {
                         fs::remove_file(&at).unwrap();
                         scratch.write("dir/in", "1");
                         set(&at);
-                        fs::hard_link(&at, scratch.path("new")).unwrap();
+                        fs::hard_link(&at, scratch.path("newer")).unwrap();
                     }
-                    _ => fs::remove_file(&old).unwrap(),
+                    _ if what.starts_with("one link less") => fs::remove_file(&old).unwrap(),
+                    _ => {}
                 }
-                if what == "one link less and one more" {
+                // So each of the others has more names than before, and is refused for what it is about.
+                if !["one link less", "one link alone"].contains(&what) {
                     fs::hard_link(&at, scratch.path("new")).unwrap();
                 }
                 later();
