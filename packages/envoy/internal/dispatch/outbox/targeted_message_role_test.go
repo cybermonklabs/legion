@@ -12,7 +12,7 @@ import (
 )
 
 // TestARoleTargetedMessageGivesItsRoleANodeAndAPage is this change's R19 for a message
-// aimed at a role. POST /api/v1/issues/{key}/messages with target "role:X" stores messages.target
+// aimed at a role. POST /api/v1/issues/{key}/messages with target "role:X" stores a comment that mentions
 // role:X, which the store census holds role X to (graphcensus's addressedRoles). Its event is a
 // targeted message, which reaches no route (eventDestinations), so no destination of its batch
 // names the role and no resolution reads the role's claim. The batch that records the message

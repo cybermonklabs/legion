@@ -2,7 +2,6 @@ package logging
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -220,13 +219,4 @@ func (l *Logger) DeliveryLog(level slog.Level, msg string, sessionID, topic, eve
 	}
 	deliveryAttrs = append(deliveryAttrs, attrs...)
 	l.LogEvent(level, msg, deliveryAttrs...)
-}
-
-func RawJSON(data map[string]interface{}) error {
-	b, err := json.Marshal(data)
-	if err != nil {
-		return err
-	}
-	_, err = os.Stderr.Write(append(b, '\n'))
-	return err
 }

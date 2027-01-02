@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -182,7 +183,7 @@ func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 			t.Run(name+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				var logs logtest.Buffer
-				direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), &standInSessions{err: row.err}, nil)
+				direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), &standInSessions{err: row.err}, nil, nil)
 				err := ask(t.Context(), direct)
 				if errors.Is(err, ErrNotFound) || err == nil {
 					t.Fatalf("err = %v, want a failure that says nothing of the session", err)
@@ -223,7 +224,7 @@ func TestAListLetsNATSAnswerThePresenceReadWhereTheRolesAreAway(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		sessions := &slowPresence{standInSessions: &standInSessions{err: &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}}}
-		if _, _, err := NewDirect(New(""), sessions, nil).Sessions(t.Context()); !errors.Is(err, ErrUnavailable) {
+		if _, _, err := NewDirect(New(""), sessions, nil, nil).Sessions(t.Context()); !errors.Is(err, ErrUnavailable) {
 			t.Errorf("err = %v, want ErrUnavailable", err)
 		}
 		if sessions.cut {
@@ -252,7 +253,7 @@ func TestAListThatAsksAboutSeveralSessionsFailsOnce(t *testing.T) {
 			var logs logtest.Buffer
 			direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), refusedReads{
 				standInSessions: &standInSessions{roles: listenerwire.SessionsRolesAnswer{Registered: registered}}, err: row.err,
-			}, nil)
+			}, nil, nil)
 			_, _, err := direct.Sessions(t.Context())
 			var refilling *RefillingError
 			if errors.As(err, &refilling) != row.refilling || errors.Is(err, ErrUnavailable) == row.refilling {
@@ -319,7 +320,7 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 				present: map[string]presence.SessionPresence{"s1": held}, read: row.read,
 				roles: listenerwire.SessionsRolesAnswer{Registered: []listenerwire.SessionRoles{{SessionID: "s1", Roles: []string{"reviewer"}}}},
 			}
-			direct := NewDirect(New("", WithClock(clocktest.New(now))), sessions, nil)
+			direct := NewDirect(New("", WithClock(clocktest.New(now))), sessions, nil, nil)
 
 			found, err := direct.Session(t.Context(), "s1")
 			if found.State != row.state || !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
@@ -379,6 +380,72 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 	}
 }
 
+type standInRoles func() (native.RoleLeaseRead, error)
+
+func (r standInRoles) Read(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error) {
+	read, err := r()
+	if err != nil {
+		return envoybus.RoleServiceAnswer{}, err
+	}
+	body, err := native.EncodeRoleLeaseRead(read)
+	return envoybus.RoleServiceAnswer{Body: body}, err
+}
+
+func TestDirectReadsTheHolderOfARoleAtTheRoleService(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
+	running := presence.SessionPresence{SessionID: "s1", Entries: []presence.PresenceEntry{
+		{StoredAt: now, Record: &native.Presence{SessionID: "s1", Title: "Planner", Capabilities: []string{"aside"}}},
+	}}
+	besideANewer := presence.SessionPresence{SessionID: "s1", Entries: []presence.PresenceEntry{
+		{ClientInstanceID: "process-1", StoredAt: now.Add(-time.Minute), Record: &native.Presence{SessionID: "s1", Title: "Planner", Capabilities: []string{"aside"}}},
+		{ClientInstanceID: "process-2", StoredAt: now, Record: &native.Presence{SessionID: "s1", Title: "Another process", Capabilities: []string{"steer"}}},
+	}}
+	held := func(process string) standInRoles {
+		return func() (native.RoleLeaseRead, error) {
+			return native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{
+				Session: "s1", ClientInstanceID: process, HolderState: native.HolderLive,
+			}}, nil
+		}
+	}
+	nobody := func() (native.RoleLeaseRead, error) {
+		return native.RoleLeaseRead{Result: native.LeaseResultNoLease}, nil
+	}
+	away := func() (native.RoleLeaseRead, error) { return native.RoleLeaseRead{}, envoybus.ErrNobodyListens }
+	stopped := func() (listenerwire.SendsResolveAnswer, error) {
+		return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &listenerwire.ResolvedSession{SessionID: "s1", State: listenerwire.ResolvedStopped}}, nil
+	}
+	for _, row := range []struct {
+		name    string
+		read    standInRoles
+		present presence.SessionPresence
+		want    Session
+		err     error
+	}{
+		{"a session that runs", held(""), running, Session{SessionID: "s1", Title: "Planner", State: StateLive, Capabilities: []string{"aside"}, HolderEpoch: 7}, nil},
+		{"a session whose other process wrote its presence last", held("process-1"), besideANewer, Session{SessionID: "s1", Title: "Planner", State: StateLive, Capabilities: []string{"aside"}, HolderEpoch: 7}, nil},
+		{"a session whose presence does not know the process", held("process-3"), besideANewer, Session{SessionID: "s1", Title: "Another process", State: StateLive, Capabilities: []string{"steer"}, HolderEpoch: 7}, nil},
+		{"a session that stopped", held(""), presence.SessionPresence{SessionID: "s1"}, Session{SessionID: "s1", State: StateGone, HolderEpoch: 7}, nil},
+		{"nobody", nobody, running, Session{}, ErrNoRoleHolder},
+		{"a role service that does not answer", away, running, Session{}, ErrUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			roles := NewRoleReader(RoleCaller{}, row.read, clock.Real(), slog.New(slog.DiscardHandler))
+			sessions := &standInSessions{present: map[string]presence.SessionPresence{"s1": row.present}, read: stopped}
+			direct := NewDirect(New("", WithClock(clocktest.New(now))), sessions, nil, roles)
+			got, err := direct.Role(t.Context(), "planner")
+			if !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
+				t.Fatalf("Role failed with %v, want %v", err, row.err)
+			}
+			if got.SessionID != row.want.SessionID || got.Title != row.want.Title || got.State != row.want.State ||
+				got.HolderEpoch != row.want.HolderEpoch || !slices.Equal(got.Capabilities, row.want.Capabilities) {
+				t.Errorf("Role = %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
 func TestAnOldPresenceFreesNobodyWhileTheReadServiceIsAway(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
@@ -399,9 +466,13 @@ func TestAnOldPresenceFreesNobodyWhileTheReadServiceIsAway(t *testing.T) {
 			return presence.ServiceRecord{Since: now.Add(-since), StoredAt: now.Add(-last), Revision: 1}, nil
 		}
 	}
+	held := standInRoles(func() (native.RoleLeaseRead, error) {
+		return native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{Session: "s1", HolderState: native.HolderLive}}, nil
+	})
 	direct := func(sessions *standInSessions, logs *logtest.Buffer, on bool) *Direct {
 		sessions.roles.Registered = []listenerwire.SessionRoles{{SessionID: "s1", Roles: []string{}}}
-		return NewDirect(New("", WithClock(clocktest.New(now)), withLogger(slog.New(slog.NewTextHandler(logs, nil)))), sessions, nil, WithNativeFollowers(on))
+		roles := NewRoleReader(RoleCaller{}, held, clock.Real(), slog.New(slog.DiscardHandler))
+		return NewDirect(New("", WithClock(clocktest.New(now)), withLogger(slog.New(slog.NewTextHandler(logs, nil)))), sessions, nil, roles, WithNativeFollowers(on))
 	}
 
 	type answer struct {
@@ -460,6 +531,13 @@ func TestAnOldPresenceFreesNobodyWhileTheReadServiceIsAway(t *testing.T) {
 					if _, _, pluginErr := directory.SessionPlugin(t.Context(), "s1"); !errors.Is(pluginErr, set.want.err) || (pluginErr == nil) != (set.want.err == nil) {
 						t.Errorf("SessionPlugin failed with %v, want %v", pluginErr, set.want.err)
 					}
+					holder := set.want
+					if errors.Is(holder.err, ErrNotFound) {
+						holder = answer{state: StateGone}
+					}
+					if got, err := directory.Role(t.Context(), "planner"); got.State != holder.state || !errors.Is(err, holder.err) || (err == nil) != (holder.err == nil) {
+						t.Errorf("Role = %+v (%v), want the state %q and the error %v", got, err, holder.state, holder.err)
+					}
 					listed, unknown, err := directory.Sessions(t.Context())
 					if err != nil || unknown != set.unknown || len(listed) != len(row.present) {
 						t.Errorf("Sessions = %+v, absence unknown: %t (%v), want %d sessions and %t", listed, unknown, err, len(row.present), set.unknown)
@@ -508,7 +586,7 @@ func TestTheListsLogAnUnreadServiceRecordOnce(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
 	sessions := &standInSessions{}
-	direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), sessions, nil, WithNativeFollowers(true))
+	direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), sessions, nil, nil, WithNativeFollowers(true))
 	left, leave := context.WithCancel(t.Context())
 	leave()
 	unread := errors.New("the record does not decode")
@@ -561,7 +639,7 @@ func TestAListAnswersInsideItsLimitWhileTheServiceRecordDoesNot(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), routeRosterTimeout)
 		defer cancel()
 		sessions := unansweredRecord{&standInSessions{roles: listenerwire.SessionsRolesAnswer{Registered: registered}}}
-		listed, absenceUnknown, err := NewDirect(New(""), sessions, nil, WithNativeFollowers(true)).Sessions(ctx)
+		listed, absenceUnknown, err := NewDirect(New(""), sessions, nil, nil, WithNativeFollowers(true)).Sessions(ctx)
 		if err != nil || !absenceUnknown || len(listed) != 0 {
 			t.Errorf("Sessions = %+v, absence unknown: %t (%v), want no session, true and no error", listed, absenceUnknown, err)
 		}

@@ -57,16 +57,17 @@
 #   controller-feed            an event of the controller feed while no controller runs: nothing in
 #                              the stream until a session claims the role, then one copy
 #
-# The last three run at DISPATCH_SESSION_DELIVERY=envoy too, where Dispatch reaches sessions through
+# The last four run at DISPATCH_SESSION_DELIVERY=envoy too, where Dispatch reaches sessions through
 # NATS alone, with the endpoints of a second listener at which no session registers. Its ENVOY_URL is
-# then a proxy of the driver's that refuses and records every request but the read of a role's holder,
-# and a recorded request fails the case, as does a message of Dispatch's on the subject of the
-# listener's send route:
+# then a server of the driver's that refuses and records every request, and a recorded request fails
+# the case, as does a message of Dispatch's to a session on the subject of the listener's send route:
 #
 #   native-running             a message, a mention and a followed issue's event: one copy of each
 #   native-stopped             a message to a session that has stopped: one copy once it starts again
 #   native-private             a comment on a private project that mentions two sessions: one copy for
 #                              the one whose token names the project, and none for the other
+#   native-role                two messages to a role: one copy of the one whose mode the holder
+#                              takes, and the other fails with the name of the holder
 #
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
@@ -470,7 +471,6 @@ environment = {
     "DISPATCH_IDENTITY": "header:X-Dispatch-User",
     "DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
     "DISPATCH_LISTEN_HOST": "127.0.0.1",
-    "DISPATCH_NATIVE_REMOVAL_STEP": "off",
     "DISPATCH_PORT": os.environ["DINTENTS_PORT"],
     "DISPATCH_SERVER_URL": os.environ["DINTENTS_SERVER_URL"],
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],

@@ -17,7 +17,7 @@ import (
 // NativeDirectory is the EnvoyDirectory of a server at DISPATCH_SESSION_DELIVERY=envoy and
 // DISPATCH_NATIVE_FOLLOWERS=on, over sessions.
 func NativeDirectory(sessions *apitest.NativeSessions) func(*envoy.Client) envoy.Directory {
-	return Direct(sessions.Sessions(), nil, envoy.WithNativeFollowers(true))
+	return Direct(sessions.Sessions(), nil, nil, envoy.WithNativeFollowers(true))
 }
 
 // NativeServer is a server over NativeDirectory. Each of its reads asks Envoy again.

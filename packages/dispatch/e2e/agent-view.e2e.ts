@@ -2447,7 +2447,7 @@ test("a capped model name ends in an ellipsis on a phone, in the header and on t
     const label = page.getByTestId("agent-message-model");
     await expect(pill).toBeVisible();
     await expect(label).toBeVisible();
-    await expect(pill.locator("span")).toHaveAttribute("title", longModel);
+    await expect(pill).toHaveAttribute("title", longModel);
     await expect(label).toHaveAttribute("title", longModel);
     const pillBox = await pill.boundingBox();
     const labelBox = await label.boundingBox();

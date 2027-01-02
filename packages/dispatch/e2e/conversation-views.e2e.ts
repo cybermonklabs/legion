@@ -719,7 +719,7 @@ for (const width of [390, 1024]) {
       await expect(page.locator(below)).toBeVisible();
       await expect(threads).toHaveAccessibleName("Threads");
       await expect(page.getByTestId("issue-attention").locator("[data-kept]")).toHaveCount(0);
-      await expect(threads.locator("[data-kept]")).toHaveCount(0);
+      await expect(threads.locator("[data-chip-size]")).toHaveCount(0);
     });
   });
 }

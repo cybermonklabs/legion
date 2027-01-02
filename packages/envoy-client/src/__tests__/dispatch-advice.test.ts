@@ -184,7 +184,7 @@ async function executeWrite(
     if (target.pathname === "/api/v2/issues/DSP-42/messages" && method === "POST") {
       return response(withAdvice({ id: "message-1", issue_key: "DSP-42" }, advice));
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/comments" && method === "POST") {
+    if (target.pathname === "/api/v2/issues/DSP-42/comments" && method === "POST") {
       return response(
         withAdvice(
           {
