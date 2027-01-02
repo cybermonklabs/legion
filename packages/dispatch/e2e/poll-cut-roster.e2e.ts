@@ -165,10 +165,10 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
       last_seen: lastSeen,
       state: "unresponsive",
     });
-    for (const agent of [builderTurn, claimHolder]) {
-      await expect(agent).toHaveAttribute("data-agent-state", "unresponsive");
-      await expect.poll(() => markReading(agent)).toMatch(/^Unresponsive · seen \d+ minutes ago/);
-    }
+    await expect(builderTurn).toHaveAttribute("data-agent-state", "unresponsive");
+    await expect
+      .poll(() => markReading(builderTurn))
+      .toMatch(/^Unresponsive · seen \d+ minutes ago/);
 
     const listed = await page.evaluate(
       async ({ buildHeader, entryChunk }) => {

@@ -128,11 +128,11 @@ test("a drawn agent that goes unresponsive shows its new state within 25 s", asy
   browser,
 }) => {
   const worker = "fresh-worker";
-  const { issueKey } = await seedClaimed(worker, "Worker");
+  const { issueKey, messageId } = await seedClaimed(worker, "Worker");
   const { alice, page, reads } = await openIssuePage(browser, `/issues/${issueKey}/conversation`);
   try {
-    const holder = agentIn(page.getByTestId("issue-claim"), worker);
-    await expect(holder).toHaveAttribute("data-agent-state", "running");
+    const turn = agentIn(messageTurn(page, messageId), worker);
+    await expect(turn).toHaveAttribute("data-agent-state", "running");
     await reads.waitForAnswers(STATES, 1, 0, "step 2: the page's states reads");
     await reads.settle([STATES]);
 
@@ -153,9 +153,9 @@ test("a drawn agent that goes unresponsive shows its new state within 25 s", asy
         withinMs: DEADLINE_MS,
       },
       async () =>
-        (await settledState("the claim's holder", [
-          ["unresponsive", holder.and(page.locator('[data-agent-state="unresponsive"]'))],
-          ["running", holder.and(page.locator('[data-agent-state="running"]'))],
+        (await settledState("the message's author", [
+          ["unresponsive", turn.and(page.locator('[data-agent-state="unresponsive"]'))],
+          ["running", turn.and(page.locator('[data-agent-state="running"]'))],
         ])) === "unresponsive"
     );
     console.log(

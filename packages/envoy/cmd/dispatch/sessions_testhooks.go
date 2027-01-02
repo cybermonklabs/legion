@@ -34,9 +34,25 @@ func testHookSessions(state *startupState) {
 type standInSessions struct{ url string }
 
 type standInPresence struct {
-	SessionID string          `json:"session_id"`
-	StoredAt  int64           `json:"stored_at"`
-	Record    native.Presence `json:"record"`
+	SessionID string        `json:"session_id"`
+	StoredAt  int64         `json:"stored_at"`
+	Record    standInRecord `json:"record"`
+}
+
+// standInRecord is native.Presence under the names that a record has in its bucket.
+type standInRecord struct {
+	SessionID        string               `json:"session_id"`
+	ClientInstanceID string               `json:"client_instance_id"`
+	Plugin           string               `json:"plugin"`
+	PluginVersion    string               `json:"plugin_version"`
+	MachineID        string               `json:"machine_id"`
+	Host             string               `json:"host"`
+	MachineLabel     string               `json:"machine_label"`
+	Dir              string               `json:"dir"`
+	Title            string               `json:"title"`
+	Capabilities     []string             `json:"capabilities"`
+	TmuxPlace        *native.TmuxPlace    `json:"tmux_place"`
+	Mail             *native.PresenceMail `json:"mail"`
 }
 
 // askStandIn has the stand-in answer question. A 503 is an Envoy that could not be asked, with its reason.
@@ -112,8 +128,9 @@ func (s *standInSessions) present(ctx context.Context, question string, request 
 	}
 	held := make([]presence.SessionPresence, 0, len(rows))
 	for _, row := range rows {
+		record := native.Presence(row.Record)
 		held = append(held, presence.SessionPresence{SessionID: row.SessionID, Present: true, Entries: []presence.PresenceEntry{{
-			ClientInstanceID: row.Record.ClientInstanceID, StoredAt: time.UnixMilli(row.StoredAt), Record: &row.Record,
+			ClientInstanceID: record.ClientInstanceID, StoredAt: time.UnixMilli(row.StoredAt), Record: &record,
 		}}})
 	}
 	return held, nil
