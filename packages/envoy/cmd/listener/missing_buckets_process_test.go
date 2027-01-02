@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,9 +11,8 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listener/healthtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -78,13 +76,6 @@ func probeRestart(t *testing.T, parent context.Context, port int, deadline time.
 	return answer, given
 }
 
-func requireBucketMissing(t *testing.T, js natsgo.JetStreamContext, bucket, when string) {
-	t.Helper()
-	if _, err := js.KeyValue(bucket); !errors.Is(err, natsgo.ErrBucketNotFound) {
-		t.Fatalf("%s: the %s bucket is there (%v), want it missing: a listener created it", when, bucket, err)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	t.Parallel()
@@ -133,14 +124,14 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 			}
 		}
 		if probes > observed {
-			requireBucketMissing(t, js, bus.CIStateBucket, "while the listener runs")
+			healthtest.RequireBucketMissing(t, js, bus.CIStateBucket, "while the listener runs")
 			observed = probes
 		}
 		return probes, probes >= 4
 	})
 	output := listener.Output.String()
-	if !strings.Contains(output, missingBucketLine) {
-		t.Fatalf("the listener never logged %q", missingBucketLine)
+	if !strings.Contains(output, "listener KV bucket is missing") {
+		t.Fatal("the listener never logged the missing bucket")
 	}
 	if strings.Contains(output, "terminating for restart") {
 		t.Fatal("the self-health monitor terminated the listener over a missing bucket")
@@ -164,7 +155,7 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 		bound = giveUp
 	}
 	checkRestart := func() {
-		requireBucketMissing(t, js, bus.CIStateBucket, "while a start waits on it")
+		healthtest.RequireBucketMissing(t, js, bus.CIStateBucket, "while a start waits on it")
 		select {
 		case <-restarted.Exited:
 			t.Fatalf("the start on the missing bucket exited, want it waiting at its gate:\n%s", restarted.Output.String())
@@ -207,8 +198,8 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 		requireRefusedRead(pass, deadline)
 		time.Sleep(time.Second)
 	}
-	if output := restarted.Output.String(); !strings.Contains(output, missingBucketLine) {
-		t.Fatalf("the start waiting on the bucket never logged %q", missingBucketLine)
+	if output := restarted.Output.String(); !strings.Contains(output, "listener KV bucket is missing") {
+		t.Fatal("the start waiting on the bucket never logged that it is missing")
 	}
 
 	config, _ := bus.CopiedBucketConfig(bus.CIStateBucket, 1)

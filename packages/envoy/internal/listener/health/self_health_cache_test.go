@@ -1,4 +1,4 @@
-package main
+package health
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/listener/healthtest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -30,7 +31,7 @@ func noReread() {}
 func TestCheckSelfHealth_ClosedConnReturnsError(t *testing.T) {
 	t.Parallel()
 	client := parttest.OwningClient(t)
-	caches := listenerCaches(openReadyCIStore(t, client), nil)
+	caches := Caches(healthtest.OpenReadyCIStore(t, client), nil)
 	if err := checkSelfHealth(caches, noReread); err != nil {
 		t.Fatalf("control: the probe of a live CI store answered %v, want no error", err)
 	}
@@ -43,13 +44,13 @@ func TestCheckSelfHealth_ClosedConnReturnsError(t *testing.T) {
 func TestRunSelfHealthMonitor_LeavesAMissingBucketToTheOperator(t *testing.T) {
 	t.Parallel()
 	client := parttest.OwningClient(t)
-	ci := openReadyCIStore(t, client)
+	ci := healthtest.OpenReadyCIStore(t, client)
 	if err := client.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {
 		t.Fatalf("delete the CI bucket: %v", err)
 	}
 
-	missing := &missingBuckets{}
-	caches := listenerCaches(ci, missing)
+	missing := &MissingBuckets{}
+	caches := Caches(ci, missing)
 	logger := logging.NewWithWriter("test", &cmdtest.LockedBuffer{})
 	var rebuilds, probes atomic.Int32
 	var last atomic.Pointer[error]
@@ -167,10 +168,10 @@ func (c unreadRewatch) Rewatch(context.Context, *natsgo.Conn) error {
 func TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth(t *testing.T) {
 	t.Parallel()
 	client := parttest.OwningClient(t)
-	ci := openReadyCIStore(t, client)
-	caches := listenerCaches(ci, nil)
+	ci := healthtest.OpenReadyCIStore(t, client)
+	caches := Caches(ci, nil)
 	failed := make(chan struct{}, 1)
-	hookListenerKVWatchers(client, []listenerCache{{name: "CI", cache: unreadRewatch{kvCache: ci, failed: failed}}})
+	FollowConnection(client, []Cache{{name: "CI", cache: unreadRewatch{kvCache: ci, failed: failed}}})
 	old := client.Connection()
 	old.Close()
 	testwait.Receive(t, "the reconnect hook to run its refused Rewatch on the client's new connection", failed)
@@ -239,13 +240,13 @@ func TestSelfHealthRebuildsACIWatcherThatEndedWhileConnected(t *testing.T) {
 	t.Parallel()
 	const probeEvery = 2 * time.Second
 	client := parttest.OwningClient(t)
-	ci := openReadyCIStore(t, client)
+	ci := healthtest.OpenReadyCIStore(t, client)
 	waits := &watcherWaits{}
 	watcher := replaceCIWatcher(t, ci, func(kv jetstream.KeyValue) jetstream.KeyValue { return kv },
 		kvwatch.WithStreamProbeEvery(probeEvery), kvwatch.WithAfterFunc(waits.after))
 	kvwatchtest.AwaitFollowing(t, "the CI copy's first read", watcher)
 	first := watcher.Epoch()
-	caches := listenerCaches(ci, nil)
+	caches := Caches(ci, nil)
 
 	js := client.JS()
 	if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {

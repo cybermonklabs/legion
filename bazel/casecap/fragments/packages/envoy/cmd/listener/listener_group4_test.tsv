@@ -1,9 +1,6 @@
 ["TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker"]	270
-["TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart"]	270
-["TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt"]	270
 ["TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery"]	270
 ["TestAListenerUsesADifferingCIStreamAsItIsAndLogsTheDifference"]	270
-["TestAStartWaitsThroughARequiredBucketGrantBackoff"]	270
 ["TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx"]	270
 ["TestListenerLogsFromOtherPackagesKeepTheirHandlers"]	270
 ["TestTheListenersNATSClientReportsASilentCutWithinSeconds"]	270

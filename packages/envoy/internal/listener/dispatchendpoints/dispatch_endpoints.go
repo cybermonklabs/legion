@@ -1,4 +1,6 @@
-package main
+// Package dispatchendpoints takes the requests that Dispatch sends on NATS to the listener beside it.
+// The answers come from internal/programcalls.
+package dispatchendpoints
 
 import (
 	"context"
@@ -22,25 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/programcalls"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const dispatchEndpointsEnv = "ENVOY_DISPATCH_ENDPOINTS"
-
-func dispatchEndpointsSetting(lookup func(string) (string, bool)) (bool, error) {
-	value, _ := lookup(dispatchEndpointsEnv)
-	on, err := onOffSetting(dispatchEndpointsEnv, value)
-	if err != nil || !on || !bus.ConnectsAsStaticUser(lookup) {
-		return on, err
-	}
-	seed := natscred.NkeySeedEnvVar
-	if _, set := lookup(natscred.NkeySeedFileEnvVar); set {
-		seed = natscred.NkeySeedFileEnvVar
-	}
-	return false, fmt.Errorf("%s=on with %s set: a static NATS user cannot read which projects are private, and without that list this listener lets Dispatch send a post that no login of the session gets; connect through the NATS auth service, with %s or %s in place of the seed",
-		dispatchEndpointsEnv, seed, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar)
-}
+// EnvDispatchEndpoints is on or off, and unset is off.
+const EnvDispatchEndpoints = "ENVOY_DISPATCH_ENDPOINTS"
 
 const (
 	dispatchEndpointRequestsMetric = "envoy_dispatch_endpoint_requests_total"
@@ -67,14 +55,16 @@ var dispatchEndpointOutcomes = map[string][]string{
 	native.DispatchEndpointSessionsRoles:      {listenerwire.DispatchOutcomeRoles},
 }
 
-type dispatchEndpointSeries struct {
+// Series counts and times the requests.
+type Series struct {
 	requests *metrics.Counter
 	seconds  *metrics.FixedHistogram
 }
 
-func newDispatchEndpointSeries(met *metrics.Registry) dispatchEndpointSeries {
-	series := dispatchEndpointSeries{
-		requests: met.NewCounter(dispatchEndpointRequestsMetric, "Requests to the endpoints that a listener with "+dispatchEndpointsEnv+"=on serves for Dispatch, by endpoint and outcome: the outcome of the answer, or dropped for a request whose reply subject is not under Dispatch's prefix, which is answered nothing"),
+// NewSeries registers the series, which stand at zero also where the endpoints are off.
+func NewSeries(met *metrics.Registry) Series {
+	series := Series{
+		requests: met.NewCounter(dispatchEndpointRequestsMetric, "Requests to the endpoints that a listener with "+EnvDispatchEndpoints+"=on serves for Dispatch, by endpoint and outcome: the outcome of the answer, or dropped for a request whose reply subject is not under Dispatch's prefix, which is answered nothing"),
 		seconds:  met.NewFixedHistogram(dispatchEndpointSecondsMetric, "Seconds from a request to an endpoint for Dispatch to its answer, by endpoint", metrics.DefaultBuckets, metrics.Label{Name: "endpoint", Values: native.DispatchEndpoints()}),
 	}
 	for endpoint, outcomes := range dispatchEndpointOutcomes {
@@ -89,16 +79,19 @@ func endpointLabels(endpoint, outcome string) [][2]string {
 	return [][2]string{{"endpoint", endpoint}, {"outcome", outcome}}
 }
 
-type dispatchAnswers interface {
+// Answers answers a request to an endpoint. It gives the outcome that the series count, and a refusal in
+// place of the answer where it has none.
+type Answers interface {
 	AnswerDispatch(ctx context.Context, endpoint string, request []byte) (outcome string, answer any, refusal *programcalls.DispatchRefusal)
 }
 
-type dispatchEndpoints struct {
-	answers       dispatchAnswers
+// Endpoints are the subscriptions to the endpoints, with the requests under way. Nil serves none.
+type Endpoints struct {
+	answers       Answers
 	client        *bus.Client
 	clock         clock.Clock
 	logger        *logging.Logger
-	series        dispatchEndpointSeries
+	series        Series
 	replies       string
 	subjects      map[string]string
 	inFlight      chan struct{}
@@ -108,8 +101,9 @@ type dispatchEndpoints struct {
 	stopped       atomic.Bool
 }
 
-func newDispatchEndpoints(answers dispatchAnswers, client *bus.Client, clk clock.Clock, machineID string, series dispatchEndpointSeries, logger *logging.Logger) (*dispatchEndpoints, error) {
-	e := &dispatchEndpoints{
+// New returns the endpoints of the Dispatch on machineID. They take no request before Start.
+func New(answers Answers, client *bus.Client, clk clock.Clock, machineID string, series Series, logger *logging.Logger) (*Endpoints, error) {
+	e := &Endpoints{
 		answers: answers, client: client, clock: clk, logger: logger, series: series,
 		replies:  natsgrant.DispatchEndpointsReplyPrefix(machineID) + ".",
 		subjects: map[string]string{},
@@ -129,13 +123,14 @@ func newDispatchEndpoints(answers dispatchAnswers, client *bus.Client, clk clock
 	return e, nil
 }
 
-func (e *dispatchEndpoints) start() {
+// Start subscribes, and subscribes again after a refusal and on each new connection, until Stop.
+func (e *Endpoints) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	e.stopRenewing = cancel
 	go e.keepSubscribed(ctx)
 }
 
-func (e *dispatchEndpoints) keepSubscribed(ctx context.Context) {
+func (e *Endpoints) keepSubscribed(ctx context.Context) {
 	defer close(e.renewed)
 	ticks := clock.NewTicker(e.clock, dispatchEndpointsRenewInterval, false)
 	defer ticks.Stop()
@@ -166,19 +161,28 @@ func (e *dispatchEndpoints) keepSubscribed(ctx context.Context) {
 	}
 }
 
-func (e *dispatchEndpoints) serves() bool {
+// Serves is whether the server holds every subscription.
+func (e *Endpoints) Serves() bool {
 	return e != nil && e.subscriptions.Stand()
 }
 
-func (e *dispatchEndpoints) stop(ctx context.Context) {
+// Stop takes no further request and waits until ctx ends for those under way. One that arrives all the
+// same is told that the listener is busy, so that Dispatch asks again.
+func (e *Endpoints) Stop(ctx context.Context) {
 	if e == nil {
 		return
 	}
 	defer e.stopped.Store(true)
 	e.stopRenewing()
 	e.subscriptions.End(ctx.Done())
-	if !closedWithin(ctx, e.renewed) {
-		return
+	select {
+	case <-e.renewed:
+	case <-ctx.Done():
+		select {
+		case <-e.renewed:
+		default:
+			return
+		}
 	}
 	for range cap(e.inFlight) {
 		select {
@@ -190,7 +194,7 @@ func (e *dispatchEndpoints) stop(ctx context.Context) {
 	}
 }
 
-func (e *dispatchEndpoints) take(msg *nats.Msg) {
+func (e *Endpoints) take(msg *nats.Msg) {
 	received, endpoint := time.Now(), e.subjects[msg.Subject]
 	if !strings.HasPrefix(msg.Reply, e.replies) {
 		e.series.requests.Inc(endpointLabels(endpoint, dispatchEndpointDropped)...)
@@ -206,7 +210,7 @@ func (e *dispatchEndpoints) take(msg *nats.Msg) {
 	}
 }
 
-func (e *dispatchEndpoints) serve(msg *nats.Msg, received time.Time, endpoint string) {
+func (e *Endpoints) serve(msg *nats.Msg, received time.Time, endpoint string) {
 	defer func() { <-e.inFlight }()
 	call := newEndpointCall(endpoint, msg.Data)
 	if e.stopped.Load() {
@@ -232,7 +236,7 @@ var (
 	errUnreadableRequestID = errors.New("the request holds no request_id that reads")
 )
 
-func (e *dispatchEndpoints) answer(msg *nats.Msg, received time.Time, call endpointCall) {
+func (e *Endpoints) answer(msg *nats.Msg, received time.Time, call endpointCall) {
 	err := respond(msg, call.body)
 	if errors.Is(err, nats.ErrMaxPayload) {
 		call = call.unavailable(listenerwire.DispatchUnavailableTooLarge, errAnswerTooLarge)

@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/health"
+	"github.com/sjawhar/envoy/internal/listener/healthtest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -354,29 +356,29 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	logger := logging.New("test")
 	gate := startup.NewGate("v1", logger)
 	gate.Open(http.NewServeMux())
-	open := func(client *bus.Client) (*listenerDeps, http.Handler, http.Handler) {
+	open := func(client *bus.Client) (*health.Parts, http.Handler, http.Handler) {
 		store, err := cistore.Open(testwait.Context(t), client.Conn, logger, cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 		if err != nil {
 			t.Fatalf("open the CI store: %v", err)
 		}
 		t.Cleanup(store.StopWatch)
-		deps := &listenerDeps{client: client, ciStore: store}
-		served := new(atomic.Pointer[listenerDeps])
+		deps := &health.Parts{Client: client, CIStore: store}
+		served := new(atomic.Pointer[health.Parts])
 		served.Store(deps)
 		route := webhook.GitHubHandler(parttest.WebhookSecret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
-		return deps, readyzHandler(gate, served), route
+		return deps, health.ReadyzHandler(gate, served), route
 	}
-	probe := func(ready http.Handler) readyzAnswer {
+	probe := func(ready http.Handler) healthtest.Readyz {
 		rec := httptest.NewRecorder()
 		ready.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
-		return readReadyz(t, rec.Result())
+		return healthtest.ReadReadyz(t, rec.Result())
 	}
 	bustest.Fixture(oldClient.Conn)
 	old, oldReady, oldRoute := open(oldClient)
-	if err := old.ciStore.WaitForCacheReady(testwait.Context(t)); err != nil {
+	if err := old.CIStore.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	serving := readyzAnswer{code: http.StatusOK, status: "serving"}
+	serving := healthtest.Readyz{Code: http.StatusOK, Status: "serving"}
 	if got := probe(oldReady); got != serving {
 		t.Fatalf("old listener readiness = %+v, want %+v", got, serving)
 	}
@@ -387,7 +389,7 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	t.Cleanup(scan.Release)
 	_, newReady, newRoute := open(client)
 	testwait.Receive(t, "the new listener's initial CI scan request", scan.Held())
-	refilling := readyzAnswer{code: http.StatusServiceUnavailable, status: "starting", err: "ci cache refilling"}
+	refilling := healthtest.Readyz{Code: http.StatusServiceUnavailable, Status: "starting", Err: "ci cache refilling"}
 	if got := probe(newReady); got != refilling {
 		t.Fatalf("new listener readiness with its scan held = %+v, want %+v", got, refilling)
 	}

@@ -1,4 +1,4 @@
-package main
+package dispatchendpoints
 
 import (
 	"context"
@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvpublish"
+	"github.com/sjawhar/envoy/internal/listener/dispatchendpointstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/programcalls"
 	"github.com/sjawhar/envoy/internal/store"
@@ -119,8 +121,8 @@ func TestDispatchsClientGetsItsFiveAnswersUnderTheGrantOfItsListener(t *testing.
 	listenerSeed, listenerPublic := testnats.User(t)
 	dispatchSeed, dispatchPublic := testnats.User(t)
 	server := testnats.StartGranted(t,
-		testnats.GrantedUser{Public: listenerPublic, Grant: serverGrant(endpointsGrant(t, natsgrant.KindDispatchListener, natsgrant.FamilyGrantDispatchListener))},
-		testnats.GrantedUser{Public: dispatchPublic, Grant: serverGrant(endpointsGrant(t, natsgrant.KindDispatch, natsgrant.FamilyGrantDispatch))})
+		testnats.GrantedUser{Public: listenerPublic, Grant: parttest.ServerGrant(endpointsGrant(t, natsgrant.KindDispatchListener, natsgrant.FamilyGrantDispatchListener))},
+		testnats.GrantedUser{Public: dispatchPublic, Grant: parttest.ServerGrant(endpointsGrant(t, natsgrant.KindDispatch, natsgrant.FamilyGrantDispatch))})
 	h := newSessionsHub(t, server.AdminURL)
 	h.list("ses_run", []string{"CORE", privateAsk}, listentry.List{Topics: []string{deployTopic}})
 	h.runs("ses_run", "the reader", "steer")
@@ -134,7 +136,7 @@ func TestDispatchsClientGetsItsFiveAnswersUnderTheGrantOfItsListener(t *testing.
 
 	client := endpointsClient(t, server.URL(), bus.WithEnvironment(testnats.SeedOnly(listenerSeed)))
 	front, err := programcalls.New(t.Context(), programcalls.Config{
-		Client: client, Clock: clock.Real(), Logger: logging.NewWithWriter(endpointsMachine, io.Discard), MachineID: endpointsMachine,
+		Client: client, Clock: clock.Real(), Logger: logging.NewWithWriter(dispatchendpointstest.Machine, io.Discard), MachineID: dispatchendpointstest.Machine,
 		Caller:    func(*http.Request) programcalls.Caller { return programcalls.Caller{} },
 		Followers: store.OpenListFollowers(t.Context(), client, clock.Real(), slog.New(slog.DiscardHandler), store.WithAllListTopics()),
 	})
@@ -145,9 +147,9 @@ func TestDispatchsClientGetsItsFiveAnswersUnderTheGrantOfItsListener(t *testing.
 			t.Logf("the listener's log:\n%s", rig.logs.String())
 		}
 	})
-	testwait.Eventually(t, "the server to hold each endpoint's subscription", rig.served.serves)
+	testwait.Eventually(t, "the server to hold each endpoint's subscription", rig.served.Serves)
 	dispatch, err := envoybus.ConnectDispatchSessions(t.Name(), []string{server.URL()}, testnats.SeedOnly(dispatchSeed),
-		natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine), endpointsMachine)
+		natsgrant.DispatchEndpointsReplyPrefix(dispatchendpointstest.Machine), dispatchendpointstest.Machine)
 	require.NoError(t, err)
 	t.Cleanup(dispatch.Close)
 	require.NoError(t, dispatch.AwaitReplies(testwait.Context(t)))

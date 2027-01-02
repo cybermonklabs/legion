@@ -1,4 +1,4 @@
-package main
+package health
 
 import (
 	"context"
@@ -55,7 +55,7 @@ func TestAStartWaitsThroughARequiredBucketGrantBackoff(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- awaitCopiedBucketsOn(ctx, logger, client.JS, []string{bucket}, &missingBuckets{}, fake)
+		done <- awaitCopiedBucketsOn(ctx, logger, client.JS, []string{bucket}, &MissingBuckets{}, fake)
 	}()
 	const backoff = bus.CopiedBucketNoGrantBackoff
 	fake.AwaitArmedAt(t, "start's first wait", start.Add(bucketWaitInterval))

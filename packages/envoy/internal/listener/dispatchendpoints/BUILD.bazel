@@ -1,0 +1,62 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dispatchendpoints",
+    srcs = ["dispatch_endpoints.go"],
+    importpath = "github.com/sjawhar/envoy/internal/listener/dispatchendpoints",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/programcalls",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "dispatchendpoints_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "dispatch_endpoints_client_test.go",
+        "dispatch_endpoints_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":dispatchendpoints"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/listener/answer/answertest",
+        "//packages/envoy/internal/listener/dispatchendpointstest",
+        "//packages/envoy/internal/listener/parttest",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/programcalls",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/presence",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)

@@ -1,4 +1,4 @@
-package main
+package health
 
 import (
 	"context"
@@ -17,18 +17,17 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/listener/healthtest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func healthzOf(deps *listenerDeps, missing *missingBuckets) http.HandlerFunc {
-	var served atomic.Pointer[listenerDeps]
+func healthzOf(deps *Parts, missing *MissingBuckets) http.HandlerFunc {
+	var served atomic.Pointer[Parts]
 	served.Store(deps)
 	return healthzHandler(&served, missing, nil)
 }
@@ -57,18 +56,9 @@ func wantHealthy(t *testing.T, handler http.HandlerFunc, when string) {
 	}
 }
 
-func openReadyCIStore(t *testing.T, client *bus.Client) *cistore.Store {
-	t.Helper()
-	ci := listenertest.OpenCIStore(t, client.Conn, cistore.WithReplicas(1))
-	if err := ci.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for the CI store's cache: %v", err)
-	}
-	return ci
-}
-
 func TestHealthzAnswersStartingUntilTheListenerIsReady(t *testing.T) {
 	t.Parallel()
-	missing := &missingBuckets{}
+	missing := &MissingBuckets{}
 	starting := healthzOf(nil, missing)
 	if code, health := askHealthz(t, starting); code != http.StatusServiceUnavailable || health.Status != listenerwire.HealthStarting {
 		t.Fatalf("/healthz of a start that waits for no bucket = %d %+v, want 503 starting", code, health)
@@ -97,7 +87,7 @@ func (c hangingCache) WatchErr() error {
 func TestHealthzAnswers503WhenADependencyHangsPastTheDeadline(t *testing.T) {
 	// Not parallel: /healthz must answer within 1 s of its 5 s healthzDeadline.
 	released, _ := parttest.NewRelease(t)
-	handler := healthzOf(&listenerDeps{client: parttest.Client(t), caches: []listenerCache{{name: "hanging", cache: hangingCache{released: released}}}}, nil)
+	handler := healthzOf(&Parts{Client: parttest.Client(t), Caches: []Cache{{name: "hanging", cache: hangingCache{released: released}}}}, nil)
 	started := time.Now()
 	code, health := askHealthz(t, handler)
 	elapsed := time.Since(started)
@@ -112,8 +102,8 @@ func TestHealthzAnswers503WhenADependencyHangsPastTheDeadline(t *testing.T) {
 func TestHealthzAnswersUnhealthyWhileTheCIWatcherIsDead(t *testing.T) {
 	t.Parallel()
 	client := parttest.OwningClient(t)
-	ci, storeConn := openCIStoreOnItsOwnConnection(t, client.Conn.ConnectedUrl())
-	handler := healthzOf(&listenerDeps{client: client, ciStore: ci, caches: listenerCaches(ci, nil)}, nil)
+	ci, storeConn := healthtest.OpenCIStoreOnItsOwnConnection(t, client.Conn.ConnectedUrl())
+	handler := healthzOf(&Parts{Client: client, CIStore: ci, Caches: Caches(ci, nil)}, nil)
 	wantHealthy(t, handler, "before the watcher ends")
 
 	storeConn.Close()
@@ -154,7 +144,7 @@ func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 		t.Fatalf("open the pinged bucket: %v", err)
 	}
 	pinged := checkedBucket{watcher: kvwatch.New("pinged", kv, discardingCache{})}
-	handler := healthzOf(&listenerDeps{client: client, caches: []listenerCache{{name: "pinged", cache: pinged}}}, nil)
+	handler := healthzOf(&Parts{Client: client, Caches: []Cache{{name: "pinged", cache: pinged}}}, nil)
 	wantHealthy(t, handler, "before the hold")
 
 	held := hold.Hold("$JS.API.STREAM.INFO.KV_" + bucket)
@@ -178,7 +168,7 @@ func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	handler := healthzOf(&listenerDeps{client: client}, nil)
+	handler := healthzOf(&Parts{Client: client}, nil)
 	now.Advance(bus.RepairGrace)
 	wantHealthy(t, handler, "a whole bus.RepairGrace after the first connection")
 
@@ -211,7 +201,7 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 	t.Parallel()
 	const bucket = "healthz-incomplete-read"
 	client := parttest.Client(t)
-	ci := openReadyCIStore(t, client)
+	ci := healthtest.OpenReadyCIStore(t, client)
 	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
@@ -226,9 +216,9 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 	incomplete := kvwatch.New("unread", bus.NewKeyValue(kvwatchtest.ClosedLeaderReads(t, kv), kv.WatchHandle(), kv.Streams()), discardingCache{},
 		kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(waits.After), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(incomplete.Stop)
-	caches := listenerCaches(ci, nil)
+	caches := Caches(ci, nil)
 	caches[0].cache = incompleteReads{kvCache: ci, watcher: incomplete}
-	handler := healthzOf(&listenerDeps{client: client, ciStore: ci, caches: caches}, nil)
+	handler := healthzOf(&Parts{Client: client, CIStore: ci, Caches: caches}, nil)
 
 	incomplete.Start()
 	testwait.Until(t, "the first read that could not complete", func() (int, bool) {

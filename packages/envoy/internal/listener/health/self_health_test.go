@@ -1,0 +1,627 @@
+package health
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/healthtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestDependencyHealthStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		terminal   bool
+		statusCode int
+		status     string
+	}{
+		{name: "transient", statusCode: http.StatusOK, status: "degraded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := dependencyHealth("session kv", errors.New("probe failed"), tc.terminal)
+			if answer.code != tc.statusCode {
+				t.Fatalf("status code = %d, want %d", answer.code, tc.statusCode)
+			}
+			if answer.body.Status != tc.status {
+				t.Fatalf("status = %q, want %q", answer.body.Status, tc.status)
+			}
+		})
+	}
+}
+
+const monitorTestInterval = time.Second
+
+func TestRunSelfHealthMonitor_RetriesPastTransientFailures(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		logger := logging.New("test")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var probeCalls int32
+		recovered := make(chan struct{}, 1)
+		probe := func() error {
+			if atomic.AddInt32(&probeCalls, 1) <= 3 {
+				return errors.New("transient NATS timeout")
+			}
+			select {
+			case recovered <- struct{}{}:
+			default:
+			}
+			return nil
+		}
+		done := make(chan struct{})
+		go func() {
+			runSelfHealthMonitor(ctx, clock.Real(), logger, probe, nil, nil, nil, nil, monitorTestInterval, 3)
+			close(done)
+		}()
+
+		testwait.Receive(t, "the probe to pass once the transient NATS failures are over", recovered)
+		if got := atomic.LoadInt32(&probeCalls); got < 4 {
+			t.Fatalf("probe calls = %d, want retry after the threshold", got)
+		}
+		cancel()
+		testwait.Receive(t, "the monitor to stop after shutdown", done)
+	})
+}
+
+func TestRunSelfHealthMonitor_KeepsADisconnectedListenerRunning(t *testing.T) {
+	t.Parallel()
+	const outageTicks = 100
+	fault := errors.New("interest watcher stopped")
+	for _, row := range []struct {
+		name           string
+		connectedProbe func(probe int32) bool
+		rebuilds       int32
+	}{
+		{"every probe of the outage reads no connection", func(int32) bool { return false }, 0},
+		{"the connection is lost at the probe after each rebuild", func(probe int32) bool { return probe%2 == 1 }, outageTicks},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				var probes, rebuilds atomic.Int32
+				var connected, over atomic.Bool
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				terminatedAt := make(chan int32, 1)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"),
+						func() error {
+							connected.Store(over.Load() || row.connectedProbe(probes.Add(1)))
+							return fault
+						},
+						func(error) bool { return true },
+						connected.Load,
+						func() error { rebuilds.Add(1); return nil },
+						func() { terminatedAt <- rebuilds.Load() }, monitorTestInterval, 3)
+				}()
+				testwait.Idle(t, outageTicks*monitorTestInterval+monitorTestInterval/2, "the monitor's ticker: a tick for each probe of the outage")
+				select {
+				case at := <-terminatedAt:
+					t.Fatalf("the monitor ended a listener without a connection after %d probes and %d rebuilds; a restart gains it nothing and loses what it keeps", probes.Load(), at)
+				default:
+				}
+				if got := rebuilds.Load(); got != row.rebuilds {
+					t.Fatalf("rebuilds = %d in %d ticks of the outage, want %d", got, outageTicks, row.rebuilds)
+				}
+				over.Store(true)
+				if got := testwait.Receive(t, "the monitor to end the listener for a fault that outlasts the outage", terminatedAt); got != row.rebuilds+3 {
+					t.Fatalf("the monitor ended the listener after %d rebuilds with a connection, want 3", got-row.rebuilds)
+				}
+				testwait.Receive(t, "the monitor to return after terminating", done)
+			})
+		})
+	}
+}
+
+func TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailure(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		var probeCalls atomic.Int32
+		probe := func() error {
+			probeCalls.Add(1)
+			return errors.New("interest kv: context deadline exceeded")
+		}
+		isUnrecoverable := func(error) bool { return false }
+		connected := func() bool { return true }
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		terminated := make(chan struct{}, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe, isUnrecoverable, connected, nil,
+				func() { terminated <- struct{}{} }, monitorTestInterval, 3)
+		}()
+		const ticks = 40
+		testwait.Idle(t, ticks*monitorTestInterval, "the monitor's ticker: ticks that each read a failure while connected")
+		select {
+		case <-terminated:
+			t.Fatalf("the monitor terminated after %d connected, non-terminal failures, which it must not count", probeCalls.Load())
+		default:
+		}
+		if got := probeCalls.Load(); got < ticks {
+			t.Fatalf("probe calls = %d, want at least %d", got, ticks)
+		}
+		cancel()
+		testwait.Receive(t, "the monitor to stop after shutdown", done)
+	})
+}
+
+func TestRunSelfHealthMonitor_MovesADeadCIStoreToTheLiveConnection(t *testing.T) {
+	t.Parallel()
+	client := parttest.OwningClient(t)
+	ci, storeConn := healthtest.OpenCIStoreOnItsOwnConnection(t, client.Conn.ConnectedUrl())
+	storeConn.Close()
+	if err := ci.Ping(); err == nil {
+		t.Fatal("the CI store still answered after its connection closed")
+	}
+
+	monitorUntilRecovered(t, "the CI store on the live connection",
+		ci.Ping,
+		func(err error) bool { return errors.Is(err, natsgo.ErrConnectionClosed) },
+		client.Connected,
+		func() error {
+			return rewatchListenerKVWatchers(context.Background(), client.Conn, Caches(ci, nil))
+		},
+	)
+
+	other, _ := healthtest.OpenCIStoreOnItsOwnConnection(t, client.Conn.ConnectedUrl())
+	run := contracts.CIObservation{
+		Owner: "example-org", Repo: "example-repo", Number: "7", SHA: strings.Repeat("a", 40),
+		AppID: contracts.GithubActionsAppID, CheckName: "build", CheckRunID: 11, SuiteID: "900",
+		Status: "completed", Conclusion: "success", StartedAt: "2026-12-20T01:00:00Z", CompletedAt: "2026-12-20T01:04:00Z", ObservedAt: "2026-12-20T01:04:00Z",
+	}
+	if _, err := other.Record(testwait.Context(t), run); err != nil {
+		t.Fatalf("record a run through another listener: %v", err)
+	}
+	testwait.Until(t, "the moved store's cache to see another listener's record", func() ([]cistore.HeldRecord, bool) {
+		records, err := ci.RecordHeld(testwait.Context(t), run)
+		return records, err == nil && len(records) == 1
+	})
+}
+
+func TestRunSelfHealthMonitor_RebuildsTerminalWatcher(t *testing.T) {
+	t.Parallel()
+	client := parttest.OwningClient(t)
+	ci, watcherConn := healthtest.OpenCIStoreOnItsOwnConnection(t, client.Conn.ConnectedUrl())
+	watcherConn.Close()
+	testwait.Eventually(t, "the CI watcher to end once its connection closed", func() bool {
+		return ci.WatchErr() != nil
+	})
+
+	var rebuilds atomic.Int32
+	monitorUntilRecovered(t, "the CI watcher",
+		ci.Ping,
+		func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, Caches(ci, nil)) },
+		client.Connected,
+		func() error {
+			rebuilds.Add(1)
+			return rewatchListenerKVWatchers(context.Background(), client.Conn, Caches(ci, nil))
+		},
+	)
+
+	if got := rebuilds.Load(); got != 1 {
+		t.Fatalf("watcher rebuilds = %d, want 1", got)
+	}
+}
+
+func TestRunSelfHealthMonitor_KeepsRunningThroughFaultsEachRebuildRepairs(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const interval = monitorTestInterval
+		faults := []error{
+			errors.New("ci KV watcher stopped"),
+			errors.New("interest KV watcher stopped"),
+			errors.New("durable consumer: consumer not found"),
+			errors.New("session KV watcher stopped"),
+		}
+		var mu sync.Mutex
+		var current error
+		next := 0
+		landsAt := time.Now()
+		probe := func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			if current == nil && next < len(faults) && !time.Now().Before(landsAt) {
+				current = faults[next]
+				next++
+			}
+			return current
+		}
+		isTerminal := func(err error) bool { return err != nil }
+		var rebuilds atomic.Int32
+		rebuild := func() error {
+			rebuilds.Add(1)
+			mu.Lock()
+			defer mu.Unlock()
+			current = nil
+			landsAt = time.Now().Add(interval / 2)
+			return nil
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		terminated := make(chan struct{}, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe, isTerminal, func() bool { return true }, rebuild,
+				func() { terminated <- struct{}{} }, interval, 3)
+		}()
+
+		testwait.Idle(t, time.Duration(len(faults)+2)*interval,
+			"the monitor's ticker: one tick for each fault, which lands and is repaired in it, and two more, each of which would read a fault were one left")
+		select {
+		case <-terminated:
+			t.Fatalf("the monitor terminated after %d repaired faults, each gone before the next landed", rebuilds.Load())
+		default:
+		}
+		if got := rebuilds.Load(); got != int32(len(faults)) {
+			t.Fatalf("rebuilds = %d, want %d: the monitor stopped rebuilding", got, len(faults))
+		}
+		cancel()
+		testwait.Receive(t, "the monitor to stop after shutdown", done)
+	})
+}
+
+func TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault(t *testing.T) {
+	t.Parallel()
+	stuck := errors.New("ci KV watcher stopped")
+	deadline := errors.New("interest kv: context deadline exceeded")
+	for _, tc := range []struct {
+		name         string
+		rebuildErr   error
+		afterRebuild error
+		wantError    error
+	}{
+		{name: "every rebuild fails", rebuildErr: errors.New("rewatch failed"), wantError: stuck},
+		{name: "every rebuild reports success and leaves the fault", afterRebuild: stuck, wantError: stuck},
+		{name: "the probe after every rebuild fails transiently", afterRebuild: deadline, wantError: deadline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var logs logtest.Buffer
+				var mu sync.Mutex
+				rebuilt := false
+				probe := func() error {
+					mu.Lock()
+					defer mu.Unlock()
+					if rebuilt {
+						rebuilt = false
+						return tc.afterRebuild
+					}
+					return stuck
+				}
+				var rebuilds atomic.Int32
+				rebuild := func() error {
+					rebuilds.Add(1)
+					mu.Lock()
+					defer mu.Unlock()
+					rebuilt = tc.rebuildErr == nil
+					return tc.rebuildErr
+				}
+				terminated := make(chan struct{}, 1)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", &logs),
+						probe,
+						func(err error) bool { return errors.Is(err, stuck) },
+						func() bool { return true },
+						rebuild,
+						func() { terminated <- struct{}{} },
+						monitorTestInterval,
+						3,
+					)
+				}()
+				testwait.Receive(t, "the monitor to terminate a fault three rebuilds left in place", terminated)
+				testwait.Receive(t, "the monitor to return after terminating", done)
+				if got := rebuilds.Load(); got != 3 {
+					t.Fatalf("rebuilds = %d, want 3", got)
+				}
+				var terminal []string
+				warned := false
+				for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+					var record struct {
+						Level string `json:"level"`
+						Msg   string `json:"msg"`
+						Error string `json:"error"`
+					}
+					if err := json.Unmarshal([]byte(line), &record); err != nil {
+						t.Fatalf("log line %q is not JSON: %v", line, err)
+					}
+					if strings.HasPrefix(record.Msg, "self-health terminal failure threshold exceeded") {
+						terminal = append(terminal, record.Error)
+					}
+					warned = warned || (tc.afterRebuild != nil && record.Level == "WARN" && record.Error == tc.afterRebuild.Error())
+				}
+				if len(terminal) != 1 || terminal[0] != tc.wantError.Error() {
+					t.Fatalf("terminal lines name %q, want one naming %q", terminal, tc.wantError)
+				}
+				if tc.afterRebuild != nil && !warned {
+					t.Fatalf("no WARN record carries the failed probe after a rebuild, %q", tc.afterRebuild)
+				}
+			})
+		})
+	}
+}
+
+func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		stuck := errors.New("durable consumer not found")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var logs logtest.Buffer
+		rebuild := func() error {
+			cancel()
+			return fmt.Errorf("rebind durable consumer: %w", context.Canceled)
+		}
+		var terminates atomic.Int32
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", &logs),
+				func() error { return stuck },
+				func(error) bool { return true },
+				func() bool { return true },
+				rebuild,
+				func() { terminates.Add(1) },
+				monitorTestInterval,
+				3,
+			)
+		}()
+		testwait.Receive(t, "the monitor to return after the shutdown cut its rebuild", done)
+		if got := terminates.Load(); got != 0 {
+			t.Fatalf("terminate calls = %d, want 0: a shutdown is not a failure to restart from", got)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+			var record struct {
+				Level string `json:"level"`
+				Msg   string `json:"msg"`
+			}
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				t.Fatalf("log line %q is not JSON: %v", line, err)
+			}
+			if record.Level == "ERROR" || strings.HasPrefix(record.Msg, "self-health rebuild failed") {
+				t.Fatalf("the shutdown-cut rebuild logged %q: an ordered shutdown writes no ERROR", line)
+			}
+		}
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
+	t.Parallel()
+	stuck := errors.New("interest watcher stopped")
+	for _, row := range []struct {
+		name    string
+		probe   func(cancel func(), call int32) error
+		rebuild func(cancel func()) func() error
+		probes  int32
+		allowed []string
+	}{
+		{
+			name: "the tick's probe",
+			probe: func(cancel func(), _ int32) error {
+				cancel()
+				return stuck
+			},
+			rebuild: func(func()) func() error { return nil },
+			probes:  1,
+			allowed: []string{"self-health monitor started"},
+		},
+		{
+			name:  "a rebuild the shutdown cut short with no error",
+			probe: func(func(), int32) error { return stuck },
+			rebuild: func(cancel func()) func() error {
+				return func() error { cancel(); return nil }
+			},
+			probes:  1,
+			allowed: []string{"self-health monitor started", "self-health probe failed"},
+		},
+		{
+			name: "the probe after a rebuild",
+			probe: func(cancel func(), call int32) error {
+				if call == 2 {
+					cancel()
+				}
+				return stuck
+			},
+			rebuild: func(func()) func() error {
+				return func() error { return nil }
+			},
+			probes:  2,
+			allowed: []string{"self-health monitor started", "self-health probe failed", "self-health rebuild started"},
+		},
+		{
+			name: "a healthy answer of the probe after a rebuild",
+			probe: func(cancel func(), call int32) error {
+				if call == 2 {
+					cancel()
+					return nil
+				}
+				return stuck
+			},
+			rebuild: func(func()) func() error {
+				return func() error { return nil }
+			},
+			probes:  2,
+			allowed: []string{"self-health monitor started", "self-health probe failed", "self-health rebuild started"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var logs logtest.Buffer
+				var calls, terminates atomic.Int32
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", &logs),
+						func() error { return row.probe(cancel, calls.Add(1)) },
+						func(error) bool { return true },
+						func() bool { return true },
+						row.rebuild(cancel),
+						func() { terminates.Add(1) },
+						monitorTestInterval,
+						1,
+					)
+				}()
+				testwait.Receive(t, "the monitor to return after the shutdown cut its probe", done)
+				if got := calls.Load(); got != row.probes {
+					t.Fatalf("probes = %d, want %d: the monitor probed after the shutdown began", got, row.probes)
+				}
+				if got := terminates.Load(); got != 0 {
+					t.Fatalf("terminate calls = %d, want 0: a shutdown is not a failure to restart from", got)
+				}
+				for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+					if line == "" {
+						continue
+					}
+					var record struct {
+						Msg string `json:"msg"`
+					}
+					if err := json.Unmarshal([]byte(line), &record); err != nil {
+						t.Fatalf("log line %q is not JSON: %v", line, err)
+					}
+					if !slices.Contains(row.allowed, record.Msg) {
+						t.Fatalf("the shutdown-cut probe logged %q: an ordered shutdown logs no failed probe", line)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const trials = 64
+		const interval = 10 * time.Millisecond
+		stuck := errors.New("durable consumer not found")
+		probedAfterStop, terminatedAfterStop := 0, 0
+		for range trials {
+			ctx, cancel := context.WithCancel(context.Background())
+			var probes, checks, terminates atomic.Int32
+			held, release := make(chan struct{}), make(chan struct{})
+			connected := func() bool {
+				if checks.Add(1) == 1 {
+					close(held)
+					<-release
+				}
+				return true
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", io.Discard),
+					func() error { probes.Add(1); return stuck },
+					func(error) bool { return true },
+					connected,
+					nil,
+					func() { terminates.Add(1) },
+					interval,
+					2,
+				)
+			}()
+			testwait.Receive(t, "the connected check after the first probe", held)
+			time.Sleep(2 * interval)
+			cancel()
+			close(release)
+			testwait.Receive(t, "the stopped monitor to return", done)
+			if probes.Load() > 1 {
+				probedAfterStop++
+			}
+			if terminates.Load() > 0 {
+				terminatedAfterStop++
+			}
+		}
+		if probedAfterStop > 0 || terminatedAfterStop > 0 {
+			t.Errorf("of %d monitors stopped while their next tick was due, %d probed again after the stop and %d terminated", trials, probedAfterStop, terminatedAfterStop)
+		}
+	})
+}
+
+func tickSelfHealthMonitor(t *testing.T, clk *clocktest.Fake, what string, ended <-chan string) string {
+	t.Helper()
+	return testwait.Until(t, what, func() (string, bool) {
+		armed := clk.Armed()
+		select {
+		case report := <-ended:
+			return report, true
+		default:
+		}
+		if len(armed) == 0 {
+			return fmt.Sprintf("the monitor working on its tick at %s", clk.Now().Format(time.TimeOnly)), false
+		}
+		clk.Set(armed[0])
+		return fmt.Sprintf("moved to the tick at %s", armed[0].Format(time.TimeOnly)), false
+	})
+}
+
+func monitorUntilRecovered(t *testing.T, what string, probe func() error, isUnrecoverable func(error) bool, connected func() bool, rebuild func() error) {
+	t.Helper()
+	clk := clocktest.New(time.Now())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := make(chan string, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runSelfHealthMonitor(
+			ctx,
+			clk,
+			logging.New("test"),
+			func() error {
+				err := probe()
+				if err == nil {
+					select {
+					case ended <- "recovered":
+					default:
+					}
+				}
+				return err
+			},
+			isUnrecoverable,
+			connected,
+			rebuild,
+			func() { ended <- "terminated" },
+			monitorTestInterval,
+			3,
+		)
+	}()
+	if report := tickSelfHealthMonitor(t, clk, "the self-health monitor to recover "+what, ended); report != "recovered" {
+		t.Fatalf("the monitor terminated instead of recovering %s", what)
+	}
+	cancel()
+	testwait.Receive(t, "the monitor to return after its cancel", done)
+}

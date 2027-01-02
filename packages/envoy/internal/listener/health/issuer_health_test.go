@@ -1,4 +1,4 @@
-package main
+package health
 
 import (
 	"encoding/json"
@@ -21,10 +21,10 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	t.Parallel()
 	auth := callers.Auth{Verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", callerstest.Audience)}
 	issuers := func(health *listenerwire.Health) { callers.IssuerHealth(auth, health) }
-	gone := &missingBuckets{}
+	gone := &MissingBuckets{}
 	gone.observe(bucketReads{missing: []string{bus.CIStateBucket}})
-	var starting, running atomic.Pointer[listenerDeps]
-	running.Store(&listenerDeps{client: parttest.Client(t)})
+	var starting, running atomic.Pointer[Parts]
+	running.Store(&Parts{Client: parttest.Client(t)})
 	quoted := func(text string) string {
 		t.Helper()
 		encoded, err := json.Marshal(text)
@@ -35,7 +35,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	}
 	missing := (&bucketsMissingError{buckets: []string{bus.CIStateBucket}}).Error()
 	names := `["` + bus.CIStateBucket + `"]`
-	healthz := func(deps *atomic.Pointer[listenerDeps], missing *missingBuckets) http.HandlerFunc {
+	healthz := func(deps *atomic.Pointer[Parts], missing *MissingBuckets) http.HandlerFunc {
 		return healthzHandler(deps, missing, issuers)
 	}
 	for _, row := range []struct {

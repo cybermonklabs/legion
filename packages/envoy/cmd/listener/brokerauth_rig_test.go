@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/checkwait"
 	"github.com/sjawhar/envoy/internal/listener/legionregistry"
 	"github.com/sjawhar/envoy/internal/listener/legionregistrytest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
@@ -310,9 +311,8 @@ func newBrokerRigUnder(t *testing.T, policy callers.LegionKeyPolicy) *brokerRig 
 	if err != nil {
 		t.Fatalf("open the program calls: %v", err)
 	}
-	deps := &listenerDeps{client: client, legionAgents: registry, legionKeyPolicy: policy, programCalls: calls}
 	routes := http.NewServeMux()
-	registerV1Routes(routes, deps, logger)
+	registerV1Routes(routes, v1Parts{programCalls: calls, legionAgents: registry, legionKeyPolicy: policy, checkWait: checkwait.Config{Client: client, Logger: logger}}, logger)
 	broker := ciphertokentest.NewStubBroker(t)
 	tokens := listenerBrokerTokens(t, broker)
 	return &brokerRig{

@@ -43,7 +43,7 @@ func TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux(t *testing.T) {
 	registry := legionregistry.Open(client.Conn, logging.New("test"), legionagents.WithReplicas(1))
 	t.Cleanup(func() { registry.Close(context.Background()) })
 	routes := http.NewServeMux()
-	registerV1Routes(routes, &listenerDeps{client: client, legionAgents: registry}, logging.New("test"))
+	registerV1Routes(routes, v1Parts{legionAgents: registry}, logging.New("test"))
 	listener := &legionregistrytest.Listener{Routes: routes, Store: store}
 	for _, write := range writes {
 		answer := listener.Want(t, http.StatusOK, write.Method, write.Path, string(write.Body))

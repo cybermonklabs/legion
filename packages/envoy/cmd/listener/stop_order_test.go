@@ -13,11 +13,15 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listener/dispatchendpoints"
+	"github.com/sjawhar/envoy/internal/listener/dispatchendpointstest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/programcalls"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -177,29 +181,33 @@ func TestAStopAnswersARequestOfDispatchBeforeItEndsTheProgramCalls(t *testing.T)
 	t.Cleanup(stopPrograms)
 	rig := newStopRig(t, func(*http.Request) error { return nil })
 	entered, released := make(chan struct{}), make(chan struct{})
-	endpoints := startEndpoints(t, rig.client, dispatchAnswerer(func(ctx context.Context, endpoint string, request []byte) (string, any, *programcalls.DispatchRefusal) {
+	endpoints, err := dispatchendpoints.New(dispatchendpointstest.Answerer(func(ctx context.Context, endpoint string, request []byte) (string, any, *programcalls.DispatchRefusal) {
 		close(entered)
 		<-released
 		if err := programs.Err(); err != nil {
 			return "", nil, &programcalls.DispatchRefusal{Reason: listenerwire.DispatchUnavailableFailed, Err: err}
 		}
-		return noRoles(ctx, endpoint, request)
-	})).served
-	testwait.Eventually(t, "the server to hold each endpoint's subscription", endpoints.serves)
-	conn := testnats.Connect(t, testnats.URL(t), nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine)))
-	t.Cleanup(conn.Close)
-	answers, err := conn.SubscribeSync(natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine) + ".stop")
+		return dispatchendpointstest.NoRoles(ctx, endpoint, request)
+	}), rig.client, clock.Real(), dispatchendpointstest.Machine, dispatchendpoints.NewSeries(metrics.New()), logging.NewWithWriter(dispatchendpointstest.Machine, io.Discard))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.PublishRequest(endpointSubject(t, native.DispatchEndpointSessionsRoles), answers.Subject, endpointBody(t, nil)); err != nil {
+	endpoints.Start()
+	testwait.Eventually(t, "the server to hold each endpoint's subscription", endpoints.Serves)
+	conn := testnats.Connect(t, testnats.URL(t), nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(dispatchendpointstest.Machine)))
+	t.Cleanup(conn.Close)
+	answers, err := conn.SubscribeSync(natsgrant.DispatchEndpointsReplyPrefix(dispatchendpointstest.Machine) + ".stop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.PublishRequest(dispatchendpointstest.Subject(t, native.DispatchEndpointSessionsRoles), answers.Subject, dispatchendpointstest.Body(t, nil)); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "Dispatch's request to reach its duty", entered)
 
 	rig.release()
 	stopped := rig.stop(listenerParts{endpoints: endpoints, stopPrograms: stopPrograms})
-	testwait.Eventually(t, "the stop to take no further request of Dispatch", func() bool { return !endpoints.subscriptions.Stand() })
+	testwait.Eventually(t, "the stop to take no further request of Dispatch", func() bool { return !endpoints.Serves() })
 	if programs.Err() != nil {
 		t.Fatal("the stop ended the program calls with a request of Dispatch under way")
 	}
@@ -208,7 +216,7 @@ func TestAStopAnswersARequestOfDispatchBeforeItEndsTheProgramCalls(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := readEndpointAnswer(t, answer); got.Outcome != listenerwire.DispatchOutcomeRoles {
+	if got := dispatchendpointstest.ReadAnswer(t, answer); got.Outcome != listenerwire.DispatchOutcomeRoles {
 		t.Fatalf("the request of Dispatch under way at the stop was answered %+v, want it served", got)
 	}
 	testwait.Receive(t, "the stop to end", stopped)

@@ -17,6 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/health"
+	"github.com/sjawhar/envoy/internal/listener/healthtest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -84,8 +86,8 @@ func TestTheListenerShutdownEndsItsBucketWatcherOnTheServer(t *testing.T) {
 func TestTheStopEndsItsBucketWatcherBeforeTheConnectionDrains(t *testing.T) {
 	t.Parallel()
 	client := parttest.OwningClient(t)
-	caches := listenerCaches(openReadyCIStore(t, client), nil)
-	hookListenerKVWatchers(client, caches)
+	caches := health.Caches(healthtest.OpenReadyCIStore(t, client), nil)
+	health.FollowConnection(client, caches)
 	js, err := testnats.Connect(t, client.Conn.ConnectedUrl()).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)

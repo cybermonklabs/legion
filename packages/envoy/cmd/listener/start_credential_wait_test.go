@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/listener/health"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -163,9 +164,9 @@ func nkeyUserDenied(public, subject string) string {
 
 func serveStartRoutes(t *testing.T, start *startup.Start) string {
 	t.Helper()
-	var deps atomic.Pointer[listenerDeps]
+	var deps atomic.Pointer[health.Parts]
 	mux := http.NewServeMux()
-	registerProbeRoutes(mux, &deps, nil, start, nil)
+	health.RegisterProbeRoutes(mux, &deps, nil, start, nil)
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)

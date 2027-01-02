@@ -1,4 +1,4 @@
-package main
+package health
 
 import (
 	"context"
@@ -31,12 +31,14 @@ const (
 	bucketCheckTimeout       = 10 * time.Second
 )
 
-type missingBuckets struct {
+// MissingBuckets holds the copied buckets that the last answered read of each found missing. Its zero
+// value holds none, and so does nil.
+type MissingBuckets struct {
 	mu    sync.Mutex
 	names []string
 }
 
-func (m *missingBuckets) observe(reads bucketReads) {
+func (m *MissingBuckets) observe(reads bucketReads) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, bucket := range reads.missing {
@@ -48,7 +50,7 @@ func (m *missingBuckets) observe(reads bucketReads) {
 	slices.Sort(m.names)
 }
 
-func (m *missingBuckets) list() []string {
+func (m *MissingBuckets) list() []string {
 	if m == nil {
 		return nil
 	}
@@ -57,7 +59,7 @@ func (m *missingBuckets) list() []string {
 	return slices.Clone(m.names)
 }
 
-func (m *missingBuckets) holdsAnyOf(buckets []string) bool {
+func (m *MissingBuckets) holdsAnyOf(buckets []string) bool {
 	if m == nil {
 		return false
 	}
@@ -66,7 +68,8 @@ func (m *missingBuckets) holdsAnyOf(buckets []string) bool {
 	return anyOf(buckets, m.names)
 }
 
-func (m *missingBuckets) count() int {
+// Count is how many buckets are missing.
+func (m *MissingBuckets) Count() int {
 	if m == nil {
 		return 0
 	}
@@ -79,7 +82,7 @@ func anyOf(a, b []string) bool {
 	return slices.ContainsFunc(a, func(bucket string) bool { return slices.Contains(b, bucket) })
 }
 
-func (m *missingBuckets) err() error {
+func (m *MissingBuckets) err() error {
 	names := m.list()
 	if len(names) == 0 {
 		return nil
@@ -112,14 +115,18 @@ func (e *bucketsMissingError) Error() string {
 		map[bool]string{true: "bucket", false: "buckets"}[len(e.buckets) == 1], strings.Join(e.buckets, ", "), missingBucketRepair)
 }
 
-func listenerCopiedBuckets(ci bool) []string {
+// CopiedBuckets names the buckets that an operator makes, and the listener never. With no GitHub webhook
+// it needs none.
+func CopiedBuckets(ci bool) []string {
 	if !ci {
 		return nil
 	}
 	return []string{bus.CIStateBucket}
 }
 
-func openExisting[T any](wait func() error, open func() (T, error)) (T, error) {
+// OpenExisting opens what needs a bucket, and calls wait before each further try while the open finds the
+// bucket missing.
+func OpenExisting[T any](wait func() error, open func() (T, error)) (T, error) {
 	for {
 		opened, err := open()
 		if !errors.Is(err, bus.ErrBucketMissing) {
@@ -178,7 +185,7 @@ func readBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string
 	return reads
 }
 
-func checkCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets) bucketReads {
+func checkCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *MissingBuckets) bucketReads {
 	reads := readBuckets(ctx, js, buckets)
 	if ctx.Err() != nil {
 		return bucketReads{}
@@ -191,7 +198,7 @@ func checkCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.Jet
 	return reads
 }
 
-func (m *missingBuckets) report(logger *logging.Logger) {
+func (m *MissingBuckets) report(logger *logging.Logger) {
 	for _, bucket := range m.list() {
 		logger.Error(missingBucketLine,
 			slog.String("bucket", bucket),
@@ -199,11 +206,13 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 	}
 }
 
-func awaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js func() nats.JetStreamContext, buckets []string, missing *missingBuckets) error {
+// AwaitCopiedBuckets returns once a read finds every one of buckets, or ctx ends. Each read takes the
+// JetStream of the client's connection at that moment.
+func AwaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js func() nats.JetStreamContext, buckets []string, missing *MissingBuckets) error {
 	return awaitCopiedBucketsOn(ctx, logger, js, buckets, missing, clock.Real())
 }
 
-func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js func() nats.JetStreamContext, buckets []string, missing *missingBuckets, clk clock.Clock) error {
+func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js func() nats.JetStreamContext, buckets []string, missing *MissingBuckets, clk clock.Clock) error {
 	var logged time.Time
 	for {
 		reads := readBuckets(ctx, js(), buckets)
@@ -214,7 +223,7 @@ func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js func()
 		if len(reads.missing) == 0 && len(reads.unread) == 0 {
 			return nil
 		}
-		if now := clk.Now(); missing.count() > 0 && now.Sub(logged) >= missingBucketLogInterval {
+		if now := clk.Now(); missing.Count() > 0 && now.Sub(logged) >= missingBucketLogInterval {
 			missing.report(logger)
 			logged = now
 		}

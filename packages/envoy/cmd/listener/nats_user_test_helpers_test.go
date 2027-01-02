@@ -20,5 +20,5 @@ func entryGrant(t *testing.T, kind, machineID string) testnats.Grant {
 	if err != nil {
 		t.Fatalf("the grant of the auth service's entry of kind %s for %s: %v", kind, machineID, err)
 	}
-	return serverGrant(entry)
+	return parttest.ServerGrant(entry)
 }

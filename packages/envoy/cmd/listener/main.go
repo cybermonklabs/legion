@@ -31,6 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/listener/checkwait"
 	"github.com/sjawhar/envoy/internal/listener/cirun"
+	"github.com/sjawhar/envoy/internal/listener/dispatchendpoints"
+	"github.com/sjawhar/envoy/internal/listener/health"
 	"github.com/sjawhar/envoy/internal/listener/intakerun"
 	"github.com/sjawhar/envoy/internal/listener/legionregistry"
 	"github.com/sjawhar/envoy/internal/listener/mergenews"
@@ -44,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -51,22 +54,11 @@ var processStart = time.Now()
 
 const startTimeMetric = "envoy_listener_start_time_seconds"
 
-type listenerDeps struct {
-	client            *bus.Client
-	clock             clock.Clock
-	ciStore           *cistore.Store
-	caches            []listenerCache
-	legionAgents      *legionregistry.Registry
-	legionKeyPolicy   callers.LegionKeyPolicy
-	checkWaitShutdown context.Context
-	programCalls      *programcalls.Front
-}
-
-func (d *listenerDeps) clk() clock.Clock {
-	if d.clock == nil {
-		return clock.Real()
-	}
-	return d.clock
+type v1Parts struct {
+	programCalls    *programcalls.Front
+	legionAgents    *legionregistry.Registry
+	legionKeyPolicy callers.LegionKeyPolicy
+	checkWait       checkwait.Config
 }
 
 var storeRequestWaitBuild string
@@ -149,25 +141,17 @@ func openWebhooks(gate *startup.Gate, hooks []webhookRoute, publisher webhook.Pu
 	gate.Open(routes.Mux)
 }
 
-func openV1Routes(gate *startup.Gate, ready *listenerDeps, served *atomic.Pointer[listenerDeps], logger *logging.Logger, listeningAt time.Time) {
-	routes := http.NewServeMux()
-	registerV1Routes(routes, ready, logger)
-	gate.Open(routes)
-	served.Store(ready)
-	logger.Info("envoy-listener /v1 open", slog.Int64("since_listening_ms", time.Since(listeningAt).Milliseconds()))
-}
-
 func v1API(auth callers.Auth, gate *startup.Gate, old *oldPrograms) http.Handler {
 	return answer.CheckRefusalCodes(old.ahead(programcalls.RecordRefusals(auth.Logger, gate.Ahead(callers.Admit(auth, gate)))))
 }
 
-func registerV1Routes(mux *http.ServeMux, d *listenerDeps, logger *logging.Logger) {
+func registerV1Routes(mux *http.ServeMux, parts v1Parts, logger *logging.Logger) {
 	v1 := answer.Routes{Mux: mux}
-	if d.programCalls != nil {
-		d.programCalls.Register(v1)
+	if parts.programCalls != nil {
+		parts.programCalls.Register(v1)
 	}
-	d.legionAgents.Register(v1, d.legionKeyPolicy, logger)
-	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkwait.New(checkwait.Config{Client: d.client, Logger: logger, Stopping: d.checkWaitShutdown}))
+	parts.legionAgents.Register(v1, parts.legionKeyPolicy, logger)
+	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkwait.New(parts.checkWait))
 	for _, pattern := range []string{"/v1", "/v1/"} {
 		v1.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) {
 			answer.Error(w, http.StatusNotFound, "not found")
@@ -314,6 +298,20 @@ func refuseRetiredSettings(getenv func(string) string) error {
 	return nil
 }
 
+func dispatchEndpointsSetting(lookup func(string) (string, bool)) (bool, error) {
+	value, _ := lookup(dispatchendpoints.EnvDispatchEndpoints)
+	on, err := onOffSetting(dispatchendpoints.EnvDispatchEndpoints, value)
+	if err != nil || !on || !bus.ConnectsAsStaticUser(lookup) {
+		return on, err
+	}
+	seed := natscred.NkeySeedEnvVar
+	if _, set := lookup(natscred.NkeySeedFileEnvVar); set {
+		seed = natscred.NkeySeedFileEnvVar
+	}
+	return false, fmt.Errorf("%s=on with %s set: a static NATS user cannot read which projects are private, and without that list this listener lets Dispatch send a post that no login of the session gets; connect through the NATS auth service, with %s or %s in place of the seed",
+		dispatchendpoints.EnvDispatchEndpoints, seed, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar)
+}
+
 func main() {
 	log.SetOutput(logging.MaskText(os.Stderr))
 	instance, err := listenerInstance()
@@ -382,15 +380,15 @@ func main() {
 		fatalListener(err)
 	}
 
-	var deps, v1Deps atomic.Pointer[listenerDeps]
+	var ready, served atomic.Pointer[health.Parts]
 	met := metrics.New()
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
 	auth.Brokers.RegisterMetrics(met)
-	missing := &missingBuckets{}
-	met.NewGaugeFunc("envoy_kv_buckets_missing", "Operator-managed KV buckets the listener last found missing", func() int64 { return int64(missing.count()) })
+	missing := &health.MissingBuckets{}
+	met.NewGaugeFunc("envoy_kv_buckets_missing", "Operator-managed KV buckets the listener last found missing", func() int64 { return int64(missing.Count()) })
 	auth.RegisterMetrics(met)
-	endpointSeries := newDispatchEndpointSeries(met)
+	endpointSeries := dispatchendpoints.NewSeries(met)
 
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	start := startup.New(startup.Config{
@@ -401,11 +399,11 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", met.Handler())
-	var endpoints atomic.Pointer[dispatchEndpoints]
-	registerProbeRoutes(mux, &deps, missing, start, func(health *listenerwire.Health) {
+	var endpoints atomic.Pointer[dispatchendpoints.Endpoints]
+	health.RegisterProbeRoutes(mux, &ready, missing, start, func(health *listenerwire.Health) {
 		callers.IssuerHealth(auth, health)
 		if dispatchEndpointsOn {
-			serves := endpoints.Load().serves()
+			serves := endpoints.Load().Serves()
 			health.DispatchEndpoints = &serves
 		}
 	})
@@ -421,7 +419,7 @@ func main() {
 	v1Handler := v1API(auth, v1Gate, newOldPrograms(met, logger))
 	mux.Handle("/v1", v1Handler)
 	mux.Handle("/v1/", v1Handler)
-	mux.HandleFunc("/readyz", readyzHandler(v1Gate, &v1Deps))
+	mux.HandleFunc("/readyz", health.ReadyzHandler(v1Gate, &served))
 
 	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
 	fatal := make(chan error, 2)
@@ -451,8 +449,8 @@ func main() {
 	proofsConn := start.OpenSpentProofs(client, func(conn *nats.Conn) error {
 		return auth.OpenSpentProofs(starting, conn, cfg.NATSReplicas, storeRequestWait())
 	})
-	copied := listenerCopiedBuckets(webhooks.GitHub != nil)
-	awaitBuckets := func() error { return awaitCopiedBuckets(starting, logger, client.JS, copied, missing) }
+	copied := health.CopiedBuckets(webhooks.GitHub != nil)
+	awaitBuckets := func() error { return health.AwaitCopiedBuckets(starting, logger, client.JS, copied, missing) }
 	if err := awaitBuckets(); err != nil {
 		fatalListener(fmt.Sprintf("await the copied KV buckets: %v", err))
 	}
@@ -519,18 +517,9 @@ func main() {
 		startup.FollowOpenedStore(moves, client, logger, "spent-proof bucket", proofsConn, auth.Brokers.Reconnect)
 	}
 
-	caches := listenerCaches(ciStore, missing)
-	hookListenerKVWatchers(client, caches)
+	caches := health.Caches(ciStore, missing)
+	health.FollowConnection(client, caches)
 	checkWaits, stopCheckWaits := context.WithCancel(context.Background())
-	ready := &listenerDeps{
-		client:            client,
-		ciStore:           ciStore,
-		caches:            caches,
-		legionAgents:      legionAgents,
-		legionKeyPolicy:   legionKeys,
-		checkWaitShutdown: checkWaits,
-		programCalls:      programCalls,
-	}
 	parts := listenerParts{
 		server:         server,
 		profile:        profileServer,
@@ -549,19 +538,27 @@ func main() {
 		fatalListener(err)
 	}
 	awaitFirstReads(stopping, clock.Real(), programCalls, logger)
-	openV1Routes(v1Gate, ready, &v1Deps, logger, listeningAt)
+	routes := http.NewServeMux()
+	registerV1Routes(routes, v1Parts{
+		programCalls: programCalls, legionAgents: legionAgents, legionKeyPolicy: legionKeys,
+		checkWait: checkwait.Config{Client: client, Logger: logger, Stopping: checkWaits},
+	}, logger)
+	v1Gate.Open(routes)
+	probed := &health.Parts{Client: client, CIStore: ciStore, Caches: caches, RequestWait: storeRequestWait()}
+	served.Store(probed)
+	logger.Info("envoy-listener /v1 open", slog.Int64("since_listening_ms", time.Since(listeningAt).Milliseconds()))
 	if dispatchEndpointsOn {
-		if parts.endpoints, err = newDispatchEndpoints(programCalls, client, clock.Real(), cfg.MachineID, endpointSeries, logger); err != nil {
+		if parts.endpoints, err = dispatchendpoints.New(programCalls, client, clock.Real(), cfg.MachineID, endpointSeries, logger); err != nil {
 			fatalListener(err)
 		}
-		parts.endpoints.start()
+		parts.endpoints.Start()
 		endpoints.Store(parts.endpoints)
 	}
-	deps.Store(ready)
+	ready.Store(probed)
 	logger.Info("envoy-listener ready (NATS connected)")
 
 	monitor, stopMonitor := context.WithCancel(context.Background())
-	parts.stopMonitor, parts.monitorDone = stopMonitor, startSelfHealthMonitor(monitor, logger, client, copied, missing, caches)
+	parts.stopMonitor, parts.monitorDone = stopMonitor, health.StartMonitor(monitor, logger, client, copied, missing, caches, listenerSelfHealthInterval)
 
 	select {
 	case err := <-fatal:
@@ -652,7 +649,7 @@ func openCIStore(ctx context.Context, start *startup.Start, client *bus.Client, 
 	}
 	logger.Info("listener CI settlement guard on", slog.Bool("verify_via_dispatch", verify))
 	return startup.OpenStore(start, client, "CI store", []string{bus.CIStateBucket}, func(conn *nats.Conn) (*cistore.Store, error) {
-		return openExisting(awaitBuckets, func() (*cistore.Store, error) {
+		return health.OpenExisting(awaitBuckets, func() (*cistore.Store, error) {
 			return cistore.Open(ctx, conn, logger, cistore.WithReplicas(replicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
 				cistore.WithVerify(verify), cistore.WithMergeWindowApp(github.MergeWindowAppID), cistore.WithMergeBotApp(github.MergeBotAppID),
 				cistore.WithVerdictApp(github.VerdictAppID))
