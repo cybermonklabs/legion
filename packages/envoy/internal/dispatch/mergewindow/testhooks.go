@@ -6,8 +6,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 
 type windowHooks struct {
 	judgedOnly bool
-	// factReads is how many times the pass read the replay facts of a pull request (FactReads).
-	factReads int
+	factReads  int
 }
 
 func (h windowHooks) runBeforePublishBaseSettled(published *bool) {

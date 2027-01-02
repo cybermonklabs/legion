@@ -1045,6 +1045,24 @@ func TestARunningOnlyTakeWaitsOnNoLowerLayerWhereTheWindowHasNoRunningHolds(t *t
 	requireKind(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads, 1, mergewindow.Free, freeTitle(1))
 }
 
+// TestARunningTakeWaitsOnEachLowerLayerWhileItsChecksRun: the stack of
+// TestARunningOnlyTakeWaitsOnNoLowerLayerWhereTheWindowHasNoRunningHolds, where the window takes
+// running holds and #2's required check runs, so #2 may hold #1 as a running holder once both
+// lower queue places are read. #1's line names both places, each with #2 as the pull request it
+// may make hold #1.
+func TestARunningTakeWaitsOnEachLowerLayerWhileItsChecksRun(t *testing.T) {
+	t.Parallel()
+	s := excludedOlderPlacesStack(mergewindow.BotTake{Running: true, Checks: []string{"ci-ok"}})
+	s.RunningHolderLimit = 90 * time.Minute
+	two := &s.PullRequests[1]
+	two.GitHubReadiness.HeadChecks.Contexts[0].State, two.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+	two.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads, 1)
+	for _, fact := range []string{"the queue of #3", "the queue of #4"} {
+		requireHolderOrFact(t, fact, h, v, mergewindow.NotJudged, 2, fact)
+	}
+}
+
 // TestAStackNamesALowerLayersPlaceWhereEveryReplayWorldWaitsOnAnother: the stack of
 // TestAStackNamesTheQueuePlaceOfEachLowerLayerAtOnce, where #3's queue place is unread and the
 // queue has #4 at an older commit, with #5 ranked above #1 too, conflicting with it, and in the

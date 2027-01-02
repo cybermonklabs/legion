@@ -870,18 +870,13 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 		}
 		v.s.Queue = append(v.s.Queue, QueueEntry{Number: v.prs[i].Number, Head: v.prs[i].Head})
 	}
-	// A layer whose wait was its queue place waits, once the world reads that place, on what the
-	// place leaves; the take of a layer above it looks that up (lowerTake).
 	copiedPlaced := false
 	for _, i := range placedAt {
-		if v.unreadLayer[i].Fact != UnreadQueue {
+		if v.unreadLayer[i].Fact != UnreadQueue || v.queued(i) {
 			continue
 		}
 		if !copiedPlaced {
-			v.placed, copiedPlaced = maps.Clone(w.placed), true
-			if v.placed == nil {
-				v.placed = map[int]Readiness{}
-			}
+			v.placed, copiedPlaced = map[int]Readiness{}, true
 		}
 		p := v.prs[i]
 		_, v.placed[i] = v.readLayer(&p, WindowReadiness(p, v.bases[p.BaseRef], v.s.Producer, v.s.Admission))
@@ -1553,8 +1548,6 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			original := h.judged[m]
 			first.asked = mergeAsked(mergeAsked(nil, first.asked), original.asked)
 			if first.kind == NotJudged {
-				// The worlds agree on the facts they tried, not on the ones they did not try: the
-				// first world names only those that matter in it.
 				unread := first.unread.clone()
 				first.asked = w.keepUntried(original, inputs, &unread, first.asked)
 				if len(unread.names) > len(first.unread.names) {
@@ -1616,9 +1609,6 @@ func sameCompletionWait(a, b judgement, exact bool) bool {
 	}
 }
 
-// keepUntried adds to unread each fact the original judgement names that the replay did not try
-// (untried) and that is no replay input, and returns asked with the pull request each was asked
-// of.
 func (w *window) keepUntried(original judgement, inputs []replayFact, unread *facts, asked map[string]int) map[string]int {
 	for _, name := range original.unread.names {
 		number, possible := original.asked[name]
@@ -1636,7 +1626,6 @@ func (w *window) untried(q int, fact string) bool {
 	if w.prs[q].Head == "" || (w.draftUnread(q) || w.memberDraftUnread(q)) && fact == w.unreadLayer[q].Unread {
 		return true
 	}
-	// reach[q] holds q itself (walk), so this also asks about q's own queue place.
 	for k := range w.reach[q] {
 		if w.olderQueueFact(k, fact) {
 			return true
