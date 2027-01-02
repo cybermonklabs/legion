@@ -113,6 +113,10 @@ func (e *envoy) makesTheStores(t *testing.T) {
 			t.Fatalf("make the reader %s of %s: %v", reader.Consumer.Config.Durable, reader.Stream, err)
 		}
 	}
+	oldMail := topology.CatchupOldMail().Config
+	if _, err := e.js.AddConsumer(native.MailboxStream, &oldMail, nats.Context(testnats.Context(t))); err != nil {
+		t.Fatalf("make the reader of old mail: %v", err)
+	}
 	now := time.Now()
 	e.puts(t, native.PresenceBucket, native.ReadServiceKey, func() ([]byte, error) {
 		return native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now.Add(-time.Second)})
@@ -279,7 +283,7 @@ func (e *envoy) startsTheReadService(t *testing.T, c clock.Clock) (stop func()) 
 	_, token := testnatscallout.ServiceToken(t, readAccount, c.Now())
 	log := &logtest.Buffer{}
 	logsWhenFailed(t, "the read service", log)
-	reads := catchup.New(catchup.Values{NATSURLs: e.urls, TokenFile: token}, slog.New(slog.NewJSONHandler(log, nil)), c)
+	reads := catchup.New(catchup.Values{NATSURLs: e.urls, TokenFile: token, OldMailBytes: 1 << 30}, slog.New(slog.NewJSONHandler(log, nil)), c)
 	return runs(t, "the read service", reads.Run, reads.Handler())
 }
 
