@@ -36,8 +36,14 @@ func SameBefore(a, b Observation) bool {
 }
 
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
-// own earlier rows wrote is no change to it.
+// own earlier rows wrote is no change to it. What else the row's change does (Also) is compared only
+// where no earlier row of its plan landed, since such a row may change it.
 func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) bool {
+	if row.Also != now.Also && !slices.ContainsFunc(landings, func(landing Landing) bool {
+		return landing.Plan == plan.Number && landing.Row < row.Number
+	}) {
+		return false
+	}
 	if IsCall(row.Tool) && !row.Kept() {
 		return sameCallSinceShown(row, now, plan, landings)
 	}
