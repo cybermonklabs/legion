@@ -553,6 +553,15 @@ func TestDeliveredEndRecoveryExpiresAnUnknownCountAfterAQuietRestart(t *testing.
 
 func deliveredRecoveryRig(t *testing.T, issues int, respond func(http.ResponseWriter, *http.Request) bool) *ownerStepsRig {
 	t.Helper()
+	board, proxyURL := deliveredRecoveryBoard(t, respond)
+	return newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, issues, config.Project{}, func(r *ownerStepsRig) {
+		r.cfg.DispatchURL = proxyURL
+		r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
+	})
+}
+
+func deliveredRecoveryBoard(t *testing.T, respond func(http.ResponseWriter, *http.Request) bool) (*scratchDispatch, string) {
+	t.Helper()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	origin, err := url.Parse(board.base)
 	if err != nil {
@@ -566,10 +575,7 @@ func deliveredRecoveryRig(t *testing.T, issues int, respond func(http.ResponseWr
 	}))
 	t.Cleanup(proxy.Close)
 	board.acceptProofsAt(proxy.URL)
-	return newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, issues, config.Project{}, func(r *ownerStepsRig) {
-		r.cfg.DispatchURL = proxy.URL
-		r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
-	})
+	return board, proxy.URL
 }
 
 type deliveredRecoveryCount struct {
@@ -585,16 +591,28 @@ func seedDeliveredRecoveryCount(t *testing.T, r *ownerStepsRig, issue, id, model
 	if got := r.d.claim(worker.token).Generation; got != 2 {
 		t.Fatalf("%s's original worker is generation %d, want generation 2", issue, got)
 	}
-	end := time.Now().UTC().Truncate(time.Microsecond).Add(600 * time.Nanosecond)
-	start := end.Add(-time.Minute)
 	identity := record.StepRecord{ID: id, Task: "default", Step: 1, Kind: "step", Role: "architect",
 		Type: "implementation", Agent: string(worker.token), Generation: 1}
+	count := seedDeliveredRecoveryStep(t, r, issue, identity, 2, model)
+	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.KeepFinal(ctx, tx, record.LaunchKey{Claim: worker.token, Generation: 2}, record.LaunchRead{At: count.endedAt,
+			Totals: shimwire.Totals{Read: 2, SetModel: model, Counts: []shimwire.ModelCount{{Model: model, Calls: 2 + calls}}}}, "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func seedDeliveredRecoveryStep(t *testing.T, r *ownerStepsRig, issue string, identity record.StepRecord, launch uint64, model string) deliveredRecoveryCount {
+	t.Helper()
+	end := time.Now().UTC().Truncate(time.Microsecond).Add(600 * time.Nanosecond)
+	start := end.Add(-time.Minute)
 	ended := identity
 	ended.StartedAt, ended.EndedAt, ended.Result = &start, &end, new("passed")
 	count := deliveredRecoveryCount{LateCount: record.LateCount{Project: r.cfg.Project, Issue: issue, StartedAt: start, Record: identity,
 		Spans: []record.CountSpan{{SetModel: model, Start: &shimwire.Totals{Read: 1, SetModel: model,
 			Counts: []shimwire.ModelCount{{Model: model, Calls: 2}}}}},
-		Awaits: []record.AwaitedEnd{{Span: 0, Generation: 2}}}, model: model, endedAt: end}
+		Awaits: []record.AwaitedEnd{{Span: 0, Generation: launch}}}, model: model, endedAt: end}
 	row := mustOutboxRow(t, issue, ended, end)
 	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.KeepLateCount(ctx, tx, count.LateCount); err != nil {
@@ -610,12 +628,6 @@ func seedDeliveredRecoveryCount(t *testing.T, r *ownerStepsRig, issue, id, model
 	})
 	if got := count.step(t, r); got.Answers != nil || got.Agent != identity.Agent || count.pending(t, r) != 1 {
 		t.Fatalf("original step = %+v, want its exact binding and unknown calls with a pending count", got)
-	}
-	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.KeepFinal(ctx, tx, record.LaunchKey{Claim: worker.token, Generation: 2}, record.LaunchRead{At: end,
-			Totals: shimwire.Totals{Read: 2, SetModel: model, Counts: []shimwire.ModelCount{{Model: model, Calls: 2 + calls}}}}, "")
-	}); err != nil {
-		t.Fatal(err)
 	}
 	return count
 }
