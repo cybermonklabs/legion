@@ -188,10 +188,11 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 120,
         "specs": [
             "e2e/agents-groups.e2e.ts",
             "e2e/live-socket.e2e.ts",
+            "e2e/page-dialog-first-opening.e2e.ts",
         ],
     },
     {
@@ -355,7 +356,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 175,
         "specs": [
             "e2e/asked-of-cli.e2e.ts",
             "e2e/panel-first-opening.e2e.ts",
