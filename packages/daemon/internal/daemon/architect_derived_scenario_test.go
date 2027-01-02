@@ -100,7 +100,7 @@ func TestARecoveredAdmissionAndArchitectKeepTheirOriginalWork(t *testing.T) {
 	}
 	launch := r.launch(root, 1)
 	const first = "ses_first_architect"
-	shim, _ := r.connect(launch, first, api.DaemonAPIVersion())
+	shim, registered := r.connect(launch, first, api.DaemonAPIVersion())
 	entry := shim.prompt()
 	if entry.DeliveryID == "" || !strings.Contains(entry.Message, r.root) || !strings.Contains(entry.Message, workflow.ArchitectFreshTreeLabel) {
 		t.Fatalf("root entry delivered to %s = %+v, want the new tree's work", first, entry)
@@ -154,21 +154,38 @@ func TestARecoveredAdmissionAndArchitectKeepTheirOriginalWork(t *testing.T) {
 	if c := r.stored(root); c.Session != first || c.Pending != nil {
 		t.Fatalf("the exiting architect %s has a request pending or the wrong session: %+v", root, c)
 	}
+	r.clock.advance(time.Second)
 
 	const refusal = "provider rejected the architect launch"
 	r.runtime.fail(root, refusal)
-	r.exit(root)
+	r.listener.mu.Lock()
+	delete(r.listener.holders, string(root))
+	r.listener.mu.Unlock()
+	if status, body := r.daemon.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
+		ClaimToken: root, SessionID: first, Secret: registered.Secret, Generation: registered.Generation,
+		Reason: "the architect ended its session",
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("the architect's exit returned %d %s, want 204", status, body)
+	}
 	waitArchitectScenario(t, "the unproductive exit to persist its failure", func() bool {
 		c := r.stored(root)
 		return c.LastStartFailure == supervise.UnproductiveExit && c.Budgets.LaunchFailures == 1
 	})
+	machine, ok := r.supervisor.Machine(root)
+	if !ok {
+		t.Fatal("the root lost its supervisor after the architect's exit")
+	}
 	for count := 2; count <= 6; count++ {
-		r.retry(root)
-		want := count
-		waitArchitectScenario(t, fmt.Sprintf("the root's failed start %d to persist", want), func() bool {
+		waitArchitectScenario(t, fmt.Sprintf("the root's failed start %d to persist", count), func() bool {
+			if len(r.runtime.launches(root)) < count && machine.LaunchParkedAt(machine.Published().Generation) {
+				r.clock.fireNext()
+			}
 			c := r.stored(root)
-			return c.Budgets.LaunchFailures == want && c.LastStartFailure == refusal
+			return c.Budgets.LaunchFailures >= count && c.LastStartFailure == refusal
 		})
+		if attempt := r.runtime.launches(root)[count-1]; attempt.Spec.Claim != root || attempt.Failure != refusal {
+			t.Fatalf("root's start %d was %+v, want the recorded refusal on its architect", count, attempt)
+		}
 	}
 	var exhausted bool
 	if err := r.pool.QueryRow(ctx, `select exhausted_at is not null from claims where token = $1`, root).Scan(&exhausted); err != nil {
@@ -178,8 +195,16 @@ func TestARecoveredAdmissionAndArchitectKeepTheirOriginalWork(t *testing.T) {
 		t.Fatalf("root stopped retrying after the old budget: claim %+v, starts %d", c, len(r.runtime.launches(root)))
 	}
 
-	if got := controllerNoticesOf(t, r.pool, r.root); got != 1 || len(r.controllerNotices()) != 0 {
-		t.Fatalf("before recovery the vacant controller has %d queued root-start notices and %d deliveries, want one queued and none delivered", got, len(r.controllerNotices()))
+	failureMessage := "worker-died on " + r.root
+	failureNoticesOn := func(topic string) []listenerPublish {
+		return slices.DeleteFunc(r.listener.acceptedOn(topic), func(p listenerPublish) bool {
+			return p.Message != failureMessage
+		})
+	}
+	controllerTopic := notify.RoleTopicPrefix + string(r.controller)
+	controllerFailures := func() []listenerPublish { return failureNoticesOn(controllerTopic) }
+	if got := controllerNoticesOf(t, r.pool, r.root); got != 1 || len(controllerFailures()) != 0 {
+		t.Fatalf("before recovery the vacant controller has %d queued root-start notices and %d deliveries, want one queued and none delivered", got, len(controllerFailures()))
 	}
 	type obligation struct {
 		ID int64
@@ -193,15 +218,15 @@ func TestARecoveredAdmissionAndArchitectKeepTheirOriginalWork(t *testing.T) {
 	if err != nil || len(owed) != 2 {
 		t.Fatalf("outstanding root remedies before recovery = %+v (%v), want both failure notices", owed, err)
 	}
-	if got := r.listener.acceptedOn(rootTopic); len(got) != 0 {
+	if got := failureNoticesOn(rootTopic); len(got) != 0 {
 		t.Fatalf("the root's remedies reached its unavailable architect: %+v", got)
 	}
 	r.holdController("ses_recovery_controller")
 	outboxOffset.Add(int64(2 * time.Minute))
 	waitArchitectScenario(t, "the still-failing root's notice to reach the controller", func() bool {
-		return len(r.controllerNotices()) >= 1 && controllerNoticesOf(t, r.pool, r.root) == 0
+		return len(controllerFailures()) >= 1 && controllerNoticesOf(t, r.pool, r.root) == 0
 	})
-	beforeRecovery := r.controllerNotices()
+	beforeRecovery := controllerFailures()
 	if len(beforeRecovery) != 1 {
 		t.Fatalf("the controller received %d root-start notices before recovery, want one", len(beforeRecovery))
 	}
@@ -221,14 +246,14 @@ func TestARecoveredAdmissionAndArchitectKeepTheirOriginalWork(t *testing.T) {
 	}
 	outboxOffset.Add(int64(2 * time.Minute))
 	waitArchitectScenario(t, "the recovered architect to receive its failure remedies", func() bool {
-		return len(r.listener.acceptedOn(rootTopic)) >= len(owed)
+		return len(failureNoticesOn(rootTopic)) >= len(owed)
 	})
-	after := r.listener.acceptedOn(rootTopic)
+	after := failureNoticesOn(rootTopic)
 	seen := make(map[int64]bool)
 	var failureCounts []int
 	for _, message := range after {
 		var notice record.Notice
-		if err := json.Unmarshal([]byte(message.Payload), &notice); err != nil || message.Message != "worker-died on "+r.root || notice.Role != claim.RoleArchitect ||
+		if err := json.Unmarshal([]byte(message.Payload), &notice); err != nil || notice.Role != claim.RoleArchitect ||
 			notice.Failure == nil || notice.Failure.StartFailure != refusal || !record.LaunchesFailing(notice) {
 			t.Fatalf("recovered root architect received %+v (%v), want its own recorded launch refusal", message, err)
 		}
@@ -247,7 +272,7 @@ func TestARecoveredAdmissionAndArchitectKeepTheirOriginalWork(t *testing.T) {
 	if len(seen) != len(owed) || !slices.Equal(failureCounts, []int{3, 6}) {
 		t.Fatalf("recovered root read failure counts %v and original obligations %v, want counts 3 and 6 under the original IDs and owed times %+v", failureCounts, seen, owed)
 	}
-	if told := r.controllerNotices(); !slices.Equal(told, beforeRecovery) {
+	if told := controllerFailures(); !slices.Equal(told, beforeRecovery) {
 		t.Fatalf("the controller's root-start inbox changed on recovery: before %+v, after %+v", beforeRecovery, told)
 	}
 	var alert record.ControllerNotice
@@ -257,7 +282,7 @@ func TestARecoveredAdmissionAndArchitectKeepTheirOriginalWork(t *testing.T) {
 	}
 	accepted, refused := r.allNotices()
 	for _, published := range append(accepted, refused...) {
-		if published.Message == "worker-died on "+r.root && published.Topic != rootTopic && published.Topic != notify.RoleTopicPrefix+string(r.controller) {
+		if published.Message == failureMessage && published.Topic != rootTopic && published.Topic != controllerTopic {
 			t.Fatalf("root failure was also published to %s", published.Topic)
 		}
 	}
