@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A finished staging run also waits where a later pass of the merge window lets a member
+  wait for GitHub's conflict result, or land without its admission, while the bot's
+  evaluation did not. The window's decision journal now records that permission, so the
+  bot sees that its evaluation was superseded. Before, the journal held the same head,
+  verdict and conflict result for both passes, and the bot sent the member away.
+time: 2027-01-02T08:48:45Z
+custom:
+  Issue: INFRA-7964

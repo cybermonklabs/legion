@@ -48,6 +48,23 @@ func failureEntries(files ...[]byte) []mergebot.FailedJob {
 	return entries
 }
 
+func failedToBuild(t *testing.T, class string, infra bool, log string, inputs []string, edit func(*mergebot.FailedTargetsFile)) []byte {
+	t.Helper()
+	var file mergebot.FailedTargetsFile
+	if err := json.Unmarshal(stagingFile(t, "staging-failed-targets.json"), &file); err != nil {
+		t.Fatal(err)
+	}
+	target := &file.Targets[0]
+	target.Status, target.Class, target.Infrastructure, target.Log = "FAILED_TO_BUILD", class, infra, log
+	target.Inputs, target.FailedInputKeys = inputs, nil
+	edit(&file)
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 // aTest is a failed test of package a that reads its BUILD file and one source.
 var aTest = map[string][]string{"//a:a_test": {"a/BUILD.bazel", "a/a.go"}}
 
@@ -729,18 +746,10 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 	xInputs, wInputs := xTest["//pkg:x_test"], []string{"pkg/BUILD.bazel", "pkg/w.go"}
 	staging := func(t *testing.T, class string, infra bool, log, mark string, inputs []string, extra ...mergebot.FailedTarget) (*stagingRig, []mergebot.StagingLeft) {
 		t.Helper()
-		var file mergebot.FailedTargetsFile
-		if err := json.Unmarshal(stagingFile(t, "staging-failed-targets.json"), &file); err != nil {
-			t.Fatal(err)
-		}
-		file.Targets[0].Status, file.Targets[0].Class, file.Targets[0].Infrastructure, file.Targets[0].Log = "FAILED_TO_BUILD", class, infra, log
-		file.Targets[0].Inputs, file.Targets[0].FailedInputKeys = inputs, nil
-		file.Targets = append(file.Targets, extra...)
-		file.Infrastructure = mark
-		data, err := json.Marshal(file)
-		if err != nil {
-			t.Fatal(err)
-		}
+		data := failedToBuild(t, class, infra, log, inputs, func(file *mergebot.FailedTargetsFile) {
+			file.Targets = append(file.Targets, extra...)
+			file.Infrastructure = mark
+		})
 		r, d := pushStagingRig(t)
 		d.ended = map[int64]string{100: "failure"}
 		r.g.jobs[100] = pushRedJobs()
@@ -811,21 +820,13 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 	})
 	networked := func(t *testing.T, extra ...mergebot.FailedTarget) []byte {
 		t.Helper()
-		var file mergebot.FailedTargetsFile
-		if err := json.Unmarshal(stagingFile(t, "staging-failed-targets.json"), &file); err != nil {
-			t.Fatal(err)
-		}
-		target := &file.Targets[0]
-		target.Status, target.Class, target.Infrastructure, target.Log = "FAILED_TO_BUILD", "spawn.REMOTE_CACHE_EVICTED", true, "pkg/x.go: blob not found"
-		target.Inputs, target.FailedInputKeys, target.Defects = wInputs, nil, []string{"requires-network"}
-		file.Targets = append(file.Targets, extra...)
-		file.Complete, file.LegDefects, file.Infrastructure = false, &[]string{}, target.BuildFailureMark()
-		file.Reason = "//pkg:x_test can read a state no input shows (requires-network)"
-		data, err := json.Marshal(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
+		return failedToBuild(t, "spawn.REMOTE_CACHE_EVICTED", true, "pkg/x.go: blob not found", wInputs, func(file *mergebot.FailedTargetsFile) {
+			file.Targets[0].Defects = []string{"requires-network"}
+			mark := file.Targets[0].BuildFailureMark()
+			file.Targets = append(file.Targets, extra...)
+			file.Complete, file.LegDefects, file.Infrastructure = false, &[]string{}, mark
+			file.Reason = "//pkg:x_test can read a state no input shows (requires-network)"
+		})
 	}
 	t.Run("a one-member staging's build service failure on a target that can read the network", func(t *testing.T) {
 		t.Parallel()

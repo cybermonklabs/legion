@@ -2,7 +2,6 @@ package mergebot_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -327,31 +326,22 @@ func ageCompletion(t *testing.T, r *stagingRig, s mergebot.Staging, age string) 
 
 func verdictAtTheStall(t *testing.T, r *stagingRig, s mergebot.Staging) mergebot.StagingVerdict {
 	t.Helper()
-	ageCompletion(t, r, s, "31 minutes")
+	completed := ageCompletion(t, r, s, "31 minutes")
+	r.readiness.Evaluation.InputFingerprint += "-at-the-stall"
+	r.readiness.Evaluation.InputReadAt = completed.Add(time.Second)
+	r.readiness.Evaluation.PassAt = completed.Add(time.Minute)
+	r.evaluate(t, r.b)
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
 	return r.first(t).Verdict
 }
 
 // A finished run is judged with an evaluation whose facts the window read after the run's end, also
-// after the window's input has moved on. On 2027-01-01 the window of cybermonklabs/legion judged a
-// new input about every two seconds, on two replicas in turn, so the evaluation a bot held was
-// almost never of the window's latest input: staging 01a2d19c's red run and 01a2d23f's green run
-// got no verdict and ended stalled 30 minutes after they finished. The controls: an evaluation read
-// before the run's end does not decide it while the window's input has moved on, also where the
-// window stamped its judgement after the end, since its questions can take minutes.
+// after the window's input has moved on, as on a busy repository where two replicas judge a new
+// input every few seconds. The control: an evaluation read before the run's end does not decide it
+// while the window's input has moved on, also where the window stamped its judgement after the end,
+// since its questions can take minutes; the run waits and ends stalled at 30 minutes.
 func TestStagingFinishedRunIsJudgedWithFactsReadAfterItsEnd(t *testing.T) {
 	t.Parallel()
-	r := newStagingRig(t)
-	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-	r.step(t)
-	moveWindowOn(t, r, "a-pass-before-the-end")
-	r.g.jobs[100] = greenStagingJobs()
-	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
-	st := r.first(t)
-	if st.Verdict != "" || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() {
-		t.Fatalf("control: an evaluation read before the run's end decided it after the window's input moved on: %+v", st)
-	}
-	completed := ageCompletion(t, r, st, "5 minutes")
 	for _, row := range []struct {
 		name   string
 		readAt time.Duration
@@ -360,19 +350,37 @@ func TestStagingFinishedRunIsJudgedWithFactsReadAfterItsEnd(t *testing.T) {
 		{"control_read_before_the_end_stamped_after_it", -time.Second, ""},
 		{"read_after_the_end", time.Second, mergebot.StagingPassed},
 	} {
-		r.readiness.Evaluation.InputFingerprint = row.name
-		r.readiness.Evaluation.InputReadAt = completed.Add(row.readAt)
-		r.readiness.Evaluation.PassAt = completed.Add(time.Minute)
-		r.evaluate(t, r.b)
-		moveWindowOn(t, r, row.name+"-then-a-later-pass")
-		mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
-		if got := r.first(t); got.Verdict != row.want || len(got.Pushes) != 1 {
-			later := got.Verdict
-			if got.Verdict == "" {
-				later = verdictAtTheStall(t, r, got)
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			moveWindowOn(t, r, "a-pass-before-the-end")
+			r.g.jobs[100] = greenStagingJobs()
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			st := r.first(t)
+			if st.Verdict != "" || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() {
+				t.Fatalf("control: an evaluation read before the run's end decided it after the window's input moved on: %+v", st)
 			}
-			t.Fatalf("%s: 5 minutes after its end the finished green run is %q, want %q; at 30 minutes it ends %q: %+v", row.name, got.Verdict, row.want, later, got)
-		}
+			judge := func(age, input string) mergebot.Staging {
+				completed := ageCompletion(t, r, st, age)
+				r.readiness.Evaluation.InputFingerprint = input
+				r.readiness.Evaluation.InputReadAt = completed.Add(row.readAt)
+				r.readiness.Evaluation.PassAt = completed.Add(time.Minute)
+				r.evaluate(t, r.b)
+				moveWindowOn(t, r, input+"-then-a-later-pass")
+				mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+				return r.first(t)
+			}
+			if got := judge("5 minutes", row.name); got.Verdict != row.want || len(got.Pushes) != 1 {
+				t.Fatalf("5 minutes after its end the finished green run is %q, want %q: %+v", got.Verdict, row.want, got)
+			}
+			if row.want == "" {
+				if got := judge("31 minutes", row.name+"-at-the-stall"); got.Verdict != mergebot.StagingStalled {
+					t.Fatalf("at 30 minutes the finished run that waits is %q, want %q: %+v", got.Verdict, mergebot.StagingStalled, got)
+				}
+			}
+		})
 	}
 }
 
@@ -431,9 +439,10 @@ func TestStagingSupersededConflictWaitStillStalls(t *testing.T) {
 func journalAs(t *testing.T, r *stagingRig, journal map[int]mergewindow.JournalDecision) {
 	t.Helper()
 	for number, d := range journal {
-		if _, err := r.p.Exec(t.Context(), `insert into merge_window_decisions (repo,number,head,verdict,mergeable) values ($1,$2,$3,$4,$5)
-			on conflict (repo,number) do update set head=excluded.head, verdict=excluded.verdict, mergeable=excluded.mergeable`,
-			stagingRepo, number, d.Head, d.Verdict, d.Mergeable); err != nil {
+		if _, err := r.p.Exec(t.Context(), `insert into merge_window_decisions (repo,number,head,verdict,mergeable,admission,conflict_read_pending) values ($1,$2,$3,$4,$5,$6,$7)
+			on conflict (repo,number) do update set head=excluded.head, verdict=excluded.verdict, mergeable=excluded.mergeable,
+				admission=excluded.admission, conflict_read_pending=excluded.conflict_read_pending`,
+			stagingRepo, number, d.Head, d.Verdict, d.Mergeable, d.Admission, d.ConflictReadPending); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -441,59 +450,37 @@ func journalAs(t *testing.T, r *stagingRig, journal map[int]mergewindow.JournalD
 
 // A finished run is judged with an evaluation read after its end only while the window's decision
 // journal records of each member what that evaluation decided. One replica judges the members,
-// read after the run's end; the other replica's later pass then decides member #1 otherwise, as
-// where the window's 15-minute read bound runs out and the repository goes unread, or GitHub
-// answers a conflict. The bot's evaluation is superseded: the run waits for an evaluation that
-// decides as the journal does, and the 30-minute stall still bounds the wait. Before, the bot passed
-// the run, or sent its members away not ready, on the superseded evaluation. The controls: where
-// the journal records what the evaluation decided, the run passes, or ends not ready.
+// read after the run's end; the other replica's later pass then decides member #1 otherwise in one
+// fact of its journal row: its verdict, as where the window's 15-minute read bound runs out and the
+// repository goes unread; GitHub's conflict result; the head it judged; or its admission, as where
+// its place under the queue cap goes to another pull request. The bot's evaluation is superseded:
+// the run waits for an evaluation that decides as the journal does, and the 30-minute stall still
+// bounds the wait. The controls: where the journal records what the evaluation decided, the run
+// passes, or ends not ready.
 func TestStagingFinishedRunWaitsWhereALaterPassDecidedAMemberOtherwise(t *testing.T) {
 	t.Parallel()
-	unread := &mergewindow.JournalDecision{Head: "head-1", Verdict: "unread"}
-	conflict := &mergewindow.JournalDecision{Head: "head-1", Verdict: "free", Mergeable: "CONFLICTING"}
+	unread := func(d *mergewindow.JournalDecision) { d.Verdict = "unread" }
 	for _, row := range []struct {
 		name   string
 		failed bool
-		later  *mergewindow.JournalDecision
+		later  func(*mergewindow.JournalDecision)
 		want   mergebot.StagingVerdict
 	}{
 		{"control_passes_as_journalled", false, nil, mergebot.StagingPassed},
-		{"ready_then_a_later_pass_reads_the_repository_unread", false, unread, ""},
-		{"ready_then_a_later_pass_reads_a_conflict", false, conflict, ""},
+		{"ready_then_a_later_pass_holds_1_unread", false, unread, ""},
+		{"ready_then_a_later_pass_reads_a_conflict", false, func(d *mergewindow.JournalDecision) { d.Mergeable = mergewindow.MergeableConflicting }, ""},
+		{"ready_then_a_later_pass_judges_another_head_of_1", false, func(d *mergewindow.JournalDecision) { d.Head = "head-1-pushed-again" }, ""},
+		{"ready_then_a_later_pass_gives_the_place_of_1_under_the_cap_away", false, func(d *mergewindow.JournalDecision) { d.Admission = "waits_for_cap" }, ""},
 		{"control_not_ready_as_journalled", true, nil, mergebot.StagingNotReady},
-		{"not_ready_then_a_later_pass_reads_the_repository_unread", true, unread, ""},
+		{"not_ready_then_a_later_pass_holds_1_unread", true, unread, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newStagingRig(t)
-			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-			r.step(t)
-			moveWindowOn(t, r, "a-pass-before-the-end")
-			r.g.jobs[100] = greenStagingJobs()
-			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
-			st := r.first(t)
-			if st.Verdict != "" || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() {
-				t.Fatalf("setup: the run did not finish and wait for an evaluation read after its end: %+v", st)
-			}
-			completed := ageCompletion(t, r, st, "5 minutes")
-			r.readiness.Evaluation.Heads = nil
-			for _, m := range st.Members {
-				r.readiness.Evaluation.Heads = append(r.readiness.Evaluation.Heads, mergewindow.HeadVerdict{Head: m.Head,
-					PullRequests: []mergewindow.PullRequestVerdict{{Number: m.Number, Kind: mergewindow.Free}}})
-			}
-			if row.failed {
-				observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
-			}
-			r.readiness.Evaluation.InputFingerprint = "read-after-the-end"
-			r.readiness.Evaluation.InputReadAt = completed.Add(time.Second)
-			r.readiness.Evaluation.PassAt = completed.Add(time.Minute)
-			r.evaluate(t, r.b)
-			journal := mergewindow.JournalDecisions(r.readiness.Snapshot, r.readiness.Evaluation)
-			if len(journal) != len(st.Members) || journal[1].Head != "head-1" || journal[1].Verdict != "free" || journal[1].Mergeable == conflict.Mergeable {
-				t.Fatalf("setup: the evaluation journals %+v; want each member, and member #1 free at head-1 with no conflict", journal)
-			}
+			r, journal := judgedAfterTheEnd(t, row.failed)
 			if row.later != nil {
-				journal[1] = *row.later
+				d := journal[1]
+				row.later(&d)
+				journal[1] = d
 			}
 			journalAs(t, r, journal)
 			moveWindowOn(t, r, "a-later-pass")
@@ -511,27 +498,153 @@ func TestStagingFinishedRunWaitsWhereALaterPassDecidedAMemberOtherwise(t *testin
 	}
 }
 
+func judgedAfterTheEnd(t *testing.T, failed bool) (*stagingRig, map[int]mergewindow.JournalDecision) {
+	t.Helper()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	moveWindowOn(t, r, "a-pass-before-the-end")
+	r.g.jobs[100] = greenStagingJobs()
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	st := r.first(t)
+	if st.Verdict != "" || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("setup: the run did not finish and wait for an evaluation read after its end: %+v", st)
+	}
+	completed := ageCompletion(t, r, st, "5 minutes")
+	r.readiness.Evaluation.Heads = nil
+	for _, m := range st.Members {
+		r.readiness.Evaluation.Heads = append(r.readiness.Evaluation.Heads, mergewindow.HeadVerdict{Head: m.Head,
+			PullRequests: []mergewindow.PullRequestVerdict{{Number: m.Number, Kind: mergewindow.Free}}})
+	}
+	if failed {
+		observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
+	}
+	r.readiness.Evaluation.InputFingerprint = "read-after-the-end"
+	r.readiness.Evaluation.InputReadAt = completed.Add(time.Second)
+	r.readiness.Evaluation.PassAt = completed.Add(time.Minute)
+	r.evaluate(t, r.b)
+	journal := mergewindow.JournalDecisions(r.readiness.Snapshot, r.readiness.Evaluation)
+	if d := journal[1]; len(journal) != len(st.Members) || d.Head != "head-1" || d.Verdict != "free" || d.Mergeable == mergewindow.MergeableConflicting ||
+		d.Admission != "free" || d.ConflictReadPending {
+		t.Fatalf("setup: the evaluation journals %+v; want each member, and member #1 free and admitted free at head-1 with no conflict", journal)
+	}
+	return r, journal
+}
+
+type decisionsUnreadable struct{ mergebot.StagingStore }
+
+func (decisionsUnreadable) WindowDecisions(context.Context, string, []int) (map[int]mergewindow.JournalDecision, error) {
+	return nil, errors.New("decision journal unavailable")
+}
+
+// A failed read of the window's decision journal ends a finished green run, judged with an
+// evaluation read after its end, not ready, and names no member: the failed read says nothing of
+// any one member. The control: where the journal reads as the evaluation decided, the run passes.
+func TestStagingFinishedRunWhoseDecisionJournalIsUnreadableEndsNotReady(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		unreadable bool
+		want       mergebot.StagingVerdict
+	}{
+		{"control_the_journal_reads", false, mergebot.StagingPassed},
+		{"the_journal_is_unreadable", true, mergebot.StagingNotReady},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, journal := judgedAfterTheEnd(t, false)
+			journalAs(t, r, journal)
+			moveWindowOn(t, r, "a-later-pass")
+			if row.unreadable {
+				r.b.Stagings = decisionsUnreadable{r.s}
+			}
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			got := r.first(t)
+			if left := recoveryLeft(t, r); got.Verdict != row.want || len(got.Pushes) != 1 || len(left) != 0 {
+				t.Fatalf("5 minutes after its end the finished green run is %q with departures %+v, want %q with none: %+v", got.Verdict, left, row.want, got)
+			}
+		})
+	}
+}
+
+// A finished run does not send a member away not ready on an evaluation that a later pass of the
+// window superseded with a wait for the member's conflict result. The bot's evaluation, read after
+// the run's end, holds #1 not judged for a fact of its own, so #1 would leave. The other replica's
+// later pass holds #1 not judged too, now waiting only for GitHub's conflict result, which lets #1
+// wait. The journal's head, verdict ("unread"), conflict result and admission are the same in both,
+// so only the journal's record of that wait tells the passes apart: the run waits for an evaluation
+// that decides as the journal does, and the 30-minute stall bounds the wait. The control: a later
+// pass that decides #1 as the bot's evaluation did sends #1 away.
+func TestStagingFinishedRunWaitsWhereALaterPassLetsAMemberWaitForItsConflictResult(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		pending bool
+		want    mergebot.StagingVerdict
+	}{
+		{"control_the_later_pass_decides_as_the_evaluation", false, mergebot.StagingNotReady},
+		{"the_later_pass_waits_for_the_conflict_result_of_1", true, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			moveWindowOn(t, r, "a-pass-before-the-end")
+			r.g.jobs[100] = greenStagingJobs()
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			st := r.first(t)
+			if st.Verdict != "" || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() {
+				t.Fatalf("setup: the run did not finish and wait for an evaluation read after its end: %+v", st)
+			}
+			completed := ageCompletion(t, r, st, "5 minutes")
+			for i := range r.readiness.Evaluation.Admissions {
+				if a := &r.readiness.Evaluation.Admissions[i]; a.Number == 1 {
+					a.Kind = mergewindow.NotJudged
+				}
+			}
+			notJudged := func(pending bool) []mergewindow.HeadVerdict {
+				return []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{
+					{Number: 1, Kind: mergewindow.NotJudged, ConflictReadPending: pending}}}}
+			}
+			r.readiness.Evaluation.Heads = notJudged(false)
+			r.readiness.Evaluation.InputFingerprint = "read-after-the-end"
+			r.readiness.Evaluation.InputReadAt = completed.Add(time.Second)
+			r.readiness.Evaluation.PassAt = completed.Add(time.Minute)
+			r.evaluate(t, r.b)
+			later := r.readiness.Evaluation
+			later.Heads = notJudged(row.pending)
+			seen, then := mergewindow.JournalDecisions(r.readiness.Snapshot, r.readiness.Evaluation)[1], mergewindow.JournalDecisions(r.readiness.Snapshot, later)[1]
+			if seen.Head != then.Head || seen.Verdict != then.Verdict || seen.Mergeable != then.Mergeable || seen.Admission != then.Admission || seen.Verdict != "unread" {
+				t.Fatalf("setup: the journal tells the passes apart by more than the wait: %+v and %+v", seen, then)
+			}
+			journalAs(t, r, mergewindow.JournalDecisions(r.readiness.Snapshot, later))
+			moveWindowOn(t, r, "a-later-pass")
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			got := r.first(t)
+			if got.Verdict != row.want || len(got.Pushes) != 1 {
+				t.Fatalf("5 minutes after its end the finished green run is %q, want %q: %+v", got.Verdict, row.want, got)
+			}
+			if row.want == "" {
+				if later := verdictAtTheStall(t, r, got); later != mergebot.StagingStalled {
+					t.Fatalf("at 30 minutes the finished run that the later pass's wait holds is %q, want %q", later, mergebot.StagingStalled)
+				}
+			}
+		})
+	}
+}
+
 func landsRedFailures(t *testing.T) mergebot.RunFailures {
 	t.Helper()
-	var file mergebot.FailedTargetsFile
-	if err := json.Unmarshal(stagingFile(t, "staging-failed-targets.json"), &file); err != nil {
-		t.Fatal(err)
-	}
-	target := &file.Targets[0]
-	target.Status, target.Class, target.Infrastructure, target.Log = "FAILED_TO_BUILD", "spawn.REMOTE_CACHE_EVICTED", true, "pkg/w.go: blob not found"
-	target.Inputs, target.FailedInputKeys = []string{"pkg/BUILD.bazel", "pkg/w.go"}, nil
-	file.Infrastructure = "//pkg:x_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"
-	data, err := json.Marshal(file)
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := failedToBuild(t, "spawn.REMOTE_CACHE_EVICTED", true, "pkg/w.go: blob not found", []string{"pkg/BUILD.bazel", "pkg/w.go"}, func(file *mergebot.FailedTargetsFile) {
+		file.Infrastructure = "//pkg:x_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"
+	})
 	return mergebot.RunFailures{Jobs: failureEntries(data)}
 }
 
 // A red run's verdict goes ahead of the readiness wait: the member whose change its failed test
 // reads leaves while the window's input moves on and the bot holds no evaluation that can judge the
-// members' readiness. Before, the red run waited for readiness and ended stalled, as staging
-// 01a2d19c did. A red run whose cause lets the group land (R5) is a merge, and readiness still
+// members' readiness. A red run whose cause lets the group land (R5) is a merge, and readiness still
 // decides it as it decides a green run: the control row, whose member #1 failed a required check,
 // ends not ready.
 func TestStagingRedRunVerdictGoesAheadOfTheReadinessWait(t *testing.T) {
@@ -566,11 +679,7 @@ func TestStagingRedRunVerdictGoesAheadOfTheReadinessWait(t *testing.T) {
 				left[l.Number] = l.Reason
 			}
 			if st.Verdict != row.want || len(st.Pushes) != 1 || !maps.Equal(left, row.left) {
-				later := st.Verdict
-				if st.Verdict == "" {
-					later = verdictAtTheStall(t, r, st)
-				}
-				t.Fatalf("the red run is %q with departures %v at its end, want %q with %v; at 30 minutes it ends %q: %+v; logs %s", st.Verdict, left, row.want, row.left, later, st, r.logs.String())
+				t.Fatalf("the red run is %q with departures %v at its end, want %q with %v: %+v; logs %s", st.Verdict, left, row.want, row.left, st, r.logs.String())
 			}
 		})
 	}

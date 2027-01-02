@@ -501,8 +501,8 @@ For a repository that publishes GitHub Actions CI on staging pushes, the staging
 ID and reads attempt 1. It reads `ci-ok` for the older split workflow and `ci` for Legion's workflow.
 A completed failed run is red even when it published no verdict job. With no matching run after
 **10 database-time minutes** from the send, the reader takes the `start` restart below. Before
-accepting a verdict, it records the run's completion using database time and rereads readiness
-for the exact built heads.
+accepting a verdict, it records the run's completion using database time. Before a verdict that
+lets the group merge, it rereads readiness for the exact built heads.
 
 A split preserves stacked chains as units and chooses two ordered halves nearest the midpoint
 by member count. The bot considers earlier unconsumed halves first. It uses current recorded
@@ -702,20 +702,25 @@ The live bot does not start or continue keyed retries. A staging with a stored r
 `retry_unproven`, without a pass or blame. A landing that had already accepted a retry does not
 start another merge. The staging report keeps the original records for historical inspection.
 
-A concluded non-incomplete run that passed, or a red run whose cause lets the group land, needs
-the members' readiness before its verdict. A red run's other verdicts (a member leaves, the group
-runs again or splits, or the cause is unknown) need no readiness and go first.
+With the GitHub tester, a concluded non-incomplete run that passed, or a red run whose cause lets
+the group land, needs the members' readiness before its verdict. A red run's other verdicts (a
+member leaves, the group runs again or splits, or the cause is unknown) need no readiness and go
+first. The build-service tester reads no readiness at the conclusion.
 [notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 judges readiness with the bot's latest judged window evaluation. It uses that evaluation when the
 window began to read its facts at or after the run's completion, both in database time, and the
 window's decision journal (`merge_window_decisions`) still records of each member the head, the
-verdict and GitHub's conflict result that the evaluation decided; or when the evaluation is of the
-window's recorded input. On a busy repository the window judges a new input every few seconds, on
-each replica in turn, so the first rule is the one that decides there. The journal keeps the last
+verdict, GitHub's conflict result, the kind of admission and whether the window still waits for the
+conflict worker's answer that the evaluation decided; or when the evaluation is of the window's
+recorded input. On a busy repository the window judges a new input every few seconds, on each
+replica in turn, so the first rule is the one that decides there. The journal keeps the last
 decision of each pull request from either replica, so a later pass that decided a member otherwise
-makes the verdict wait for an evaluation that decides as the journal does. If this process has no
-judged evaluation yet, or it has only one read before the run's completion and the window's
-recorded input has moved past it, the verdict waits too; the stall bounds still apply.
+makes the verdict wait for an evaluation that decides as the journal does. A member the later pass
+no longer judges, such as a pull request a reviewer asked to change, has no row, which also differs.
+A row that a window of an earlier build wrote records no admission, so the verdict waits until a
+current window writes again. If this process has no judged evaluation yet, or it has only one read
+before the run's completion and the window's recorded input has moved past it, the verdict waits
+too; the stall bounds still apply.
 Outside-cancel recovery runs before this read and can restart the same staging without waiting
 for a judgement. A failed read of that input, or of the journal, is not ready. Once the evaluation
 can judge, a failed read of a member's issue facts, or a fact that is read and fails, is not ready.
@@ -732,8 +737,8 @@ run for the next judgment. It starts no replacement and merges no member on the 
 The peer-read bound does not apply to conflict-worker answers. Such a wait holds the run only while
 the evaluation that waits is of the window's recorded input: once a later pass judged a newer input,
 the verdict waits for an evaluation that can judge, and the stall bounds apply.
-A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
-regardless of unit count, without splitting it or assigning failure blame.
+Where the verdict needs readiness, a known hold, base conflict, or other readiness failure ends the
+entire staging `not_ready` regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
 fact that held it. The departure does not exclude the member from another group once it is ready.
 A member the window holds, or that its tree made a draft again, leaves the same way. A member last
