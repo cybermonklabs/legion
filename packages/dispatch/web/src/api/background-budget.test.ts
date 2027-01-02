@@ -220,9 +220,9 @@ test("a person's reads start at once while the budget is empty, and pay what the
   const at = Date.now();
   const own = sent.slice(before).filter(({ read }) => read !== "background");
   expect(own.map(({ path }) => path).sort()).toEqual([
-    "/api/v1/issues/CORE-58/map",
-    "/api/v1/issues/CORE-59/map",
-    "/api/v1/issues/NEW-1/map",
+    "/api/internal/issues/CORE-58/map",
+    "/api/internal/issues/CORE-59/map",
+    "/api/internal/issues/NEW-1/map",
     "/api/v2/issues",
   ]);
   for (const read of own) expect(at - read.at).toBeLessThanOrEqual(50);
@@ -231,8 +231,8 @@ test("a person's reads start at once while the budget is empty, and pay what the
   expect(owedRefreshes(client)).toBe(0);
   const background = sent.filter(({ read }) => read === "background").map(({ path }) => path);
   expect(background).toHaveLength(58);
-  expect(background).not.toContain("/api/v1/issues/CORE-58/map");
-  expect(background).not.toContain("/api/v1/issues/CORE-59/map");
+  expect(background).not.toContain("/api/internal/issues/CORE-58/map");
+  expect(background).not.toContain("/api/internal/issues/CORE-59/map");
 });
 
 test("each read past the burst starts later, one after another, and none is lost", async () => {
