@@ -287,9 +287,10 @@ function IssuesAcrossTable({
           <p className={`text-sm ${textSecondaryOnCanvas}`}>
             {allIn ? "" : `Showing ${issues.length} of `}
             {total} {total === 1 ? "open issue" : "open issues"} in board order, across every
-            project you can see. Legion uses this order to choose which issues to start and merge
-            first. To move an issue, drag its row. On a phone, press and hold the row before
-            dragging. With a row focused, press Shift+J to move it down or Shift+K to move it up.
+            project you can see. Legion reads this order to choose which issue to start and merge
+            next. To move an issue, drag its row or press its up or down arrow. On a phone, press
+            and hold the row before dragging. With a row focused, press Shift+J to move it down or
+            Shift+K to move it up.
           </p>
         </div>
         <DndContext

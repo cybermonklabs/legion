@@ -146,6 +146,8 @@ On the **Issues** page (`/issues`), the keys act on the focused row:
 | `Enter` | Open the focused issue (from the row) |
 | `Shift+J` / `Shift+K` | Move the issue down / up one place in the board order. The focus stays on it |
 
+Each row also has an up and a down arrow button that move it one place, for a mouse or a touch screen.
+
 ## Project
 
 | Keys | Action |
