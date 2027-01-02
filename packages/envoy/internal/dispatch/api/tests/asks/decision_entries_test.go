@@ -901,8 +901,8 @@ func TestAnAnsweredAsksVersionMovesWithItsOwnWordsAloneAndNotWithTheServersAttri
 		`update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, asks.Id, inStep, strings.Replace(stored, opener, withWords, 1))
 	var text string
 	if err := database.Pool.QueryRow(context.Background(), `
-		update document_block_texts set text = replace(text, $3, $4)
-		where artifact_id = $1::uuid and block_id = 'a1' and version = $2 returning text
+		update document_block_texts set kept_text = replace(kept_text, $3, $4)
+		where artifact_id = $1::uuid and block_id = 'a1' and version = $2 returning kept_text
 	`, asks.Id, inStep, opener, withWords).Scan(&text); err != nil || !strings.Contains(text, withWords) {
 		t.Fatalf("store a1's text at version %d with the answer's words: %v: %s", inStep, err, text)
 	}

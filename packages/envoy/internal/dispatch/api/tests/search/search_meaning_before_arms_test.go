@@ -69,7 +69,7 @@ func (m mainMeaningStatements) statement(t *testing.T, name string) string {
 	if !ok {
 		t.Fatalf("main's statements hold no %q", name)
 	}
-	return text
+	return strings.ReplaceAll(text, "select x.text from document_block_texts x", "select x.text from document_block_history x")
 }
 
 func (m mainMeaningStatements) statementAt(t *testing.T, name string, cut asof.Cut) string {

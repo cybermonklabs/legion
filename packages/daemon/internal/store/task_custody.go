@@ -571,6 +571,12 @@ func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = $2`, issue, task)
 }
 
+// OwedTurnLaunches reads the launches of the issue's tasks that name the process of a turn that their agent still owes.
+func (s *Store) OwedTurnLaunches(ctx context.Context, issue string, tasks []string) ([]SavedTaskLaunch, error) {
+	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = any($2) and exists (select 1 from claims c
+		where c.token = l.claim_token and (c.session_run->>'owedTurnGeneration')::bigint = l.process_generation)`, issue, tasks)
+}
+
 // PodPlaceLaunches reads the issue's launches whose claim has the name of a free place of its pod (claim.PodPlace),
 // the newest launch of each claim first.
 func (s *Store) PodPlaceLaunches(ctx context.Context, issue string) ([]SavedTaskLaunch, error) {

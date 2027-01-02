@@ -614,8 +614,8 @@ func (s *tupleStore) labels(t *testing.T) tupleLabels {
 		select id, kind || ' ' || row_number() over (partition by kind order by made_at, id)
 		from graph_nodes where id ~ '^[0-9a-f]{8}-[0-9a-f-]{27}$'
 		union all
-		(select distinct on (block_id) block_id, 'block ' || left(text, 60)
-		from document_block_texts where text is not null order by block_id, version)
+		(select distinct on (block_id) block_id, 'block ' || left(kept_text, 60)
+		from document_block_text_store where kept_text is not null order by block_id, version)
 		union all
 		select id::text, 'document ' || ref_key from artifacts where ref_key is not null`)
 	if err != nil {

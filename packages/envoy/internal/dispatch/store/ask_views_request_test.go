@@ -27,5 +27,5 @@ func TestEachViewOfAQuestionsFactsIsReadByTheRuleOfItsQuestion(t *testing.T) {
 		facts.FollowAsk(t, database.Pool, ask, words)
 	}
 
-	requireViewsReadAsTheirViewer(t, database, "ASKSP", "ASKSQ", map[string]string{"ask_answers": "answer->>'text'", "ask_follows": "session_id"})
+	requireViewsReadAsTheirViewer(t, database, "ASKSP", "ASKSQ", map[string]string{"ask_answers": "answer->>'text'", "ask_follows": "session_id"}, "true", nil)
 }
