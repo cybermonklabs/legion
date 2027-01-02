@@ -12,8 +12,9 @@ import (
 
 // TextsNow is the text of each document as it stands now, by the document's id, with typing that no
 // version holds yet. Number is the version whose text it is, and 0 where the text holds newer
-// typing. A file, and an id of no document with a version, is not in the answer. It is an error
-// inside a transaction.
+// typing. A file, and an id of no document with a version, is not in the answer. Each id is as the
+// database spells it (id::text), in the call and in the answer: typing that is not stored yet is
+// found by that spelling alone. It is an error inside a transaction.
 func (s *Service) TextsNow(ctx context.Context, artifactIDs []string) (map[string]versions.Stored, error) {
 	if _, joined := txFromContext(ctx); joined {
 		return nil, fmt.Errorf("docs: read documents as they stand now outside every transaction")

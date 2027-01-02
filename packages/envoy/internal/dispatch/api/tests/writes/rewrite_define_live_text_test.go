@@ -557,7 +557,10 @@ func TestAnAskWhoseAnchorSpellsItsDocumentInAnOlderFormIsReadWithIt(t *testing.T
 				t.Fatal(err)
 			}
 			testcleanup.Add(t, func() { _ = documents.ReleaseRoomPersistenceHold(document) })
-			typeWithoutVersion(t, rig, document, typedOver("the ledger", "the typed ledger"))
+			peer := apitest.ConnectBrowserPeer(t, documents, document)
+			testcleanup.Add(t, peer.Close)
+			peer.Edit(t, typedOver("the ledger", "the typed ledger"))
+			apitest.WaitForLiveText(t, documents, document, "the typed ledger")
 			rig.Rewrite(id)
 			requireRewritten(t, rewriteEnd(t, rig, id))
 			requirePart(t, modelRequest(t, rig, apitest.RewriteMarker, 0), "document", []string{"The warehouse keeps the typed ledger."})
