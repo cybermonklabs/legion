@@ -146,27 +146,27 @@ func (shape inputShape) passedOver(request *http.Request, session bool) error {
 			return shape.undeclared(name, session)
 		}
 		if values := given[name]; len(values) > 1 && (!declared || key.field.Type.Kind() != reflect.Slice) {
-			return refuse(name, "%s is given %d times; it takes one value", name, len(values))
+			return refuse(name, "the query parameter %s is given %d times; it takes one value", name, len(values))
 		}
 		for _, value := range given[name] {
 			switch {
 			case value == "" && declared && key.field.Tag.Get("allowEmptyValue") != "true" && (key.explode || len(given[name]) == 1):
-				return refuse(name, "%s is given with no value", name)
+				return refuse(name, "the query parameter %s is given with no value", name)
 			case declared && parameterType(key.field.Type).Kind() == reflect.Bool && value != "true" && value != "false":
-				return refuse(name, "%s takes true or false", name)
+				return refuse(name, "the query parameter %s takes true or false", name)
 			case !text.Storable(value):
-				return refuse(name, "%s holds %s", name, unstorable)
+				return refuse(name, "the query parameter %s holds %s", name, unstorable(value))
 			}
 		}
 	}
 	for _, value := range shape.path {
-		if !text.Storable(request.PathValue(value.name)) {
-			return refuse(value.name, "the path's %s holds %s", value.name, unstorable)
+		if given := request.PathValue(value.name); !text.Storable(given) {
+			return refuse(value.name, "the path's %s holds %s", value.name, unstorable(given))
 		}
 	}
 	for _, header := range shape.headers {
-		if !text.Storable(request.Header.Get(header.name)) {
-			return refuse(header.name, "the header %s holds %s", header.name, unstorable)
+		if given := request.Header.Get(header.name); !text.Storable(given) {
+			return refuse(header.name, "the header %s holds %s", header.name, unstorable(given))
 		}
 	}
 	return nil
@@ -184,7 +184,14 @@ func (shape inputShape) undeclared(name string, session bool) error {
 	return &QueryKeyUnknownError{Key: name, Declared: declared}
 }
 
-const unstorable = "a NUL character or a byte that is not UTF-8, which Dispatch cannot store"
+const aNulCharacter = "a NUL character, which Dispatch cannot store"
+
+func unstorable(value string) string {
+	if strings.IndexByte(value, 0) >= 0 {
+		return aNulCharacter
+	}
+	return "a byte that is not UTF-8, which Dispatch cannot store"
+}
 
 func resolves(typ reflect.Type) bool {
 	pointer := reflect.PointerTo(typ)

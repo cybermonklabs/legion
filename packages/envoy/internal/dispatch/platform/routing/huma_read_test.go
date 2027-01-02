@@ -300,6 +300,31 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 	}
 }
 
+func TestARefusalOfTheReadSaysWhatItsPartHolds(t *testing.T) {
+	handler := serveRead(t, false, Bind(readOperation, func(context.Context, *readInput) (*struct{}, error) { return &struct{}{}, nil }, Hooks{}))
+	const at, nul, notUTF8 = "/api/v2/read/1", "a NUL character", "UTF-8"
+	for _, test := range []struct{ target, body, part, fault, other string }{
+		{at + "?limit=3&limit=4", "", "the query parameter limit", "2 times", nul},
+		{at + "?session=a&session=b", "", "the query parameter session", "2 times", nul},
+		{at + "?limit=", "", "the query parameter limit", "no value", nul},
+		{at + "?ready=1", "", "the query parameter ready", "true or false", nul},
+		{at + "?name=a%00", "", "the query parameter name", nul, notUTF8},
+		{at + "?name=%ff", "", "the query parameter name", notUTF8, nul},
+		{"/api/v2/read/a%00", "", "the path's id", nul, notUTF8},
+		{"/api/v2/read/a%ff", "", "the path's id", notUTF8, nul},
+		{at, `{"title":"\u0000"}`, "title", nul, notUTF8},
+	} {
+		var refusal struct{ Error string }
+		answer := sendRead(handler, test.target, test.body, nil)
+		if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
+			t.Fatalf("%s %s: answered %d %s: %v", test.target, test.body, answer.Code, answer.Body, err)
+		}
+		if answer.Code != http.StatusBadRequest || !strings.Contains(refusal.Error, test.part) || !strings.Contains(refusal.Error, test.fault) || strings.Contains(refusal.Error, test.other) {
+			t.Errorf("%s %s: answered %d %q, want 400 that names %q and %q, and not %q", test.target, test.body, answer.Code, refusal.Error, test.part, test.fault, test.other)
+		}
+	}
+}
+
 func TestTheDecoderTakesAnEmptyValueUnlessItsKeyRefusesOne(t *testing.T) {
 	type query struct {
 		Issue Optional[string] `query:"issue"`

@@ -27,7 +27,7 @@ func ReadJSON(data []byte, into any) error {
 		return err
 	}
 	if place, _, found := nuljson.NulInJSON("", data); found {
-		return fmt.Errorf("%s holds a NUL character, which Dispatch cannot store", place)
+		return fmt.Errorf("%s holds %s", place, aNulCharacter)
 	}
 	return nil
 }
