@@ -18,6 +18,7 @@ go_test(
     srcs = [
         "leaveout_test.go",
         "scripts_test.go",
+        "unread_test.go",
     ],
     data = [
         "before-bazel.sh",

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +34,7 @@ func newCheckout(t *testing.T) checkout {
 verb=$1; shift
 echo "bazel $verb $*" >> "$ASKED"
 case $verb in
-  query) printf '%s\n' //a/one:held //a/one:changed //a/two:broken //b:held ;;
+  query) [[ -z ${QUERY_ENDS:-} ]] || exit "$QUERY_ENDS"; printf '%s\n' //a/one:held //a/one:changed //a/two:broken //b:held ;;
   info) echo /base ;;
   test)
     for arg; do case $arg in --target_pattern_file=*) sed 's/^/tests /' "${arg#*=}" >> "$ASKED" ;; --build_event_json_file=*) echo events > "${arg#*=}" ;; esac; done
@@ -70,7 +71,8 @@ func (c checkout) onMain(environment []string, args ...string) (out, asked strin
 	at := filepath.Join(c.t.TempDir(), "asked")
 	cmd := exec.Command("bash", append([]string{filepath.Join(c.root, "tools/incremental/on-main.sh")}, args...)...)
 	cmd.Dir = c.root
-	cmd.Env = append(os.Environ(), append([]string{"PATH=" + filepath.Join(c.root, "bin") + ":" + os.Getenv("PATH"), "ASKED=" + at, "BAZEL_FLAGS=--config=ci"}, environment...)...)
+	stand := []string{"PATH=" + filepath.Join(c.root, "bin") + ":" + os.Getenv("PATH"), "BAZEL=" + filepath.Join(c.root, "bin/bazel"), "ASKED=" + at, "BAZEL_FLAGS=--config=ci", "WITHOUT=", "P="}
+	cmd.Env = append(os.Environ(), append(stand, environment...)...)
 	var said strings.Builder
 	cmd.Stdout, cmd.Stderr = &said, c.t.Output()
 	err = cmd.Run()
@@ -104,17 +106,20 @@ func TestBazelTestsOnMainWhatDoesNotHold(t *testing.T) {
 		}
 		return strings.Join(out, " ")
 	}
+	const held, broken = "some hold\n", "on-main: the step for %s ended with 1, so Bazel tests all of it\n"
 	for _, one := range []struct {
 		name        string
 		environment []string
 		tests, note string
 		ends        int
+		reports     string
 	}{
-		{"all goes well", nil, "//a/one:changed //a/two:broken", "passed 2", 0},
-		{"a test fails in Bazel", []string{"TEST_ENDS=3"}, "//a/one:changed //a/two:broken", "passed 2", 3},
-		{"a test fails in the engine", []string{"ENGINE_ENDS=1"}, "//a/one:changed //a/two:broken", "passed 2", 0},
-		{"the last module cannot be read", []string{"BREAKS=b"}, "//a/one:changed //a/two:broken //b:held", "passed 1", 0},
-		{"the first module cannot be read", []string{"BREAKS=a"}, "//a/one:held //a/one:changed //a/two:broken", "passed 1", 0},
+		{"all goes well", nil, "//a/one:changed //a/two:broken", "passed 2", 0, held + held},
+		{"a test fails in Bazel", []string{"TEST_ENDS=3"}, "//a/one:changed //a/two:broken", "passed 2", 3, held + held},
+		{"a test fails in the engine", []string{"ENGINE_ENDS=1"}, "//a/one:changed //a/two:broken", "passed 2", 0, held + held},
+		{"the last module cannot be read", []string{"BREAKS=b"}, "//a/one:changed //a/two:broken //b:held", "passed 1", 0, held + fmt.Sprintf(broken, "b")},
+		{"the first module cannot be read", []string{"BREAKS=a"}, "//a/one:held //a/one:changed //a/two:broken", "passed 1", 0, fmt.Sprintf(broken, "a") + held},
+		{"Bazel cannot name the tests", []string{"QUERY_ENDS=2"}, "", "bazel query", 2, ""},
 	} {
 		t.Run(one.name, func(t *testing.T) {
 			_, asked, err := c.onMain(one.environment, "run", "state", "report")
@@ -124,14 +129,21 @@ func TestBazelTestsOnMainWhatDoesNotHold(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if got := tests(asked); got != one.tests || ends != one.ends || !strings.Contains(asked, one.note+"\n") {
+			if got := tests(asked); got != one.tests || ends != one.ends || !strings.Contains(asked, one.note) {
 				t.Errorf("bazel tests %q and the end is %d, want %q and %d, with %q in what was asked:\n%s", got, ends, one.tests, one.ends, one.note, asked)
 			}
+			report, err := os.ReadFile(filepath.Join(c.root, "report"))
+			first, rest, _ := strings.Cut(string(report), "\n")
+			if one.ends == 2 {
+				first, rest = "4 targets in 3 packages: ", ""
+				if !strings.Contains(string(report), "stopped before") {
+					t.Errorf("after a stop the report is %q (%v)", report, err)
+				}
+			}
+			if err != nil || !strings.HasPrefix(first, "4 targets in 3 packages: ") || rest != one.reports {
+				t.Errorf("the report is %q (%v), want the first line and then\n%s", report, err, one.reports)
+			}
 		})
-	}
-	report, err := os.ReadFile(filepath.Join(c.root, "report"))
-	if err != nil || !strings.HasPrefix(string(report), "4 targets in 3 packages: ") {
-		t.Errorf("the report is %q (%v)", report, err)
 	}
 }
 
@@ -140,5 +152,17 @@ func TestWithNoPackageNothingRunsOnMain(t *testing.T) {
 	_, asked, err := c.onMain(nil, "run", "state", "report")
 	if asked != "" || err != nil {
 		t.Errorf("without a list the programs were asked %q (%v), want nothing", asked, err)
+	}
+}
+
+func TestAPackageOutsideAnyGoModuleIsTestedWhole(t *testing.T) {
+	c := newCheckout(t)
+	c.write("c/BUILD.bazel", "")
+	c.write("tools/incremental/on-main.txt", "c\n")
+	_, asked, err := c.onMain(nil, "run", "state", "report")
+	report, readErr := os.ReadFile(filepath.Join(c.root, "report"))
+	want := "tests //a/one:held\ntests //a/one:changed\ntests //a/two:broken\ntests //b:held\n"
+	if err != nil || readErr != nil || !strings.Contains(asked, want) || !strings.Contains(string(report), "no package here is in a Go module") {
+		t.Errorf("the end is %v, the report %q (%v), and the programs were asked\n%s", err, report, readErr, asked)
 	}
 }

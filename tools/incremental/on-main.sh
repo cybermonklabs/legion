@@ -35,13 +35,13 @@ if ((${#packages[@]} == 0)); then
   echo 'on-main.txt names no package, so nothing runs here.' | tee "$report"
   exit 0
 fi
+echo 'on-main: the run stopped before it knew what Bazel tests here.' > "$report"
 work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
 read -ra flags <<< "$BAZEL_FLAGS"
 # The same tests that a run of //... starts, and the manual ones of a run that names them.
 "$BAZEL" query --output=label "kind('.*_test rule', set($(printf '//%s:all ' "${packages[@]}")))${WITHOUT:+ except ($WITHOUT)}" > "$work/all"
 [[ -s $work/all ]] || { echo 'on-main: Bazel names no test in these packages' >&2; exit 1; }
 cp "$work/all" "$work/list"
-[[ -e $state/built.json ]] || echo '{}' > "$state/built.json"
 # The plug-in works in one Go module at a time.
 modules=()
 for dir in "${packages[@]}"; do
@@ -57,7 +57,7 @@ for module in "${modules[@]}"; do
 done
 {
   echo "$(wc -l < "$work/all") targets in ${#packages[@]} packages: $(($(wc -l < "$work/all") - $(wc -l < "$work/list"))) hold, and Bazel tests $(wc -l < "$work/list")."
-  cat "$work"/report.*
+  if ((n > 0)); then cat "$work"/report.*; else echo 'on-main: no package here is in a Go module, so Bazel tests all of them.'; fi
 } > "$report"
 ended=0
 if [[ -s $work/list ]]; then
