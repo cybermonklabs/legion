@@ -223,7 +223,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string, withheld bool) (st
 		heading = "Check:\n"
 	case mergebot.LeftOwnFailure:
 		if left.Run > 0 || left.BuildPush > 0 {
-			body += mergeBotTellRunLine(left)
+			body += "Run unavailable\n"
 		}
 		heading = "Failed test:\n"
 	}
