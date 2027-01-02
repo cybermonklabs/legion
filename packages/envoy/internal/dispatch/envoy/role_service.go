@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -106,6 +107,7 @@ func (s *RoleSender) Send(ctx context.Context, request rolesend.Request) rolesen
 	}
 	asking, cancel := s.clock.WithTimeout(ctx, roleSendWait)
 	defer cancel()
+	accesslog.NoteOutsideCall(ctx)
 	reply, err := s.service.Request(asking, body, limitPassed)
 	switch {
 	case err == nil:

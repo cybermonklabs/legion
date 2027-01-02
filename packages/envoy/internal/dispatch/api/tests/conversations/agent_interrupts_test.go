@@ -1155,7 +1155,7 @@ func TestAStopWithAnUnknownResultIsSentOnceWhicheverWaitIsRefused(t *testing.T) 
 		cause  string
 	}{
 		"an answer that comes too late":  {nil, agentstream.ErrNoAnswer, "timeout"},
-		"an answer that nobody can read": {agentstream.Frame(`{}`), nil, "unreadable answer"},
+		"an answer that nobody can read": {agentstream.Frame(`{}`), nil, "unreadable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1184,7 +1184,9 @@ func TestAStopWithAnUnknownResultIsSentOnceWhicheverWaitIsRefused(t *testing.T) 
 					t.Errorf("%s, after the session was asked: %d %s, want %d %s", what, response.Code, response.Body, want.Status(), want.Name())
 					return
 				}
-				expectStopCause(t, response, row.cause)
+				if cause := apitest.DecodeBody[map[string]any](t, response)["cause"]; cause != row.cause {
+					t.Errorf("%s: cause %v, want %s", what, cause, row.cause)
+				}
 				repeat := httptest.NewRecorder()
 				handler.ServeHTTP(repeat, stop())
 				if repeat.Code != response.Code || repeat.Body.String() != response.Body.String() {
