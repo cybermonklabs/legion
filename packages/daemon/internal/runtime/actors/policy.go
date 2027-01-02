@@ -33,11 +33,12 @@ const (
 	googleAccessType = "urn:ietf:params:oauth:token-type:access_token"
 )
 
-// egressRules is the egress policy of each actor of the configuration: TLS passthrough to the
-// project's worker stream and to each host the roles reach without inspection, an inspected HTTPS
-// rule for each token route that puts the actor token of the route's audience into the request, and
-// an inspected HTTPS rule for each Google API and build and grade endpoint that puts the Google
-// token of the actor's own federated identity into the request.
+// egressRules is the egress policy of each actor of the configuration: TLS passthrough with no header
+// to the project's worker stream and to each host the roles reach without inspection (the egress
+// block's fixed hosts and each host of its tls_passthrough), an inspected HTTPS rule for each token
+// route that puts the actor token of the route's audience into the request, and an inspected HTTPS
+// rule for each Google API and build and grade endpoint that puts the Google token of the actor's own
+// federated identity into the request.
 func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 	var rules []substrate.Rule
 	seen := map[string]substrate.Rule{}

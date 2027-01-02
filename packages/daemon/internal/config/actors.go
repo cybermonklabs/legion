@@ -174,11 +174,16 @@ type ActorEgress struct {
 	GoogleAPIs     []ActorEndpoint
 	BuildEndpoints []ActorEndpoint
 	GradeEndpoints []ActorEndpoint
+	// TLSPassthrough is each further host an actor reaches over TLS that the gateway passes through
+	// unread: it puts no token into the requests, so a token the agent holds itself reaches the host.
+	TLSPassthrough []ActorEndpoint
 }
 
-// Passthrough is every endpoint the egress gateway passes through without reading it.
+// Passthrough is every endpoint the egress gateway passes through without reading it: the block's
+// fixed hosts and each host of tls_passthrough.
 func (e ActorEgress) Passthrough() []ActorEndpoint {
-	return []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
+	fixed := []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
+	return append(fixed, e.TLSPassthrough...)
 }
 
 // Inspected is every endpoint of the egress block that the gateway inspects: the Google APIs and the
@@ -522,6 +527,14 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 	if err != nil {
 		return egress, err
 	}
+	// named is the key that first names each host, for the refusal of a tls_passthrough host that
+	// another key names.
+	named := map[string]string{}
+	name := func(host, key string) {
+		if _, taken := named[host]; !taken {
+			named[host] = key
+		}
+	}
 	for _, host := range []struct {
 		name     string
 		target   *ActorEndpoint
@@ -550,6 +563,7 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 		if *host.target, err = parseActorEndpoint(raw, key); err != nil {
 			return egress, err
 		}
+		name(host.target.Host, key)
 	}
 	for _, list := range []struct {
 		name   string
@@ -565,17 +579,54 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 			return egress, err
 		}
 		for index, raw := range entries {
-			endpoint, err := parseActorEndpoint(raw, fmt.Sprintf("%s[%d]", key, index))
+			entry := fmt.Sprintf("%s[%d]", key, index)
+			endpoint, err := parseActorEndpoint(raw, entry)
 			if err != nil {
 				return egress, err
 			}
 			if list.name == "google_apis" && !strings.HasSuffix(endpoint.Host, ".googleapis.com") {
-				return egress, fmt.Errorf("%s[%d] is %q, which is no host under googleapis.com", key, index, raw)
+				return egress, fmt.Errorf("%s is %q, which is no host under googleapis.com", entry, raw)
 			}
 			*list.target = append(*list.target, endpoint)
+			name(endpoint.Host, entry)
 		}
 	}
+	if egress.TLSPassthrough, err = readTLSPassthrough(fields["tls_passthrough"], named); err != nil {
+		return egress, err
+	}
 	return egress, nil
+}
+
+// readTLSPassthrough reads the further hosts the egress gateway passes through unread, each an exact
+// DNS name and its port, 443 where the entry names none. The gateway neither decrypts their TLS nor
+// puts a token into their requests. An entry may not name the host and port of an earlier entry, or a
+// host that another key of the egress block names (named): the gateway passes a host through or
+// inspects it, and the block's own keys name its fixed hosts.
+func readTLSPassthrough(value *yaml.Node, named map[string]string) ([]ActorEndpoint, error) {
+	if value == nil {
+		return nil, nil
+	}
+	key := actorsEgressKey + ".tls_passthrough"
+	entries, err := readStrings(value, key)
+	if err != nil {
+		return nil, err
+	}
+	var hosts []ActorEndpoint
+	for index, raw := range entries {
+		entry := fmt.Sprintf("%s[%d]", key, index)
+		endpoint, err := parseActorEndpoint(raw, entry)
+		if err != nil {
+			return nil, err
+		}
+		if earlier := slices.Index(hosts, endpoint); earlier >= 0 {
+			return nil, fmt.Errorf("%s is %q, whose host and port %s[%d] names too", entry, raw, key, earlier)
+		}
+		if other, taken := named[endpoint.Host]; taken {
+			return nil, fmt.Errorf("%s is %q, whose host %s names too: the egress gateway passes a host of tls_passthrough through unread, and no other key may name it", entry, raw, other)
+		}
+		hosts = append(hosts, endpoint)
+	}
+	return hosts, nil
 }
 
 // readWorkloadIdentityProvider reads the full resource name of the workload identity provider that

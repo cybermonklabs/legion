@@ -9,7 +9,10 @@ body: >-
   header that the request carries, so `legion launcher --actor` now serves its roles the pod-local
   metadata endpoint with a placeholder token: Google's client libraries, the Cloud SDK and kubectl's
   `gke-gcloud-auth-plugin` send it, and the gateway puts the exchanged token in its place. An actor's
-  launcher refuses the `--metadata-*` flags.
+  launcher refuses the `--metadata-*` flags. `runtime.actors.egress.tls_passthrough` lists further
+  exact hosts, each `host` or `host:port`, that the gateway passes through unread with no token, so a
+  token the agent holds itself reaches the host unchanged. A wildcard, an IP address, a repeated entry,
+  or a host that another egress key names is refused.
 time: 2027-01-02T05:14:25Z
 custom:
     Issue: INFRA-9380

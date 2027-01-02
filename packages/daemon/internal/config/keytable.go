@@ -771,6 +771,8 @@ var nestedKeys = []memberGroup{
 			Description: "The control-plane endpoints of the build clusters' Kubernetes APIs: inspected, the gateway putting the Google token of `workload_identity_provider`'s exchange into each request."},
 		{Name: "grade_endpoints", Default: "`[]`", RequiredBy: "no",
 			Description: "The control-plane endpoints of the grade clusters' Kubernetes APIs: inspected, the gateway putting the Google token of `workload_identity_provider`'s exchange into each request."},
+		{Name: "tls_passthrough", Default: "`[]`", RequiredBy: "no",
+			Description: "Further hosts an actor reaches over TLS, each an exact DNS name as `host` or `host:port`, port 443 where it names none: passed through, the gateway neither decrypting the TLS nor putting a token into the requests, so a token the agent holds itself reaches the host unchanged. An entry that is a wildcard, an IP address or empty, that names the host and port of an earlier entry, or whose host another key of `egress` names (a Google API, a build or grade endpoint, or a fixed host such as `dispatch` or `github`) is refused."},
 	}},
 	{Path: kubernetesKey, Members: []member{
 		{Name: "namespace", Default: "none: a block that names no namespace is refused", RequiredBy: "yes",
