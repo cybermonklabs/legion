@@ -67,7 +67,7 @@ test("an ancestor evicted while the service picks it is not answered from: 202, 
   try {
     await waitFor("the ancestor search", () => fs.existsSync(gate.waiting), 30_000);
     q.free.ratio = 0;
-    const evicted = q.service.store.evict({});
+    const evicted = await q.service.store.evict({});
     assert.ok(
       evicted.some((e) => e.commit === c2),
       "c2, the head's ready ancestor, goes while the service picks it"

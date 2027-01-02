@@ -318,7 +318,7 @@ export function createService(settings, deps = {}) {
     if (at >= 0) queue.splice(at, 1);
     if (preps.get(prep.key) === prep) preps.delete(prep.key);
     prep.state = "dropped";
-    if (prep.staging) fs.rm(prep.staging, { recursive: true, force: true }, () => {});
+    if (prep.staging) void store.discard(prep.staging);
     log({
       event: "build",
       repositoryId: prep.info.repositoryId,
@@ -428,7 +428,7 @@ export function createService(settings, deps = {}) {
           logRefusal("bucket", id, commit, error);
         }
       }
-      fs.rm(prep.staging, { recursive: true, force: true }, () => {});
+      void store.discard(prep.staging);
       prep.staging = undefined;
       return false;
     } finally {
@@ -614,7 +614,7 @@ export function createService(settings, deps = {}) {
     endBuild(prep);
     const at = queue.indexOf(prep);
     if (at >= 0) queue.splice(at, 1);
-    if (prep.staging) fs.rm(prep.staging, { recursive: true, force: true }, () => {});
+    if (prep.staging) void store.discard(prep.staging);
     log({
       event: "build",
       repositoryId: prep.info.repositoryId,
@@ -643,7 +643,7 @@ export function createService(settings, deps = {}) {
       ...base,
     });
     pump();
-    evictNow();
+    void evictNow();
   }
 
   // prep's build leaves the running builds, and its record running-builds.json.
@@ -704,13 +704,13 @@ export function createService(settings, deps = {}) {
     pump();
   }
 
-  function evictNow() {
+  // Each tree evicted is logged as it goes. inUse is read live: a query that starts while a removal runs keeps its tree.
+  async function evictNow() {
     try {
-      const evicted = store.evict({
-        inUse: new Set([...inUse].filter(([, n]) => n > 0).map(([k]) => k)),
+      await store.evict({
+        inUse: { has: (key) => (inUse.get(key) ?? 0) > 0 },
+        onEvict: (e) => log({ event: "evicted", repositoryId: e.repositoryId, commit: e.commit }),
       });
-      for (const e of evicted)
-        log({ event: "evicted", repositoryId: e.repositoryId, commit: e.commit });
     } catch {
       log({ event: "evict", state: "failed" });
     }
@@ -1578,7 +1578,7 @@ export function createService(settings, deps = {}) {
     }
     for (const r of priorBuilds)
       if (keptStaging.has(r.staging) && !builds.has(r.name))
-        fs.rm(path.join(store.dirs.staging, r.staging), { recursive: true, force: true }, () => {});
+        void store.discard(path.join(store.dirs.staging, r.staging));
     saveRunning();
   }
 

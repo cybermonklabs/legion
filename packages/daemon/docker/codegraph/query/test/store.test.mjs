@@ -61,7 +61,7 @@ test("a moved tree without ready.json is not ready", () => {
   assert.deepEqual(store.listReady(ID), []);
 });
 
-test("eviction removes least recently used trees until 20% is free, keeping the newest default-branch tree and trees in use", () => {
+test("eviction removes least recently used trees until 20% is free, keeping the newest default-branch tree and trees in use", async () => {
   const root = tmpdir();
   let clock = 1000;
   let free = 0.1;
@@ -86,7 +86,7 @@ test("eviction removes least recently used trees until 20% is free, keeping the 
   }
   clock += EVICT_GRACE_MS + 1; // every tree is past the grace time
   const inUse = new Set([`${ID}/${sha("c")}`]);
-  const evicted = store.evict({
+  const evicted = await store.evict({
     inUse,
     onEvict: () => {
       if (store.listReady(ID).length <= 2) free = 0.5;
@@ -106,7 +106,7 @@ test("eviction removes least recently used trees until 20% is free, keeping the 
   assert.ok(!fs.existsSync(store.checkoutPath(ID, sha("b"), "legion")));
 });
 
-test("eviction never removes a tree made ready or used within the grace time, so a commit built for a caller answers it", () => {
+test("eviction never removes a tree made ready or used within the grace time, so a commit built for a caller answers it", async () => {
   const root = tmpdir();
   let clock = 1_000_000;
   const store = createStore({ dataRoot: root, now: () => clock, freeRatio: () => 0 }); // a volume that never frees
@@ -133,7 +133,7 @@ test("eviction never removes a tree made ready or used within the grace time, so
     source: "build",
   }); // c just became ready
   assert.deepEqual(
-    store.evict({}).map((e) => e.commit),
+    (await store.evict({})).map((e) => e.commit),
     [sha("b")]
   );
   assert.deepEqual(
@@ -145,16 +145,13 @@ test("eviction never removes a tree made ready or used within the grace time, so
   );
   clock += EVICT_GRACE_MS + 1;
   assert.deepEqual(
-    store
-      .evict({})
-      .map((e) => e.commit)
-      .sort(),
+    (await store.evict({})).map((e) => e.commit).sort(),
     [sha("a"), sha("c")],
     "past the grace time, both go"
   );
 });
 
-test("eviction does nothing while 20% or more is free", () => {
+test("eviction does nothing while 20% or more is free", async () => {
   const root = tmpdir();
   const store = createStore({ dataRoot: root, freeRatio: () => 0.2 });
   const { staging, db } = stage(store, "e");
@@ -166,13 +163,14 @@ test("eviction does nothing while 20% or more is free", () => {
     dbFile: db,
     source: "build",
   });
-  assert.deepEqual(store.evict({}), []);
+  assert.deepEqual(await store.evict({}), []);
   assert.equal(store.listReady(ID).length, 1);
 });
 
 // A process that ended leaves a checkout in staging for each build it had in flight (about 2 s of rmSync each for
-// legion's 64,773 files; 30 of them, when queued builds held checkouts too, held the server for 90 s before it listened). cleanWork must only move
-// them aside; they are removed in the background, and eviction waits for that removal, which frees the space.
+// legion's 64,773 files; 30 of them, when queued builds held checkouts too, held the server for 90 s before it
+// listened). cleanWork must only move them aside; they are removed in the background, and eviction waits for that
+// removal, which frees the space.
 test("cleanWork moves leftovers into trash at once and removes them in the background; eviction waits for that", async () => {
   const root = tmpdir();
   let clock = 1_000_000;
@@ -206,12 +204,16 @@ test("cleanWork moves leftovers into trash at once and removes them in the backg
     5,
     "the 5 leftovers wait in trash, not removed while the caller waits"
   );
-  assert.deepEqual(store.evict({}), [], "no eviction while the leftovers' space is being freed");
+  assert.deepEqual(
+    await store.evict({}),
+    [],
+    "no eviction while the leftovers' space is being freed"
+  );
   assert.ok(store.readReady(ID, sha("a")));
   await drained;
   assert.deepEqual(fs.readdirSync(store.dirs.trash), [], "the leftovers are removed");
   assert.deepEqual(
-    store.evict({}).map((e) => e.commit),
+    (await store.evict({})).map((e) => e.commit),
     [sha("a")],
     "eviction runs again once they are gone"
   );

@@ -105,14 +105,22 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
       .filter((r) => r.ready);
   }
 
-  function removeTree(dir) {
-    if (!fs.existsSync(dir)) return;
-    const target = path.join(
-      dirs.trash,
-      `${path.basename(dir)}.${crypto.randomBytes(4).toString("hex")}`
-    );
-    fs.renameSync(dir, target);
-    fs.rmSync(target, { recursive: true, force: true });
+  // dir's place in trash/: its own name and 8 hex characters, so two entries of one name never meet there.
+  const trashPath = (dir) =>
+    path.join(dirs.trash, `${path.basename(dir)}.${crypto.randomBytes(4).toString("hex")}`);
+
+  // Every removal of a whole tree: dir is renamed into trash/ at once, and the emptier removes it by an rm child process
+  // (trash.mjs). Neither rmSync, which holds the whole process (about 2 s for one legion checkout, 64,773 files), nor
+  // fs.rm, which fills libuv's thread pool that every DNS lookup also uses (F12). Resolves true once the emptier's pass
+  // that follows the rename has ended, so dir's space is free then (unless rm failed on it). Resolves false at once when
+  // dir could not be renamed (it is gone, or the rename failed): dir then stays where it is. Never rejects.
+  function discard(dir) {
+    try {
+      fs.renameSync(dir, trashPath(dir));
+    } catch {
+      return Promise.resolve(false);
+    }
+    return emptyTrash().then(() => true);
   }
 
   function newStaging(id, commit) {
@@ -133,7 +141,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     if (!COMMIT.test(commit)) throw new Error("install needs a 40-hex commit");
     const existing = readReady(id, commit);
     if (existing) {
-      fs.rmSync(staging, { recursive: true, force: true });
+      void discard(staging);
       return existing;
     }
     // A new directory in place of whatever the commit tracks at .codegraph, so no write leaves the staged checkout.
@@ -145,7 +153,8 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     const digest = database ?? sha256File(db);
     const base = treeBase(id, commit);
     fs.mkdirSync(path.dirname(base), { recursive: true });
-    removeTree(base); // a tree moved into place before a crash, never made ready
+    // A tree moved into place before a crash, never made ready, goes; one that could not be moved fails the rename below.
+    void discard(base);
     fs.renameSync(staging, base);
     const ready = {
       repositoryId: id,
@@ -257,7 +266,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
   }
 
   // A tree that must stop answering now (its base's generation was withdrawn): ready.json goes first, so no reader
-  // takes the tree from here on; the tree itself is renamed into trash and removed in the background.
+  // takes the tree from here on; the tree itself goes by discard.
   // It goes only while its ready record is still the one the caller selected (expected: that record's installId), so a
   // tree installed at the same commit since is kept. Returns whether the tree was withdrawn.
   function withdraw(id, commit, expected) {
@@ -266,14 +275,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     if (!ready || ready.installId !== expected) return false;
     fs.rmSync(readyFile(id, commit), { force: true });
     lastUsed.delete(`${id}/${commit}`);
-    const dir = treeBase(id, commit);
-    if (!fs.existsSync(dir)) return true;
-    const target = path.join(
-      dirs.trash,
-      `${path.basename(dir)}.${crypto.randomBytes(4).toString("hex")}`
-    );
-    fs.renameSync(dir, target);
-    void emptyTrash();
+    void discard(treeBase(id, commit));
     return true;
   }
 
@@ -289,33 +291,48 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
   }
 
   // Removes least recently used trees while less than minFreeRatio of the volume is free, never one made ready or used
-  // within EVICT_GRACE_MS. inUse: Set of "<id>/<commit>".
-  function evict({ inUse = new Set(), onEvict = () => {} } = {}) {
+  // within EVICT_GRACE_MS, one a query reads (inUse.has("<id>/<commit>")), or the repository's newest ready default
+  // head. Each tree goes by discard, and the next is picked only once that removal has freed its space. A query, a use
+  // or a head sight may come while a removal runs, so each rule is read again just before each tree goes. One eviction
+  // runs at a time: a call while one runs resolves [] at once, so two never remove trees for the same missing space.
+  let evicting = false;
+  async function evict({ inUse = new Set(), onEvict = () => {} } = {}) {
     const evicted = [];
     // The leftovers cleanWork is removing free space as they go: evicting now would remove trees that are not in the way.
-    if (clearing > 0 || ratio() >= minFreeRatio) return evicted;
-    const candidates = [];
-    const graceEnds = now() - EVICT_GRACE_MS;
-    for (const id of repositoryIds()) {
-      const ready = listReady(id);
-      const keep = protectedCommit(
-        id,
-        ready.map((r) => r.commit)
-      );
-      for (const r of ready) {
-        if (r.commit === keep || inUse.has(`${id}/${r.commit}`)) continue;
-        const used = usedAt(id, r.commit, r.ready);
-        if (used > graceEnds) continue;
-        candidates.push({ repositoryId: id, commit: r.commit, usedAt: used });
+    if (evicting || clearing > 0 || ratio() >= minFreeRatio) return evicted;
+    evicting = true;
+    try {
+      const candidates = [];
+      const graceEnds = now() - EVICT_GRACE_MS;
+      for (const id of repositoryIds()) {
+        const ready = listReady(id);
+        const keep = protectedCommit(
+          id,
+          ready.map((r) => r.commit)
+        );
+        for (const r of ready) {
+          if (r.commit === keep || inUse.has(`${id}/${r.commit}`)) continue;
+          const used = usedAt(id, r.commit, r.ready);
+          if (used > graceEnds) continue;
+          candidates.push({ repositoryId: id, commit: r.commit, usedAt: used });
+        }
       }
-    }
-    candidates.sort((a, b) => a.usedAt - b.usedAt);
-    for (const c of candidates) {
-      if (ratio() >= minFreeRatio) break;
-      removeTree(treeBase(c.repositoryId, c.commit));
-      lastUsed.delete(`${c.repositoryId}/${c.commit}`);
-      evicted.push({ repositoryId: c.repositoryId, commit: c.commit });
-      onEvict(c);
+      candidates.sort((a, b) => a.usedAt - b.usedAt);
+      for (const c of candidates) {
+        if (ratio() >= minFreeRatio) break;
+        const { repositoryId: id, commit } = c;
+        const ready = readReady(id, commit);
+        if (!ready || inUse.has(`${id}/${commit}`)) continue;
+        if (usedAt(id, commit, ready) > graceEnds) continue;
+        const readyNow = listReady(id).map((r) => r.commit);
+        if (protectedCommit(id, readyNow) === commit) continue;
+        if (!(await discard(treeBase(id, commit)))) continue;
+        lastUsed.delete(`${id}/${commit}`);
+        evicted.push({ repositoryId: id, commit });
+        onEvict(c);
+      }
+    } finally {
+      evicting = false;
     }
     return evicted;
   }
@@ -330,21 +347,17 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
   let clearing = 0;
   function cleanWork({ onLegacy = () => {}, keep = new Set() } = {}) {
     const started = Date.now();
-    const toTrash = (from, name) =>
-      fs.renameSync(
-        from,
-        path.join(dirs.trash, `${name}.${crypto.randomBytes(4).toString("hex")}`)
-      );
+    const toTrash = (from) => fs.renameSync(from, trashPath(from));
     for (const dir of [dirs.staging, dirs.tmp])
       for (const name of fs.readdirSync(dir))
-        if (!(dir === dirs.staging && keep.has(name))) toTrash(path.join(dir, name), name);
+        if (!(dir === dirs.staging && keep.has(name))) toTrash(path.join(dir, name));
     for (const id of repositoryIds())
       for (const name of fs.readdirSync(path.join(dirs.trees, String(id)))) {
         if (!COMMIT.test(name) || readReady(id, name)) continue;
         const ready = readJson(readyFile(id, name));
         if (ready?.commit === name && typeof ready.base?.generation === "string")
           onLegacy({ id, commit: name, ready });
-        toTrash(treeBase(id, name), name);
+        toTrash(treeBase(id, name));
       }
     const names = fs.readdirSync(dirs.trash);
     clearing += 1;
@@ -373,6 +386,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     readReady,
     listReady,
     newStaging,
+    discard,
     install,
     markUsed,
     noteDefaultHead,

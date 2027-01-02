@@ -170,9 +170,9 @@ harness_test(
     tags = ["block-network"],
 )
 
-# The codegraph-query test files whose cases each wait on several checkouts and build starts: alone on a loaded pod
-# (load average 40-55) they took 53-71 s, over the short timeout's 60 s. They stay small, so the required `ci` still
-# runs them, with the moderate timeout.
+# The codegraph-query test files whose cases each wait on several checkouts and build starts, or on trees of tens of
+# thousands of files written and removed: alone on a loaded pod (load average 40-55) they took 53-71 s, over the short
+# timeout's 60 s. They stay small, so the required `ci` still runs them, with the moderate timeout.
 _CODEGRAPH_QUERY_MODERATE = [
     "pump-checkout",
     "pump-default-ancestor",
@@ -186,6 +186,7 @@ _CODEGRAPH_QUERY_MODERATE = [
     "restart-adopt",
     "restart-unlisted",
     "service-default-head",
+    "trash-discard",
 ]
 
 # keep

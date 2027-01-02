@@ -41,7 +41,7 @@ test("a bucket tree replaced at its commit while the marks read before its run i
     await waitFor("the marks read before the run", () => held > 0, 30_000);
     q.free.ratio = 0;
     assert.ok(
-      q.service.store.evict({}).some((e) => e.commit === c3),
+      (await q.service.store.evict({})).some((e) => e.commit === c3),
       "c3's bucket tree goes while the service reads the marks"
     );
     q.free.ratio = 1;

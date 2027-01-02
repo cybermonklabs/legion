@@ -24,14 +24,18 @@ test("a bucket tree evicted while the service reads the withdrawal marks before 
     release = resolve;
   });
   let held = 0;
-  q.gcs.hold = (bucket, name) => (name.endsWith("/index.json") ? (held++, gate) : null);
+  q.gcs.hold = (_bucket, name) => {
+    if (!name.endsWith("/index.json")) return null;
+    held++;
+    return gate;
+  };
   const pending = q.ask(c3);
   pending.catch(() => {});
   try {
     await waitFor("the marks read before the answer", () => held > 0, 30_000);
     q.free.ratio = 0;
     assert.ok(
-      q.service.store.evict({}).some((e) => e.commit === c3),
+      (await q.service.store.evict({})).some((e) => e.commit === c3),
       "c3 goes while the service reads the marks"
     );
     release();
