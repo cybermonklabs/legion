@@ -23,20 +23,21 @@ type World struct {
 	Leases, Links, Outcomes Bucket
 	Mail                    *rolemailboxtest.Store
 
-	mu       sync.Mutex
-	clock    func() time.Time
-	passed   time.Duration
-	groups   roleservice.Groups
-	behind   time.Duration
-	presence map[roleservice.Process]rolelease.Presence
-	since    time.Time
-	away     bool
-	public   map[string]rolelease.Answer
-	notices  []Notice
-	noticed  map[string]time.Time
-	pushes   []Notice
-	wait     time.Duration
-	taken    map[string]int
+	mu           sync.Mutex
+	clock        func() time.Time
+	passed       time.Duration
+	groups       roleservice.Groups
+	behind       time.Duration
+	leasesBehind time.Duration
+	presence     map[roleservice.Process]rolelease.Presence
+	since        time.Time
+	away         bool
+	public       map[string]rolelease.Answer
+	notices      []Notice
+	noticed      map[string]time.Time
+	pushes       []Notice
+	wait         time.Duration
+	taken        map[string]int
 }
 
 // Notice is a message that the service sent on its own. ID is empty for one that nobody keeps.
@@ -76,7 +77,7 @@ func (w *World) EngineOn(stores roleservice.Stores) *roleservice.Engine {
 func (w *World) Stores() roleservice.Stores {
 	return roleservice.Stores{
 		Leases: &w.Leases, Links: &w.Links, Outcomes: &w.Outcomes, Held: &w.Leases, Mail: w.Mail, MaxAnswer: maxAnswer,
-		Groups: groups{w}, Presence: presences{w}, Projects: projects{w}, Notices: notices{w},
+		Groups: groups{w}, Presence: presences{w}, Projects: projects{w}, Notices: notices{w}, LeasesTime: w.leasesTime,
 	}
 }
 
@@ -95,18 +96,31 @@ func (w *World) Pass(d time.Duration) {
 	w.passed += d
 }
 
-// Serve sets who serves the roles. The store's clock is the engine's, less what StoreBehind says.
+// Serve sets who serves the roles. The clock of their store is the engine's, less what StoreBehind says.
 func (w *World) Serve(groups roleservice.Groups) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.groups = groups
 }
 
-// StoreBehind sets how far the store's clock is behind the engine's.
+// StoreBehind sets how far the clock of the groups' store is behind the engine's.
 func (w *World) StoreBehind(d time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.behind = d
+}
+
+// LeasesBehind sets how far the clock of the leases' store is behind the engine's.
+func (w *World) LeasesBehind(d time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.leasesBehind = d
+}
+
+func (w *World) leasesTime(context.Context) (time.Time, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.time().Add(-w.leasesBehind), nil
 }
 
 // Seen writes the presence of a process now, in a record that does not say what the process takes.

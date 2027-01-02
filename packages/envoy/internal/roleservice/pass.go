@@ -1,6 +1,7 @@
 package roleservice
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,7 @@ func (e *Engine) Run(ctx context.Context) {
 	due := time.NewTicker(e.passEvery)
 	defer due.Stop()
 	for {
-		if err := e.Pass(ctx); err != nil && ctx.Err() == nil {
+		if err := e.Pass(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, ErrAway) {
 			e.logger.ErrorContext(ctx, "the minute pass was not whole", "error", err)
 		}
 		select {
@@ -46,14 +47,18 @@ func (e *Engine) Run(ctx context.Context) {
 // back, and no holder reads them here. Until a move is finished no message ends by its age, since its copy can
 // lie on the other side too, and be read there.
 //
-// It makes the groups' records whole first, whoever serves the roles.
+// It makes the groups' records whole first, whoever serves the roles. While the servers of the leases are away it does
+// no more than that.
 func (e *Engine) Pass(ctx context.Context) error {
 	wholeErr := e.stores.Groups.MakeWhole(ctx)
 	if wholeErr != nil {
 		wholeErr = fmt.Errorf("make the groups' records whole: %w", wholeErr)
 	}
 	groups, err := e.passGroups(ctx)
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrAway):
+		return cmp.Or(wholeErr, err)
+	case err != nil:
 		return errors.Join(wholeErr, err)
 	}
 	mailErr := e.passMail(ctx)
@@ -78,13 +83,23 @@ func (e *Engine) passGroups(ctx context.Context) (Groups, error) {
 		return Groups{}, fmt.Errorf("read who serves the roles: %w", err)
 	}
 	apart := max(before.Sub(answer.StoreTime), answer.StoreTime.Sub(e.now()), 0)
-	e.signals.clock.Set(apart.Seconds())
 	e.signals.sideOf("small", answer.Small.Side)
 	e.signals.sideOf("rest", answer.Rest.Side)
+	if ask := e.stores.LeasesTime; ask != nil {
+		var leases time.Time
+		leases, err = twice(func() (time.Time, error) {
+			before = e.now()
+			return ask(ctx)
+		})
+		if err == nil {
+			apart = max(apart, before.Sub(leases), leases.Sub(e.now()))
+		}
+	}
+	e.signals.clock.Set(apart.Seconds())
 	if apart > ClockLimit {
 		return Groups{}, errClock
 	}
-	return answer, nil
+	return answer, err
 }
 
 type mailSight struct {

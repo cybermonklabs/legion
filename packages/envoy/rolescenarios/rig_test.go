@@ -273,10 +273,14 @@ func (r *rig) caller(kind, identity string, scope native.CanonicalScope) *caller
 	r.t.Helper()
 	c := &caller{kind: kind, identity: identity, scope: scope}
 	var err error
-	if kind == native.RoleCallerSession {
-		if c.context, err = scope.ContextID(identity); err != nil {
-			r.t.Fatal(err)
-		}
+	switch kind {
+	case native.RoleCallerSession:
+		c.context, err = scope.ContextID(identity)
+	case native.RoleCallerListener:
+		c.context, err = native.ListenerContextID(identity, scope)
+	}
+	if err != nil {
+		r.t.Fatal(err)
 	}
 	replies, err := native.RoleServiceReplyPrefix(kind, identity, c.context)
 	if err != nil {
