@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -84,11 +86,11 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 	problems.invalid("DISPATCH_MERGE_BOT_BUILD_TESTER_FILE", err)
 	const mainFailureDocument = "DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"
 	if raw := strings.TrimSpace(env.get(mainFailureDocument)); raw != "" {
-		document, err := dispatchsettings.MainFailureDocument(raw)
-		if err != nil {
-			problems.invalid(mainFailureDocument, err)
+		document, err := uuid.Parse(raw)
+		if err != nil || document == uuid.Nil {
+			problems.invalid(mainFailureDocument, errors.New("want the UUID of the main failure document"))
 		} else {
-			boot.MergeBotMainFailureDocument = document
+			boot.MergeBotMainFailureDocument = document.String()
 		}
 	} else {
 		for _, mode := range boot.MergeBotModes {
