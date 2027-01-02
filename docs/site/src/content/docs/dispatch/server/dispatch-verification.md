@@ -82,19 +82,24 @@ Its log lines start `dispatch: verification:`, such as `dispatch: verification: 
 On a repository that keeps GitHub's merge queue, GitHub requires each required check on each merge group commit, so the writer also writes `Dispatch verification` there.
 It reads only the merge groups that the merge window records from the listener's `merge_group` events and from its own reads of the queue (`merge_window_merge_groups`); it takes no queue membership from a `gh-readonly-queue/` branch name.
 A group's members are the queue entries up to the group's last entry, at the heads the queue lists them at.
-The first read of the queue that lists the group with each of those entries naming its pull request and head binds the group to them (`verification_group_members`), and a later read changes nothing bound: the group commit merges those heads.
+Queue order is GitHub's position where each entry of the read has one, else the order the read listed the entries in.
+The first read of the queue that lists the group with each of those entries naming its pull request and the head Dispatch stores for that pull request binds the group to them (`verification_group_members`), and a later read changes nothing bound: the group commit merges those heads.
+A read can list a pushed pull request's new head before GitHub drops it from the queue, so an entry whose listed head is not the stored one binds nothing; once Dispatch stores the listed head, the stored read binds the group.
 
 The group commit's run passes when each member passes at its bound head: the newest stored decision of the issue that owns the member (`verification_pr_issue`) at that head passes, and the member still has that head.
 A member that moved after the queue listed it, that fails at its bound head, or that no issue owns fails the group, and the run's title names it, such as `#7 of this merge group does not pass`.
+For a member whose issue is of a private project, the run names neither the issue nor the details of its missing items, as the pull request's own run does not.
 A decision stored at any other commit, the group commit or a later head of the member among them, counts for nothing.
 While no member fails but one has no stored decision at its bound head, or no read of the queue has bound the group yet, the writer writes nothing there, since a failure makes GitHub drop the queue entry.
 A destroyed group gets no write, and its mark ends.
 
 Each change that can change a group's answer marks the group owed in the same transaction (`verification_owed_groups`) and wakes the writer: the window recording a live group, a changed read of the queue, a member's new head, and a new decision of a member at its bound head.
+Each round that decides an owed issue also marks each live group that holds a pull request the issue owns, or whose last decision counted a decision of the issue, so a member that loses or changes its issue with no new decision at its bound head is decided again.
+The run keeps its summary within 60,000 bytes and says how much it left out.
 A read of the queue equal to the last one marks nothing.
 The writer stores each changed decision of a group (`verification_group_decisions`), whose revision its run names, and posts it through the window's publisher, which keeps the journal row of the run in `check_run_verdicts`.
 Just before it posts a success, the publisher asks whether the group is still live, the decision is still the group's newest, and a new read decides the same pass with the same members.
-At boot, the writer marks each live group whose newest decision no confirmed run of its App carries.
+At boot, the writer first binds each live group that its repository's stored queue read lists and no read bound, such as a group recorded before this release, then marks each live group whose newest decision no confirmed run of its App carries.
 
 ## Checks that prove no check
 

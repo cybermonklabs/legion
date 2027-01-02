@@ -258,6 +258,9 @@ func (w *Writer) drainIssues(ctx context.Context, lease *pgxpool.Conn) (bool, er
 			return false, err
 		}
 	}
+	if err := w.oweMemberGroups(ctx, lease, works); err != nil {
+		return false, err
+	}
 	if err := w.settleMarks(ctx, lease, works); err != nil {
 		return false, err
 	}

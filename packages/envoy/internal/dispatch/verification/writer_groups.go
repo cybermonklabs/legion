@@ -37,18 +37,20 @@ type groupWork struct {
 
 // readGroupSQL reads one merge group in one statement, so in one snapshot: whether the window
 // records it live, and each member it is bound to with the head Dispatch stores for the pull request
-// now, the issue that owns it now, and that issue's newest stored decision at the member's queued
-// head. A decision at any other commit, the group commit or a later head of the member among them,
+// now, the issue that owns it now, whether that issue's project is private, and that issue's newest
+// stored decision at the member's queued head. A decision at any other commit, the group commit or a later head of the member among them,
 // is not read.
 const readGroupSQL = `
 	with live as (
 		select exists (
 			select 1 from merge_window_merge_groups g
 			where g.repo = $1 and g.head_sha = $2 and g.destroyed_at is null) as live)
-	select live.live, m.number, m.member_head, m.position, m.current_head, m.issue, m.revision, m.pass, m.missing
+	select live.live, m.number, m.member_head, m.position, m.current_head, m.issue, m.private, m.revision, m.pass, m.missing
 	from live left join (
 		select b.number, b.member_head, b.position, coalesce(h.head_sha, '') as current_head,
-			owner.issue, d.revision, d.pass, d.missing
+			owner.issue, coalesce((select p.visibility = 'private' from issues i join projects p on p.key = i.project_key
+				where i.key = owner.issue), false) as private,
+			d.revision, d.pass, d.missing
 		from verification_group_members b
 		left join pull_request_heads h on lower(h.repo) = lower(b.repo) and h.number = b.number
 		cross join lateral (select verification_pr_issue(b.repo, b.number) as issue) owner
@@ -72,11 +74,12 @@ func readGroup(ctx context.Context, q store.Queryer, repo, head string) (GroupDe
 		number, position    *int
 		memberHead, current *string
 		issue               *string
+		private             *bool
 		revision            *int64
 		pass                *bool
 		missing             []byte
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&live, &number, &memberHead, &position, &current, &issue, &revision, &pass, &missing}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&live, &number, &memberHead, &position, &current, &issue, &private, &revision, &pass, &missing}, func() error {
 		in.Live = live
 		if number == nil {
 			return nil
@@ -86,7 +89,7 @@ func readGroup(ctx context.Context, q store.Queryer, repo, head string) (GroupDe
 		case issue == nil:
 			m.NoIssue = true
 		case revision != nil:
-			d := MemberDecision{Issue: *issue, Revision: *revision, Pass: *pass}
+			d := MemberDecision{Issue: *issue, Private: private != nil && *private, Revision: *revision, Pass: *pass}
 			if len(missing) > 0 {
 				if err := json.Unmarshal(missing, &d.Missing); err != nil {
 					return fmt.Errorf("read the missing items of decision %d: %w", *revision, err)
@@ -299,11 +302,18 @@ func (w *Writer) settleGroups(ctx context.Context, q *pgxpool.Conn, ended []int6
 	return nil
 }
 
-// catchUpGroups marks owed, at boot, each live merge group of the writer's repositories that no
-// stored decision of its own confirmed run covers, so a group recorded while no writer ran, or
-// whose write a restart cut off, is decided (spec R28 (5)). A group whose newest decision this App's
-// confirmed run already carries gets no mark.
+// catchUpGroups binds, at boot, each live merge group of the writer's repositories that its
+// repository's stored queue read lists and no read bound, such as a group recorded before this
+// release. It then marks owed each live group that no stored decision of its own confirmed run
+// covers, so a group recorded while no writer ran, or whose write a restart cut off, is decided
+// (spec R28 (5)). A group whose newest decision this App's confirmed run already carries gets no
+// mark.
 func (w *Writer) catchUpGroups(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `
+		select verification_bind_groups(q.repo, q.entries) from merge_window_queues q where lower(q.repo) = any($1::text[])`,
+		w.repos()); err != nil {
+		return fmt.Errorf("bind the live merge groups from the stored queue reads: %w", err)
+	}
 	rows, err := tx.Query(ctx, `
 		select g.repo, array_agg(g.head_sha order by g.head_sha) from merge_window_merge_groups g
 		where g.destroyed_at is null and lower(g.repo) = any($1::text[])
@@ -331,6 +341,39 @@ func (w *Writer) catchUpGroups(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select verification_owe_group($1, $2::text[])`, o.repo, o.heads); err != nil {
 			return fmt.Errorf("mark the live merge groups of %s: %w", o.repo, err)
 		}
+	}
+	return nil
+}
+
+// oweMemberGroups marks owed each live merge group of the writer's repositories that holds a pull
+// request an issue of works owns now, or whose newest stored decision counted a decision of such an
+// issue. A round calls it for the issues it decided: a pull request can lose its issue, or change
+// it, with no new decision at the head its group merges, and the group's answer changes all the
+// same.
+func (w *Writer) oweMemberGroups(ctx context.Context, lease *pgxpool.Conn, works []*issueWork) error {
+	issues := make([]string, 0, len(works))
+	for _, work := range works {
+		issues = append(issues, work.issue)
+	}
+	if len(issues) == 0 || len(w.Repos) == 0 {
+		return nil
+	}
+	if _, err := lease.Exec(ctx, `
+		select verification_owe_group(held.repo, array_agg(held.head_sha))
+		from (
+			select distinct b.repo, b.head_sha from verification_group_members b
+			join merge_window_merge_groups g on g.repo = b.repo and g.head_sha = b.head_sha and g.destroyed_at is null
+			where lower(b.repo) = any($2::text[]) and (
+				verification_pr_issue(b.repo, b.number) = any($1::text[])
+				or exists (
+					select 1 from verification_group_decisions d
+					where d.repo = b.repo and d.head_sha = b.head_sha
+					  and d.revision = (select max(n.revision) from verification_group_decisions n where n.repo = b.repo and n.head_sha = b.head_sha)
+					  and exists (select 1 from unnest($1::text[]) issue
+						where d.members @> jsonb_build_array(jsonb_build_object('decisions', jsonb_build_array(jsonb_build_object('issue', issue)))))))
+		) held
+		group by held.repo`, issues, w.repos()); err != nil {
+		return fmt.Errorf("mark the merge groups of the decided issues: %w", err)
 	}
 	return nil
 }

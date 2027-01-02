@@ -4,7 +4,9 @@
 -- A group commit merges each member at the head the merge queue listed it at
 -- (verification_group_members). Where Dispatch stores a new head for such a pull request, or first
 -- stores the pull request at all, each live group that holds it is marked owed, so the writer decides
--- it again and fails it while the member's head differs from the one it is merged at.
+-- it again and fails it while the member's head differs from the one it is merged at. It also binds
+-- each group of the repository's last queue read that waited for Dispatch to store the head the read
+-- listed (verification_bind_groups).
 --
 -- Locks: create trigger takes SHARE ROW EXCLUSIVE on pull_request_heads alone.
 -- The way back is an image rollback and this file's rollback.
@@ -15,6 +17,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
   grouped record;
 begin
+  perform public.verification_bind_groups(q.repo, q.entries) from public.merge_window_queues q where lower(q.repo) = lower(new.repo);
   for grouped in
     select b.repo, array_agg(b.head_sha) as heads from public.verification_group_members b
       join public.merge_window_merge_groups g on g.repo = b.repo and g.head_sha = b.head_sha and g.destroyed_at is null

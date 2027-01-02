@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // KindMember is the kind of a merge group decision's missing item: a member that does not pass at
@@ -109,7 +112,11 @@ func DecideGroup(in GroupInput) GroupDecision {
 			undecided = append(undecided, fmt.Sprintf("#%d at %s", m.Number, short(m.Head)))
 		default:
 			for _, d := range m.Decisions {
-				if !d.Pass {
+				switch {
+				case d.Pass:
+				case d.Private:
+					decision.miss(m, fmt.Sprintf("#%d does not pass at %s for an issue of a private project (decision %d): %d missing items", m.Number, short(m.Head), d.Revision, len(d.Missing)))
+				default:
 					decision.miss(m, fmt.Sprintf("#%d does not pass at %s for %s (decision %d)%s", m.Number, short(m.Head), d.Issue, d.Revision, missingWords(d.Missing)))
 				}
 			}
@@ -192,6 +199,10 @@ func (d GroupDecision) Summary() string {
 		}
 		revisions := make([]string, 0, len(m.Decisions))
 		for _, dec := range m.Decisions {
+			if dec.Private {
+				revisions = append(revisions, fmt.Sprintf("an issue of a private project, decision %d", dec.Revision))
+				continue
+			}
 			revisions = append(revisions, fmt.Sprintf("%s decision %d", dec.Issue, dec.Revision))
 		}
 		fmt.Fprintf(&b, "- #%d at `%s`: %s", m.Number, m.Head, answer)
@@ -206,5 +217,16 @@ func (d GroupDecision) Summary() string {
 			fmt.Fprintf(&b, "- %s\n", item.Detail)
 		}
 	}
-	return b.String()
+	return boundSummary(b.String())
+}
+
+// boundSummary keeps summary within mergewindow.MaxSummaryBytes, in valid UTF-8. A longer one keeps
+// its head and ends with a line that says the rest is left out.
+func boundSummary(summary string) string {
+	if len(summary) <= mergewindow.MaxSummaryBytes {
+		return summary
+	}
+	// The note takes at most 100 bytes; the head keeps the rest of the bound.
+	head, _ := text.HeadBytes(summary, mergewindow.MaxSummaryBytes-100)
+	return head + fmt.Sprintf("\n\n%d bytes of this summary are left out: a summary holds %d bytes at most.", len(summary)-len(head), mergewindow.MaxSummaryBytes)
 }
