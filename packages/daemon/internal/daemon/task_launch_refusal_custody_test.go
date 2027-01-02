@@ -219,7 +219,7 @@ func TestScratchDispatchEndsALaunchThatItConfirmedWithNoSessionAndNoRevision(t *
 
 func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(t *testing.T) {
 	t.Parallel()
-	for name, refused := range map[string]bool{"confirmation refused": true, "confirmation after the first send": false} {
+	for name, confirm := range map[string]string{"confirmation refused": "refused", "confirmation after the first send": "later", "confirmation throttled": "throttled"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r, _, last := newRetiredScratchLaunch(t)
@@ -246,12 +246,25 @@ func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(
 			if err != nil || held.ProcessLocator == nil {
 				t.Fatalf("read the launch that holds its keyed process: %+v, %v", held, err)
 			}
-			if refused {
-				moved := binding
+			refused := confirm == "refused"
+			switch confirm {
+			case "refused":
+				moved, sent := binding, slot
 				moved.ReadinessRevision = slot.ReadinessRevision + 1
-				if _, err := r.w.confirmHeldTaskLaunch(r.ctx, r.client, held, moved); err == nil {
+				sent.ReadinessRevision = moved.ReadinessRevision
+				_, err := r.w.confirmHeldTaskLaunch(r.ctx, r.client, held, moved)
+				if err == nil {
 					t.Fatal("Dispatch confirmed the launch at a readiness the slot does not hold")
 				}
+				if err := r.w.launchRefused(r.ctx, r.client, r.issue, before.Revision, sent, held, err); err != nil {
+					t.Fatal(err)
+				}
+			case "throttled":
+				_, err := r.w.confirmHeldTaskLaunch(r.ctx, throttledConfirm{r.client}, held, binding)
+				if err == nil {
+					t.Fatal("the throttled confirmation passed")
+				}
+				_ = r.w.launchRefused(r.ctx, r.client, r.issue, before.Revision, slot, held, err)
 			}
 			gone := runtime.Observation{Locator: *held.ProcessLocator, Kind: runtime.Gone, At: time.Now()}
 			if err := st.RecordObservedTaskExit(r.ctx, held, gone); err != nil {
@@ -286,6 +299,12 @@ func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(
 			}
 		})
 	}
+}
+
+type throttledConfirm struct{ dispatch.TaskWorkflowClient }
+
+func (throttledConfirm) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
+	return report.Confirmation{}, &dispatch.Error{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED"}
 }
 
 func TestARefusedOutsideLaunchIsNotAskedAgainOnceItsTeamLostItsPlan(t *testing.T) {

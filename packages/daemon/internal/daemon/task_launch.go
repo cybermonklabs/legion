@@ -307,12 +307,7 @@ func (w *workflowRuntime) confirmHeldTaskLaunch(ctx context.Context, client disp
 	if err := w.bootStore.SendTaskLaunchConfirmation(ctx, launch); err != nil {
 		return report.Confirmation{}, err
 	}
-	confirmed, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
-	var answer *dispatch.Error
-	if errors.As(err, &answer) && answer.Status >= http.StatusBadRequest && answer.Status < http.StatusInternalServerError {
-		return confirmed, errors.Join(err, w.bootStore.RecordTaskLaunchConfirmRefused(ctx, launch))
-	}
-	return confirmed, err
+	return confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
 }
 
 func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (attempt dispatch.WorkflowAttempt, stands, moved bool) {
@@ -390,6 +385,9 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 	}
 	owed, moved, err := w.taskLaunchOwed(ctx, client, sent, waiting)
 	dispatchRefused := errors.As(refusal, new(*dispatch.Error))
+	if moved && dispatchRefused && !ending {
+		return w.bootStore.RecordTaskLaunchConfirmRefused(ctx, launch)
+	}
 	if dispatch.Missing(err) || moved && dispatchRefused || err == nil && !owed {
 		return nil
 	}
