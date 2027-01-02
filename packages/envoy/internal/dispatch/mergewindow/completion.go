@@ -1531,15 +1531,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				}
 				// A fact the replay did not try stays named, also where it tried nothing at all
 				// (more inputs than maxCompletionFacts).
-				for _, name := range original.unread.names {
-					number, possible := original.asked[name]
-					if q := w.byNumber(number); possible && q >= 0 && w.untried(q, name) &&
-						!slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
-						asked = recordAsked(asked, number, name)
-						note := original.unread.notes[name]
-						unread.add(name, note.cause, note.pull)
-					}
-				}
+				asked = w.keepUntried(original, inputs, &unread, asked)
 				slices.SortFunc(unread.names, compareFacts)
 				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: asked,
 					peerReadOnly:     w.samePeerReads(i, original, unread, inputs),
@@ -1560,6 +1552,16 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			original := h.judged[m]
 			first.asked = mergeAsked(mergeAsked(nil, first.asked), original.asked)
+			if first.kind == NotJudged {
+				// The worlds agree on the facts they tried, not on the ones they did not try: the
+				// first world names only those that matter in it.
+				unread := first.unread.clone()
+				first.asked = w.keepUntried(original, inputs, &unread, first.asked)
+				if len(unread.names) > len(first.unread.names) {
+					slices.SortFunc(unread.names, compareFacts)
+				}
+				first.unread = unread
+			}
 			first.peerReadOnly = first.kind == NotJudged && w.samePeerReads(i, original, first.unread, inputs)
 			first.conflictReadOnly = first.kind == NotJudged && original.conflictReadOnly && original.onlySameReads(first.unread)
 			h.judged[m] = first
@@ -1612,6 +1614,22 @@ func sameCompletionWait(a, b judgement, exact bool) bool {
 	default:
 		return true
 	}
+}
+
+// keepUntried adds to unread each fact the original judgement names that the replay did not try
+// (untried) and that is no replay input, and returns asked with the pull request each was asked
+// of.
+func (w *window) keepUntried(original judgement, inputs []replayFact, unread *facts, asked map[string]int) map[string]int {
+	for _, name := range original.unread.names {
+		number, possible := original.asked[name]
+		if q := w.byNumber(number); possible && q >= 0 && w.untried(q, name) &&
+			!slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
+			asked = recordAsked(asked, number, name)
+			note := original.unread.notes[name]
+			unread.add(name, note.cause, note.pull)
+		}
+	}
+	return asked
 }
 
 func (w *window) untried(q int, fact string) bool {

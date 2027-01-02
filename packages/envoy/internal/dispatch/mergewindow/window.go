@@ -846,9 +846,36 @@ type botAnswer struct {
 	alsoUnread []string
 }
 
+// readBotTake is the merge bot's take of pull request i as the window uses it. Where a yes lets i
+// hold (a take, or a running take while i's checks run) and lower stack layers' reads decide it
+// (lowerReads), the take waits on those reads. Where the bot's own answer for i is unread, the
+// take keeps that answer and names the lower reads beside it, since a yes still waits on them.
 func (w *window) readBotTake(i int) botAnswer {
 	if w.botExcludes(i) {
 		return botAnswer{answered: true}
+	}
+	lower, refused := w.lowerReads(i)
+	if refused {
+		return botAnswer{answered: true}
+	}
+	take, answered := w.s.Bot.Takes[w.prs[i].Number]
+	switch {
+	case len(lower) == 0:
+	case take.Take || take.Running && w.running[i].ok:
+		return botAnswer{BotTake: BotTake{Unread: lower[0]}, answered: true, alsoUnread: lower[1:]}
+	case take.Unread != "":
+		also := slices.DeleteFunc(lower, func(fact string) bool { return fact == take.Unread })
+		return botAnswer{BotTake: take, answered: answered, alsoUnread: also}
+	}
+	return botAnswer{BotTake: take, answered: answered}
+}
+
+// lowerReads is the reads of pull request i's lower stack layers that the merge bot's take of i
+// waits on (lowerTake), by layer number, and whether a lower layer is refused, so i cannot land.
+func (w *window) lowerReads(i int) ([]string, bool) {
+	// reach[i] holds i itself (walk), so one entry means no lower layer.
+	if len(w.reach[i]) <= 1 {
+		return nil, false
 	}
 	var lower []string
 	for _, layer := range slices.Sorted(maps.Keys(w.reach[i])) {
@@ -857,17 +884,13 @@ func (w *window) readBotTake(i int) botAnswer {
 		}
 		unread, wait := w.lowerTake(layer)
 		if wait == lowerRefused {
-			return botAnswer{answered: true}
+			return nil, true
 		}
 		if unread != "" && !slices.Contains(lower, unread) {
 			lower = append(lower, unread)
 		}
 	}
-	take, answered := w.s.Bot.Takes[w.prs[i].Number]
-	if len(lower) > 0 && (take.Take || take.Running) {
-		return botAnswer{BotTake: BotTake{Unread: lower[0]}, answered: true, alsoUnread: lower[1:]}
-	}
-	return botAnswer{BotTake: take, answered: answered}
+	return lower, false
 }
 
 // alsoUnread is, where fact is the read that the merge bot's take of pull request q waits on
@@ -1284,6 +1307,11 @@ func (f *facts) merge(g facts) {
 	for _, fact := range g.names {
 		f.addKind(fact, g.notes[fact].cause, g.notes[fact].pull, 0)
 	}
+}
+
+// clone is a copy of f that shares no slice or map with it.
+func (f facts) clone() facts {
+	return facts{names: slices.Clone(f.names), notes: maps.Clone(f.notes), kinds: f.kinds}
 }
 
 func (w *window) unreadFact(q int) (string, string) {
