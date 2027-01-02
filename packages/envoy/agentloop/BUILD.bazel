@@ -123,5 +123,5 @@ control_run_inventory_test(
     timeout = "short",
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/agentloop/faults/"],
-    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+    runs = [":control_" + control[0].replace("-", "_") for control in _CONTROLS],
 )
