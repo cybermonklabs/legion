@@ -78,20 +78,16 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	if len(ids) == 0 {
 		return nil
 	}
-	table, address := "asks", `item.id::text`
-	scope := `(p.issue_key = '' or item.issue_key = p.issue_key)`
+	address := `item.id::text`
+	scope := `(p.issue_key = '' or item.issue_key = p.issue_key)
+			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`
 	owner := func(bound string) string {
 		return ownerlessCommentOr(kind, access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound), bound)
 	}
-	switch kind {
-	case "comment":
-		table = "comments"
-	case "artifact":
-		table, address = "artifacts", `item.ref_key`
+	if kind == "artifact" {
+		address = `item.ref_key`
+		scope = `(p.issue_key = '' or item.issue_key = p.issue_key)`
 		owner = func(bound string) string { return access.DocumentClause("item", bound) }
-	}
-	if kind != "artifact" {
-		scope += ` and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`
 	}
 	lows, highs, issues := shortIDRanges(ids)
 	documents := make([]string, len(ids))
@@ -99,7 +95,8 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		documents[index] = id.Scope.Document
 	}
 	args := queryArgs{values: []any{lows, highs, issues, documents}}
-	return readShortIDs(ctx, q, kind+"s", ids, found, `select p.n, item.id::text
+	table := kind + "s"
+	return readShortIDs(ctx, q, table, ids, found, `select p.n, item.id::text
 		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
 		cross join lateral (
 			select item.id
