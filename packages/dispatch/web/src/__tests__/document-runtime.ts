@@ -360,6 +360,7 @@ export function fakeDocumentRuntime(
         if (heldSaves !== undefined) await heldSaves;
         await saved();
       },
+      closeLinkBox: () => {},
       returnCursor: handle.returnCursor,
       setAccess: (access) => handle.setAccess(access),
       view: handle.view,
