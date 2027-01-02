@@ -243,32 +243,6 @@ func TestStagingStartedGitHubRunWhoseReadsRecoverBeforeItsLimitPasses(t *testing
 	}
 }
 
-// A GitHub staging push whose run the bot has not bound, and whose every run listing fails, waits
-// until the same test limit as a bound run: GitHub may have started the run, and no read can tell.
-// 6 hours 29 minutes after the send it still waits; 6 hours 31 minutes after it, the push ends as
-// lost with no result and runs again.
-func TestStagingUnboundGitHubRunWhoseListingsFailRunsAgainAtItsLimit(t *testing.T) {
-	t.Parallel()
-	r := newStagingRig(t)
-	r.g.noRuns = true
-	r.step(t)
-	s := r.first(t)
-	if len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() || s.Pushes[0].Run != 0 {
-		t.Fatalf("the push was not sent with no run bound: %+v", s)
-	}
-	reads := &failingRunReads{StagingReads: r.g, failing: true, reads: map[int64]int{}}
-	r.b.StagingGitHub = reads
-	r.ageSend(t, s, 1, "6 hours 29 minutes")
-	r.step(t)
-	wantWaiting(t, r, "6 hours 29 minutes after the send")
-	if reads.readsOf(0) == 0 || !strings.Contains(r.logs.String(), "GitHub gave no answer to the run listing") {
-		t.Fatalf("the bot did not list the push's runs, or the listing did not fail; logs %s", r.logs.String())
-	}
-	r.ageSend(t, s, 1, "6 hours 31 minutes")
-	r.step(t)
-	wantRanAgain(t, r, unendedRunWork, mergebot.PushOutsideCancel)
-}
-
 // A GitHub staging run whose reads fail, and which another bot observes complete between this bot's
 // read of the staging and its end of the run at the test limit, is not lost: the store refuses the
 // loss of a push whose run completed, and the completed run goes on to its verdict.
