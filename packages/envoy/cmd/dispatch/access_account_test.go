@@ -9,8 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -54,12 +52,19 @@ func TestTheBrokersAccountReadsThePersonAnswer(t *testing.T) {
 			process.waitForHealth(t, 30*time.Second, "service-token issuer discovered", func(health healthBody) bool {
 				return health.ServiceTokens != nil && *health.ServiceTokens
 			})
-			signInThroughAs(t, process, issuer, ada)
-			personal := testserver.PersonalTokenOwnedBy(t, database, ada, model.ScopePerson)
+			session := signInThroughAs(t, process, issuer, ada)
+			minted := process.send(t, http.MethodPost, "/api/v2/me/agent-tokens", `{"name":"access-answer probe","scopes":["person"]}`, http.Header{
+				"Cookie":         {session.Name + "=" + session.Value},
+				"Sec-Fetch-Site": {"same-origin"},
+			})
+			var personal struct{ Token string }
+			if err := json.Unmarshal(minted.body, &personal); err != nil || minted.status != http.StatusCreated || personal.Token == "" {
+				t.Fatalf("mint Ada's personal token: status %d, code %q, JSON error %v", minted.status, minted.code(), err)
+			}
 			get := func(token, path string) httpAnswer {
 				return process.send(t, http.MethodGet, path, "", http.Header{"Authorization": {"Bearer " + token}})
 			}
-			if reply := get(personal, "/api/v1/whoami"); reply.status != http.StatusOK {
+			if reply := get(personal.Token, "/api/v1/whoami"); reply.status != http.StatusOK {
 				t.Fatalf("Ada's personal token at whoami: %s, want 200", reply)
 			}
 
@@ -86,7 +91,7 @@ func TestTheBrokersAccountReadsThePersonAnswer(t *testing.T) {
 				code        string
 			}{
 				{"another workload", mint(t, "system:serviceaccount:dispatch:other", audience), http.StatusForbidden, "ACCESS_ACCOUNT_REQUIRED"},
-				{"Ada's personal token", personal, http.StatusForbidden, "ACCESS_ACCOUNT_REQUIRED"},
+				{"Ada's personal token", personal.Token, http.StatusForbidden, "ACCESS_ACCOUNT_REQUIRED"},
 				{"broker for another audience", mint(t, broker, "other-audience"), http.StatusUnauthorized, "OIDC_TOKEN_INVALID"},
 			} {
 				for _, prefix := range []string{"/api/v1", "/api/v2"} {
