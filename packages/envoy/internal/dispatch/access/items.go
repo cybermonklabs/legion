@@ -218,19 +218,15 @@ func ResultClause(resultExpr, viewerParam string) string {
 func RepeatedResultClause(resultExpr, viewerParam string) string {
 	const members = `id, check_artifact_id, check_block_id, commit_sha, carried_from, run, surface, negative_control, event_seq, created_at`
 	of := func(row string) string { return row + `.` + strings.ReplaceAll(members, `, `, `, `+row+`.`) }
-	return clause("RepeatedResultClause", ResultClause(resultExpr, viewerParam)+` and (`+resultExpr+`.carried_from is null or exists (
+	return clause("RepeatedResultClause", ResultClause(resultExpr, viewerParam)+` and (`+resultExpr+`.carried_from is null or `+EveryRowSeen(viewerParam)+` or exists (
 		with recursive repeated(`+members+`) as (
 			select `+of(resultExpr)+`
 			union
-			select `+of(`earlier`)+`
-			from repeated later
-			join check_results earlier on earlier.check_artifact_id = later.check_artifact_id and earlier.check_block_id = later.check_block_id
-			where earlier.verdict = 'pass' and earlier.commit_sha = later.carried_from
-				and earlier.run = later.run and earlier.surface = later.surface and earlier.negative_control = later.negative_control
-				and case when earlier.event_seq is null or later.event_seq is null
-					then (earlier.created_at, earlier.id) < (later.created_at, later.id)
-					else earlier.event_seq < later.event_seq end
-				and `+IssueProjectClause(`earlier.issue_key`, viewerParam)+`
+			select `+of(`p`)+`
+			from repeated t
+			join check_results p on `+store.CarriedPass+`
+				and p.run = t.run and p.surface = t.surface and p.negative_control = t.negative_control
+			where `+IssueProjectClause(`p.issue_key`, viewerParam)+`
 		)
 		select from repeated where repeated.carried_from is null))`)
 }

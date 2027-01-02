@@ -2356,7 +2356,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A carried pass repeats the run, the surface and the negative control of the pass that it was carried from, so a reader sees it only where they also see an earlier pass with the same words.
   That rule is `WithheldResults` in `internal/dispatch/api/core/sightkit/result_sight.go`.
   The lists of results ask it through `core.SeenResults`, and each route that names a result by its id applies it to the result itself, to the project that the write belongs to and to the result that `supersedes` or `supersession` names.
-  `access.RepeatedResultClause` is the same rule in SQL, for the node of a result, for the kept answer of a recorded carry and for the results that a page of events and the live events name.
+  `access.RepeatedResultClause` is the same rule in SQL, for the node of a result, for a node that stands on one and for the results that a page of events and the live events name.
+  Live events that are read on the request pool pass the row policy below too, so they can leave out a carried pass that the lists show.
   The row policy of `check_results` compares no words and hides a carried pass as soon as one earlier pass at the commit that it was carried from is hidden, so the texts of the results that a list names are read under the same owner rule.
 
 - A repeat under an `Idempotency-Key` gets the kept answer only while its caller sees what that answer names (`internal/dispatch/api/usecases/request_key_sight.go`).
@@ -2378,7 +2379,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A `404` keeps its words, because the answer for a missing row has them too.
   A refused change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list (`ProjectKeptIssueKeys`).
   A result's check can stand on the issue's parent, in another project, so its kept answer needs the caller's sight of the check's issue too.
-  A carried pass repeats the words of an earlier pass, so its kept answer also needs the caller's sight of an earlier pass with the same words (`SeesKeptResult`).
+  A carried pass repeats the words of an earlier pass, so its kept answer also needs the caller's sight of an earlier pass with the same words (`SeesKeptResult`, which asks `core.SeesResult`).
 
 - A repeat under an `Idempotency-Key` leaves out each related item, near copy and design gate its caller may no longer read, and finds them by the member names in `KeptMembers` (`internal/dispatch/api/core/requestkit/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
   A kept approval request of `/api/v2` is held to the rule that the next sentence gives for v1.

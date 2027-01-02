@@ -4,6 +4,8 @@ body: |-
   `dispatch://result/<id>`, too: in `reference-targets`, `references`, `lenses` and the routes under
   `/issues/{key}/nodes/{id}`. They answer for a carried pass that the lists do not show to the caller as
   for an id that no result has.
+  The nodes of a person leave out a lens that stands on such a carried pass, and the other reads of that
+  lens leave out what it stands on.
 time: 2027-01-02T13:00:00Z
 custom:
   Issue: INFRA-10471
