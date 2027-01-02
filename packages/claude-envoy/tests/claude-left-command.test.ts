@@ -1,7 +1,5 @@
-import { expect, spyOn, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { until } from "@legion/test-fixtures/wait"
-import { CommandAtWorkError } from "../src/command-starters"
-import { otherProcess } from "./other-process"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { claudeProcess, Machine, MESSAGE, personMail } from "./stopped-session"
 
@@ -13,7 +11,7 @@ const LATER = personMail({ attempt: 7 }).replaceAll(MESSAGE, "77777777-7777-4777
 async function running() {
   const machine = await new Machine().create()
   const command = Promise.withResolvers<string>()
-  const process = await claudeProcess("a terminal", machine, { command: () => command.promise })
+  const process = await claudeProcess(machine, { command: () => command.promise })
   const raw = personMail({ body: "/cost", attempt: 1 })
   machine.dispatch.stores(raw)
   process.give(raw)
@@ -66,41 +64,4 @@ test("a Stop does not take back a command that runs on from before its session c
   expect(await left.process.stop()).toEqual([])
   left.command.resolve(RESULT)
   await answeredOnce(left, again)
-})
-
-test("while another terminal runs a command, each copy goes back, the log says once why and nobody is told anything, and once that terminal has ended the person hears once that the result is not known", async () => {
-  const machine = await new Machine().create()
-  const first = otherProcess()
-  machine.startedBy = first.identity
-  const raw = personMail({ body: "/cost", attempt: 1 })
-  machine.dispatch.stores(raw)
-  await machine.begun(raw, "queued", "started")
-  const { dispatch, ran, give, settled } = await claudeProcess("a terminal", machine)
-
-  const logged: string[] = []
-  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
-    if (String(chunk).includes("went back to the listener")) logged.push(String(chunk))
-    return true
-  })
-  const ends: string[] = []
-  try {
-    for (let copy = 0; copy < 4; copy += 1) ends.push(await settled(give(raw)))
-  } finally {
-    stderr.mockRestore()
-  }
-  expect({ ends, logged, told: dispatch.replies, outcome: await machine.outcome() }).toEqual({
-    ends: ["not-now", "not-now", "not-now", "not-now"],
-    logged: [expect.stringContaining(`since ${new CommandAtWorkError().message}`)],
-    told: [],
-    outcome: undefined,
-  })
-
-  await first.end()
-  expect(await settled(give(raw))).toBe("handled")
-  expect(await settled(give(raw, 2))).toBe("handled")
-  const notKnown = expect.stringContaining("its result is not known")
-  expect(dispatch.replies).toEqual([
-    expect.objectContaining({ body: expect.objectContaining({ body: notKnown }) }),
-  ])
-  expect(ran).toEqual([])
 })

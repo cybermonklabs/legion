@@ -395,7 +395,7 @@ export class World {
   mayHaveSeen: boolean | Promise<boolean> = false;
   knowsHandOver = false;
   savesHandOver = false;
-  stillHandling: SessionMailHarness["stillHandling"] = () => undefined;
+  stillHandling: NonNullable<SessionMailHarness["stillHandling"]> = () => undefined;
   takeOver: NonNullable<SessionMailHarness["takeOver"]> = () => undefined;
   readonly owes = new Map<string, () => Promise<void>>();
   takesBack: "as it is" | "not-known" | "seen" = "as it is";

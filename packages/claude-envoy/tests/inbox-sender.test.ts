@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
-import { directSubject } from "./channel-session-harness"
+import { legacyAgentSubject } from "@legion/contracts"
 import { startNative, tool } from "./native-session"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { SESSION } from "./stopped-session"
 
 isolatePaneEnvironment()
 
@@ -16,9 +17,10 @@ test("the inbox lists a sender that is a publisher's name, or none, by the messa
     { source: "agent", sender: { session_id: "github" } },
     { source: "agent", sender: { session_id: "legion-daemon:INFRA", title: "Coordinator" } },
   ]
+  const topic = legacyAgentSubject(SESSION)
   for (const [index, sender] of sent.entries()) {
     const id = `evt-${index}`
-    const envelope = { event_id: id, topic: directSubject, payload_summary: "hello", ...sender }
+    const envelope = { event_id: id, topic, payload_summary: "hello", ...sender }
     expect(await run.envoy.library.give(id, JSON.stringify(envelope))).toBe("handled")
   }
 

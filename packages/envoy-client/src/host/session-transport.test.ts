@@ -18,6 +18,7 @@ import type { SessionGiven, SessionMailOpening } from "./session-mail";
 import {
   list,
   message,
+  personsMessage,
   type NewRecord,
   news,
   NEXT,
@@ -1157,8 +1158,51 @@ describe("a saved card that another session handled", () => {
   });
 });
 
-describe("one list of topics over a stop and a start", () => {
+test("a saved card shows although the record of another card is damaged", async () => {
+  const world = new World(follows());
+  world.hasQueue = true;
+  world.isBusy = true;
+  const first = new Desk(world);
+  await first.start();
+  for (let index = 10; index < 15; index++) {
+    const item = message(`m-${index}`, `words ${index}`, { mail: { handled_elsewhere: "yes" } });
+    void first.library.options.host.give({ ...item, answer: () => undefined } as SessionGiven);
+  }
+  await world.settle();
+  await first.transport.close();
+  await world.becomeFree();
+  const [owed] = (await world.view()).owed;
+  if (owed === undefined) throw new Error("no card is saved");
+  const identity = { ...owed.identity, eventId: "damaged", publicationDigest: undefined };
+  world.seed({ kind: "owed", payload: { ...owed, identity } });
 
+  const desk = new Desk(world);
+  await desk.start();
+  await world.settle();
+  expect(world.read).toEqual([`${HANDLED_ELSEWHERE}\n(card) words 14`]);
+  expect(world.logged.filter((line) => line.includes("has no digest"))).toHaveLength(1);
+  await desk.transport.close();
+});
+
+test("a side question that still runs at the session's end is given up", async () => {
+  const world = new World();
+  const desk = new Desk(world);
+  await desk.start();
+  const asked = Promise.withResolvers<void>();
+  world.slow.set("why?", asked.promise);
+  void desk.library.options.host.give({
+    ...personsMessage("m-1", "why?", {}, { mode: "btw" }),
+    answer: () => undefined,
+  } as SessionGiven);
+  await world.settle();
+  expect(world.asked).toEqual(["why?"]);
+  await desk.transport.close();
+  asked.resolve();
+  await world.settle();
+  expect(world.posts).toEqual([]);
+});
+
+describe("one list of topics over a stop and a start", () => {
   test("a person's end of a follow that waits for Envoy outlives a stop and a start", async () => {
     const world = new World(REMOVED.seed);
     let desk = new Desk(world);
@@ -1171,6 +1215,7 @@ describe("one list of topics over a stop and a start", () => {
     await desk.transport.close();
     await world.pass(300_000);
     desk = new Desk(world);
+    for (const topic of REMOVED.topics) desk.agent.followed.delete(topic);
     await desk.start();
     const { start } = desk.library.options;
     expect(start.changes).toEqual(changes);

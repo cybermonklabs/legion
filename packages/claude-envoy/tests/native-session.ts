@@ -32,7 +32,7 @@ export async function startSession(
 ): Promise<NativeRun> {
   const envoy = options.envoy ?? new StandInEnvoy()
   const machine = options.machine ?? (await new Machine().create())
-  const process = await claudeProcess("a terminal", machine, {
+  const process = await claudeProcess(machine, {
     envoy,
     ...(options.client === undefined ? {} : { client: options.client }),
     ...(options.heartbeatMs === undefined ? {} : { heartbeatMs: options.heartbeatMs }),
@@ -64,7 +64,6 @@ export function tool(
       identity: process.identity,
       client: { ...unused, ...client } satisfies EnvoyClient,
       session: process.session,
-      clientInstanceID: "process-1",
     },
     name,
     input,

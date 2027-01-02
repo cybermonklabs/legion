@@ -56,7 +56,7 @@ followAnswersConformance({
       client,
       stopping: () => false,
     })
-    const runtime: ChannelToolRuntime = { identity, client, session, clientInstanceID: "process-1" }
+    const runtime: ChannelToolRuntime = { identity, client, session }
     return {
       session: SESSION,
       call: answers((name, input) => executeEnvoyTool(runtime, name, input)),

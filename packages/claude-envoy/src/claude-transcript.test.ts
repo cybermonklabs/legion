@@ -22,9 +22,9 @@ import { type AgentStreamEvent, AgentStreamPublisher } from "@legion/pi-shared/a
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { openRuntime } from "../tests/carried-turn"
 import { storedRow } from "../tests/claude-stored-rows"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
-import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import {
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStreamDeps,
@@ -40,8 +40,6 @@ import {
 import { claudeTimelineRow, SLOTS_PER_MS, timelineStep } from "./claude-transcript-events"
 import { paneCardText } from "./legion-inbox"
 import { modSession } from "./mod-session"
-import { createUserTurnRouter } from "./user-turn-router"
-import { readUserTurnState, userTurnState } from "./user-turn-state"
 
 const { appendFile, mkdir, readFile, writeFile } = fs
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
@@ -2069,40 +2067,26 @@ function splitCard(card: string) {
   return [text(card.slice(0, at)), text(card.slice(at + 1))]
 }
 
-async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
-  const state = userTurnState(turns, await readUserTurnState(turns))
+async function cardTakeView(configDir: string, isPane: boolean) {
+  const runtime = await openRuntime(SESSION, temp())
   const claude = modSession({
     link: { connected: () => false, request: () => Promise.reject(new Error("no mod")) },
     warn: () => undefined,
-  })
-  const router = createUserTurnRouter({
-    ...NO_TRANSCRIPT,
-    dispatch: async () => undefined,
-    effortPicked: () => undefined,
-    refreshSettings: () => undefined,
-    reply: async () => undefined,
-    session: claude,
-    sessionId: () => SESSION,
-    state,
-    taken: async () => undefined,
-    warn: () => undefined,
-    ...(isPane ? { inbox: async () => "taken" as const } : {}),
   })
   const aged = new Set<string>()
   const live = liveView(configDir, {
     appendedRow: (row) => !aged.has(row) && claude.appendedRow(row),
     isPane,
-    tagFor: (row) => (aged.has(row) ? undefined : state.messageOf(row)),
+    tagFor: (row) => (aged.has(row) ? undefined : runtime.messageOf(row)),
   })
   return {
     ...live,
-    state,
     age(uuids: readonly string[]): void {
       for (const uuid of uuids) aged.add(uuid)
     },
     draw(event: AppendEvent, paneCard?: string): void {
       claude.observe(event)
-      router.observe(event)
+      runtime.observe(event)
       live.record(event, paneCard)
     },
   }
@@ -2118,8 +2102,7 @@ async function readAfterTheRecordsAreGone(
   const path = join(project, `${SESSION}.jsonl`)
   await mkdir(project, { recursive: true })
   await writeFile(path, lines.join(""))
-  const turns = join(configDir, "turns.json")
-  const live = await cardTakeView(configDir, turns, isPane)
+  const live = await cardTakeView(configDir, isPane)
   draw((event, paneCard) => live.draw(event, paneCard))
   const drawn = live.replayed()
   const published = drawn.map(({ id }) => live.drawn(id))
@@ -2127,7 +2110,6 @@ async function readAfterTheRecordsAreGone(
   const last = rows.at(-1)
   if (last === undefined) throw new Error("Expected the live view to draw the rows")
   await identitiesSaved(configDir, rows)
-  await live.state.idle()
   const index = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
   const saved = await readFile(index, "utf8")
   for (const { parts } of drawn) {
@@ -2140,7 +2122,7 @@ async function readAfterTheRecordsAreGone(
 
   await live.restore()
   expect(live.replayed()).toEqual(drawn)
-  const restarted = await cardTakeView(configDir, turns, isPane)
+  const restarted = await cardTakeView(configDir, isPane)
   restarted.age(rows)
   await restarted.restore()
   expect(restarted.replayed()).toEqual(drawn)
@@ -2153,7 +2135,7 @@ async function readAfterTheRecordsAreGone(
     later.events.map(({ uuid }) => uuid),
   )
   expect(await live.earlierPage()).toEqual(published)
-  const next = await cardTakeView(configDir, turns, isPane)
+  const next = await cardTakeView(configDir, isPane)
   next.age(rows)
   await next.restore()
   expect(await next.earlierPage()).toEqual(published)
@@ -2182,8 +2164,7 @@ test("a person's Send a terminal session took as a card restores as the person's
       }),
     ].join(""),
   )
-  const turns = join(configDir, "turns.json")
-  const live = await cardTakeView(configDir, turns, false)
+  const live = await cardTakeView(configDir, false)
   live.draw({
     ...prompt("idle-card", 1, framed(idleCard), plugin),
     dispatchMessageId: TAKEN.messageId,
@@ -2212,9 +2193,8 @@ test("a person's Send a terminal session took as a card restores as the person's
   ])
   expect(drawn.map(({ sender }) => sender)).toEqual(["alice", "alice", undefined])
   await identitiesSaved(configDir, ["idle-card", "turn-card", "issue-card"])
-  await live.state.idle()
 
-  const restarted = await cardTakeView(configDir, turns, false)
+  const restarted = await cardTakeView(configDir, false)
   await restarted.restore()
   expect(restarted.replayed()).toEqual(drawn)
 })
@@ -2233,8 +2213,7 @@ test("a person's Send a pane took as a card restores as the person's tagged row 
       promptLine("pane-copy", "pane-issue", 3, sent),
     ].join(""),
   )
-  const turns = join(configDir, "turns.json")
-  const live = await cardTakeView(configDir, turns, true)
+  const live = await cardTakeView(configDir, true)
   live.draw(
     { ...prompt("pane-card", 1, sent), dispatchMessageId: TAKEN.messageId },
     paneCardText(sent),
@@ -2249,9 +2228,8 @@ test("a person's Send a pane took as a card restores as the person's tagged row 
   ])
   expect(drawn.map(({ sender }) => sender)).toEqual(["alice", undefined, undefined])
   await identitiesSaved(configDir, ["pane-card", "pane-issue", "pane-copy"])
-  await live.state.idle()
 
-  const restarted = await cardTakeView(configDir, turns, true)
+  const restarted = await cardTakeView(configDir, true)
   await restarted.restore()
   expect(restarted.replayed()).toEqual(drawn)
 })

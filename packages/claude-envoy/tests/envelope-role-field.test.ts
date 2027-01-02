@@ -42,7 +42,7 @@ test.each([
     for (const envelope of envelopes) {
       words.push(await run.envoy.library.give(id, JSON.stringify(envelope)))
     }
-    const cards = (await run.machine.texts()).filter((text) => text.includes("envoy:"))
+    const cards = (await run.machine.texts()).map((text) => text.replace(/^ *mark: .*\n/m, ""))
     return { words, cards, inbox: run.process.session.delivery.inbox() }
   }
   const without = await written(before)
@@ -76,6 +76,7 @@ const toolSession: ChannelSession = {
   capabilitiesChanged: () => undefined,
   observe: () => undefined,
   messageOf: () => undefined,
+  registry: () => undefined,
   shutdown: async () => undefined,
 }
 
@@ -87,7 +88,6 @@ function runtimeAnswering(answer: object, status = 200): ChannelToolRuntime {
       fetch: async () => Response.json(answer, { status }),
     }),
     session: toolSession,
-    clientInstanceID: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
   }
 }
 

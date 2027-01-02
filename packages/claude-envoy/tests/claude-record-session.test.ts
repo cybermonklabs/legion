@@ -1313,7 +1313,7 @@ test("a refused registration retries silently and recovers without an outage row
   const raw = personMail()
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
-  const process = await claudeProcess("a terminal", machine, { heartbeatMs: 10 })
+  const process = await claudeProcess(machine, { heartbeatMs: 10 })
   await process.endTurn()
   process.refuseRegistrations(true)
   await until("at least one registration to be refused", () => process.registrationRefusals > 0)
@@ -1325,7 +1325,7 @@ test("a refused registration retries silently and recovers without an outage row
   expect(await process.settled(process.relay(raw))).toBe("done")
 
   await process.kill()
-  const back = await claudeProcess("a terminal", machine)
+  const back = await claudeProcess(machine)
   expect(await back.settled(back.relay(raw))).toBe("done")
   expect(await machine.shown()).toBe(1)
   expect(await machine.shown("Envoy inbound")).toBe(0)
@@ -1499,7 +1499,7 @@ test.each([
   "a command that a kill cut off runs once through a return to the release without records and forward again, and $mark that release shows $cards cards",
   async ({ mark, cards }) => {
     const machine = await new Machine().create()
-    const cutOff = await claudeProcess("a terminal", machine, { command: never })
+    const cutOff = await claudeProcess(machine, { command: never })
     const raw = personMail({ body: "/version" })
     machine.dispatch.stores(raw)
     cutOff.relay(raw)
@@ -1508,13 +1508,13 @@ test.each([
     if (mark === "without its mark")
       await rm(userTurnStateFile(machine.stateDirectory, FIRST), { force: true })
 
-    const older = await claudeProcess("a terminal", machine, { keepsRecords: false })
+    const older = await claudeProcess(machine, { keepsRecords: false })
     expect(await older.settled(older.relay(raw))).toBe("done")
     expect(await machine.shown("/version")).toBe(cards)
     expect(machine.dispatch.replies).toEqual([])
     await older.kill()
 
-    const forward = await claudeProcess("a terminal", machine)
+    const forward = await claudeProcess(machine)
     expect(await forward.settled(forward.relay(raw))).toBe("done")
     expect([...cutOff.ran, ...older.ran, ...forward.ran]).toHaveLength(1)
     expect(await machine.shown("/version")).toBe(cards)
@@ -1528,7 +1528,7 @@ test("a refused registration while a person's message still waits to be saved pr
   const raw = personMail()
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
-  const process = await claudeProcess("a terminal", machine, { heartbeatMs: 10 })
+  const process = await claudeProcess(machine, { heartbeatMs: 10 })
   process.harness("has not written it")
   const reply = process.relay(raw)
   await until("Claude Code to hold the message", process.holds)

@@ -25,7 +25,7 @@ test.each(
     const machine = await new Machine().create()
     const disk = faultyDisk(machine.stateDirectory)
     undo = await disk.obeyHere()
-    const claude = await claudeProcess("a terminal", machine)
+    const claude = await claudeProcess(machine)
     const raw = personMail()
     machine.dispatch.stores(raw)
     disk.breaks(
@@ -34,16 +34,16 @@ test.each(
         : claudeHostRecordsFile(machine.configDir, SESSION),
       fault,
     )
-    const reply = claude.relay(raw)
+    const reply = claude.give(raw)
     await until(
       "the sync, or an answer without it",
-      () => disk.reached() || claude.ends(reply).length > 0,
+      () => disk.reached() || claude.answerTo(reply) !== undefined,
     )
     await span(UNSYNCED_MS, "an answer that must not come leaves no later fact to wait for")
-    expect(claude.ends(reply)).toEqual([])
+    expect(claude.answerTo(reply)).toBeUndefined()
 
     disk.mends()
-    expect(await claude.settled(reply)).toBe("done")
+    expect(await claude.settled(reply)).toBe("handled")
     expect(await machine.shown()).toBe(1)
     expect(await machine.completions()).toHaveLength(1)
   },

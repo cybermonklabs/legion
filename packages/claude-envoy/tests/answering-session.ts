@@ -34,7 +34,6 @@ import { createUserTurnRouter } from "../src/user-turn-router"
 import { sessionOptions, storeCalls, useScratchState } from "./channel-session-harness"
 import { codexDelivery } from "./codex-delivery-options"
 import { hookContextRow, inputRows, writeRollout } from "./codex-record-fixture"
-import { NO_TRANSCRIPT } from "./no-transcript"
 import { StandInEnvoy } from "./stand-in-envoy"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
@@ -379,7 +378,7 @@ export function useAnsweringSessions() {
         notifier:
           host === "Codex" ? codexCardNotifier((item) => codex.deliver(item)) : claudeNotifier(claude),
         ...(host === "Codex" ? { savesAtStopMs: SAVES_AT_STOP_MS } : {}),
-        router: (state, reply, taken, tell, records) =>
+        router: (reply, records) =>
           host === "Codex"
             ? createCodexUserTurnRouter({
                 ask: async () => {
@@ -387,25 +386,16 @@ export function useAnsweringSessions() {
                   return await ask()
                 },
                 deliver: codex.deliver,
-                dispatch,
                 records,
-                reply,
                 runningSession: () => identity.id,
-                sessionId: () => identity.id,
-                warn: () => undefined,
               })
             : createUserTurnRouter({
-                ...NO_TRANSCRIPT,
                 dispatch,
                 effortPicked: () => undefined,
                 records,
                 refreshSettings: () => undefined,
                 reply,
                 session: claude,
-                sessionId: () => identity.id,
-                state,
-                taken,
-                tell,
                 warn: () => undefined,
               }),
       }),

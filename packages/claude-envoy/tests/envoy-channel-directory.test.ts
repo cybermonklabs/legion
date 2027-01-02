@@ -8,7 +8,7 @@ import {
 import { SessionIdentity } from "../src/session-identity"
 
 const session: ChannelSession = {
-  delivery: { enqueue: async () => true, inbox: () => [] },
+  delivery: { inbox: () => [] },
   topics: () => [],
   role: () => "none",
   follow: async () => ({ added: [], already: [], refused: [], warnings: [] }),
@@ -21,6 +21,7 @@ const session: ChannelSession = {
   capabilitiesChanged: () => undefined,
   observe: () => undefined,
   messageOf: () => undefined,
+  registry: () => undefined,
   shutdown: async () => undefined,
 }
 
@@ -29,7 +30,6 @@ test("reports the Claude project directory rather than the package launch direct
     identity: new SessionIdentity("ses_claude", "/work/project"),
     client: {} as EnvoyClient,
     session,
-    clientInstanceID: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
   }
 
   const result = await executeEnvoyTool(runtime, "envoy_whoami", {})

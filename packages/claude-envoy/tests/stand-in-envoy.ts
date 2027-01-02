@@ -55,6 +55,7 @@ export class StandInEnvoy {
 
   readonly options = (harness: NativeSessionOptions["harness"]): NativeSessionOptions => ({
     ...this.nativePath,
+    removalRequestsAndReports: true,
     servers: this.servers,
     harness,
     clock: this.desk?.clock ?? systemClock,

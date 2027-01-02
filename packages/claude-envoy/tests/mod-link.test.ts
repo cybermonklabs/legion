@@ -15,8 +15,8 @@ import {
 import { request as httpRequest } from "node:http"
 import { createConnection, createServer, type Server, type Socket } from "node:net"
 import { basename, dirname, join } from "node:path"
-import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery"
+import type { PersonEnd } from "@legion/envoy-client/host/session-mail-host"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait"
 import {
@@ -51,9 +51,9 @@ import {
 import { type ModSession, modSession } from "../src/mod-session"
 import { writeSessionHandoff } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
-import { userTurnState } from "../src/user-turn-state"
+import { carry, openRuntime } from "./carried-turn"
+import { personSendFrame } from "./dispatch-frames"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
-import { NO_TRANSCRIPT } from "./no-transcript"
 import { comesWithinAMinute, heldClock, holdsRequest, losesOnePost, startMod } from "./started-mod"
 
 const scratch: string[] = []
@@ -1400,24 +1400,14 @@ test("no card is answered as delivered while no mod has ever connected", async (
   expect(await model).toBe("claude-opus-5")
 })
 
-async function commandRouterOn(link: ModLink, dir: string, body: string, staleConnection = false) {
-  const acceptingSessionId = "ses_command"
-  let liveSessionId = acceptingSessionId
-  const messageId = "33333333-3333-4333-8333-333333333333"
-  const topic = `notifications.agent.${acceptingSessionId}`
+async function commandOn(link: ModLink, dir: string, body: string, staleConnection = false) {
+  const sessionId = "ses_command"
   const replies: { result: DeliveryReplyArgs; sessionId: string | undefined }[] = []
   const session = modSession({ link, warn: () => undefined })
-  const mode = "steer"
   const router = createUserTurnRouter({
-    ...NO_TRANSCRIPT,
-    taken: async () => undefined,
     session: staleConnection ? { ...session, connected: () => true } : session,
-    sessionId: () => liveSessionId,
-    state: userTurnState(join(dir, "turns.json"), { handled: [], commands: [], rows: [] }),
-    dispatch: async () =>
-      ({
-        acceptMessageDelivery: async () => ({ message_id: messageId, body, delivery: mode }),
-      }) as unknown as DispatchClient,
+    records: await openRuntime(sessionId, dir),
+    dispatch: async () => undefined,
     reply: async (_delivery, result, sessionId) => {
       replies.push({ result, sessionId })
     },
@@ -1425,51 +1415,13 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
     refreshSettings: () => undefined,
     warn: () => undefined,
   })
-  const rendered = renderInbound(
-    JSON.stringify({
-      event_id: "evt-command",
-      source: "dispatch",
-      source_event_id: "src-command",
-      topic,
-      dedupe_key: `agent.${acceptingSessionId}.${messageId}:${mode}`,
-      issued_at: 1_760_000_000_000,
-      payload_summary: body,
-      payload: JSON.stringify({
-        event: {
-          actor: { id: "alice", kind: "user" },
-          issue_key: null,
-          type: "message.created",
-          payload: {
-            author: { id: "alice", kind: "user" },
-            body,
-            created_at: "2026-09-30T00:00:00Z",
-            deliveries: [],
-            id: messageId,
-            in_reply_to: null,
-            issue_key: null,
-            target: `session:${acceptingSessionId}`,
-          },
-        },
-        delivery: { attempt: 1, mode },
-      }),
-      trace_id: "trace-command",
-    }),
-    acceptingSessionId,
-    topic,
-  )
-  const prepared = await router.prepare(
-    rendered,
-    () => undefined,
-    () => undefined,
-  )
-  if (prepared?.acceptedKind !== "command") throw new Error("Dispatch did not accept the command")
-  return {
-    handoff: prepared.handoff,
-    replies,
-    move: () => {
-      liveSessionId = "ses_after_command"
-    },
-  }
+  const raw = personSendFrame({
+    session: sessionId,
+    eventId: "evt-command",
+    messageId: "33333333-3333-4333-8333-333333333333",
+    body,
+  })
+  return { replies, work: carry(router, sessionId, raw) }
 }
 
 const commandReplies = JSON.parse(
@@ -1514,10 +1466,15 @@ for (const row of commandReplies) {
       const dir = await directory()
       link = await start(dir, "ses_command")
       await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, { events: [] })
-      const routed = await commandRouterOn(link, dir, row.line, scenario.ending === "closed")
-      expect(routed.replies).toEqual([])
       if (scenario.ending === "closed") await link.close()
-      await routed.handoff()
+      const { replies, work } = await commandOn(
+        link,
+        dir,
+        row.line,
+        scenario.ending === "closed",
+      )
+      await work.admitted
+      expect(replies).toEqual([])
       let asked: ModRequest | undefined
       const handed = !scenario.ending.startsWith("queued-") && scenario.ending !== "closed"
       if (handed) {
@@ -1526,17 +1483,18 @@ for (const row of commandReplies) {
         asked = requests[0]
         expect(asked).toMatchObject({ call: scenario.call, args: scenario.args })
       }
-      routed.move()
       const waited = scenario.ending !== "closed" && scenario.ending !== "queued-close"
       if (waited) {
         jest.advanceTimersByTime(10_000)
-        await turnsUntil("the command's waiting reply", () => routed.replies.length === 1)
-        expect(routed.replies[0]?.result).toMatchObject({
-          body: expect.stringContaining(`${row.line.split(" ")[0]} is still running`),
-          followUp: false,
-        })
-        expect(routed.replies[0]?.result).not.toHaveProperty("command_outcome")
-        expect(routed.replies[0]?.sessionId).toBeUndefined()
+        await turnsUntil("the command's waiting reply", () => replies.length === 1)
+        expect(replies).toEqual([
+          {
+            result: {
+              body: expect.stringContaining(`${row.line.split(" ")[0]} is still running`),
+            },
+            sessionId: "ses_command",
+          },
+        ])
       }
 
       switch (scenario.ending) {
@@ -1569,23 +1527,26 @@ for (const row of commandReplies) {
         case "closed":
           break
       }
-      const count = waited ? 2 : 1
-      await turnsUntil("the command's final reply", () => routed.replies.length === count)
-      expect(routed.replies[count - 1]).toEqual({
+      let end: PersonEnd | undefined
+      void work.effect.then((effect) => {
+        end = effect
+      })
+      await turnsUntil("the command's end", () => end !== undefined)
+      expect(end).toEqual({
+        kind: "answered-command",
         result: {
           body: row.reply,
-          followUp: waited,
+          followUp: true,
           ...(row.outcome === "not_known" ? {} : { command_outcome: row.outcome }),
         },
-        sessionId: "ses_command",
       })
       if (scenario.ending === "timeout" && asked !== undefined) {
         await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
           results: [{ id: asked.id, ok: true, value: {} }],
         })
         await turn()
-        expect(routed.replies).toHaveLength(count)
       }
+      expect(replies).toHaveLength(waited ? 1 : 0)
     } finally {
       try {
         await link?.close()

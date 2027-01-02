@@ -404,7 +404,7 @@ test.each([
     service.isSilentTo = () => false
     await noteClear(run)
     service.mail("unread")
-    const starting = claudeProcess("a terminal", machine, {
+    const starting = claudeProcess(machine, {
       ...start,
       native: envoy.options,
       client: recordingClient([]),
@@ -446,7 +446,7 @@ test("a session whose note of the one before cannot be read gets its mail all th
   await run.process.kill()
   const note = leftSessionFile(machine.stateDirectory, ELSEWHERE)
   await mkdir(note, { recursive: true })
-  const starting = claudeProcess("a terminal", machine, {
+  const starting = claudeProcess(machine, {
     native: envoy.options,
     client: recordingClient([]),
     heartbeatMs: 100,
@@ -472,7 +472,7 @@ test("after a /clear whose process died, the role stays where another terminal h
   await noteClear(run)
   const claims = (): number => service.asked.filter(({ verb }) => verb === "claim").length
   const claimed = claims()
-  const starting = claudeProcess("a terminal", machine, {
+  const starting = claudeProcess(machine, {
     native: envoy.options,
     client: recordingClient([]),
     heartbeatMs: 25,

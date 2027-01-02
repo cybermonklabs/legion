@@ -2293,6 +2293,82 @@ describe("the order before the agent", () => {
     expect(world.read.filter((line) => line === card)).toEqual([card]);
   });
 
+  describe("a card that the record owes", () => {
+    const owedCard = async (item: SessionItem, words: string) => {
+      const world = new World();
+      world.hasQueue = true;
+      world.isBusy = true;
+      world.accept = async () => ({ kind: "card" });
+      (await world.start()).give(item);
+      await world.settle();
+      await world.owes.get(words)?.();
+      const [owed] = (await world.view()).owed;
+      if (owed === undefined) throw new Error("the card was not saved");
+      world.launch();
+      world.isBusy = false;
+      return { world, owed };
+    };
+    const saved = () => owedCard(message("m-1", "words"), "words");
+
+    test("shows once at the next start", async () => {
+      const { world } = await saved();
+      const process = await world.start();
+      await world.settle();
+      expect(world.read).toEqual(["words"]);
+      expect((await world.view()).owed).toEqual([]);
+      expect(await process.handle(message("m-1", "words"))).toBe("handled-before");
+      await world.start();
+      await world.settle();
+      expect(world.read).toEqual(["words"]);
+    });
+
+    test("shows where the version that saved it named no message", async () => {
+      const { owed } = await saved();
+      const { identity, debt } = owed;
+      const world = new World({ kind: "owed", payload: { identity, debt } });
+      await world.start();
+      await world.settle();
+      expect(world.read).toEqual(["words"]);
+      expect((await world.view()).owed).toEqual([]);
+    });
+
+    test("says that it may be a repeat where its hand-over was begun before", async () => {
+      const { owed } = await saved();
+      const { identity } = owed;
+      const begun = { kind: "hand-over", payload: { identity } } as const;
+      const world = new World({ kind: "owed", payload: owed }, begun);
+      await world.start();
+      await world.settle();
+      expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nwords`]);
+    });
+
+    test("shows where another session's cards come into the record after the start", async () => {
+      const { owed } = await saved();
+      const world = new World();
+      const moved = Promise.withResolvers<void>();
+      await world.start({ cardsMoved: moved.promise });
+      world.seed({ kind: "owed", payload: owed });
+      await world.settle();
+      expect(world.read).toEqual([]);
+      moved.resolve();
+      await world.settle();
+      expect(world.read).toEqual(["words"]);
+    });
+
+    test("is a card for a person's message too, and Dispatch is not asked again", async () => {
+      const { world } = await owedCard(personsMessage("m-1", "look"), "look");
+      const asked: string[] = [];
+      world.accept = async (delivery) => {
+        asked.push(delivery.id);
+        return { kind: "taken", delivery };
+      };
+      await world.start();
+      await world.settle();
+      expect(asked).toEqual([]);
+      expect(world.read).toEqual(["look"]);
+    });
+  });
+
   test("mail of a replaced session says that it may be a repeat, unless this process ended that session", async () => {
     const world = new World();
     const process = await world.start({ earlierHere: ["old-b"] });

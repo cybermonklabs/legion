@@ -1,18 +1,13 @@
 import { expect, test } from "bun:test"
-import { join } from "node:path"
-import { legacyAgentSubject } from "@legion/contracts"
-import { renderInbound } from "@legion/envoy-client/delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
 import { ModRequestUnansweredError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { createUserTurnRouter } from "../src/user-turn-router"
-import { readUserTurnState, userTurnState } from "../src/user-turn-state"
 import { conversationFrames, running, SESSION, settle, watchRequest } from "./agent-stream-harness"
+import { carry, openRuntime } from "./carried-turn"
 import { waitFor } from "./channel-session-harness"
 import { personSendFrame } from "./dispatch-frames"
-import { NO_TRANSCRIPT } from "./no-transcript"
 
 const temp = temporaryDirectories("claude-send-rows-")
 const WORDS = "ship it"
@@ -64,57 +59,35 @@ async function terminalView() {
     },
     warn: () => undefined,
   })
-  const stateFile = join(temp(), "turns.json")
-  const state = userTurnState(stateFile, await readUserTurnState(stateFile))
+  const runtime = await openRuntime(SESSION, temp())
   const router = createUserTurnRouter({
-    ...NO_TRANSCRIPT,
-    dispatch: async () =>
-      ({
-        acceptMessageDelivery: async (id: string) => ({
-          body: WORDS,
-          delivery: "steer",
-          message_id: id,
-        }),
-      }) as unknown as DispatchClient,
+    dispatch: async () => undefined,
     effortPicked: () => undefined,
+    lateRowMs: 1,
+    records: runtime,
     refreshSettings: () => undefined,
     reply: async () => undefined,
     session,
-    sessionId: () => SESSION,
-    state,
-    taken: async () => undefined,
     warn: () => undefined,
   })
   const live = running(SESSION, {
     appendedRow: (row) => session.appendedRow(row),
     observe: (event) => {
       session.observe(event)
-      router.observe(event)
+      runtime.observe(event)
     },
-    tagFor: (row) => state.messageOf(row),
+    tagFor: (row) => runtime.messageOf(row),
   })
   await live.control(SESSION, watchRequest)
   return {
     live,
-    state,
-    send: async (messageId: string) => {
-      const rendered = renderInbound(
-        personSendFrame({ body: WORDS, eventId: `evt-${messageId}`, messageId, session: SESSION }),
+    messageOf: (row: string) => runtime.messageOf(row),
+    send: (messageId: string) =>
+      carry(
+        router,
         SESSION,
-        legacyAgentSubject(SESSION),
-      )
-      const write = await router.prepare(
-        rendered,
-        () => undefined,
-        () => undefined,
-      )
-      try {
-        return await write?.handoff()
-      } catch (error) {
-        if (error instanceof ModRequestUnansweredError) return "unanswered"
-        throw error
-      }
-    },
+        personSendFrame({ body: WORDS, eventId: `evt-${messageId}`, messageId, session: SESSION }),
+      ),
     written: (count: number) => waitFor(async () => writes.length === count, "the Send's write"),
     answer: (index: number, result: Written) => writes[index]?.resolve(result),
     lose: (index: number) =>
@@ -129,23 +102,22 @@ async function terminalView() {
     close: async () => {
       live.runner.stop()
       live.mod.close()
-      await router.idle()
+      await runtime.close()
     },
   }
 }
 
 test.each([
-  ["a prompt the mod then answers", promptRow("row-send", MESSAGE), { as: "prompt" }, "taken"],
+  ["a prompt the mod then answers", promptRow("row-send", MESSAGE), { as: "prompt" }],
   [
     "a row the mod's answer then names",
     appendedRow("row-send", MESSAGE),
     { as: "row", uuid: "row-send" },
-    "taken",
   ],
-  ["a prompt whose answer never comes", promptRow("row-send", MESSAGE), "lost", "unanswered"],
+  ["a prompt whose answer never comes", promptRow("row-send", MESSAGE), "lost"],
 ] as const)(
   "in a terminal session, a Send's row that comes while its write waits for the mod is drawn at once, as the Send, and once: %s",
-  async (_case, row, end, outcome) => {
+  async (_case, row, end) => {
     const view = await terminalView()
     try {
       const sending = view.send(MESSAGE)
@@ -164,12 +136,13 @@ test.each([
         ["a:turn-1:0", undefined],
       ]
       expect(view.drawn()).toEqual(drawn)
-      if (end === "lost") view.lose(0)
-      else view.answer(0, end)
-      expect(await sending).toBe(outcome)
+      if (end === "lost") {
+        view.lose(0)
+        await expect(sending.effect).rejects.toBeInstanceOf(ModRequestUnansweredError)
+      } else view.answer(0, end)
       await settle()
       expect(view.drawn()).toEqual(drawn)
-      expect(view.state.messageOf("row-send")).toBe(MESSAGE)
+      expect(view.messageOf("row-send")).toBe(MESSAGE)
     } finally {
       await view.close()
     }
@@ -179,9 +152,9 @@ test.each([
 test("in a terminal session, two Sends of the same words whose writes wait for the mod are drawn once each, as their own Send, in the order their rows came", async () => {
   const view = await terminalView()
   try {
-    const first = view.send(MESSAGE)
+    view.send(MESSAGE)
     await view.written(1)
-    const second = view.send(SECOND)
+    view.send(SECOND)
     await view.written(2)
     view.live.mod.push(appendedRow("row-second", SECOND), promptRow("row-first", MESSAGE))
     await settle()
@@ -192,7 +165,6 @@ test("in a terminal session, two Sends of the same words whose writes wait for t
     expect(view.drawn()).toEqual(drawn)
     view.answer(1, { as: "row", uuid: "row-second" })
     view.answer(0, { as: "prompt" })
-    expect(await Promise.all([first, second])).toEqual(["taken", "taken"])
     await settle()
     expect(view.drawn()).toEqual(drawn)
   } finally {

@@ -19,7 +19,6 @@ import type {
   ChannelTopicSubscription,
 } from "../src/channel-topics"
 import type {
-  ChannelDelivery,
   ChannelNotification,
   ChannelNotifier,
   ChannelSessionOptions,
@@ -27,12 +26,6 @@ import type {
 import { modSession } from "../src/mod-session"
 import type { SessionIdentity } from "../src/session-identity"
 import { StandInEnvoy } from "./stand-in-envoy"
-
-export const openDelivery = {
-  isOpen: () => true,
-  started: () => undefined,
-  replyOnClose: () => undefined,
-} satisfies Parameters<ChannelDelivery["enqueue"]>[1]
 
 interface Queue {
   readonly subject: string
@@ -439,9 +432,9 @@ function writesRows(
   configDir: string,
 ): ChannelNotifier {
   return {
-    async notification(notification, deliveryKey) {
+    async notification(notification) {
       const sessionId = identity.id
-      const outcome = (await notifier.notification(notification, deliveryKey)) ?? "taken"
+      const outcome = (await notifier.notification(notification)) ?? "taken"
       if (outcome !== "taken" || notification.status === true) return outcome
       const project = join(configDir, "projects", "workspace")
       const row = {

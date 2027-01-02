@@ -3,16 +3,12 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
-import { join } from "node:path"
 import { agentStreamFramesSubject, legacyAgentSubject } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn as loopTurn } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until as waitUntil } from "@legion/test-fixtures/wait"
 import type {
   CommandRunInput,
@@ -59,14 +55,12 @@ import { terminalNotifier } from "../src/envoy-channel-server"
 import { type ModLink, startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { commandPrintedNothing, commandStillRunning } from "../src/recorded-user-turns"
-import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
-import { readUserTurnState, userTurnState } from "../src/user-turn-state"
+import { carry, openRuntime } from "./carried-turn"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
-import { NO_TRANSCRIPT } from "./no-transcript"
 
-const commandStateRoot = temporaryDirectory("claude-mod-commands-")
+const commandRecords = temporaryDirectories("claude-mod-commands-")
 
 type SessionStartHook = (
   $: EngineInterface,
@@ -1422,21 +1416,10 @@ async function commandDelivery(
       },
     },
   })
-  const file = join(commandStateRoot, `${fixtureSecret("router")}.json`)
   const router = createUserTurnRouter({
-    ...NO_TRANSCRIPT,
-    taken: async () => undefined,
     session,
-    state: userTurnState(file, await readUserTurnState(file)),
-    sessionId: () => SESSION_ID,
-    dispatch: async () =>
-      ({
-        acceptMessageDelivery: async () => ({
-          message_id: MESSAGE,
-          body: "/cost",
-          delivery: "steer",
-        }),
-      }) as unknown as DispatchClient,
+    records: await openRuntime(SESSION_ID, commandRecords()),
+    dispatch: async () => undefined,
     reply: async (_, result) => {
       posts.push(result)
     },
@@ -1447,46 +1430,17 @@ async function commandDelivery(
       ? {}
       : { commandWaitingMs: options.commandWaitingMs }),
   })
-  const topic = `notifications.agent.${SESSION_ID}`
-  const rendered = renderInbound(
-    JSON.stringify({
-      event_id: fixtureSecret("cmdevent"),
-      source: "dispatch",
-      source_event_id: "command-source",
-      topic,
-      dedupe_key: `agent.${SESSION_ID}.${MESSAGE}:steer`,
-      issued_at: Date.now(),
-      payload_summary: "/cost",
-      payload: JSON.stringify({
-        event: {
-          actor: { id: "alice", kind: "user" },
-          issue_key: null,
-          type: "message.created",
-          payload: {
-            author: { id: "alice", kind: "user" },
-            body: "/cost",
-            created_at: "2026-12-05T00:00:00Z",
-            deliveries: [],
-            id: MESSAGE,
-            in_reply_to: null,
-            issue_key: null,
-            target: `session:${SESSION_ID}`,
-          },
-        },
-        delivery: { attempt: 1, mode: "steer" },
-      }),
-      trace_id: "command-trace",
-    }),
-    SESSION_ID,
-    topic,
-  )
-  const prepared = await router.prepare(
-    rendered,
-    () => undefined,
-    () => undefined,
-  )
-  expect(prepared?.acceptedKind).toBe("command")
-  await prepared?.handoff()
+  const raw = personSendFrame({
+    session: SESSION_ID,
+    eventId: fixtureSecret("cmdevent"),
+    messageId: MESSAGE,
+    body: "/cost",
+  })
+  const work = carry(router, SESSION_ID, raw)
+  void work.effect.then((end) => {
+    if (end.kind === "answered-command") posts.push(end.result)
+  })
+  await work.admitted
   return { calls, markers, posts, session }
 }
 
@@ -1684,7 +1638,6 @@ test.each(["unprocessed marker", "lost admission reply"] as const)(
         () => delivery.posts.length === 1,
       )
       expect(delivery.posts[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
-      expect(delivery.posts[0]?.followUp).not.toBe(true)
       expect(delivery.calls.some(({ call }) => call === "composer.run")).toBe(false)
       expect(executed).toBe(0)
       await waitUntil("the expired composer restoring the draft", () => draft === saved)
@@ -1889,35 +1842,21 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
     eventId: "evt-card-take-turn",
     messageId: "66666666-6666-4666-8666-666666666666",
   }
-  const file = join(commandStateRoot, `${randomUUID()}.json`)
-  const state = userTurnState(file, {
-    commands: [],
-    handled: [handledAttemptKey(idle.messageId, 1), handledAttemptKey(running.messageId, 1)],
-    rows: [],
-  })
   const claude = modSession({ link: server, warn: () => undefined })
-  const warned: string[] = []
-  const router = createUserTurnRouter({
-    ...NO_TRANSCRIPT,
-    dispatch: async () => undefined,
-    effortPicked: () => undefined,
-    refreshSettings: () => undefined,
-    reply: async () => undefined,
-    session: claude,
-    sessionId: () => SESSION_ID,
-    state,
-    taken: async () => undefined,
-    warn: (text) => void warned.push(text),
-  })
-  onTestFinished(() => router.idle())
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity(SESSION_ID, "/tmp"),
-    notifier: terminalNotifier(claude),
-    reply: async () => undefined,
-    routing: () => ({ router, state }),
-    stderr: () => undefined,
-  })
-  const open = { isOpen: () => true, started: () => undefined, replyOnClose: () => undefined }
+  const runtime = await openRuntime(SESSION_ID, commandRecords())
+  const topic = legacyAgentSubject(SESSION_ID)
+  const show = async (raw: string, subject: string, messageId?: string) => {
+    const { content, envelope } = renderInbound(raw, SESSION_ID, subject)
+    const shown = await terminalNotifier(claude).notification({
+      content,
+      ...(envelope === undefined ? {} : { eventId: envelope.event_id }),
+      ...(messageId === undefined ? {} : { dispatchMessageId: messageId }),
+    })
+    if (typeof shown !== "object" || !("settlement" in shown)) {
+      throw new Error("the card does not wait for its row")
+    }
+    return shown
+  }
   const publisher = new AgentStreamPublisher({
     now: Date.now,
     publish: () => undefined,
@@ -1930,22 +1869,19 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
     now: Date.now,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
-    tagFor: (row) => state.messageOf(row),
+    tagFor: (row) => runtime.messageOf(row),
   })
   const draw = (event: ModEvent): void => {
     claude.observe(event)
-    router.observe(event)
+    runtime.observe(event)
     stream.record(agentStreamFramesSubject(SESSION_ID), event)
   }
-  const topic = legacyAgentSubject(SESSION_ID)
 
   expect((await server.request("session.state", undefined)).idle).toBe(true)
   const sent = submits.length
   const idleRow = `prompt-row-${promptRows + 1}`
   const idleFrame = personSendFrame({ ...idle, session: SESSION_ID })
-  expect(await delivery.enqueue({ subject: topic, raw: idleFrame }, open)).toMatchObject({
-    waits: true,
-  })
+  await show(idleFrame, topic, idle.messageId)
   draw(await rowReported(idleRow))
   expect(submits[sent]).toEqual({
     asUser: false,
@@ -1959,18 +1895,13 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   }))
   await runStep({ turnId: "turn-card-take", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
   const turnFrame = personSendFrame({ ...running, session: SESSION_ID })
-  const waitingTurn = await delivery.enqueue({ subject: topic, raw: turnFrame }, open)
-  expect(waitingTurn).toMatchObject({ waits: true })
+  const waitingTurn = await show(turnFrame, topic, running.messageId)
   const issueFrame = issueMessageFrame({
     body: running.body,
     eventId: "evt-card-take-issue",
     messageId: "77777777-7777-4777-8777-777777777777",
   })
-  const waitingIssue = await delivery.enqueue(
-    { subject: ISSUE_MESSAGE_TOPIC, raw: issueFrame },
-    open,
-  )
-  expect(waitingIssue).toMatchObject({ waits: true })
+  const waitingIssue = await show(issueFrame, ISSUE_MESSAGE_TOPIC)
   await runStep({ turnId: "turn-card-take", index: 1, model: MODEL_WITH_EFFORT, messageCount: 4 })
   await turnComplete(
     engine,
@@ -1982,10 +1913,10 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   const read = await eventsThrough((e) => e.kind === "rows-read" && e.uuids.includes(issueRow))
   expect(read.at(-1)).toEqual({ kind: "rows-read", uuids: [turnRow, issueRow] })
   for (const event of read) if (event.kind === "rows-read") draw(event)
-  for (const waiting of [waitingTurn, waitingIssue]) {
-    const { settlement } = waiting as { readonly settlement: Promise<unknown> }
-    expect(await settlement).toBe(true)
-  }
+  expect(await Promise.all([waitingTurn.settlement, waitingIssue.settlement])).toEqual([
+    "taken",
+    "taken",
+  ])
   const issueCard = renderInbound(issueFrame, SESSION_ID, ISSUE_MESSAGE_TOPIC).content
   expect(appends.slice(-2)).toEqual([
     { text: renderInbound(turnFrame, SESSION_ID, topic).content, uuid: turnRow },
@@ -2021,12 +1952,6 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
       ],
     ],
   ])
-  expect(warned).toEqual(
-    [idle, running].map(
-      ({ messageId }) =>
-        `a frame names the Dispatch attempt 1 of message ${messageId}, which this session has already delivered; it arrives as a card`,
-    ),
-  )
 })
 
 test("the row by which a prompt of this plugin enters a turn names its Dispatch message, and a line with the same words from elsewhere does not", async () => {
