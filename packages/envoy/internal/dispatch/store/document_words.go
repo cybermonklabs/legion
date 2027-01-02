@@ -80,7 +80,7 @@ var (
 	delete from document_words w
 	 using (` + wordsOfTheirVersionQuery + `
 	           except` + wordsOfTheNewestVersionQuery + `) changed
-	 where w.word = changed.lexeme collate "C" and w.no = $3`
+	 where w.no / 16 = $3 / 16 and w.word = changed.lexeme collate "C" and w.no = $3`
 
 	insertDocumentWordsQuery = `
 	insert into document_words (word, no, places)
@@ -104,10 +104,10 @@ var (
 //
 // It compares the words of two versions: of the one that the rows were made from, however many versions behind that is,
 // and of the newest. It writes the rows of the words that differ in their places or weights, and touches no other. The
-// document keeps the number of its rows. The index of the table is sorted by word and then by number, so a new row takes
-// the room of an old one. With a new number for each version, every new row would go to the end of its word, and the room
-// of the old rows would stay empty. Where the version that the rows were made from is gone or has no stored words, nothing
-// tells which rows there are. The document then gets a new number, and every row is written.
+// document keeps the number of its rows. The index of the table is sorted by groups of 16 documents, then by word and
+// then by number, so a new row takes the room of an old one, and all of them lie in the pages of one group. Where the
+// version that the rows were made from is gone or has no stored words, nothing tells which rows there are. The document
+// then gets a new number, and every row is written.
 //
 // It all happens in one transaction, which holds the document's own lock (advisorystore.DocumentWords). document_search
 // names the version last: that locks the row which the next save of the document writes, so the save waits for no more

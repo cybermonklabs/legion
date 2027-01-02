@@ -5,7 +5,11 @@
 -- yet. The step behind the search words of the versions (Store.StoreDocumentWords) fills it.
 --
 -- - no is the number of a document, which document_search.words_no names. A document gets it with its first rows and keeps
---   it, so the new row of a word takes the room of its old one in the index, which is sorted by word and then by number.
+--   it, so the new row of a word takes the room of its old one in the index.
+-- - The index is sorted by groups of 16 documents (no / 16), then by word, then by document. A step writes each page that
+--   it changes to the log whole once after a checkpoint. Sorted by word first, the words of one document lie in as many
+--   pages as it has words. In its group they lie in some dozen. A search looks each of its words up once in each group
+--   that holds a match. A larger group costs it fewer look-ups and the step more pages.
 -- - document_search.words_version names the version that the rows were made from. They count only while that is the
 --   document's newest version, so a save by a server of the release before, which knows neither column, leaves no old rows
 --   in use.
@@ -34,7 +38,7 @@ create table public.document_words (
   no integer not null,
   places text not null
 ) with (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01);
-create index document_words_word on public.document_words (word, no) include (places);
+create index document_words_group on public.document_words ((no / 16), word, no) include (places);
 create sequence public.document_words_no as integer;
 
 alter table only public.document_words enable row level security;

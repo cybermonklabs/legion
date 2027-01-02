@@ -532,7 +532,7 @@ func TestTheOldRowsAreFoundByTheirIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text := strings.Join(plan, "\n"); !strings.Contains(text, "document_words_word") || strings.Contains(text, "Seq Scan on document_words") {
-		t.Errorf("the delete of the old rows does not find them by document_words_word:\n%s", text)
+	if text := strings.Join(plan, "\n"); !strings.Contains(text, "Index Cond: (((no / 16) = ") || strings.Contains(text, "Seq Scan on document_words") {
+		t.Errorf("the delete of the old rows does not find them in the document's group:\n%s", text)
 	}
 }

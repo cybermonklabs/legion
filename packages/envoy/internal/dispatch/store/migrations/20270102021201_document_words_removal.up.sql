@@ -1,5 +1,5 @@
--- The removal of a document deletes its versions first. After that nobody finds its rows in document_words, because the
--- index leads with the word and the words are gone. So this trigger deletes the rows with the version that they were made
+-- The removal of a document deletes its versions first. After that nobody finds its rows in document_words, because they
+-- are found by the words, which are gone. So this trigger deletes the rows with the version that they were made
 -- from, also for a server of the release before, which knows nothing of them.
 --
 -- It waits for the document's own lock first (document-words in store/advisorystore). A step that stores rows holds that
@@ -27,7 +27,7 @@ begin
   perform pg_advisory_xact_lock(1464816196, hashtext(old.artifact_id::text));
   select d.words_no into removed from document_search d where d.artifact_id = old.artifact_id and d.words_version = old.number;
   if found then
-    delete from document_words w using unnest(artifact_version_search(old.search)) u where w.word = u.lexeme collate "C" and w.no = removed;
+    delete from document_words w using unnest(artifact_version_search(old.search)) u where w.no / 16 = removed / 16 and w.word = u.lexeme collate "C" and w.no = removed;
     update document_search d set words_no = null, words_version = null where d.artifact_id = old.artifact_id;
   end if;
   return old;

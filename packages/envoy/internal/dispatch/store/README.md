@@ -1819,8 +1819,13 @@ No search reads the table yet.
   So a save needs to change nothing: it moves `number`, and the rows are out of use until the background step has made them those of the new version.
 
 - A document keeps its number, and the step writes only the rows of the words whose places or weights changed (`StoreDocumentWords`).
-  The index is sorted by word and then by number, so a new row takes the room of an old one.
-  With a new number for each version, every new row would go to the end of its word, and the room of the old rows would stay empty.
+  A new row takes the room of an old one in the index.
+
+- The index `document_words_group` is sorted by groups of 16 documents (`no / 16`), then by word and then by number.
+  After a checkpoint a step writes each index page that it changes to the log whole.
+  Sorted by word first, the words of one document lie in as many pages as it has words, and in its group they lie in some dozen.
+  A search looks each of its words up once in each group that holds a match, so a larger group costs a search fewer look-ups and a step more pages.
+  A statement must name the group (`no / 16`) beside the number, or PostgreSQL cannot use the index's first column.
 
 - The table is closed to requests, because a row does not say whose document it belongs to.
 
@@ -1834,7 +1839,7 @@ No search reads the table yet.
   Both hold the document's own advisory lock, `document-words`: the step tries it and stops where another transaction has it, and the trigger waits for it.
   Without the lock, a step that is still open while the document is removed would leave rows that belong to no document.
 
-- The index `document_words_word` is not unique and holds `places`, because a search is fast only while it reads the index alone.
+- The index is not unique and holds `places`, because a search is fast only while it reads the index alone.
   A row holds at most 64 places, and a word with more has several rows, so that an entry stays below the 2,704 bytes that a B-tree takes.
   PostgreSQL reads the index alone only where the table was vacuumed since its last change, so the table is vacuumed after one row in a hundred was written or removed.
 
