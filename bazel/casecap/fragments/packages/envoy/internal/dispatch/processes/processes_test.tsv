@@ -1,7 +1,6 @@
 ["TestAJoinARejoinAndAPruneEachNotifyMembership"]	300
 ["TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive"]	300
 ["TestALiveRowsHeartbeatChecksNoPeer"]	300
-["TestAProcessRegistersThisBuildsLegionStateIntake"]	300
 ["TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys"]	300
 ["TestARefreshAndALapsedHeartbeatAtOnceBothFinish"]	300
 ["TestARefreshWritesTheSchemaNumbersTheProcessServesNow"]	300

@@ -3,6 +3,7 @@ import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } fr
 import { useLocation } from "react-router-dom";
 
 import { armOnPress } from "../../components/focus-place";
+import { ResizeHandle } from "../../components/ResizeHandle";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { DIALOG_SCOPE, useKeymap } from "../../hooks/keymap";
@@ -12,8 +13,6 @@ import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../.
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
 import { detailsBackdrop25, pagePaperBg } from "../../theme/classes";
 import {
-  borderDefault,
-  focusVisibleRing,
   pageInkText,
   pageLineBorder,
   railBg,
@@ -28,7 +27,6 @@ import { useMargin } from "./margin-context";
 import {
   clampMarginWidth,
   DEFAULT_MARGIN_WIDTH,
-  MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
   maxMarginWidth,
 } from "./margin-width";
@@ -70,9 +68,6 @@ export function Margin({
     railShown,
     width: marginWidth,
   } = useMarginLayout({ collapsed, width });
-  const resizePointer = useRef<
-    { pointerId: number; startWidth: number; startX: number } | undefined
-  >(undefined);
   const maxWidth = maxMarginWidth();
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth));
@@ -148,57 +143,17 @@ export function Margin({
         data-testid={isCompactViewport ? undefined : "desktop-margin-shell"}
         style={{ width: `${marginWidth}px` }}
       >
-        <hr
-          aria-controls="review-margin"
-          aria-label="Resize margin"
-          aria-orientation="vertical"
-          aria-valuemax={maxWidth}
-          aria-valuemin={MIN_MARGIN_WIDTH}
-          aria-valuenow={marginWidth}
+        <ResizeHandle
           // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the handle lies over the edge of the margin's content
-          className={`absolute top-0 -left-1 z-20 hidden h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 xl:block ${borderDefault} ${focusVisibleRing}`}
-          onDoubleClick={() => setClampedMarginWidth(DEFAULT_MARGIN_WIDTH)}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
-              return;
-            }
-            event.preventDefault();
-            setClampedMarginWidth(
-              marginWidth + (event.key === "ArrowLeft" ? MARGIN_WIDTH_STEP : -MARGIN_WIDTH_STEP)
-            );
-          }}
-          onPointerCancel={(event) => {
-            if (resizePointer.current?.pointerId === event.pointerId) {
-              resizePointer.current = undefined;
-            }
-          }}
-          onPointerDown={(event) => {
-            if (event.button !== 0) {
-              return;
-            }
-            event.preventDefault();
-            event.currentTarget.setPointerCapture(event.pointerId);
-            resizePointer.current = {
-              pointerId: event.pointerId,
-              startWidth: marginWidth,
-              startX: event.clientX,
-            };
-          }}
-          onPointerMove={(event) => {
-            const pointer = resizePointer.current;
-            if (pointer?.pointerId !== event.pointerId) {
-              return;
-            }
-            setClampedMarginWidth(pointer.startWidth + pointer.startX - event.clientX);
-          }}
-          onPointerUp={(event) => {
-            if (resizePointer.current?.pointerId !== event.pointerId) {
-              return;
-            }
-            resizePointer.current = undefined;
-            event.currentTarget.releasePointerCapture(event.pointerId);
-          }}
-          tabIndex={0}
+          className="absolute top-0 -left-1 z-20 hidden h-full w-2 xl:block"
+          controls="review-margin"
+          label="Resize margin"
+          max={maxWidth}
+          min={MIN_MARGIN_WIDTH}
+          onReset={() => setClampedMarginWidth(DEFAULT_MARGIN_WIDTH)}
+          onResize={setClampedMarginWidth}
+          reversed
+          value={marginWidth}
         />
         <MarginSheet
           collapsed={railShown}
@@ -339,7 +294,18 @@ function DetailsDrawer({
         tabIndex={isPhoneViewport ? -1 : undefined}
       >
         {isPhoneViewport ? null : (
-          <DetailsResizeHandle onWidthChange={onWidthChange} width={width} />
+          <ResizeHandle
+            className="fixed inset-y-0 h-auto w-2 min-[768px]:top-[var(--issue-identity-height,0px)]"
+            controls="review-margin"
+            label="Resize margin"
+            max={maxMarginWidth()}
+            min={MIN_MARGIN_WIDTH}
+            onReset={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
+            onResize={onWidthChange}
+            reversed
+            style={{ right: `${width - 4}px` }}
+            value={width}
+          />
         )}
         {page === undefined ? null : (
           <div className={`flex shrink-0 items-center gap-2 border-b px-4 py-3 ${pageLineBorder}`}>
@@ -361,69 +327,5 @@ function DetailsDrawer({
         <MarginSheet drawer model={model} />
       </aside>
     </>
-  );
-}
-
-function DetailsResizeHandle({
-  onWidthChange,
-  width,
-}: {
-  onWidthChange: (width: number) => void;
-  width: number;
-}): ReactNode {
-  const resizePointer = useRef<
-    { pointerId: number; startWidth: number; startX: number } | undefined
-  >(undefined);
-  return (
-    <hr
-      aria-controls="review-margin"
-      aria-label="Resize margin"
-      aria-orientation="vertical"
-      aria-valuemax={maxMarginWidth()}
-      aria-valuemin={MIN_MARGIN_WIDTH}
-      aria-valuenow={width}
-      className={`fixed inset-y-0 h-auto w-2 border-0 border-l cursor-col-resize min-[768px]:top-[var(--issue-identity-height,0px)] focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
-      style={{ right: `${width - 4}px` }}
-      onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
-      onKeyDown={(event) => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
-          return;
-        }
-        event.preventDefault();
-        onWidthChange(width + (event.key === "ArrowLeft" ? MARGIN_WIDTH_STEP : -MARGIN_WIDTH_STEP));
-      }}
-      onPointerCancel={(event) => {
-        if (resizePointer.current?.pointerId === event.pointerId) {
-          resizePointer.current = undefined;
-        }
-      }}
-      onPointerDown={(event) => {
-        if (event.button !== 0) {
-          return;
-        }
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        resizePointer.current = {
-          pointerId: event.pointerId,
-          startWidth: width,
-          startX: event.clientX,
-        };
-      }}
-      onPointerMove={(event) => {
-        const pointer = resizePointer.current;
-        if (pointer?.pointerId !== event.pointerId) {
-          return;
-        }
-        onWidthChange(pointer.startWidth + pointer.startX - event.clientX);
-      }}
-      onPointerUp={(event) => {
-        if (resizePointer.current?.pointerId !== event.pointerId) {
-          return;
-        }
-        resizePointer.current = undefined;
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }}
-      tabIndex={0}
-    />
   );
 }

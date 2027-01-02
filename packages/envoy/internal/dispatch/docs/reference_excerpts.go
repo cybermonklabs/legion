@@ -677,7 +677,8 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		var excerpts map[refs.Target]model.GraphExcerpt
 		var cut *string
 		schema := pmdoc.ServedSchema()
-		markdown, blocks, hasState, err := s.indexedRead(ctx, document.FromID)
+		rendered, hasState, err := s.indexedDocument(ctx, document.FromID)
+		markdown, blocks := rendered.markdown, rendered.offsets
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, undeferred, overtaken, ctx.Err()
@@ -719,7 +720,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			}
 		}
 		s.serviceSeams.runAfterExcerptRead(document.FromID)
-		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, schema)
+		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, rendered.loaded, schema)
 		if err != nil && ctx.Err() != nil {
 			return documents, false, undeferred, overtaken, ctx.Err()
 		}
@@ -767,7 +768,7 @@ const (
 	excerptOvertaken
 )
 
-func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, schema pmdoc.Schema) (excerptRecordOutcome, error) {
+func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, loaded DocumentStamp, schema pmdoc.Schema) (excerptRecordOutcome, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return excerptRecorded, err
@@ -795,8 +796,23 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if err != nil {
 		return excerptRecorded, err
 	}
-	if stored == nil || cut != nil && !holdsRenderingUnder(schema, *stored, stamp, declared, digest, *cut) {
+	if stored == nil {
 		return excerptReadMismatch, nil
+	}
+	reading := &versionReading{Stored: versions.Stored{Number: document.Version, Text: *stored, RendererVersion: stamp, SchemaVersion: declared}, digest: digest}
+	if cut != nil && !reading.holdsUnder(schema, *cut) {
+		var cursor int64
+		if err := tx.QueryRow(ctx, `
+			select doc_update_version from artifact_versions where artifact_id = $1 and number = $2
+		`, document.FromID, document.Version).Scan(&cursor); err != nil {
+			return excerptRecorded, fmt.Errorf("read the stored update that version %d of %s holds: %w", document.Version, document.FromID, err)
+		}
+		if !olderRendering(reading, cursor, loaded) {
+			return excerptReadMismatch, nil
+		}
+		if changed, err := contentChangedSinceVersion(ctx, tx, document.FromID, cursor); err != nil || changed {
+			return excerptReadMismatch, err
+		}
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {
 		return excerptRecorded, err

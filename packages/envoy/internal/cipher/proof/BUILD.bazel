@@ -10,8 +10,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/jws",
-        "@com_github_go_jose_go_jose_v4//:go-jose",
-        "@com_github_google_uuid//:uuid",
+        "//packages/envoy/internal/cipher/sessionproof",
     ],
 )
 
@@ -26,6 +25,7 @@ go_test(
     embed = [":proof"],
     deps = [
         "//packages/envoy/internal/cipher/jws/jwstest",
+        "//packages/envoy/internal/cipher/sessionproof",
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
 )

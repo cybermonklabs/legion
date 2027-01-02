@@ -20,11 +20,7 @@ import (
 )
 
 type agentPodRow struct {
-	SessionID string `json:"session_id"`
-	AgentPod
-}
-
-type AgentPod struct {
+	SessionID        string   `json:"session_id"`
 	Pod              string   `json:"pod"`
 	State            string   `json:"state" enum:"running,restarting,killed_for_memory,evicted,pending,ended,unknown"`
 	Restarts         *int64   `json:"restarts"`
@@ -77,7 +73,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		s.writePodsUndecided(w, r, err)
 		return
 	}
-	rows, waited, unread := s.PodsOf(ctx, w, visibility, ids)
+	rows, waited, unread := s.podsOf(ctx, w, visibility, ids)
 	seen := func(id string) bool { return visibility.Seen[id] }
 	if waited {
 		if ctx, err = s.CallerAfterWait(ctx); err == nil {
@@ -117,10 +113,7 @@ func (s *Server) writePodsUndecided(w http.ResponseWriter, r *http.Request, err 
 	s.WriteHandlerError(w, r, err)
 }
 
-// PodsOf answers the pod of each session of ids that the caller sees and that runs in one, ordered by
-// session_id, and whether their series took a wait. An error says why no pod could be read, and is for the caller to log
-// with what it answers.
-func (s *Server) PodsOf(ctx context.Context, w http.ResponseWriter, visibility core.RosterVisibility, ids []string) (rows []agentPodRow, waited bool, err error) {
+func (s *Server) podsOf(ctx context.Context, w http.ResponseWriter, visibility core.RosterVisibility, ids []string) (rows []agentPodRow, waited bool, err error) {
 	seen := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !visibility.Seen[id] })
 	if visibility.BindingErr != nil && len(seen) > 0 {
 		return nil, false, visibility.BindingErr
@@ -152,14 +145,14 @@ func (s *Server) PodsOf(ctx context.Context, w http.ResponseWriter, visibility c
 const podSeriesUnavailable = "the pods' series could not be read from Cloud Monitoring"
 
 func agentPodRowOf(reading podview.Reading) agentPodRow {
-	row := agentPodRow{SessionID: reading.SessionID, AgentPod: AgentPod{
-		Pod: reading.Pod, State: string(reading.State), Restarts: reading.Restarts,
+	row := agentPodRow{
+		SessionID: reading.SessionID, Pod: reading.Pod, State: string(reading.State), Restarts: reading.Restarts,
 		CPUCores: reading.CPUCores, CPULimitCores: reading.CPULimitCores,
 		MemoryBytes: reading.MemoryBytes, MemoryLimitBytes: reading.MemoryLimit,
 		DiskBytes: reading.DiskBytes, DiskLimitBytes: reading.DiskLimit,
 		MeasuredAt: podReadTime(reading.MeasuredAt), LastTurnAt: apiform.TimestampPtr(reading.LastTurnAt),
 		TurnsReadAt: podReadTime(reading.TurnsReadAt), SpendReadAt: podReadTime(reading.SpendReadAt),
-	}}
+	}
 	if !reading.SpendReadAt.IsZero() {
 		row.SpendUSD = reading.SpendUSD
 	}

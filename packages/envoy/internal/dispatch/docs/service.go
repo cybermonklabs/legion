@@ -122,8 +122,8 @@ type VersionedStore interface {
 	persistence.VersionedPersistence
 	AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error)
 	AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (first persistence.Version, err error)
-	AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
-	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error)
+	AppendParkedUpdate(ctx context.Context, room string, update BrowserUpdate) (persistence.Version, error)
+	AppendGuardedUpdate(ctx context.Context, room string, update BrowserUpdate) (persistence.Version, [][2]uint64, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored []BrowserUpdate, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
 	RebuildSource(ctx context.Context, room string) (RebuildSource, error)
@@ -199,13 +199,15 @@ type Service struct {
 	nextSettleTimer     atomic.Uint64
 	roomGenerations     atomic.Uint64
 	timerMu             sync.Mutex
-	timers              map[uint64]clock.Timer
+	timers              map[uint64]settleTimer
 	settleLines         settleLines
 	settleIssueWait     time.Duration
 	serving             context.Context
 	leave               context.CancelFunc
 	spaceWaits          context.Context
 	endSpaceWaits       context.CancelFunc
+	settling            context.Context
+	endSettling         context.CancelFunc
 	suppressMu          sync.Mutex
 	suppressed          map[string][]*suppressSlot
 	serviceOrigins      sync.Map
@@ -395,8 +397,8 @@ func New(deps Deps) *Service {
 		writerGrace:       store.IdleTransactionTimeout / 3,
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),
-		timers:            make(map[uint64]clock.Timer),
-		settleLines:       settleLines{lines: make(map[string]*settleLine), waiting: make(map[string]int), reading: make(chan struct{}, 1)},
+		timers:            make(map[uint64]settleTimer),
+		settleLines:       newSettleLines(),
 		settleIssueWait:   settleIssueWait,
 		unrecordedMarkTTL: unrecordedMarkTTL,
 		editNoticeQuiet:   editNoticeQuiet,
@@ -424,6 +426,7 @@ func New(deps Deps) *Service {
 	}
 	service.serving, service.leave = context.WithCancel(context.Background())
 	service.spaceWaits, service.endSpaceWaits = context.WithCancel(context.Background())
+	service.settling, service.endSettling = context.WithCancel(context.Background())
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"open_documents_limit_bytes", roomLimit, "open_documents_limit_set", deps.OpenDocumentsLimit > 0,
 		"max_doc_connections", connectionCap)

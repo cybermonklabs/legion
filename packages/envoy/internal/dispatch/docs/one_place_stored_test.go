@@ -573,7 +573,7 @@ func settleWhileTheCopyLockIsBusy(t *testing.T, service *Service, artifactID str
 		settleNow(service, artifactID)
 		settled <- nil
 	}()
-	waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+	waitForCopyLockWait(t, service.store, settled)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release DOC's copy lock: %v", err)
 	}
@@ -604,7 +604,6 @@ func TestASettlementThatRunsAgainKeepsThePlacesItDecided(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service := newOnePlaceService(t)
-			createDocument(t, service.store, "# The issue of the comments")
 			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# First")}
 			seedServiceText(t, service, d.artifactID, row.markdown+asking)
 			for _, kind := range onePlaceComments {
@@ -638,7 +637,6 @@ func TestACommentOnADecidedOptionThatComesBackKeepsItsRow(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service := newTestServiceOn(t, storetest.Open(t))
-			createDocument(t, service.store, "# The issue of the comments")
 			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# Parcels")}
 			openParcels(t, service, d.artifactID, parcelsDocument+"\n"+crewAsk)
 			decideParcels(t, service, d.artifactID, true)
@@ -812,7 +810,6 @@ func TestACommentOnAnOptionsLineThatAnOldPagePastesTwiceStaysOnBothCopies(t *tes
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service := newTestServiceOn(t, storetest.Open(t))
-			createDocument(t, service.store, "# The issue of the comments")
 			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# Parcels")}
 			openParcels(t, service, d.artifactID, parcelsDocument)
 			decideParcels(t, service, d.artifactID, true)
@@ -864,7 +861,6 @@ func TestACommentOnAChangedWordThatLeavesADecidedOptionIsAnOrphanInTheSameSettle
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service := newTestServiceOn(t, storetest.Open(t))
-			createDocument(t, service.store, "# The issue of the comments")
 			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# Parcels")}
 			openParcels(t, service, d.artifactID, parcelsDocument)
 			decideParcels(t, service, d.artifactID, true)
@@ -1056,7 +1052,6 @@ func TestASuggestionStoredInPiecesIsOnePlaceOnceNothingStandsBetweenThem(t *test
 
 func TestACommentStoredInPiecesKeepsEachOfThem(t *testing.T) {
 	t.Parallel()
-	service := newOnePlaceService(t)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	afterAnEdit := func(want onePlaceWant) onePlaceWant {
 		want.drawn = strings.Replace(want.drawn, "Tail.", "End.", 1)
@@ -1065,6 +1060,8 @@ func TestACommentStoredInPiecesKeepsEachOfThem(t *testing.T) {
 	kinds := append([]onePlaceKind{onePlaceReplace}, onePlaceEveryRow[:4]...)
 	for _, row := range onePlaceInPieces {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service := newOnePlaceService(t)
 			t.Run("a settlement, and one after a change of the first piece", func(t *testing.T) {
 				d := row.store(t, service, kinds...)
 				d.settle(t)
@@ -1112,6 +1109,7 @@ func TestACommentStoredInPiecesKeepsEachOfThem(t *testing.T) {
 		})
 	}
 	t.Run("the close of the issue", func(t *testing.T) {
+		t.Parallel()
 		service := newOnePlaceService(t)
 		stored := make([]*onePlaceDocument, len(onePlaceInPieces))
 		for index, row := range onePlaceInPieces {

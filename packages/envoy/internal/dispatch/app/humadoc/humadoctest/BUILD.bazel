@@ -4,7 +4,10 @@ go_library(
     name = "humadoctest",
     srcs = ["humadoctest.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/humadoc/humadoctest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/platform/routing",
         "@com_github_danielgtaylor_huma_v2//:huma",
