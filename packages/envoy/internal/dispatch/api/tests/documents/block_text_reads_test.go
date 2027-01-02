@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -68,7 +69,7 @@ func TestTheBlocksOfALargeDocumentAtACutArePickedOnce(t *testing.T) {
 	document := refstest.SeedBlockTexts(t, database)[0]
 	const large = 800
 	if _, err := database.Pool.Exec(ctx, `
-		insert into document_block_texts (artifact_id, block_id, version, text)
+		insert into document_block_texts (artifact_id, block_id, version, kept_text)
 		select $1, 'large-' || n, version, case when n % 8 = 0 then ':::check{#large-' || n || ' when="before_merge"}' || E'\n' || version || E'\n:::'
 		                                        else 'Block ' || n || ' at version ' || version end
 		from generate_series(1, $2::int) n cross join generate_series(1, $3::int) version`,
@@ -153,8 +154,8 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	if err != nil {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
-	search := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: textsWords, Limit: searchkit.SearchDefaultLimitForTest, Who: caller.Recorded(), Viewer: viewer})
-	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0))
+	search := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: textsWords, Limit: searchkit.SearchDefaultLimit, Who: caller.Recorded(), Viewer: viewer})
+	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))
 	hit := func(row map[string]any) string {
 		if fmt.Sprint(row["id"]) != document.ID {
 			return ""
@@ -211,25 +212,25 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 					}
 				}
 				return "no reading"
-			}, issues.DecisionEntriesReadForTest(), "BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), issues.EntryFactKindsForTest, pmdoc.WaitingTypes()),
+			}, nodes.DecisionEntriesReadForTest(), "BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), nodes.EntryFactKindsForTest, pmdoc.WaitingTypes()),
 			Want:  kept + ": " + document.Item(3, latest),
 			Takes: takesKept,
 		},
 		{Name: "approvedCheckHistorySQL", Read: sent(approved, checkkit.ApprovedCheckHistorySQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
-		{Name: "approvedCheckIndexSQL", Read: sent(approved, issues.ApprovedCheckIndexSQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
+		{Name: "approvedCheckIndexSQL", Read: sent(approved, results.ApprovedCheckIndexSQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
 		{
 			Name: "indexedCheckBlock of a kept block",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				check, err := issues.IndexedCheckBlockForTest(ctx, tx, issues.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: kept})
-				return fmt.Sprintf("approved at %d", issues.IndexedCheckApprovalCandidateForTest(&check)), err
+				check, err := results.IndexedCheckBlockForTest(ctx, tx, results.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: kept})
+				return fmt.Sprintf("approved at %d", results.IndexedCheckApprovalCandidateForTest(&check)), err
 			},
 			Want: fmt.Sprintf("approved at %d", pin),
 		},
 		{
 			Name: "indexedCheckBlock of a dropped block",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				check, err := issues.IndexedCheckBlockForTest(ctx, tx, issues.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: dropped})
-				return fmt.Sprintf("approved at %d", issues.IndexedCheckApprovalCandidateForTest(&check)), err
+				check, err := results.IndexedCheckBlockForTest(ctx, tx, results.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: dropped})
+				return fmt.Sprintf("approved at %d", results.IndexedCheckApprovalCandidateForTest(&check)), err
 			},
 			Want: "approved at 0",
 		},
@@ -276,7 +277,7 @@ func placeSeededBlocks(t *testing.T, database *store.Store, document *refstest.S
 	if err := tx.QueryRow(ctx, `update artifacts set issue_key = 'BHP-1' where id = $1 returning ref_key`, document.ID).Scan(&document.RefKey); err != nil {
 		t.Fatalf("place the document in its issue: %v", err)
 	}
-	exec("the check block", `insert into document_block_texts (artifact_id, block_id, version, text) values ($1, $2, 2, $3)`,
+	exec("the check block", `insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1, $2, 2, $3)`,
 		document.ID, textsCheck, textsCheckText)
 	kept := refstest.SeededItem(3)
 	exec("the meaning window", `

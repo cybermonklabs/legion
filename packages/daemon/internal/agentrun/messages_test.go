@@ -33,7 +33,10 @@ func stateOf(t *testing.T, params json.RawMessage) string {
 			Content struct {
 				Text string `json:"text"`
 			} `json:"content"`
-			Meta map[string]string `json:"_meta"`
+			Meta struct {
+				Actor string   `json:"dev.theorem.legion/actingFor"`
+				Went  []string `json:"dev.theorem.legion/deliveryIds"`
+			} `json:"_meta"`
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(params, &line); err != nil {
@@ -41,9 +44,11 @@ func stateOf(t *testing.T, params json.RawMessage) string {
 	}
 	switch update := line.Update; update.Kind {
 	case "user_message_chunk":
-		return fmt.Sprintf("%s: %s, by %s", update.Message, update.Content.Text, update.Meta[legionacp.KeyActingFor])
+		return fmt.Sprintf("%s: %s, by %s", update.Message, update.Content.Text, update.Meta.Actor)
 	case legionacp.UpdateMessageState:
 		return update.Message + " is " + update.State
+	case legionacp.UpdateSessionRewound:
+		return strings.Join(update.Meta.Went, ", ") + " went"
 	default:
 		return ""
 	}
@@ -84,6 +89,14 @@ func (v *viewer) prompt(message, text string) string {
 	v.asked++
 	v.send(map[string]any{"id": v.asked, "method": acp.AgentMethodSessionPrompt, "params": written(v, message, text, nil)})
 	return fmt.Sprint(v.asked)
+}
+
+func (v *viewer) sends(messages ...string) {
+	v.r.t.Helper()
+	for _, message := range messages {
+		v.prompt(message, "Do "+message+".")
+		pass(time.Second)
+	}
 }
 
 func (v *viewer) ended(asked, want string) {
@@ -429,6 +442,69 @@ func TestAStopDropsAMessageThatTheModelDidNotRead(t *testing.T) {
 	})
 }
 
+// Claude Code needs a moment between the start of a turn and its first request to the model, and a client sends the message
+// that a stop holds again as soon as a turn starts. The test program answers /usage itself, and here does not name it as a
+// command, so that turn ends without a request.
+func TestADroppedMessageWaitsForTheNextTurnToAskTheModel(t *testing.T) {
+	for name, tc := range map[string]struct {
+		next, answer string
+		sees         []string
+	}{
+		"and goes into it": {
+			"Go on.", `{"outcome":"injected"}`,
+			[]string{"m-2: Go on., by ", "m-81: Use main., by " + ana, "m-81 is saved", "m-2 is saved"},
+		},
+		"and is held when it asks nothing": {
+			"/usage", `{"outcome":"promptRequired","reason":"stopped"}`,
+			[]string{"m-2: /usage, by ", "m-2 is saved", "m-81 is dropped"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Steering, r.agent.Unshown, r.agent.Local = true, true, []string{"usage"}
+				r.agent.Before = func(prompt string) {
+					if prompt == "Go on." {
+						time.Sleep(time.Second)
+					}
+				}
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Go on." {
+						turn.ShowSteered(<-turn.Steers())
+					}
+					return turn.Hold()
+				}
+				v := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.stop(turn)
+				pass(10 * time.Second)
+				seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana, "m-81 is dropped"}
+				v.saw(seen...)
+				next := r.turn("m-2", tc.next)
+				pass(100 * time.Millisecond)
+				running := r.running()
+				if running == "" {
+					t.Fatal("the next turn does not run")
+				}
+				again := v.asks("m-81", "Use main.")
+				pass(100 * time.Millisecond)
+				v.ended(again, "")
+				pass(10 * time.Second)
+				v.ended(again, tc.answer)
+				v.saw(append(seen, tc.sees...)...)
+				if started, ok := next.next().(launcherwire.TurnStarted); !ok || started.Turn != running {
+					t.Errorf("the daemon heard %+v of the next message, want that it started with the turn %s", started, running)
+				}
+				wantPrompts(t, r, "Do it.", tc.next)
+			})
+		})
+	}
+}
+
 func TestADroppedMessageIsHeldUntilATurnEndsWell(t *testing.T) {
 	stopped := func(r *rig, v *viewer) {
 		turn := r.turn("m-2", "Wait.").next().(launcherwire.TurnStarted).Turn
@@ -487,6 +563,43 @@ func TestADroppedMessageIsHeldUntilATurnEndsWell(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A command that asks the model nothing is no work, so a message that the stop holds does not go into it: Claude Code
+// would run that message after the command. The command runs for half a second of the test program (localTime), so
+// the test asks for it without waiting for the answer, and steers while it runs. The client that steers came before
+// the command, so it sees the command too.
+func TestADroppedMessageIsHeldWhileACommandThatAsksNothingRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.agent.Commands, r.agent.Local = []string{"usage"}, []string{"usage"}
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		first := r.viewAs(ana, "write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		first.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		first.stop(turn)
+		pass(10 * time.Second)
+		again := r.viewAs(ana, "write")
+		usage := r.turn("m-2", "/usage")
+		pass(100 * time.Millisecond)
+		if r.running() == "" {
+			t.Fatal("/usage does not run")
+		}
+		again.steer("m-81", "Use main.", held)
+		again.saw("m-2: /usage, by ", "m-81 is dropped")
+		if r.running() == "" {
+			t.Fatal("/usage ended before the message came")
+		}
+		if _, started := usage.next().(launcherwire.TurnStarted); !started {
+			t.Fatal("/usage got no turn")
+		}
+	})
 }
 
 func TestARepeatRightAfterAStopWaitsUntilItIsCertain(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -120,15 +120,15 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec apitest.D
 			[]any{spec.Id, ties}, 2},
 		{"the retractions of d1's decided_by and from_ask", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select from_kind, from_id, kind, to_kind, to_id, now(), who, $4, false from graph_tuples
+			select from_kind, from_id, kind, to_kind, to_id, now(), ` + store.TupleWriterSQL("graph_tuples") + `, $4, false from graph_tuples
 			where from_kind = $1 and from_id = $2 and kind = any($3::text[]) and asserted`,
 			[]any{block, spec.Address("d1"), ties, event}, 2},
 		{"g3's part_of under the block a1", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select from_kind, from_id, kind, to_kind, to_id, now(), who, $5::bigint, false from graph_tuples
+			select from_kind, from_id, kind, to_kind, to_id, now(), ` + store.TupleWriterSQL("graph_tuples") + `, $5::bigint, false from graph_tuples
 			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $6 and asserted
 			union all
-			select from_kind, from_id, kind, $1::text, $7::text, now(), who, $5::bigint, true from graph_tuples
+			select from_kind, from_id, kind, $1::text, $7::text, now(), ` + store.TupleWriterSQL("graph_tuples") + `, $5::bigint, true from graph_tuples
 			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $6 and asserted`,
 			[]any{block, spec.Address("g3"), graphstore.TuplePartOf, graphstore.KindAsk, event, transportAsk, spec.Address("a1")}, 2},
 	} {
@@ -275,7 +275,7 @@ func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *test
 			if held := apitest.CurrentTies(t, database, reading, graphstore.TupleAuthoredBy); len(held) != 0 {
 				t.Errorf("after this build's drain g2 states the authored_by %s, want none: version %d, which first holds it, records the authors %s, which name no session as its one writer", apitest.TuplesText(held), seeded.written, row.authors)
 			}
-			var entry *issues.DecisionEntryForTest
+			var entry *nodes.DecisionEntryForTest
 			view := testserver.ReadIssueDecisions(t, seeded.handler, seeded.issueKey)
 			for index := range view.Entries {
 				if held := &view.Entries[index]; held.Document != nil && held.Document.BlockID == "d2" {
@@ -300,8 +300,8 @@ func TestTheDrainNamesTheSessionThatWroteTheFirstVersionHoldingTheBlock(t *testi
 	ctx := context.Background()
 	first := seeded.written - 1
 	if tag, err := database.Pool.Exec(ctx, `
-		insert into document_block_texts (artifact_id, block_id, version, text)
-		select artifact_id, block_id, $3, text from document_block_texts
+		insert into document_block_texts (artifact_id, block_id, version, kept_text)
+		select artifact_id, block_id, $3, text from document_block_history
 		where artifact_id = $1::uuid and block_id = any($2::text[]) and version = $4
 	`, spec.Id, []string{"d2", "g2"}, first, seeded.written); err != nil || tag.RowsAffected() != 2 {
 		t.Fatalf("copy the texts of d2 and g2 at version %d to version %d: %d rows (%v), want 2", seeded.written, first, tag.RowsAffected(), err)

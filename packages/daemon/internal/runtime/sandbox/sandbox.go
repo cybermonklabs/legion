@@ -79,6 +79,7 @@ type Runtime struct {
 	tools                                    Tools
 	pod                                      Pod
 	issueRoles                               []claim.Role
+	freePlaces                               int
 	roleApps                                 appauth.RoleApps
 	roleConfigFiles                          map[claim.Role][]string
 	experimentVariants                       []runtime.Variant
@@ -401,7 +402,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, nativeNATSURLs: opts.NativeNATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
-		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
+		pod: opts.Pod, issueRoles: issueRoles, freePlaces: opts.FreePlaces, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
@@ -943,8 +944,57 @@ func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generat
 	if err != nil {
 		return false, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err)
 	}
-	status := containerStatus(pod, loc.Sandbox.Container)
-	return terminal(pod) && status != nil && status.State.Terminated != nil, nil
+	ended, _ := taskScopeEndedInPod(pod, loc.Sandbox.Container, time.Time{})
+	return ended, nil
+}
+
+func taskScopeEndedInPod(pod *corev1.Pod, container string, launchKnownAt time.Time) (ended, restarted bool) {
+	if pod == nil {
+		return true, false
+	}
+	if pod.UID == "" {
+		return false, false
+	}
+	if terminal(pod) {
+		if len(pod.Status.ContainerStatuses) == 0 {
+			return pod.Spec.NodeName == "", false
+		}
+		if container != "" {
+			ended := taskContainerTermination(pod, container)
+			return ended != nil && (launchKnownAt.IsZero() || ended.FinishedAt.Time.After(launchKnownAt)), false
+		}
+		for _, role := range pod.Spec.Containers {
+			if taskContainerTermination(pod, role.Name) == nil {
+				return false, false
+			}
+		}
+		return len(pod.Spec.Containers) != 0, false
+	}
+	if launchKnownAt.IsZero() || !privatePodPID(pod) {
+		return false, false
+	}
+	status := containerStatus(pod, container)
+	if status == nil {
+		return false, false
+	}
+	if running := status.State.Running; running != nil {
+		restarted := status.RestartCount > 0 && running.StartedAt.Time.After(launchKnownAt)
+		return restarted, restarted
+	}
+	termination := status.State.Terminated
+	return termination != nil && termination.FinishedAt.Time.After(launchKnownAt), false
+}
+
+func taskContainerTermination(pod *corev1.Pod, container string) *corev1.ContainerStateTerminated {
+	status := containerStatus(pod, container)
+	if status == nil || status.State.Running != nil {
+		return nil
+	}
+	return status.State.Terminated
+}
+
+func privatePodPID(pod *corev1.Pod) bool {
+	return !pod.Spec.HostPID && (pod.Spec.ShareProcessNamespace == nil || !*pod.Spec.ShareProcessNamespace)
 }
 
 // recordedPod reads the pod of the locator from the cluster itself. ErrPodGone says that the cluster no
@@ -990,13 +1040,18 @@ func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, g
 	if err != nil {
 		return false, err
 	}
-	status := containerStatus(pod, loc.Sandbox.Container)
-	if terminal(pod) && status != nil && status.State.Terminated != nil {
+	var launchedAt time.Time
+	if launchRecordedAt != nil {
+		launchedAt = *launchRecordedAt
+	}
+	running, _, _ := r.launchers.PreparedTaskStart(loc.Claim, loc.Sandbox.PodUID, generation, nil)
+	if running {
+		return false, nil
+	}
+	ended, restarted := taskScopeEndedInPod(pod, loc.Sandbox.Container, launchedAt)
+	if ended && !restarted {
 		return true, nil
 	}
-	privatePID := !pod.Spec.HostPID && (pod.Spec.ShareProcessNamespace == nil || !*pod.Spec.ShareProcessNamespace)
-	restarted := privatePID && launchRecordedAt != nil && status != nil && status.RestartCount > 0 &&
-		status.State.Running != nil && status.State.Running.StartedAt.Time.After(*launchRecordedAt)
 	return r.launchers.NativeScopeEnded(loc.Claim, loc.Sandbox.PodUID, generation, restarted), nil
 }
 
@@ -1350,8 +1405,14 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		}
 		// A warm pod no issue has adopted is the pool's to keep or delete (keepWarmPool), and one
 		// an issue adopted is swept as that issue's Sandbox once its launch has labelled it with the
-		// issue's tree (ensureSandbox), which it carries from then on.
+		// issue's tree (ensureSandbox), which it carries from then on. One an issue adopted whose
+		// launch neither labelled nor settled it is settled here (settleStrandedGuest).
 		if u.GetLabels()[labelPool] != "" && u.GetLabels()[labelTree] == "" {
+			if u.GetLabels()[labelIssue] != "" && r.now().Sub(u.GetCreationTimestamp().Time) >= grace {
+				if err := r.settleStrandedGuest(ctx, u); err != nil {
+					errs = append(errs, err)
+				}
+			}
 			continue
 		}
 		r.warnPodDrift(u)
@@ -1462,25 +1523,22 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 	if live {
 		return nil
 	}
-	home, err := r.store.IssueSandboxHome(ctx, r.project, issue)
+	home, held, _, err := r.sandboxHome(ctx, issue, tree)
 	if err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
 	}
-	if home == tree {
+	if home != "" && (labelValue(home) == tree || held != "") {
 		return nil
-	}
-	if storedOwnsScopedVolume(u) {
-		kept, err := r.liveOtherSandboxHome(ctx, tree, home)
-		if err != nil {
-			return fmt.Errorf("reconcile orphans: %w", err)
-		}
-		if kept {
-			return nil
-		}
 	}
 	s, err := decodeSandbox(u)
 	if err != nil {
 		return fmt.Errorf("reconcile orphans: decode Sandbox %s: %w", name, err)
+	}
+	if home != "" {
+		if err := r.relabelForHome(ctx, s, home); err != nil {
+			return fmt.Errorf("reconcile orphans: %w", err)
+		}
+		return nil
 	}
 	if err := r.deleteFenced(ctx, s, "sandbox runtime: deleted an orphaned sandbox", "tree", tree); err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)

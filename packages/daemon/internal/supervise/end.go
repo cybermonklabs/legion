@@ -15,6 +15,8 @@ var ErrInTurn = wait.New("the claim's agent is in a turn, and the daemon's end c
 
 var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing was ended")
 
+var errTreeLeft = errors.New("the claim starts in another tree than the one this end was decided in")
+
 func endFenced(c Claim, request RequestEnd) bool {
 	if request.PodUID != "" && locatorPod(c.Locator) != request.PodUID {
 		return true
@@ -26,21 +28,39 @@ func endFenced(c Claim, request RequestEnd) bool {
 	return at != nil && c.LastTurnStart.Truncate(time.Microsecond).After(*at)
 }
 
+func (m *Machine) leftTree(request RequestEnd, now string) bool {
+	if request.Tree == "" || request.Tree == now {
+		return false
+	}
+	m.log.Info("supervise: the claim has left the tree this end was decided in; nothing is ended", "reason", request.Reason,
+		"decidedIn", request.Tree, "tree", now)
+	return true
+}
+
 func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
 	owed, err := m.readBootRelaunch(ctx)
 	if err != nil {
 		return err
 	}
 	if !owed {
-		return nothingToDo(m, ctx, ev)
+		return dropStoppedTurn(m, ctx, ev)
 	}
 	return endSession(m, ctx, ev)
+}
+
+func dropStoppedTurn(m *Machine, ctx context.Context, ev Event) error {
+	request := ev.(RequestEnd)
+	if !request.dropsTurn() || endFenced(m.claim, request) || m.leftTree(request, m.claim.Tree) ||
+		m.endNamesAnotherStart(request) || !m.dropTurn() {
+		return nil
+	}
+	return m.persist(ctx)
 }
 
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
 	m.askEnd(askedEnd(request))
-	if endFenced(m.claim, request) || m.endNamesAnotherStart(request) {
+	if endFenced(m.claim, request) || m.leftTree(request, m.claim.Tree) || m.endNamesAnotherStart(request) {
 		return nil
 	}
 	if request.ProjectRelease && m.launchRecordsNoProcess() {
@@ -61,8 +81,15 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		kind, cut = releaseEnd, "the daemon ended the session in its turn: the project release's bound passed"
 	}
 	release := request.Release && !request.ProjectRelease
+	if m.claim.State == StateWorking && !m.deadTurn() && !request.CutsTurn {
+		m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
+		return ErrInTurn
+	}
+	if request.dropsTurn() {
+		m.dropTurn()
+	}
 	if m.claim.State == StateWorking {
-		if !m.deadTurn() && request.CutsTurn {
+		if !m.deadTurn() {
 			m.log.Info("supervise: the end cuts the claim's turn off", "reason", reason, "projectRelease", request.ProjectRelease)
 			if m.compacting == nil {
 				if err := m.interrupted(ctx, cut, ordinaryEnd); err != nil {
@@ -70,10 +97,6 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 				}
 			}
 			return m.endNow(ctx, kind, release)
-		}
-		if !m.deadTurn() {
-			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
-			return ErrInTurn
 		}
 		m.log.Info("supervise: the daemon's end reached a claim stored working over a process the daemon found gone; ending it here",
 			"reason", reason, "incarnation", m.claim.Locator.Incarnation)
@@ -240,6 +263,9 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 		m.claim.ArchitectExitStep = ""
 	}
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
+	if kind == closeEnd || kind == exitEnd {
+		m.dropTurn()
+	}
 	if kind == askedStopEnd {
 		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))
 		m.stopRow = 0
@@ -252,9 +278,11 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	if kind == releaseEnd && m.claim.UpdateRound != "" {
 		write = m.leaveRoundForRelease
 	}
-	if kind == askedStopEnd && m.claim.Role == claim.RoleArchitect && !m.claim.treeRoot() {
-		stored := write
+	switch stored := write; {
+	case kind == askedStopEnd && m.claim.Role == claim.RoleArchitect && !m.claim.treeRoot():
 		write = func(ctx context.Context) error { return m.durableWrite(ctx, StateQueued, stored) }
+	case m.endReportsOver(kind):
+		write = func(ctx context.Context) error { return m.overWrite(ctx, stored) }
 	}
 	if err := write(ctx); err != nil {
 		return err
@@ -430,6 +458,37 @@ func (m *Machine) endKeepsTask(kind endKind) bool {
 		return !m.claim.treeRoot()
 	}
 	return false
+}
+
+// endReportsOver reports whether an end's write reports the claim's durable state where the write leaves the claim
+// over (ClaimOver): a stop of a worker or an architect, its own exit or another end of its process, or the daemon's
+// end of its session, on a done issue. The claim then runs no process, and a claim that holds task custody is not
+// launched again on a done issue but to start the issue's own retro task (RetroAfterClose), whose new launch a
+// release does not stop, so the daemon's task observation of that state wakes the issue's task reconcile, which
+// releases a task the claim no longer works; an architect's claim holds an owner's task so. An end that leaves the
+// claim queued on an open issue reports nothing, as before. The controller's claim has no issue and holds no task; a
+// child architect's asked stop reports in any case (ended).
+func (m *Machine) endReportsOver(kind endKind) bool {
+	if m.claim.Role == claim.RoleController {
+		return false
+	}
+	return kind == stopEnd || kind == askedStopEnd || kind == exitEnd || kind == daemonEnd
+}
+
+// overWrite makes the claim write write and reports the claim's queued state where the store answers that the write
+// left it over. A write the database did not take owes that report to the write that lands, which makes it only
+// where its own answer is over (makeOwedReports).
+func (m *Machine) overWrite(ctx context.Context, write func(context.Context) error) error {
+	if err := write(ctx); err != nil {
+		if m.owedWrite != nil {
+			m.owedWrite.reports = append(m.owedWrite.reports, owedReport{state: StateQueued, claim: copyClaim(m.claim), ifOver: true})
+		}
+		return err
+	}
+	if ClaimOver(&m.claim) {
+		m.report(copyClaim(m.claim), StateQueued)
+	}
+	return nil
 }
 
 type endStops int

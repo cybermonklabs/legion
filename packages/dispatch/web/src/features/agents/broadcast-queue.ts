@@ -1,14 +1,14 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient } from "@tanstack/react-query";
-
 import { api, type WriteBounds } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
-import type { BroadcastCreated } from "../../api/types";
+import { agentCommentsQuery } from "../../api/queries";
 import { movedToV2 } from "../writes/earlier-conversation-write";
 import type { Unseen } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
+import { defineWriteKind, ofKind, type WriteKind } from "../writes/write-kind";
 import type { Write } from "../writes/write-rows";
-import { defineWriteKind, ofKind, type WriteKind, type Writes } from "../writes/write-store";
+import type { Writes } from "../writes/write-store";
 import { STOPPED_SEND_WORDS } from "../writes/write-words";
 import type { BroadcastRequest, RestoredBroadcast } from "./broadcast-plan";
 
@@ -60,7 +60,7 @@ const keptBroadcast = shape.record({
 
 function refreshRecipients(client: QueryClient, sessions: readonly string[]): void {
   for (const session of sessions) {
-    void client.invalidateQueries({ queryKey: agentMessagesQuery(session).queryKey });
+    void client.invalidateQueries({ queryKey: agentCommentsQuery(session).queryKey });
   }
   void client.invalidateQueries({ queryKey: ["broadcast"] });
 }

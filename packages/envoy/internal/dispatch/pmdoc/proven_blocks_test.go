@@ -17,6 +17,23 @@ func readsBlocksOfAnyLengthOf(start *Node, rendered *RenderedDocument) *WrittenR
 	return ReadBacksOf(start, &longer)
 }
 
+func checksWhatItsOperationRead(t *testing.T, name string, end *RenderedDocument, kept *WrittenReadBack) bool {
+	t.Helper()
+	start := kept.proven.rendered
+	if kept.Tree != nil || kept.refused != nil || start == nil || !end.Layout.reading.Known() {
+		return false
+	}
+	windows, _ := changedFrom(start.Tree.Children, end.Tree.Children)
+	read := len(kept.proven.read)
+	if !start.ReadChanges(end, start.RunsTo(end.Tree), kept).Known() {
+		t.Errorf("%s: the changed blocks decide the operation and not the check of the edit", name)
+	}
+	if more := len(kept.proven.read) - read; more > len(windows) {
+		t.Errorf("%s: after the operation has read its parts, the check of the edit reads %d more, want at most the old text of each of the %d changed places", name, more, len(windows))
+	}
+	return true
+}
+
 func sharingUnchangedBlocks(before, after *Node) *Node {
 	held := map[string]*Node{}
 	for _, block := range before.Children {
@@ -43,8 +60,10 @@ func TestTheChangedBlocksAnswerForTheOperationsOfAnEdit(t *testing.T) {
 		}
 		kept := readsBlocksOfAnyLengthOf(before, start)
 		for step := range 5 {
-			edited, kinds := editor.edit(before, 1+editor.random.IntN(2))
-			after := sharingUnchangedBlocks(before, edited)
+			after, kinds := editor.edit(before, 1+editor.random.IntN(2))
+			if step%2 == 0 {
+				after = sharingUnchangedBlocks(before, after)
+			}
 			if after.Validate() != nil {
 				break
 			}
@@ -67,5 +86,38 @@ func TestTheChangedBlocksAnswerForTheOperationsOfAnEdit(t *testing.T) {
 	t.Logf("%d operations taken, %d of them by their changed blocks, and %d refused", taken, byBlocks, refused)
 	if taken < 500 || 3*byBlocks < taken || refused < 10 {
 		t.Errorf("%d operations were taken, %d of them by their changed blocks, and %d refused; want at least 500, a third of them, and 10", taken, byBlocks, refused)
+	}
+}
+
+func TestTheMarkersBeforeABlockAreCountedOnFromTheLastOne(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(7430, 9))
+	kinds := []string{"bullet_list", "ordered_list", "paragraph", "heading"}
+	compared := 0
+	for range 200 {
+		blocks := make([]*Node, 1+random.IntN(40))
+		for index := range blocks {
+			kind := kinds[random.IntN(len(kinds))]
+			if kind == "heading" && random.IntN(3) > 0 {
+				kind = "bullet_list"
+			}
+			blocks[index] = &Node{Type: kind}
+		}
+		running := markersOf{blocks: blocks}
+		var whole listMarkers
+		asked := 0
+		for index, block := range blocks {
+			if random.IntN(3) == 0 {
+				if got := running.before(index); got != whole {
+					t.Fatalf("before block %d of %d, asked %d times, the markers are %+v, want %+v", index, len(blocks), asked, got, whole)
+				}
+				asked++
+				compared++
+			}
+			whole.next(writtenClass(block))
+		}
+	}
+	if compared < 500 {
+		t.Errorf("compared %d places, want 500", compared)
 	}
 }

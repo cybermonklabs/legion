@@ -235,8 +235,8 @@ def meaning_control(reader, args):
 
 def read_items(reader, wanted, slugs):
     """Every item the hits and the answers' holders name, as goingItemText reads it for its kind,
-    and what those reads name in turn: an issue's primary document, a document's, comment's, ask's
-    or message's issue, and the documents a comment or an ask is on."""
+    and what those reads name in turn: an issue's primary document, a document's, comment's or
+    ask's issue, and the documents a comment or an ask is on."""
     done, items, missing = set(), [], []
     queue = [(kind, ident) for kind, ident in wanted if kind and ident]
     while queue:
@@ -249,7 +249,7 @@ def read_items(reader, wanted, slugs):
             read, error = reader.get("/api/v1/issues/" + quoted)
         elif kind == "document":
             read, error = reader.get("/api/v1/artifacts/" + quoted)
-        elif kind in ("comment", "ask", "message"):
+        elif kind in ("comment", "ask"):
             read, error = reader.get("/api/v1/%ss/%s" % (kind, quoted))
         else:
             missing.append({"kind": kind, "id": ident, "why": NO_READER})
@@ -306,7 +306,11 @@ def load_plan(args):
     re-index deletes their blocks. A delete from refs_forms_owed relays its row into
     refs_one_source_owed, so that queue is cleared after it. The seed's artifact cursor is ended,
     or the next server would seed the loaded documents. --one-source-tables names those tables the
-    database has, since an older build migrates none."""
+    database has, since an older build migrates none. A block's text goes to
+    document_block_text_store, or to the table under it, document_block_texts, in a database from
+    before that view."""
+    block_texts = ("document_block_text_store (artifact_id, block_id, version, kept_text)" if args.text_store == "true"
+                   else "document_block_texts (artifact_id, block_id, version, text)")
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
     by_kind = {}
     for item in items:
@@ -373,8 +377,8 @@ def load_plan(args):
                        "values (%s, %s, %s, %s, %s, %s, %d, %s::timestamptz) on conflict do nothing;"
                        % (lit(ident), lit(block["id"]), lit(node), lit(block.get("type") or "paragraph"),
                           lit(hashlib.sha256(piece).hexdigest()), lit(body[:200]), version, lit(item["read_at"])))
-            out.append("insert into document_block_texts (artifact_id, block_id, version, text) values (%s, %s, %d, %s) on conflict do nothing;"
-                       % (lit(ident), lit(block["id"]), version, lit(body)))
+            out.append("insert into %s values (%s, %s, %d, %s) on conflict do nothing;"
+                       % (block_texts, lit(ident), lit(block["id"]), version, lit(body)))
         stated.append("insert into document_block_versions (artifact_id, version, store_version) values (%s, %d, %d) "
                       "on conflict (artifact_id) do update set version = excluded.version, store_version = excluded.store_version, "
                       "windows_owed_at = null, store_owed_at = null;" % (lit(ident), version, version))
@@ -409,14 +413,7 @@ def load_plan(args):
                       lit(body.get("urgency")), lit(body.get("state")), jsonb(body.get("answer")), jsonb(body.get("resolution")),
                       lit(body.get("created_at")), "null" if on_issue else document_or_null(body.get("artifact_id")),
                       lit(body.get("block_id")), document_or_null(body.get("block_artifact_id"))))
-    for ident, item in sorted(by_kind.get("message", {}).items()):
-        body = item["read"].get("message") or {}
-        if body.get("issue_key") not in rows:
-            continue
-        out.append("insert into messages (id, issue_key, author, body, created_at, target, edited_at, deleted_at) "
-                   "values (%s, %s, %s, %s, coalesce(%s::timestamptz, now()), %s, %s::timestamptz, %s::timestamptz);"
-                   % (lit(ident), lit(body["issue_key"]), jsonb(body.get("author") or {}), lit(body.get("body") or ""),
-                      lit(body.get("created_at")), lit(body.get("target")), lit(body.get("edited_at")), lit(body.get("deleted_at"))))
+
     if loaded_documents:
         ids = "array[" + ", ".join(lit(ident) for ident in sorted(loaded_documents)) + "]::uuid[]"
         for queue in ("refs_grammar_owed", "refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
@@ -478,7 +475,7 @@ def verify(args):
     """With --base, reads back through the local server every item production answered, and holds
     what the card reads of it to production's read: an issue's status, assignee, claim holder and
     children's statuses; the stored markdown of a document's version, which the card's body is cut
-    from; and a comment's and a message's body. With --blocks, holds each block's stored text
+    from; and a comment's body. With --blocks, holds each block's stored text
     (document_block_history), which the card reads a hit's passage by, to production's, from the
     database's own rows as the server left them: no route serves those rows, and the text route
     renders the document service's tree, which a slice of production does not hold."""
@@ -525,12 +522,12 @@ def verify(args):
                 continue
             if local.get("markdown") != item["text"].get("markdown"):
                 problems.append("document %s: its stored markdown differs from production's" % ident)
-        elif kind in ("comment", "message"):
-            local = read_back("/api/v1/%ss/%s" % (kind, quoted))
+        elif kind == "comment":
+            local = read_back("/api/v1/comments/" + quoted)
             if local is None:
                 continue
-            if (local.get(kind) or {}).get("body") != (read.get(kind) or {}).get("body"):
-                problems.append("%s %s: its body differs from production's" % (kind, ident))
+            if (local.get("comment") or {}).get("body") != (read.get("comment") or {}).get("body"):
+                problems.append("comment %s: its body differs from production's" % ident)
         elif kind == "ask":
             unread += 1
             continue
@@ -877,6 +874,7 @@ def main():
     reading.add_argument("--out", default=None)
     loading = commands.add_parser("load-plan")
     loading.add_argument("--corpus", required=True)
+    loading.add_argument("--text-store", required=True, choices=("true", "false"))
     loading.add_argument("--one-source-tables", nargs="*", default=[])
     planning = commands.add_parser("plan-sql")
     planning.add_argument("--plan", required=True)

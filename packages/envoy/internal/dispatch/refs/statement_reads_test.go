@@ -44,7 +44,7 @@ func (r *statementRecorder) WithOwnerReads(_ context.Context, _ store.OwnerRule,
 
 func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, queued := range batch.QueuedQueries {
-		if len(queued.Arguments) > 0 && !boundsAStatement(queued.SQL) {
+		if len(queued.Arguments) > 0 && queued.SQL != store.LocalSettingSQL && !boundsAStatement(queued.SQL) {
 			r.statements = append(r.statements, recordedStatement{sql: queued.SQL, args: queued.Arguments})
 		}
 	}
@@ -152,6 +152,9 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 			t.Fatalf("store the fixture artifacts' counts of versions: %v", err)
 		}
 	}
+	if slices.Contains(names, "messages") {
+		carryMessages(t, tx)
+	}
 	setUserTriggers(t, tx, true, names...)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixture: %v", err)
@@ -161,11 +164,21 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	}
 }
 
+func carryMessages(t testing.TB, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), `select message_comments_make(array(select id from messages))`); err != nil {
+		t.Fatalf("make the comments of the fixture's messages: %v", err)
+	}
+}
+
 func setUserTriggers(t testing.TB, tx pgx.Tx, on bool, tables ...string) {
 	t.Helper()
 	action, state := "disable", "off"
 	if on {
 		action, state = "enable", "on"
+		if _, err := tx.Exec(context.Background(), "set constraints all immediate"); err != nil {
+			t.Fatalf("check the deferred keys of the rows, which ALTER TABLE would refuse to leave pending: %v", err)
+		}
 	}
 	for _, table := range tables {
 		if _, err := tx.Exec(context.Background(), "alter table "+table+" "+action+" trigger user"); err != nil {

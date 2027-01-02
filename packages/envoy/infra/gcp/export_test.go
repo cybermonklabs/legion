@@ -1,6 +1,8 @@
 package gcp
 
 import (
+	"fmt"
+
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -329,4 +331,33 @@ func RefuseClusteredHubFile(authConf, natsImage string, rule natsversion.HubRule
 	s := clusteredHubSettings{name: "envoy-nats", fileConfigMap: "envoy-nats-config-example", authConf: authConf}
 	s.images.nats = natsImage
 	return refuseClusteredHubFile(s, rule)
+}
+
+// SignInFrontendEnvNames names, in order, the settings the sign-in frontend renders from an api
+// entry whose settings are named apiEntry, with the api entry's sign-in block first and its served
+// origins last, for the test of the api entry's settings the frontend does not render.
+func SignInFrontendEnvNames(apiEntry []string) ([]string, error) {
+	base := make(corev1.EnvVarArray, 0, len(apiEntry))
+	for _, name := range apiEntry {
+		base = append(base, valueEnv(name, "example"))
+	}
+	f := &dispatchSignInFrontend{issuer: "https://issuer.example.com", clientID: "example", group: "example",
+		origin: "https://frontend.example.com", clientSecret: dispatchSecretKey{"example", "example"}}
+	env, err := f.env(base, [2]int{0, 0}, [2]int{len(base), len(base)}, dispatchConnectionBudget{})
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(env))
+	for i, setting := range env {
+		args, ok := setting.(corev1.EnvVarArgs)
+		if !ok {
+			return nil, fmt.Errorf("setting %d is a %T", i, setting)
+		}
+		name, ok := args.Name.(pulumi.String)
+		if !ok {
+			return nil, fmt.Errorf("setting %d's name is a %T", i, args.Name)
+		}
+		names = append(names, string(name))
+	}
+	return names, nil
 }

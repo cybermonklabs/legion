@@ -23,7 +23,7 @@ func NewBlockTexts(doc *Node) *BlockTexts {
 
 // Next answers in gained what BlocksGainingText does, and in added each id that no block held before.
 func (t *BlockTexts) Next(after *Node) (gained, added []string) {
-	first, end := changedBlocks(t.blocks, after.Children)
+	first, end := ChangedBlocks(t.blocks, after.Children)
 	gone := t.blocks[first : len(t.blocks)-(len(after.Children)-end)]
 	made := after.Children[first:end]
 	shared := t.repeated > 0

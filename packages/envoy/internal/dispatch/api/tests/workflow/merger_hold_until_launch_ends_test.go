@@ -30,10 +30,9 @@ import (
 // run after the close is held the same way. The hold ends when Dispatch retires the launch, by
 // either of the daemon's two writes: it retires the launch, or it opens the task with the launch's
 // end proof.
-// A recorded end of the launch alone keeps the hold, so the merger's own failing report could still
-// return the work; the daemon then opens the task. Then the held failure starts its fix. The
-// control retires the launch before the check fails: nothing holds the work, and the failure
-// starts the fix at once.
+// Recording the end alone keeps the hold open for the merger's report. The daemon then opens
+// the task and takes the grouped Return. The control retires the launch before the check fails,
+// so the grouped Return is available as soon as the check fails.
 func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 	t.Parallel()
 	const before = "ended before the failure"
@@ -89,6 +88,7 @@ func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 					m.requireHeldFailure(t)
 					endLaunch(end)
 				}
+				m.returnHeldWork(t, nil, "startup")
 				m.requireOneFixStarted(t)
 			})
 		}
@@ -112,8 +112,8 @@ func (m boundMergerFixture) recordMergerEnd(t *testing.T, at time.Time) {
 // with the end proof of launch 1, or records the end of launch 1. A pass that comes after the
 // recorded end ends the hold too, also after a plan kept the merger, stopped the producer's work
 // from merging by itself and added an implementer's task that needs the work and merges: the
-// merger still holds that work, though it no longer merges it (MergedWork). Then the held failure
-// starts its one fix, and a repeated record of the same end starts no other.
+// merger still holds that work, though it no longer merges it (MergedWork). The daemon takes the
+// grouped Return when the hold ends, and a repeated record of the same end starts no other fix.
 func TestAConvertedMergersPassHoldsTheWorkUntilItsWorkerStops(t *testing.T) {
 	t.Parallel()
 	const passAfterEnd = "the pass comes after the recorded end"
@@ -166,6 +166,7 @@ func TestAConvertedMergersPassHoldsTheWorkUntilItsWorkerStops(t *testing.T) {
 				m.requireHeldFailure(t)
 				pass()
 			}
+			m.returnHeldWork(t, nil, "startup")
 			m.requireOneFixStarted(t)
 			if end == "the end of the launch is recorded" {
 				m.recordMergerEnd(t, at)
@@ -180,9 +181,9 @@ func TestAConvertedMergersPassHoldsTheWorkUntilItsWorkerStops(t *testing.T) {
 // fails the required check "CI / Startup" at that head while the merger holds the producer's work.
 // A new plan keeps the work and cancels the converted merger. A plan write does not stop a
 // worker, so the cancelled merger holds the work until the daemon records the end of launch 1.
-// When the end was recorded first, the cancel ends the hold. Either way the held failure then
-// starts its one fix. Each cancel stores its events, announces and counts each once and names each
-// in its answer: when the cancel ends the hold, the workflow.task.changed of the work's fix too.
+// When the end was recorded first, the cancel ends the hold. The daemon then takes the grouped
+// Return. Each cancel stores its events, announces and counts each once and names each in its
+// answer, including the workflow.task.changed when the cancel makes the Return available.
 func TestACancelledConvertedMergerHoldsTheWorkUntilItsWorkerStops(t *testing.T) {
 	t.Parallel()
 	const cancelFirst = "cancelled, then its end is recorded"
@@ -215,6 +216,7 @@ func TestACancelledConvertedMergerHoldsTheWorkUntilItsWorkerStops(t *testing.T) 
 				m.requireHeldFailure(t)
 				cancel(1)
 			}
+			m.returnHeldWork(t, nil, "startup")
 			m.requireOneFixStarted(t)
 		})
 	}
@@ -241,10 +243,9 @@ func requireEveryEventAnnounced(t *testing.T, m boundMergerFixture, changed int6
 // TestARunningDependentHearsOfTheFixThatAMergersReleaseStarts launches a generated merger on the
 // settlement pull request at TaskWorkflowHead, and a tester that needs the merged work and runs
 // beside the merger. The required check "CI / Startup" fails while the merger holds the work, so
-// no fix starts and the tester hears of none. When the merger's release starts the fix (the daemon
-// retires the launch, or closes the merger's task and opens it with the end proof of launch 1),
-// the tester is told once which CI fix of the work is active, as a fix that the CI result starts
-// at once tells it.
+// no fix starts and the tester hears of none. The daemon retires the launch or opens the task
+// with its end proof. The tester hears once which CI fix is active after the daemon takes the
+// grouped Return.
 func TestARunningDependentHearsOfTheFixThatAMergersReleaseStarts(t *testing.T) {
 	t.Parallel()
 	for _, end := range []string{"the launch is retired", "the task is released"} {
@@ -257,7 +258,8 @@ func TestARunningDependentHearsOfTheFixThatAMergersReleaseStarts(t *testing.T) {
 			m.ConfirmAt(t, tester, worker, apitest.TaskWorkflowHead)
 			fixNotices := func() []string {
 				t.Helper()
-				rows, err := m.Database.Pool.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at, id`,
+				rows, err := m.Database.Pool.Query(t.Context(), `select c.body from comments c join comment_mentions m on m.comment_id = c.id
+					where c.issue_key = $1 and m.target = $2 order by c.created_at, c.id`,
 					m.Issue.Key, "session:"+worker.Token)
 				if err != nil {
 					t.Fatal(err)
@@ -290,6 +292,10 @@ func TestARunningDependentHearsOfTheFixThatAMergersReleaseStarts(t *testing.T) {
 			case "the task is released":
 				m.closeAndOpenTask(t)
 			}
+			if pending := fixNotices(); len(pending) != 0 {
+				t.Fatalf("the tester heard of an active fix before the daemon took the Return: %q", pending)
+			}
+			m.returnHeldWork(t, nil, "startup")
 			m.requireOneFixStarted(t)
 			fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
 			if told := fixNotices(); len(told) != 1 || !strings.Contains(told[0], "on check `startup`") || !strings.Contains(told[0], "attempt `"+fix+"`") {
@@ -303,8 +309,8 @@ func TestARunningDependentHearsOfTheFixThatAMergersReleaseStarts(t *testing.T) {
 // on the settlement pull request at TaskWorkflowHead and fails the required check "CI / Startup"
 // there while the merger holds the work. The parent's architect then cancels the issue, and the
 // daemon retires the merger's launch while the issue is closed. A closed issue starts no fix. A
-// person reopens the issue with no new check result: the failure the merger held then starts its
-// one fix.
+// person reopens the issue with no new check result. The daemon can then take the grouped Return
+// for the failure the merger held.
 func TestAMergerRetiredWhileItsIssueIsClosedReleasesTheFailureAtTheReopen(t *testing.T) {
 	t.Parallel()
 	m := newBoundMergerFixture(t)
@@ -320,6 +326,7 @@ func TestAMergerRetiredWhileItsIssueIsClosedReleasesTheFailureAtTheReopen(t *tes
 		t.Fatalf("the closed issue started a fix: %+v", closed.CIFailures)
 	}
 	reopen()
+	m.returnHeldWork(t, nil, "startup")
 	m.requireOneFixStarted(t)
 }
 
@@ -365,16 +372,16 @@ func TestAFailureAMergerHeldLeadsToItsFixAfterAStopReleasesEveryTask(t *testing.
 // cancels the issue, and the required check "CI / Startup" fails at that head while the issue is
 // closed. A closed issue starts no fix. A person reopens the issue with no new check result, and
 // the failure then starts the work's one fix:
-//   - the producer's team holds its task across the close and the reopen: the fix starts at once;
+//   - the producer's team holds its task across the close and the reopen: the daemon takes the grouped Return;
 //   - the daemon released the producer's task before the close: its kept result's fix waits for the
 //     next take, and that take runs it;
 //   - the daemon closes the producer's task while the issue is closed and opens it after the reopen:
 //     the open starts the fix, which waits for the next take, and that take runs it;
 //   - the issue has a child that a person closed before the cancel, and the person reopens that
 //     child where the parent-status rule holds: the write reopens the issue as the child's closed
-//     ancestor, and the fix starts in that write, as the team holds the task.
+//     ancestor, and the daemon takes the grouped Return;
 //
-// The control fails the check while the issue is open: the fix starts at once.
+// The control fails the check and takes the grouped Return while the issue is open.
 func TestAFailureWhileTheIssueIsClosedStartsTheProducersFixAtTheReopen(t *testing.T) {
 	t.Parallel()
 	const ancestor = "a reopen of the issue's child reopens the issue above it"
@@ -398,6 +405,7 @@ func TestAFailureWhileTheIssueIsClosedStartsTheProducersFixAtTheReopen(t *testin
 			if row == "control: the issue is open" {
 				m.publish("no", "fail", "failure")
 				m.requireFailedCheck(t)
+				m.returnHeldWork(t, nil, "startup")
 				m.requireOneFixStarted(t)
 				return
 			}
@@ -424,6 +432,7 @@ func TestAFailureWhileTheIssueIsClosedStartsTheProducersFixAtTheReopen(t *testin
 			}
 			switch row {
 			case "the team holds the task", ancestor:
+				m.returnHeldWork(t, nil, "startup")
 				m.requireOneFixStarted(t)
 			case "the task was released before the close":
 				m.requireNextTakeRunsTheFix(t)

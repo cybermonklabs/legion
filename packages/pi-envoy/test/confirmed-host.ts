@@ -24,6 +24,7 @@ import {
   rowSessionShutdown,
   sessionContext,
   settle,
+  settleUntil,
 } from "./extension-harness";
 import { natsState, response, rowCheck, standInFetch, stillOn } from "./listener-stand-in";
 import type { StandInEnvoy } from "./stand-in-envoy";
@@ -33,6 +34,10 @@ export const RECORDED_SESSION = "ses_recorded";
 export const RECORDED_AGENT = `notifications.agent.${RECORDED_SESSION}`;
 export const RECORDED_STREAM = "stream-recorded";
 export const RECORDED_MESSAGE = "44444444-4444-4444-8444-444444444444";
+
+interface LiveViewControl {
+  readonly push: (data: string, inbox?: string) => void;
+}
 
 export interface JournalRow {
   readonly id: string;
@@ -305,6 +310,7 @@ export interface RecordedHostOptions {
   readonly dropsCardTags?: boolean;
   readonly tellsSaves?: boolean;
   readonly cwd?: string;
+  readonly database?: ReadonlyMap<string, string>;
   readonly dispatch?: RecordedDispatch;
   readonly followedAtListener?: readonly string[];
   readonly leaving?: Promise<void>;
@@ -314,6 +320,11 @@ export interface RecordedHostOptions {
   ) => Promise<Response | undefined> | undefined;
   readonly mode?: "rpc";
   readonly native?: StandInEnvoy;
+  readonly pendingWork?: () => {
+    readonly turnRunning: boolean;
+    readonly backgroundJobs: number;
+    readonly earliestWakeup: string | null;
+  };
   readonly refusesRegistrations?: () => boolean;
   readonly listener?: FollowListener;
   readonly roleHolder?: string;
@@ -373,7 +384,7 @@ export async function bootRecordedHost(
   process.env.DISPATCH_URL = "http://dispatch.test";
   process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
   const tellsSaves = options.tellsSaves !== false;
-  const { sessionDirectory = "/sessions" } = options;
+  const { database, sessionDirectory = "/sessions" } = options;
   const dispatch = options.dispatch ?? new RecordedDispatch();
   const listed = new Map([[first.sessionId, new Set(options.followedAtListener)]]);
   const registrations: {
@@ -491,6 +502,15 @@ export async function bootRecordedHost(
       return journal.branch().at(-1)?.id ?? null;
     },
     getSessionFile: () => join(sessionDirectory, `${journal.sessionId}.jsonl`),
+    ...(database !== undefined && {
+      getStorage: () => ({
+        readText: async (path: string) => {
+          const text = database.get(path);
+          if (text === undefined) throw new Error(`the database has no ${path}`);
+          return text;
+        },
+      }),
+    }),
     getSessionId: () => journal.sessionId,
     ensureOnDisk: async () => {
       onDisk.add(journal.sessionId);
@@ -530,6 +550,7 @@ export async function bootRecordedHost(
     },
     ...(options.dropsCardTags !== true && { withdrawsQueuedCards: true as const }),
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
+    ...(options.pendingWork !== undefined && { pendingWork: options.pendingWork }),
   };
   const endRun = (): void => {
     busy = false;
@@ -547,7 +568,7 @@ export async function bootRecordedHost(
     await fixture.handlers.get(name)?.(event, context);
   };
   const finishSwitch = async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
-    moveTo(next);
+    if (journal !== next) moveTo(next);
     await emit("session_switch", { reason });
     await settle();
   };
@@ -597,6 +618,13 @@ export async function bootRecordedHost(
   await envoyExtension(
     {
       ...fixture.pi,
+      ...(database !== undefined && {
+        pi: {
+          findSessionFiles: async (id: string) =>
+            [...database.keys()].filter((path) => path.endsWith(`${id}.jsonl`)),
+        },
+      }),
+      ...(options.pendingWork !== undefined && { agents: { list: () => [] } }),
       appendEntry: (customType: string, data: unknown) => {
         if (!tellsSaves) journal.refuse({ customType });
         journal.append("custom", { customType, data });
@@ -617,9 +645,12 @@ export async function bootRecordedHost(
       .map((packet) => new TextDecoder().decode(packet.data)),
     ...(native?.sent(subject) ?? []),
   ];
-  const control = (): { readonly push: (data: string, inbox?: string) => void } => {
-    if (native?.isInUse() === true) return { push: (data, inbox) => native.order(data, inbox) };
-    const subscribed = natsState.controls.get(agentStreamControlSubject(journal.sessionId));
+  const openControl = (): LiveViewControl | undefined =>
+    native?.isInUse() === true
+      ? { push: (data, inbox) => native.order(data, inbox) }
+      : natsState.controls.get(agentStreamControlSubject(journal.sessionId));
+  const control = (): LiveViewControl => {
+    const subscribed = openControl();
     if (subscribed === undefined) throw new Error("the live view was never subscribed");
     return subscribed;
   };
@@ -643,6 +674,11 @@ export async function bootRecordedHost(
       return answer;
     });
 
+  const shown = (text: string) =>
+    fixture.deliveries.filter(
+      ({ content, customType }) => customType === "envoy-message" && content.includes(text)
+    );
+
   return {
     dispatch,
     registrations,
@@ -651,10 +687,9 @@ export async function bootRecordedHost(
     typed,
     aborts: () => aborts,
     journal: () => journal,
-    shown: (text: string) =>
-      fixture.deliveries.filter(
-        ({ content, customType }) => customType === "envoy-message" && content.includes(text)
-      ),
+    shown,
+    shownBesideWakes: () =>
+      shown("").filter(({ content }) => !content.includes("arrived with no turn to read")),
     listed: (topic: string) => listed.get(journal.sessionId)?.has(topic) === true,
     listedTopics: (): readonly string[] => [...(listed.get(journal.sessionId) ?? [])],
     queued: (tag: string) => queued.some((input) => input.tag === tag),
@@ -697,8 +732,14 @@ export async function bootRecordedHost(
       request: "announced" | "answered" | "not sent" = "announced"
     ): Promise<void> => {
       busy = true;
-      control().push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
-      await settle();
+      const watch = async (): Promise<void> => {
+        control().push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+        await settle();
+      };
+      await settleUntil(() => openControl() !== undefined);
+      await watch();
+      const frames = agentStreamFramesSubject(journal.sessionId);
+      await settleUntil(() => published(frames).length > 0, watch);
       await emit("agent_start");
       if (request === "announced") await emit("before_provider_request");
       if (request === "answered") {

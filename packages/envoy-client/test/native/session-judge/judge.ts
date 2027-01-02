@@ -50,6 +50,8 @@ export interface Seen {
   readonly copies: readonly Copy[];
   readonly store: string;
   readonly last: bigint;
+  /** @internal The host has a save of the library that is not done, or the library waits to give it once more. */
+  readonly isSaving: boolean;
 }
 
 export class Judge extends Sides {

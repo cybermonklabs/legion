@@ -33,7 +33,7 @@ import (
 
 func instance(pattern string) string {
 	if pattern == native.RoleMailboxPrefix+">" {
-		pattern = native.RoleMailboxPrefix + "*.*.*"
+		pattern = topology.RoleMailStream(0).Prefix() + "*.*.*"
 	}
 	tokens := strings.Split(pattern, ".")
 	for i, token := range tokens {
@@ -1668,7 +1668,8 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 func importSend(t *testing.T, step, account string, kind jwt.ExportType, local string) string {
 	t.Helper()
 	if kind == jwt.Stream {
-		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || strings.HasPrefix(local, native.SessionLivePrefix) || slices.Contains(natsgrant.CICopyAdvisories(), local) {
+		advisory := slices.Contains(natsgrant.CICopyAdvisories(), local) || slices.Contains(natsgrant.WakeReaderAdvisories(), local)
+		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || strings.HasPrefix(local, native.SessionLivePrefix) || advisory {
 			return instance(local)
 		}
 		return ""

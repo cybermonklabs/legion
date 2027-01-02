@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type messageCaller struct {
@@ -55,14 +57,14 @@ const (
 type directMessages struct {
 	t                                          *testing.T
 	tour                                       *testserver.RouteTour
-	f                                          *testserver.SightFixture
+	f                                          *routedrives.SightFixture
 	member, outsider, limited, hidden, visible messageCaller
 }
 
 func newDirectMessages(t *testing.T) *directMessages {
 	t.Helper()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
+	f := routedrives.SightFixtureOn(t, sightTourRig(tour), nil)
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, visiblePerson, "full", "")
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN", `insert into session_projects (session_id, project_key) select unnest($1::text[]), $2`,
 		[]string{visibleAgent, limitedAgent, anotherAgent, askingAgent}, apitest.SightSeen)
@@ -131,9 +133,9 @@ func (d *directMessages) answer(by messageCaller, message, body string) string {
 func (d *directMessages) deliver() {
 	d.t.Helper()
 	testserver.AwaitBackgroundWrites(d.t, d.tour.Served)
-	apitest.SeedExec(d.t, d.f.Rig.Database, "deliver every message to the visible agent", `
-		update message_deliveries d set session_id = $1, state = 'sent' from messages m
-		where m.id = d.message_id and m.target = 'session:' || $1::text`, visibleAgent)
+	apitest.SeedChange(d.t, d.f.Rig.Database, "deliver every message to the visible agent", `
+		update comment_deliveries d set session_id = $1, state = 'sent' from comments c
+		where c.id = d.comment_id and c.direct_session_id = $1`, visibleAgent)
 }
 
 func (d *directMessages) setVisibility(visibility string) {
@@ -148,7 +150,9 @@ func (d *directMessages) setVisibility(visibility string) {
 
 // TestADirectMessageIsHiddenWithTheAgentThatWroteItByV1: an agent of HIDDEN works for a person who is on the project's list, so
 // Dispatch stores what it writes as that person's, with its session beside the name. The control makes the project public
-// again, and everybody then reads every message whole, but the limited member, for whom nothing changes.
+// again, and everybody then reads every message whole, but the limited member, for whom nothing changes. An agent
+// that answered in a conversation that the hidden agent began reads that conversation by its own answer only while the project is
+// public. The history, blocks and corrections of a comment answer the agent's own words alone, so no row asks for them there.
 func TestADirectMessageIsHiddenWithTheAgentThatWroteItByV1(t *testing.T) {
 	t.Parallel()
 	readDirectMessagesOfAHiddenAgent(t, "v1", "/api/v1/events/log", "/blocks", "/history")
@@ -183,8 +187,8 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 	var askedOfAll string
 	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `with sent as (
 			insert into broadcasts (id, author, body, delivery, created_at)
-			select gen_random_uuid(), author, body, 'btw', created_at from messages where id = $1 returning id)
-		update messages set broadcast_id = (select id from sent) where id = $1 returning broadcast_id::text`, askedCopy).Scan(&askedOfAll); err != nil {
+			select gen_random_uuid(), author, body, 'btw', created_at from comments where id = $1 returning id)
+		update comments set broadcast_id = (select id from sent) where id = $1 returning broadcast_id::text`, askedCopy).Scan(&askedOfAll); err != nil {
 		t.Fatalf("make the message a copy of a broadcast: %v", err)
 	}
 	readBroadcasts := func(when string, holds bool) {
@@ -244,12 +248,9 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 			outsider.who: {none, none, none}, visible.who: {none, none, none}, visiblePerson: {none, none, none},
 		}}
 	var own string
-	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `with stored as (
-			insert into messages (target, author, body) values ('session:' || $1::text, jsonb_build_object('kind', 'user', 'id', $2::text), 'What do you do?') returning id, author, created_at
-		), node as (
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-			select 'message', id::text, 'message', 'project', 'live', created_at, author, 0, array['person:' || $2::text, 'session:' || $1::text] from stored
-		) select id::text from stored`, limitedAgent, limited.who).Scan(&own); err != nil {
+	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
+		insert into comments (direct_session_id, author, body) values ($1, jsonb_build_object('kind', 'user', 'id', $2::text), 'What do you do?') returning id::text`,
+		limitedAgent, limited.who).Scan(&own); err != nil {
 		t.Fatalf("plant the limited member's message to their own agent: %v", err)
 	}
 	joinedForLimited := messageConversation{name: "the hidden agent writes in the conversation of a limited member's own agent", word: "hiddenwordfour",
@@ -257,7 +258,21 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 			member.who: {whole, whole, whole}, hidden.who: {whole, whole, whole}, limited.who: {cut, none, cut},
 			outsider.who: {cut, none, cut}, visible.who: {cut, none, cut}, visiblePerson: {cut, none, cut},
 		}}
-	conversations := []messageConversation{begunByHidden, joinedByHidden, askedByOutsider, joinedForLimited, askedByAgent, askedByListed}
+	begunBefore := messageConversation{name: "the older build stored what the hidden agent writes to the visible one, which answers, and the copy moved it", word: "hiddenwordten",
+		ids: []string{uuid.NewString(), uuid.NewString()}, answers: begunByHidden.answers}
+	plantMovedConversation(t, f, begunBefore, visibleAgent)
+	for what, conversation := range map[string]struct {
+		id    string
+		moved bool
+	}{"a post of this build": {begun, false}, "a message that the copy moved": {begunBefore.ids[0], true}} {
+		var session string
+		var moved bool
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select author->'act'->>'session', moved from comments where id = $1`, conversation.id).Scan(&session, &moved); err != nil ||
+			session != apitest.SightHiddenSession || moved != conversation.moved {
+			t.Fatalf("precheck: %s is by the agent %q, moved %t (%v), want by the hidden agent, moved %t", what, session, moved, err, conversation.moved)
+		}
+	}
+	conversations := []messageConversation{begunByHidden, begunBefore, joinedByHidden, askedByOutsider, joinedForLimited, askedByAgent, askedByListed}
 
 	personal := apitest.MintPersonalToken(t, f.Rig.Handler, visiblePerson, "the visible agent's reader", []string{model.ScopeIssueCreate})
 	withoutSession := messageCaller{"a personal token of " + visiblePerson, func(t *testing.T, method, path string, body any) *http.Request {
@@ -346,7 +361,7 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 			if err := json.Unmarshal(row, &event); err != nil {
 				t.Fatal(err)
 			}
-			if strings.HasPrefix(event.Type, "message.") {
+			if strings.HasPrefix(event.Type, "comment.") || strings.HasPrefix(event.Type, "message.") {
 				shown[event.Payload.ID] = true
 			}
 		}
@@ -391,7 +406,7 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 	for _, route := range below {
 		for _, conversation := range conversations {
 			path := "/api/" + version + "/messages/" + conversation.ids[conversation.hidden] + route
-			if response := serve(member.request(t, http.MethodGet, path, nil)); response.Code != http.StatusOK || strings.HasSuffix(route, "blocks") && !strings.Contains(response.Body.String(), conversation.word) {
+			if response := serve(member.request(t, http.MethodGet, path, nil)); response.Code != http.StatusOK || strings.HasSuffix(route, "blocks") && conversation.name != begunBefore.name && !strings.Contains(response.Body.String(), conversation.word) {
 				t.Errorf("%s: the member's read of %s answers %d %.300s", conversation.name, path, response.Code, response.Body.String())
 			}
 			if response := serve(outsider.request(t, http.MethodGet, path, nil)); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), conversation.word) {
@@ -441,8 +456,8 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 	deliver()
 	for _, reader := range []messageCaller{visible, outsider} {
 		reads := reader.who == visible.who
-		if changes, _ := answersOf(reader, "v1", "?after="+url.QueryEscape(cursors[reader.who])); strings.Contains(changes, asked) != reads {
-			t.Errorf("%s reads what changed since the hidden agent alone wrote: %s, want the message that it answered: %t", reader.who, changes, reads)
+		if changes, _ := answersOf(reader, "v1", "?after="+url.QueryEscape(cursors[reader.who])); strings.Contains(changes, "The last one here.") != reads || strings.Contains(changes, asked) {
+			t.Errorf("%s reads what changed since the hidden agent alone wrote: %s, want its words: %t, and never the message that it answered", reader.who, changes, reads)
 		}
 		path := "/api/" + version + "/agents/" + visibleAgent + "/messages"
 		response := serve(reader.request(t, http.MethodGet, path, nil))
@@ -452,8 +467,8 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 			t.Errorf("%s reads %s: %d %s, want the conversation that the hidden agent answered last before the newer question: %t", reader.who, path, response.Code, body, reads)
 		}
 	}
-	apitest.SeedExec(t, f.Rig.Database, "let the hidden agent have answered the member's question for the visible one",
-		`update message_deliveries set reply_id = $2::uuid where message_id = $1::uuid and attempt = 1`, asked, joined)
+	apitest.SeedChange(t, f.Rig.Database, "let the hidden agent have answered the member's question for the visible one",
+		`update comment_deliveries set reply_id = $2::uuid where comment_id = $1::uuid and attempt = 1`, asked, joined)
 	readAnswered := func(when string, everybody bool) {
 		t.Helper()
 		for _, reader := range []messageCaller{member, outsider} {
@@ -473,8 +488,8 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 			}
 		}
 	}
-	apitest.SeedExec(t, f.Rig.Database, "let the hidden agent have answered the broadcast for the visible one",
-		`update message_deliveries set reply_id = $2::uuid where message_id = $1::uuid and attempt = 1`, copied, hiddenAnswer)
+	apitest.SeedChange(t, f.Rig.Database, "let the hidden agent have answered the broadcast for the visible one",
+		`update comment_deliveries set reply_id = $2::uuid where comment_id = $1::uuid and attempt = 1`, copied, hiddenAnswer)
 	readAnswered("while HIDDEN is private", false)
 	reportAgain := func(key string) *httptest.ResponseRecorder {
 		request := apitest.JsonRequest(t, http.MethodPost, "/api/v1/messages/"+asked+"/reply",
@@ -510,32 +525,56 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 	post(hidden, visibleAgent, "While all is public: hiddenwordnine.", asked)
 	readAnswers("control: once HIDDEN is public", true, begunByHidden.word, joinedByHidden.word, "hiddenwordnine")
 
-	const quotedWords = "The quoted words."
-	quoted := post(member, limitedAgent, quotedWords, own)
-	post(member, limitedAgent, "About that.", quoted)
-	apitest.SeedExec(t, f.Rig.Database, "take the parties of a quoted message", `update graph_nodes set parties = null where kind = 'message' and id = $1`, quoted)
-	for _, reader := range []messageCaller{limited, member} {
-		response := serve(reader.request(t, http.MethodGet, "/api/v1/messages/"+own, nil))
-		if reads := strings.Contains(response.Body.String(), quotedWords); response.Code != http.StatusOK || reads != (reader.who == member.who) {
-			t.Errorf("while everything is public, %s reads the text of a message with no parties: %t, want it for the full member alone: %d %s", reader.who, reads, response.Code, response.Body.String())
-		}
-	}
-
 	ownAnswer := post(asking, visibleAgent, "I know it too.", begun)
-	readOwn := func(version, id string) *httptest.ResponseRecorder {
-		return serve(asking.request(t, http.MethodGet, "/api/"+version+"/messages/"+id, nil))
+	readOwn := func(route, id string) *httptest.ResponseRecorder {
+		return serve(asking.request(t, http.MethodGet, "/api/"+strings.Replace(route, "{id}", id, 1), nil))
 	}
-	if response := readOwn("v1", ownAnswer); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), begunByHidden.word) {
+	if response := readOwn("v1/messages/{id}", ownAnswer); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), begunByHidden.word) {
 		t.Errorf("control: once HIDDEN is public, an agent that answered in the hidden agent's conversation reads %d %s there", response.Code, response.Body.String())
 	}
+	followers := []string{"v1/comments/{id}/followers", "v2/comments/{id}/followers"}
+	ofTheConversation := slices.DeleteFunc(append([]string{"v1/messages/{id}", "v2/messages/{id}", "v2/messages/{id}?include=blocks", "v1/messages/{id}/blocks",
+		"v1/messages/{id}/history", "v2/messages/{id}/corrections"}, followers...), func(route string) bool { return !strings.HasPrefix(route, version+"/") })
+	for _, route := range ofTheConversation {
+		if response := readOwn(route, ownAnswer); response.Code != http.StatusOK {
+			t.Errorf("control: once HIDDEN is public, by its own answer there an agent gets %d %s at %s, want 200", response.Code, response.Body.String(), route)
+		}
+	}
 	setVisibility(model.ProjectPrivate)
-	if response, missing := readOwn(version, ownAnswer), readOwn(version, uuid.NewString()); response.Code != missing.Code || response.Body.String() != missing.Body.String() {
-		t.Errorf("HIDDEN is private again: by its own answer an agent reads the hidden agent's conversation by %s: %d %s, want %d %s", version, response.Code, response.Body.String(), missing.Code, missing.Body.String())
+	for _, route := range ofTheConversation {
+		response, missing := readOwn(route, ownAnswer), readOwn(route, uuid.NewString())
+		same := response.Body.String() == missing.Body.String()
+		if slices.Contains(followers, route) {
+			same = apitest.GateRefusalOf(response).Code == apitest.GateRefusalOf(missing).Code
+		}
+		if response.Code != http.StatusNotFound || response.Code != missing.Code || !same {
+			t.Errorf("HIDDEN is private again: by its own answer an agent reads the hidden agent's conversation at %s: %d %s, want %d %s", route, response.Code, response.Body.String(), missing.Code, missing.Body.String())
+		}
 	}
 	if response := reportAgain("while-hidden-is-public"); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), joinedByHidden.word) {
 		t.Errorf("HIDDEN is private again: a report repeated under its key from before gets %d %s, want 404", response.Code, response.Body.String())
 	}
 	readAnswers("HIDDEN is private again", false, begunByHidden.word, joinedByHidden.word, "hiddenwordnine")
+}
+
+// plantMovedConversation stores conversation's first message, by the hidden agent, and its answer as the older build did, and runs
+// the copy that keeps both as comments.
+func plantMovedConversation(t *testing.T, f *routedrives.SightFixture, conversation messageConversation, session string) {
+	t.Helper()
+	execute := func(what, statement string, args ...any) {
+		apitest.SeedExec(t, f.Rig.Database, what, statement, args...)
+	}
+	execute("no bridge for a message", `alter table messages disable trigger write_comment_of_message`)
+	execute(conversation.name, `insert into messages (id, author, body, target, in_reply_to, created_at) values
+			($1, jsonb_build_object('kind', 'user', 'id', $3::text, 'act', jsonb_build_object('session', $4::text)), 'The start: ' || $6, 'session:' || $5::text, null, now() - interval '2 minutes'),
+			($2, jsonb_build_object('kind', 'session', 'id', $5::text), 'Heard: ' || $6, 'session:' || $5::text, $1, now() - interval '1 minute')`,
+		conversation.ids[0], conversation.ids[1], apitest.SightControl, apitest.SightHiddenSession, session, conversation.word)
+	execute("the events of "+conversation.name, `insert into events (seq, type, actor, payload, notify)
+		select 0, case when in_reply_to is null then 'message.created' else 'message.answered' end, author, jsonb_build_object('id', id, 'target', target, 'body', body), false
+		from messages where id = any($1::uuid[]) order by created_at`, conversation.ids)
+	execute("the bridge for a message", `alter table messages enable trigger write_comment_of_message`)
+	execute("the copy, not yet run", `update moved_posts_copy set step = '', cursor = null, done = false`)
+	storetest.CopyMovedPosts(t, f.Rig.Database)
 }
 
 // TestWhyADeliveryFailedIsHiddenWithTheAgentThatSaidIt: the hidden agent took over from the visible one, and reports for it that a
@@ -599,12 +638,12 @@ func TestWhyADeliveryFailedIsHiddenWithTheAgentThatSaidIt(t *testing.T) {
 		t.Fatalf("the outsider tries once more to deliver the message: %d %s, want 201", response.Code, response.Body.String())
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
-	apitest.SeedExec(t, f.Rig.Database, "deliver the second attempt to the visible agent",
-		`update message_deliveries set session_id = $2, state = 'sent' where message_id = $1::uuid and attempt = 2`, failing, visibleAgent)
+	apitest.SeedChange(t, f.Rig.Database, "deliver the second attempt to the visible agent",
+		`update comment_deliveries set session_id = $2, state = 'sent' where comment_id = $1::uuid and attempt = 2`, failing, visibleAgent)
 	if response := report(apitest.SightHiddenSession, "the-second-report", 2, "error", failure); response.Code != http.StatusOK {
 		t.Fatalf("the hidden agent reports that the second attempt failed: %d %s", response.Code, response.Body.String())
 	}
-	apitest.SeedExec(t, f.Rig.Database, "keep the answer of an attempt that failed while its request waited", `
+	apitest.SeedChange(t, f.Rig.Database, "keep the answer of an attempt that failed while its request waited", `
 		update request_keys set response = convert_to((convert_from(response, 'UTF8')::jsonb || jsonb_build_object('state', 'failed', 'error', $2::text))::text || E'\n', 'UTF8')
 		where idempotency_key = $1`, "one-more-attempt", failure)
 	if response := report(apitest.SightHiddenSession, "the-answer-after-it", 2, "body", "It works now."); response.Code != http.StatusCreated {

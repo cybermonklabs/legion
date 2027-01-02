@@ -221,6 +221,9 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		return shimwire.LauncherStart{}, err
 	}
 	slot, _ := spec.Claim.Slot()
+	if runtime.Of(spec.Backend) == runtime.BackendClaude {
+		spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
+	}
 	s := &start{in: in, spec: spec, slot: slot, stateHome: launcher.RoleStateHome(string(slot)), dir: GenerationDir(spec.Generation),
 		prompt: prompt, secrets: maps.Clone(spec.Secrets)}
 	if s.secrets == nil {
@@ -651,7 +654,7 @@ func (s *start) agentOrder(c claudeStart) (*shimwire.LauncherAgentOrder, error) 
 		Directory:  directory,
 		Executable: rolestart.ClaudeCodeBinary(s.stateHome, spec.Generation), Model: spec.Model,
 		RoleTextFile: s.promptPath(), PluginDirs: []string{claudePluginDir},
-		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries, ProviderEnvDir: s.in.ProviderEnvDir,
+		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries, CutTurn: spec.CutTurn, ProviderEnvDir: s.in.ProviderEnvDir,
 	}
 	if c.resume {
 		order.Conversation = c.session

@@ -233,7 +233,7 @@ func (s *SessionConsumers) forgetRestartRecord(name string) {
 // ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
 // (cmd/listener repairRegistered).
 func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID string) (uint64, bool, error) {
-	record, recorded, err := s.resumeRecordBy(ctx, sessionID, streamID, s.client.LastStoredMessage)
+	record, recorded, err := s.resumeRecordBy(ctx, sessionID, streamID, s.client.LastStoredMessage, s.returnOf(sessionID))
 	return record.Floor, recorded, err
 }
 
@@ -245,7 +245,7 @@ func (s *SessionConsumers) RecordedStart(ctx context.Context, sessionID, streamI
 	if s.fresh != nil {
 		return 0, nil
 	}
-	record, recorded, err := s.resumeRecordBy(ctx, sessionID, streamID, s.client.LastStoredMessage)
+	record, recorded, err := s.resumeRecordBy(ctx, sessionID, streamID, s.client.LastStoredMessage, s.returnOf(sessionID))
 	if err != nil || !recorded || record.ofReturn {
 		return 0, err
 	}
@@ -254,8 +254,7 @@ func (s *SessionConsumers) RecordedStart(ctx context.Context, sessionID, streamI
 
 type lastStoredRead func(ctx context.Context, subject string) (StoredMessage, error)
 
-func (s *SessionConsumers) resumeRecordBy(ctx context.Context, sessionID, streamID string, last lastStoredRead) (SessionResumeRecord, bool, error) {
-	back := s.returnOf(sessionID)
+func (s *SessionConsumers) resumeRecordBy(ctx context.Context, sessionID, streamID string, last lastStoredRead, back SessionReturn) (SessionResumeRecord, bool, error) {
 	stored, err := last(ctx, SessionResumeSubject(sessionID))
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		record, recorded := back.record(streamID)

@@ -89,16 +89,18 @@ instance (c : Call) (b : Int64) : Decidable (Splits c b) := by unfold Splits; in
 
 /-- `checkpointKeepsPairs`: no `Compact.CoversTo` between the reply that made a call (the last
 `Reply` before its `ToolPlanned`) and the call's result, none at or below the newest checkpoint's,
-and none above the newest event applied. The second half ties a call's `opened` to that reply: the
-step of a reply records each call it plans with `opened` = the reply's seq, before its
-`ToolPlanned`. -/
+none above the newest event applied, and none above the newest request an answered reply held
+(`shown`), so no result the model has not read is covered. The second half ties a call's `opened`
+to that reply: the step of a reply records each call it plans with `opened` = the reply's seq,
+before its `ToolPlanned`. -/
 def CheckpointKeepsPairs (st : State → Event → State × List Effect) : Prop :=
   (∀ (s : State) (e : Event) (m : String) (b : Int64),
-    .compact m b ∈ (st s e).2 → s.floor < b ∧ b ≤ s.seq ∧ ∀ c ∈ s.calls, ¬ Splits c b) ∧
-  (∀ (s : State) (q t k : Int64) (cs : List ToolCall) (f : Bool) (u : Fault) (id : String)
+    .compact m b ∈ (st s e).2 →
+      s.floor < b ∧ b ≤ s.seq ∧ b ≤ s.shown ∧ ∀ c ∈ s.calls, ¬ Splits c b) ∧
+  (∀ (s : State) (q t k r : Int64) (cs : List ToolCall) (f : Bool) (u : Fault) (id : String)
       (p : Placement),
-    .planTool id p ∈ (st s (.reply q t k cs f u)).2 →
-    ∃ c ∈ (st s (.reply q t k cs f u)).1.calls, c.id = id ∧ c.opened = q ∧ c.status = .planning)
+    .planTool id p ∈ (st s (.reply q t k r cs f u)).2 →
+    ∃ c ∈ (st s (.reply q t k r cs f u)).1.calls, c.id = id ∧ c.opened = q ∧ c.status = .planning)
 
 /-- A call that may have a process: its `RunTool` was emitted, or it started. -/
 def mayHaveProcess (c : Call) : Bool :=
@@ -130,27 +132,35 @@ def EndsTurnAfterAllResults (st : State → Event → State × List Effect) : Pr
     ∃ who ins, (st s (.toolResult q id r)).2 = [.endTurn .done ins who] ∧
       ∃ c ∈ (st s (.toolResult q id r)).1.calls, c.id = who ∧ c.turn = s.turn ∧ c.endsTurn = true)
 
+/-- The code a failed compaction stops its turn with: `history_refused` when the compaction was the
+repair of a window a provider refused for good, since the window did not overflow, else
+`context_overflow`. -/
+def failedCompactionCode (historyRefused : Bool) : TurnCode :=
+  if historyRefused then .historyRefused else .contextOverflow
+
 /-- `limitKillsRunning`, in three parts. A cost limit on the starting or running turn emits the
 stop's records (`cancel_applied` with `cost_limit`, a kill of each call that may have a process),
 runs no call and changes no state, so the stop applies at its `cancel_applied` alike for the holder
-and a replay. A failed compaction stops the turn at its own record: `cancel_applied` with
-`context_overflow`, the kills, no run, a standing cancel with that code, and the turn's end at once
-when no call is open. A `cancel_applied` of the current turn, with or without a standing cancel,
-leaves a standing cancel with its code, runs no call, and ends a running turn with that code at once
-when no call has a process left. -/
+and a replay. A failed compaction stops the turn at its own record: `cancel_applied` with its code
+(`failedCompactionCode`), the kills, no run, a standing cancel with that code, and the turn's end
+with that code at once when no call is open. A `cancel_applied` of the current turn, with or
+without a standing cancel, leaves a standing cancel with its code, runs no call, and ends a running
+turn with that code at once when no call has a process left. -/
 def LimitKillsRunning (st : State → Event → State × List Effect) : Prop :=
   (∀ s : State, s.lost = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
     (∃ ks, .applyCancel s.turn ks .costLimit ∈ (st s (.limitReached s.turn)).2) ∧
     (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.limitReached s.turn)).2) ∧
     (∀ id, .runTool id ∉ (st s (.limitReached s.turn)).2) ∧
     (st s (.limitReached s.turn)).1 = s) ∧
-  (∀ s : State, s.lost = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
-    (∃ ks, .applyCancel s.turn ks .contextOverflow ∈ (st s .compactFailed).2) ∧
-    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s .compactFailed).2) ∧
-    (∀ id, .runTool id ∉ (st s .compactFailed).2) ∧
-    (st s .compactFailed).1.cancel ≠ .none ∧ (st s .compactFailed).1.code = .contextOverflow ∧
+  (∀ (s : State) (r : Bool), s.lost = false → (s.phase = .starting ∨ s.phase = .running) →
+    s.cancel = .none →
+    (∃ ks, .applyCancel s.turn ks (failedCompactionCode r) ∈ (st s (.compactFailed r)).2) ∧
+    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.compactFailed r)).2) ∧
+    (∀ id, .runTool id ∉ (st s (.compactFailed r)).2) ∧
+    (st s (.compactFailed r)).1.cancel ≠ .none ∧
+    (st s (.compactFailed r)).1.code = failedCompactionCode r ∧
     (s.phase = .running → (∀ c ∈ s.calls, c.status = .done) →
-      ∃ ins, .endTurn .contextOverflow ins "" ∈ (st s .compactFailed).2)) ∧
+      ∃ ins, .endTurn (failedCompactionCode r) ins "" ∈ (st s (.compactFailed r)).2)) ∧
   (∀ (s : State) (q : Int64) (code : TurnCode), s.lost = false → s.seq < q → s.phase ≠ .idle →
     s.cancel ≠ .cancelled →
     (st s (.cancelApplied q s.turn code)).1.cancel = .cancelled ∧

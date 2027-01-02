@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,6 +46,7 @@ type TourStep struct {
 	Missing           []TourMissing
 	NoCredential      apicode.Code
 	ReplayMoves       []string
+	NeverKept         bool
 	RefusesUndeclared bool
 	UndeclaredCode    apicode.Code
 	Unowned           bool
@@ -86,9 +88,9 @@ func (missing TourMissing) Naming(t *testing.T, tour *RouteTour, route core.ApiR
 	return request
 }
 
-func JudgesItsWriterByBody(kind core.CallerKindForTest) bool {
+func JudgesItsWriterByBody(kind routing.CallerKind) bool {
 	switch kind {
-	case core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerStepWriterForTest, core.CallerIssuePlanForTest:
+	case routing.CallerLegionDaemon, routing.CallerRoleHolderDaemon, routing.CallerStepWriter, routing.CallerIssuePlan:
 		return true
 	}
 	return false
@@ -115,7 +117,7 @@ func (tour *RouteTour) ServeBeside(rows ...core.RouteRowForTest) {
 
 // Table is the routes of the tour's server and those of ServeBeside.
 func (tour *RouteTour) Table() []core.ApiRouteForTest {
-	return slices.Concat(api.ServerRoutesForTest(tour.Served), tour.beside)
+	return slices.Concat(ServedRoutes(tour.Served), tour.beside)
 }
 
 func (tour *RouteTour) Send(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *httptest.ResponseRecorder {
@@ -126,7 +128,7 @@ func (tour *RouteTour) Send(t *testing.T, route core.ApiRouteForTest, request To
 func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *http.Request {
 	t.Helper()
 	target := route.Pattern
-	for _, name := range core.PatternWildcards(route.Pattern) {
+	for _, name := range routing.PatternWildcards(route.Pattern) {
 		value, named := request.Path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, route.Pattern)
@@ -205,16 +207,6 @@ func Toured(route core.ApiRouteForTest) bool {
 	return core.ApiRouteV2BoundForTest(route) && !route.AtSecondAddress() && !MadeUp(route)
 }
 
-func v2BoundRoutes(table []core.ApiRouteForTest) map[string]core.ApiRouteForTest {
-	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range table {
-		if Toured(route) {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
-	return routes
-}
-
 func DeclaredQueryKeys(route core.ApiRouteForTest) []string {
 	keys := []string{}
 	if !route.NoSession {
@@ -265,7 +257,23 @@ func NewTourContract(t *testing.T) *TourContract {
 
 func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContract {
 	t.Helper()
-	contract, err := loadTourContract(api.OpenAPIDocumentPathOfForTest(version))
+	return NewDocumentContract(t, api.OpenAPIDocumentPathOfForTest(version))
+}
+
+func NewDocumentContract(t *testing.T, path string) *TourContract {
+	t.Helper()
+	contract, err := loadTourContract(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return contract
+}
+
+// NewTourContractOver takes its document, since the committed one states no route of a module that a
+// test composes.
+func NewTourContractOver(t *testing.T, document []byte) *TourContract {
+	t.Helper()
+	contract, err := tourContractOver(api.OpenAPIV2DocumentPath, document)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +281,15 @@ func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContra
 }
 
 func loadTourContract(path string) (*TourContract, error) {
-	contract, err := loadTourContractAt(path)
+	document, err := committedOpenAPI[path]()
+	if err != nil {
+		return nil, fmt.Errorf("read the committed %s: %w", path, err)
+	}
+	return tourContractOver(path, document)
+}
+
+func tourContractOver(path string, document []byte) (*TourContract, error) {
+	contract, err := tourContractAt(path, document)
 	if err != nil || path != api.OpenAPIV2DocumentPath {
 		return contract, err
 	}
@@ -282,13 +298,17 @@ func loadTourContract(path string) (*TourContract, error) {
 }
 
 func loadTourContractAt(path string) (*TourContract, error) {
-	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
-	if err != nil {
-		return nil, err
-	}
 	document, err := committedOpenAPI[path]()
 	if err != nil {
 		return nil, fmt.Errorf("read the committed %s: %w", path, err)
+	}
+	return tourContractAt(path, document)
+}
+
+func tourContractAt(path string, document []byte) (*TourContract, error) {
+	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
+	if err != nil {
+		return nil, err
 	}
 	return TourContractOf(location, document)
 }
@@ -392,6 +412,7 @@ func AwaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
 	t.Helper()
 	EnsureRelayBeside(t, database)
 	testwait.Until(t, "every delivery intent of the tour settled and every event the outbox can publish now published (the pending intents, the unpublished events)", func() (string, bool) {
+		RelayBesideOnce(t, database)
 		var intents, events int
 		var hold string
 		if err := database.Pool.QueryRow(context.Background(), `

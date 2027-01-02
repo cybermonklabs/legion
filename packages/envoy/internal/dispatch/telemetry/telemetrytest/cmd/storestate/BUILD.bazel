@@ -9,6 +9,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
     ],
@@ -29,7 +30,7 @@ go_test(
     ],
     embed = [":storestate_lib"],
     deps = [
-        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/testwait",
     ],

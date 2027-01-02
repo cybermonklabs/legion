@@ -60,7 +60,7 @@ func TestAServerWithNoHookSetTakesProductionsSteps(t *testing.T) {
 	}
 
 	server.ListAnswers = requestkit.NewListAnswerCache(1 << 20)
-	listed := core.ListAnswerKeyFor(httptest.NewRequest(http.MethodGet, "/api/v2/issues/CORE-1/events", nil), eventFeedV2Route, "CORE-1", "")
+	listed := core.ListAnswerKeyFor(httptest.NewRequest(http.MethodGet, "/api/v2/issues/CORE-1/events", nil), eventFeedV2Route, "CORE-1", "", core.ListReadBegun{})
 	server.WriteKeptListAnswer(httptest.NewRecorder(), listed, core.ListAnswerBytes("[]\n"), false, true)
 	if _, kept := server.ListAnswers.Get(listed); !kept {
 		t.Error("a list read does not keep its answer")

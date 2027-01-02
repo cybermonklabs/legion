@@ -18,9 +18,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -513,19 +515,11 @@ func TestBatchesOfATextThatAnotherBlockHeldLeaveTheIndexOfOnePass(t *testing.T) 
 func TestAPassRecordsTheTextOfABlockOverALaterOne(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
-		name, keep string
+		name string
+		keep func(*testing.T, *store.Store)
 	}{
-		{name: "as this release keeps the texts"},
-		{name: "as a later release keeps a text outside the table", keep: `
-			create table texts_kept_elsewhere as
-				select artifact_id, block_id, version, text from document_block_texts where text is not null;
-			create or replace view document_block_history (artifact_id, block_id, version, present, text, text_sha256, opening) as
-				select t.artifact_id, t.block_id, t.version, kept.text is not null, kept.text,
-				       encode(sha256(convert_to(kept.text, 'UTF8')), 'hex'), left(kept.text, 300)
-				from document_block_texts t
-				left join texts_kept_elsewhere elsewhere using (artifact_id, block_id, version)
-				cross join lateral (select coalesce(t.text, elsewhere.text) as text) kept;
-			update document_block_texts set text = null`},
+		{name: "with each text in its row"},
+		{name: "with each past text in its version alone", keep: refstest.ShortenEveryPastText},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
@@ -552,28 +546,27 @@ func TestAPassRecordsTheTextOfABlockOverALaterOne(t *testing.T) {
 					t.Fatalf("leave the rows of the release before: %v", err)
 				}
 			}
-			if form.keep != "" {
-				if _, err := database.Pool.Exec(ctx, form.keep); err != nil {
-					t.Fatalf("keep the texts outside the table: %v", err)
-				}
+			if form.keep != nil {
+				form.keep(t, database)
 			}
-			d.edit(t, func(tree *pmdoc.Node) *pmdoc.Node {
-				return appended(t, "A fourth text.")(reworded(t, 0, "The first text.")(tree))
-			})
+			compactionExec(t, database, `update document_block_versions set version = null where artifact_id = $1`, d.id)
+			d.edit(t, reworded(t, 0, "The first text."))
 			if version := blockIndexAt(t, database, d.id); version != nil {
 				t.Fatalf("the edit indexed version %d itself, so no pass completes the document", *version)
 			}
+			compactionExec(t, database, `update document_block_versions set texts_written_at = now() - interval '13 hours' where artifact_id = $1`, d.id)
 			pass("of the third version")
 			for block, text := range d.newest().blocks {
 				if recorded, err := refs.CurrentBlockText(ctx, database.Pool, d.id, block); err != nil || recorded != text {
 					t.Errorf("the newest recorded text of block %s is %q (%v), want %q", block, recorded, err, text)
 				}
 			}
-			var again bool
+			var again, told bool
 			if err := database.Pool.QueryRow(ctx, `
-				select exists (select 1 from document_block_text_store where artifact_id = $1 and block_id = $2 and version > 1)
-			`, d.id, sound).Scan(&again); err != nil || again {
-				t.Errorf("the text of block %s, which never changed, is recorded once more: %t (%v)", sound, again, err)
+				select exists (select 1 from document_block_text_store where artifact_id = $1 and block_id = $2 and version > 1),
+				       (select texts_written_at > now() - interval '1 hour' from document_block_versions where artifact_id = $1)
+			`, d.id, sound).Scan(&again, &told); err != nil || again || !told {
+				t.Errorf("the text of block %s, which never changed, is recorded once more: %t; the compaction hears of the texts: %t (%v)", sound, again, told, err)
 			}
 		})
 	}
@@ -613,9 +606,13 @@ func randomBatches(t *testing.T, database *store.Store, service *Service, run in
 	keepRows(t, database, d.id, "before", indexRows)
 
 	d.batches, service.blockBatchSize = 0, 1+random.IntN(6)
-	edits, kills, edited := random.IntN(5), random.IntN(4), false
+	edits, kills, edited, counted := random.IntN(5), random.IntN(4), false, false
 	d.between = func() error {
 		d.look(t)
+		if !counted {
+			counted = true
+			requireBlockCensus(t, database, what+", between two batches")
+		}
 		switch turn := random.IntN(3); {
 		case turn == 0 && kills > 0:
 			kills--
@@ -642,6 +639,20 @@ func randomBatches(t *testing.T, database *store.Store, service *Service, run in
 	d.requireIndexOfOnePass(t, what, edited)
 	t.Logf("%s: %d batches of at most %d writes, %d versions, edited between batches: %t", what, d.batches, service.blockBatchSize, len(d.versions), edited)
 	return d.batches > 1
+}
+
+func requireBlockCensus(t *testing.T, database *store.Store, what string) {
+	t.Helper()
+	report, err := graphcensus.StoreCensus(testwait.Context(t), database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("%s: take the store census: %v", what, err)
+	}
+	for _, kind := range report.Kinds {
+		if kind.Kind == refs.BlockNodeKind && (kind.Rows == 0 || kind.RowDifferences+kind.NodeDifferences != 0) {
+			t.Errorf("%s: the census of %d block rows reads the differences %+v and %+v, want rows and no difference",
+				what, kind.Rows, kind.ReportedRows, kind.ReportedNodes)
+		}
+	}
 }
 
 func TestEachBatchPublishesItsOwnEventAfterItsCommit(t *testing.T) {

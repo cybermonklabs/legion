@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -93,8 +94,9 @@ func advisoryArgs(locks []turnLock) []any {
 	return []any{args}
 }
 
-const ownersTryLockShared = `select listed.lock_key from pg_catalog.unnest($2::text[]) as listed(lock_key)
-	where pg_catalog.pg_try_advisory_xact_lock_shared($1, pg_catalog.hashtext(listed.lock_key))`
+const ownersBusyShared = `select listed.lock_key from pg_catalog.unnest($2::text[]) as listed(lock_key)
+	where not pg_catalog.pg_try_advisory_xact_lock_shared($1, pg_catalog.hashtext(listed.lock_key))
+	order by pg_catalog.hashtext(listed.lock_key)`
 
 func (l turnLock) tryAnswer() string {
 	if l.ofOwner() {
@@ -104,14 +106,31 @@ func (l turnLock) tryAnswer() string {
 }
 
 func turnTryStatement(locks []turnLock, mode turnMode) (string, []any) {
-	if !locks[0].ofOwner() {
-		try := strings.Replace(advisoryFunction(mode), "pg_", "pg_try_", 1)
-		return "select listed.arg from " + listedAdvisories +
-			" where " + try + "(" + locks[0].advisory.inSpace(locks[0].advisory.ofListed()) + ")", advisoryArgs(locks)
+	if advisory := locks[0].advisory; !locks[0].ofOwner() {
+		names := "select listed.arg from " + listedAdvisories + " where "
+		if mode != turnShared {
+			return names + "pg_try_advisory_xact_lock(" + advisory.inSpace(advisory.ofListed()) + ")", advisoryArgs(locks)
+		}
+		busy := names + "not pg_try_advisory_xact_lock_shared(" + advisory.inSpace(advisory.ofListed()) + ")"
+		if len(locks) > 1 {
+			busy += " order by " + advisory.keyOfListed()
+		}
+		return busy, advisoryArgs(locks)
 	}
 	_, args := turnStatement(locks, mode)
 	if mode == turnShared {
-		return ownersTryLockShared, args
+		return ownersBusyShared, args
 	}
 	return ownersTryLock, args
+}
+
+func foundBusy(locks []turnLock, mode turnMode, answered []string) []turnLock {
+	if mode != turnShared {
+		return slices.DeleteFunc(slices.Clone(locks), func(lock turnLock) bool { return slices.Contains(answered, lock.tryAnswer()) })
+	}
+	busy := make([]turnLock, len(answered))
+	for index, name := range answered {
+		busy[index] = locks[slices.IndexFunc(locks, func(lock turnLock) bool { return lock.tryAnswer() == name })]
+	}
+	return busy
 }

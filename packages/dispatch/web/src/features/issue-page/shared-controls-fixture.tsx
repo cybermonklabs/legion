@@ -13,11 +13,9 @@ import { artifact as specDocument } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import {
-  focusBorder,
   focusRing,
   hasFocusVisibleRing,
   PAGE_COLORS,
-  pageField,
   THEME_COLORS,
   THEME_TINTS,
 } from "../../theme/classes";
@@ -121,13 +119,7 @@ const FOCUS_VARIANTS: readonly string[] = [
 ];
 
 const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
-  [
-    focusBorder,
-    focusRing,
-    focusVisibleRing,
-    hasFocusVisibleRing,
-    ...tokens(pageField).filter((token) => token.startsWith("focus:")),
-  ].flatMap(tokens)
+  ["focus:border-focus", focusRing, focusVisibleRing, hasFocusVisibleRing].flatMap(tokens)
 );
 
 const FOCUS_INDICATOR = /^(?:border(?:-[xytrblse])?|ring(?:-offset)?|outline)-/;

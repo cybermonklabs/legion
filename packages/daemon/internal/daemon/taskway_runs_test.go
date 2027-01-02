@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -48,6 +49,38 @@ func TestAStateOfItsLauncherWorksAClaimOfTheNewWay(t *testing.T) {
 	child.Agent.Turn = ""
 	runs.AgentStateTold(token, "pod-uid-"+string(token), 3, child)
 	wantMachineState(t, sup, m, supervise.StateIdle, "the turn its launcher reported as over")
+}
+
+func TestTheKeyOfAPanesAgentReachesItsMachine(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	m, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleArchitect,
+		Session: "ses-1", Generation: 7, State: supervise.StateReady,
+		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "pane-7", Tmux: &runtime.TmuxLocator{Pane: "%7", Generation: 7}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := newTaskwayRuns()
+	registry := taskway.NewRegistry()
+	runs.serve(taskway.NewAgents(), registry, sup.post, recordsRuns{}, time.Now, quietLogger())
+	registry.Ordered(token, taskway.Run{Generation: 7})
+	key := strings.Repeat("k", 43)
+	runs.AgentStateTold(token, "", 3, shimwire.LauncherChild{Generation: 7, PID: 42, ProcessKey: key,
+		Agent: &shimwire.LauncherAgent{Session: "ses-1", Conversation: "conv-1", Turn: "turn-1"}})
+	wantMachineState(t, sup, m, supervise.StateWorking, "the open turn its launcher reported")
+	if got := m.ProcessKey(); got != key {
+		t.Errorf("the machine knows its process by the key %q, want %q, which the launcher told", got, key)
+	}
+	if got := sup.KeyHolders(key); !slices.Equal(got, []claim.Token{token}) {
+		t.Errorf("the supervisor finds the claims %v by that key, want %s", got, token)
+	}
+	if got := sup.KeyHolders(strings.Repeat("x", 43)); len(got) != 0 {
+		t.Errorf("the supervisor finds the claims %v by a key that no launcher told, want none", got)
+	}
 }
 
 func wantMachineState(t *testing.T, sup *supervisor, m *supervise.Machine, want supervise.ClaimState, why string) {
@@ -226,6 +259,54 @@ func agentChild(generation uint64, turn string) shimwire.LauncherChild {
 		Agent: &shimwire.LauncherAgent{Session: "ses-1", Conversation: "conv-1", Turn: turn}}
 }
 
+func TestOnlyTheEndOfATurnThatIsSettledIsToldToTheClaimsMachine(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		change func(*shimwire.LauncherTurnEnd)
+		told   bool
+	}{
+		"a turn that completed":        {told: true},
+		"a turn that a person stopped": {change: func(e *shimwire.LauncherTurnEnd) { e.Reason = "stopped" }, told: true},
+		"a turn that failed with no new try": {change: func(e *shimwire.LauncherTurnEnd) {
+			e.Reason, e.Error = "failed", &shimwire.LauncherTurnError{Message: "the model refused"}
+		}, told: true},
+		"a turn that failed and gets a new try": {change: func(e *shimwire.LauncherTurnEnd) {
+			e.Reason, e.Error, e.NextTry = "failed", &shimwire.LauncherTurnError{Message: "overloaded"}, time.Now().Add(time.Minute)
+		}},
+		"a turn that the end of its run cut off": {change: func(e *shimwire.LauncherTurnEnd) { e.Reason = "interrupted" }},
+		"a turn that asked the model nothing":    {change: func(e *shimwire.LauncherTurnEnd) { e.Unasked = true }},
+		"a compaction":                           {change: func(e *shimwire.LauncherTurnEnd) { e.Compaction = true }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+			registry := taskway.NewRegistry()
+			registry.Ordered(token, taskway.Run{Generation: 7, PodUID: "pod-1"})
+			told := newToldEvents(true)
+			runs := newTaskwayRuns()
+			runs.serve(taskway.NewAgents(), registry, told.post, recordsRuns{}, time.Now, quietLogger())
+			ended := turnEnd(7, "ses-1", "turn-1", 1)
+			if tc.change != nil {
+				tc.change(&ended.End)
+			}
+			if err := runs.TurnEnded(t.Context(), token, "pod-1", ended); err != nil {
+				t.Fatalf("the end of the turn = %v, want it saved and answered", err)
+			}
+			got := told.of(token)
+			if !tc.told {
+				if len(got) != 0 {
+					t.Errorf("the machine was told %+v, want nothing of a turn that is not settled", got)
+				}
+				return
+			}
+			want := supervise.Event(supervise.StreamTurnEnd{Claim: token, Generation: 7, Saved: "turn-1"})
+			if len(got) != 1 || got[0] != want {
+				t.Errorf("the machine was told %+v, want only %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestOnlyARunTheDaemonOrderedThisWayWorksTheClaimsMachine(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -351,7 +432,7 @@ func TestAClaimThatEndsOrLeavesTheNewWayIsForgottenAtItsDurableState(t *testing.
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true },
 		recordsRuns{}, time.Now, quietLogger())
-	w := &workflowRuntime{agentRuns: runs, agentProgramRole: func(role claim.Role) bool { return role == claim.RoleImplementer }}
+	w := &workflowRuntime{agentRuns: runs, agentProgramOf: agentPrograms(func(role claim.Role) bool { return role == claim.RoleImplementer }, onClaudeCode)}
 	for _, tc := range []struct {
 		name string
 		role claim.Role
