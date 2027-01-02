@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/ciphertoken",

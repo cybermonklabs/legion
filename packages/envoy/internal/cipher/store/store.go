@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -36,8 +37,7 @@ type Store struct {
 
 	mu     sync.Mutex
 	closed bool
-	listen *pgxpool.Pool
-	aside  *pgxpool.Pool
+	beside map[besideFor]*pgxpool.Pool
 }
 
 type TokenMinter func(ctx context.Context, endpoint, user string) (string, error)
@@ -59,8 +59,12 @@ func WithTokenMinter(mint TokenMinter) Option {
 
 const DSNSetting = "BROKER_DATABASE_URL"
 
+// poolConnections is how many connections Pool has where databaseURL names no pool_max_conns. pgxpool would take
+// the number of processors, which says nothing of how many requests wait for the database at once.
+const poolConnections = 10
+
 func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, error) {
-	st, err := New(ctx, DSNSetting, databaseURL, opts...)
+	st, err := New(ctx, DSNSetting, databaseURL, append([]Option{poolSizeFor(databaseURL)}, opts...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +75,23 @@ func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, erro
 	return st, nil
 }
 
+// poolSizeFor leaves the size of a databaseURL that names one. pgxpool takes pool_max_conns out of what it parses, so
+// pgx's own parser says whether it was there.
+func poolSizeFor(databaseURL string) Option {
+	return func(config *pgxpool.Config) {
+		parsed, err := pgx.ParseConfig(databaseURL)
+		if err != nil {
+			return
+		}
+		if _, named := parsed.RuntimeParams["pool_max_conns"]; !named {
+			config.MaxConns = poolConnections
+		}
+	}
+}
+
 // New is Open without the first connection, so it answers a Store while the database is away. setting
-// names the setting that holds databaseURL in each error.
+// names the setting that holds databaseURL in each error. Its pool has pgxpool's own size where databaseURL names
+// none.
 func New(ctx context.Context, setting, databaseURL string, opts ...Option) (*Store, error) {
 	if err := pgdsn.Refusal(setting, databaseURL); err != nil {
 		return nil, err
@@ -102,7 +121,7 @@ func IsUniqueViolation(err error) bool {
 }
 
 func (s *Store) Listener(ctx context.Context) (*pgx.Conn, error) {
-	pool, err := s.besidePool(&s.listen)
+	pool, err := s.besidePool(listening)
 	if err != nil {
 		return nil, err
 	}
@@ -115,28 +134,71 @@ func (s *Store) Listener(ctx context.Context) (*pgx.Conn, error) {
 
 var ErrClosed = errors.New("store is closed")
 
-// Aside is a pool of one connection beside Pool, for what has to reach the database also while requests hold
-// each connection of Pool. Close closes it too.
-func (s *Store) Aside() (*pgxpool.Pool, error) { return s.besidePool(&s.aside) }
+// besideFor is what a pool beside Pool is for, and how many connections it has. Such work has to reach the database
+// also while requests hold each connection of Pool. Each pool opens at its first use, and Close closes it.
+type besideFor struct {
+	work        string
+	connections int32
+}
 
-func (s *Store) besidePool(kept **pgxpool.Pool) (*pgxpool.Pool, error) {
+var (
+	listening    = besideFor{"the listener", 1}
+	operatorEnds = besideFor{"the ends of the operator", 1}
+	beats        = besideFor{"the beat", 1}
+	endedRights  = besideFor{"the ended rights", 1}
+	losses       = besideFor{"the losses of access", 1}
+	shortReads   = besideFor{"the short reads", 2}
+)
+
+// Aside has the connection over which an end of the operator is checked and stored.
+func (s *Store) Aside() (*pgxpool.Pool, error) { return s.besidePool(operatorEnds) }
+
+// ForBeats has the connection of the serving clock (enroll.ServingClock).
+func (s *Store) ForBeats() (*pgxpool.Pool, error) { return s.besidePool(beats) }
+
+// ForEndedRights has the connection over which a look reads what ended and forgets what it handed on.
+func (s *Store) ForEndedRights() (*pgxpool.Pool, error) { return s.besidePool(endedRights) }
+
+// ForLosses has the connection over which a loss of access is stored. A loss holds it while it waits for the trades
+// that share its locks, so nothing else may wait for this one.
+func (s *Store) ForLosses() (*pgxpool.Pool, error) { return s.besidePool(losses) }
+
+// ForShortReads has the connections of oauthstore.WithShortReads. Nothing waits long for a lock on them, since every
+// sign-in at the hub needs one.
+func (s *Store) ForShortReads() (*pgxpool.Pool, error) { return s.besidePool(shortReads) }
+
+// PoolFor is the pool for what ctx reads: the one of ForShortReads for a context of oauthstore.WithShortReads, and
+// else Pool. A store that is closed has no short reads, and its Pool says that it is closed.
+func (s *Store) PoolFor(ctx context.Context) *pgxpool.Pool {
+	if oauthstore.HasShortReads(ctx) {
+		if pool, err := s.ForShortReads(); err == nil {
+			return pool
+		}
+	}
+	return s.Pool
+}
+
+func (s *Store) besidePool(work besideFor) (*pgxpool.Pool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, ErrClosed
 	}
-	if *kept != nil {
-		return *kept, nil
+	if opened := s.beside[work]; opened != nil {
+		return opened, nil
 	}
 	config := s.Pool.Config().Copy()
-	config.MaxConns = 1
+	config.MaxConns = work.connections
 	config.MinConns = 0
 	config.MinIdleConns = 0
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
-		return nil, fmt.Errorf("open a connection beside the pool: %w", err)
+		return nil, fmt.Errorf("open the connections of %s beside the pool: %w", work.work, err)
 	}
-	*kept = opened
+	if s.beside == nil {
+		s.beside = map[besideFor]*pgxpool.Pool{}
+	}
+	s.beside[work] = opened
 	return opened, nil
 }
 
@@ -147,13 +209,11 @@ func (s *Store) Close() {
 		return
 	}
 	s.closed = true
-	beside := []*pgxpool.Pool{s.listen, s.aside}
-	s.listen, s.aside = nil, nil
+	beside := s.beside
+	s.beside = nil
 	s.mu.Unlock()
 	for _, pool := range beside {
-		if pool != nil {
-			pool.Close()
-		}
+		pool.Close()
 	}
 	s.Pool.Close()
 }

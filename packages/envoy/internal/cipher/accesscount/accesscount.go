@@ -20,6 +20,9 @@ import (
 // ErrMoved means that access was lost while a decision was made. The decision has to be made again.
 var ErrMoved = errors.New("accesscount: access was lost while this was decided")
 
+// ErrUnread means that a decision could not read a count, so nothing can tell it of a loss.
+var ErrUnread = errors.New("accesscount: how often access was lost could not be read")
+
 type Name struct{ Kind, Name string }
 
 // Counts is the count of each of some names.
@@ -38,13 +41,14 @@ func Question(project, person string) []Name {
 	return []Name{Project(project), Person(person)}
 }
 
-// Seen is what one decision has read: the count that it first read for each name, and whether an
-// answer that it uses was asked at another count.
+// Seen is what one decision has read: the count that it first read for each name, whether an answer
+// that it uses was asked at another count, and the error of a read that failed.
 type Seen struct {
 	mu       sync.Mutex
 	counts   Counts
 	expected []Name
 	moved    bool
+	unread   error
 }
 
 type seenKey struct{}
@@ -72,9 +76,13 @@ func (s *Seen) Expect(names ...Name) {
 }
 
 // Counts are the counts of names as the decision first read them. Those that it has not read yet it
-// reads with read.
+// reads with read. Once a read has failed, it answers that error and reads no more (Unread).
 func (s *Seen) Counts(names []Name, read func([]Name) (Counts, error)) (Counts, error) {
 	s.mu.Lock()
+	if s.unread != nil {
+		defer s.mu.Unlock()
+		return nil, s.unread
+	}
 	unread := func(name Name) bool { _, known := s.counts[name]; return !known }
 	var missing []Name
 	if slices.ContainsFunc(names, unread) {
@@ -89,7 +97,7 @@ func (s *Seen) Counts(names []Name, read func([]Name) (Counts, error)) (Counts, 
 	if len(missing) > 0 {
 		var err error
 		if now, err = read(missing); err != nil {
-			return nil, err
+			return nil, s.fail(err)
 		}
 	}
 	s.mu.Lock()
@@ -104,6 +112,27 @@ func (s *Seen) Counts(names []Name, read func([]Name) (Counts, error)) (Counts, 
 		counts[name] = s.counts[name]
 	}
 	return counts, nil
+}
+
+func (s *Seen) fail(err error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unread == nil {
+		s.unread = fmt.Errorf("%w: %w", ErrUnread, err)
+	}
+	return s.unread
+}
+
+// Unread is the error of the decision's read that failed, an ErrUnread, and nil where none did. Such a
+// decision can store nothing, so it ends without another question. Outside a decision, where s is nil,
+// it is nil.
+func (s *Seen) Unread() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unread
 }
 
 // Move marks the decision as resting on an answer that was asked at another count.

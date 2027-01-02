@@ -34,7 +34,11 @@ func writeEndedCredential(ctx context.Context, tx pgx.Tx, credentialID, cause st
 // EndedRights answers each revoked right whose connections no copy of the broker has asked yet to be cut
 // (EndedRightsWritten).
 func (s *Store) EndedRights(ctx context.Context) ([]EndedRight, error) {
-	rows, err := s.pool.Query(ctx, `select number, kind, record, cause from ended_rights order by number`)
+	pool, err := s.besides(Beside.ForEndedRights)
+	if err != nil {
+		return nil, fmt.Errorf("read the revoked rights: %w", err)
+	}
+	rows, err := pool.Query(ctx, `select number, kind, record, cause from ended_rights order by number`)
 	if err != nil {
 		return nil, fmt.Errorf("read the revoked rights: %w", err)
 	}
@@ -48,7 +52,11 @@ func (s *Store) EndedRights(ctx context.Context) ([]EndedRight, error) {
 // EndedRightsWritten forgets the revoked rights of numbers, once the end of each stands in the login's
 // database.
 func (s *Store) EndedRightsWritten(ctx context.Context, numbers []int64) error {
-	if _, err := s.pool.Exec(ctx, `delete from ended_rights where number = any($1)`, numbers); err != nil {
+	pool, err := s.besides(Beside.ForEndedRights)
+	if err != nil {
+		return fmt.Errorf("forget the revoked rights: %w", err)
+	}
+	if _, err := pool.Exec(ctx, `delete from ended_rights where number = any($1)`, numbers); err != nil {
 		return fmt.Errorf("forget the revoked rights: %w", err)
 	}
 	return nil

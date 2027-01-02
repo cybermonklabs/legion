@@ -85,7 +85,11 @@ func (c *ServingClock) Beat(ctx context.Context) error {
 	ctx, cancel := c.timers().WithTimeout(ctx, c.Interval)
 	defer cancel()
 	process := c.processID()
-	tx, err := c.Enrollments.Store.Pool.Begin(ctx)
+	pool, err := c.Enrollments.Store.ForBeats()
+	if err != nil {
+		return err
+	}
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
