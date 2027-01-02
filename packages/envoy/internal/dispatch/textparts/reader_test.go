@@ -54,10 +54,11 @@ func withoutMintedIDs(nodes []*pmdoc.Node) []*pmdoc.Node {
 }
 
 func readDocument(text string) (document, error) {
-	_, starts, err := pmdoc.ParseWithSourceStarts(text)
-	if err != nil {
-		return document{}, err
+	read := pmdoc.ReadPiece(text, pmdoc.PieceForm{Stored: true, Whole: true})
+	if read.Refused != nil {
+		return document{}, read.Refused
 	}
+	starts := read.Starts
 	tree, err := readTree(text)
 	if err != nil {
 		return document{}, err

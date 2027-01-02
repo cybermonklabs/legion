@@ -280,13 +280,14 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
 	group.Go(func() error {
-		shaped := make([]displaymodel.MyReplyRow, len(page.Agents))
+		shaped, lines := make([]displaymodel.MyReplyRow, len(page.Agents)), myReplyLines{}
 		for index, row := range page.Agents {
 			var err error
-			if shaped[index], err = scanMyAgentRow(row.Row, s.Deps.Origins); err != nil {
+			if shaped[index], err = scanMyAgentRow(row.Row, lines); err != nil {
 				return err
 			}
 		}
+		lines.cutInto(ctx, shaped, s.Deps.Display.ForAnswer(), s.Deps.Origins)
 		shapeMyReplyRows(shaped, nil, titles, request.Trees)
 		agents = shaped
 		return nil
@@ -496,10 +497,10 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread,
 }
 
 func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow, checkInNow time.Time) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
-	threads := make([]displaymodel.MyReplyRow, len(rows))
+	threads, lines := make([]displaymodel.MyReplyRow, len(rows)), myReplyLines{}
 	ranks := make([]*meInboxPriorityRank, len(rows))
 	for index, row := range rows {
-		thread, answerWrite, err := scanMyReplyRow(ctx, row.Row, s.Deps.Origins)
+		thread, answerWrite, err := scanMyReplyRow(ctx, row.Row, lines)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -513,7 +514,7 @@ func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow,
 			if err != nil {
 				return nil, nil, err
 			}
-			answerReply(&thread.Reply, ask, s.Deps.Origins)
+			answerReply(&thread.Reply, ask, lines)
 		}
 		threads[index] = thread
 		if row.Rank.Held() {
@@ -527,6 +528,7 @@ func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow,
 			}
 		}
 	}
+	lines.cutInto(ctx, threads, s.Deps.Display.ForAnswer(), s.Deps.Origins)
 	return threads, ranks, nil
 }
 
