@@ -335,7 +335,7 @@ func scanGoingEvent(row pgx.Row) (core.GoingEvent, error) {
 
 var goingOverdueRuns = `
 	select r.id
-	from going_request_facts r
+	from ` + graphstore.LiveRunsSQL("true") + ` r
 	where ` + goingRunPastGrace("coalesce($1::timestamptz, now())") + `
 	  and ` + graphstore.RunEndingSQL("r.id") + ` is null
 	order by r.ends_at, r.id
@@ -383,10 +383,9 @@ const goingGoneBatch = 200
 
 var goingSweepActor = model.Actor{Kind: "system", ID: "going-sweep"}
 
-const goingRunsPastTheHour = `
+var goingRunsPastTheHour = `
 	select r.id
-	from going_request_facts r
-	where r.created_at < coalesce($3::timestamptz, now()) - make_interval(secs => $1)
+	from ` + graphstore.LiveRunsSQL("node.made_at < coalesce($3::timestamptz, now()) - make_interval(secs => $1) order by node.made_at, node.id") + ` r
 	order by r.created_at, r.id
 	limit $2`
 
