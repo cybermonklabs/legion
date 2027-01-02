@@ -2,11 +2,12 @@ kind: Fixed
 body: |-
   Dispatch takes the kind of an external link from its URL: `github_pr` for a pull request of GitHub,
   `github_issue` for an issue of GitHub, and `url` for any other URL. Before, a pull request that was
-  linked through the `dispatch` command or the API without a `kind` was answered as `url`, so the page
-  of its issue did not show it in the pull request row. The save of an issue accepts a `kind` and does
-  not read it. Undo in the command bar removes a link that an earlier release recorded with another
-  kind, and such a record does not send an approved plan back for a second approval. A migration gives
-  the stored kind a default, so that the release before this one goes on reading and writing links.
+  linked through the `dispatch` command or the API without a `kind` was answered as `url`, so the new
+  issue page (**New issue page**, under **Preview** in Settings) listed it under **Links** and showed
+  no pull request. The save of an issue accepts a `kind` and does not read it. Undo in the command bar
+  removes a link that an earlier release recorded with another kind, and such a record does not send
+  an approved plan back for a second approval. A migration gives the stored kind a default, so that
+  the release before this one goes on reading and writing links.
 time: 2027-01-02T05:00:00.000000000Z
 custom:
   Issue: INFRA-10511
