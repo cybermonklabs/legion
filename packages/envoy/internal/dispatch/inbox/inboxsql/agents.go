@@ -31,9 +31,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // can differ in what they cost and not in what they mean.
 //
 // Parameters are UnreadDirectRepliesCTE's own (UnreadDirectRepliesArgs): $1 and $2 both hold the
-// person's canonical login. The first free one is
-// $4, the number of rows a page read takes (null for every row), and a Dismissed page resumes from
-// $5 and $6; a count read binds neither.
+// person's canonical login. The first free one is $4, the number of rows a page read takes (null for
+// every row), and a Dismissed page resumes from $5 and $6; a count read binds neither.
 
 // agentThreadCTE reads one root's thread: every post stored against it, which is every reply of
 // its conversation. root is the expression naming that root, so the read is per root and a read

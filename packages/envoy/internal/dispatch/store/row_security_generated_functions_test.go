@@ -317,6 +317,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
 		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
+		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses["user_agent_read"].Leaving) },
 	} {
 		text, err := render()
 		if err != nil {
