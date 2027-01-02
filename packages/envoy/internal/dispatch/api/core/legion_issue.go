@@ -186,6 +186,7 @@ func seenHoldReason(ctx context.Context, q store.Queryer, issue *model.Issue, ho
 	var told bool
 	var keys, seen []string
 	var err error
+	hold.HeldBy = nil
 	switch hold.Reason {
 	case "label_off", "task_stopped", "close_waits", "at_work", "unclassified":
 		told = true
