@@ -42,7 +42,7 @@ func (s *Service) reloadReplacedRoom(ctx context.Context, room string, state *ro
 		leftOpen("the room's generation moved since the settlement read it, and what moved it settles the document")
 		return
 	}
-	if state.pendingUpdates > 0 || state.durableAppends.Load() > 0 {
+	if state.pendingUpdates.Load() > 0 || state.durableAppends.Load() > 0 {
 		s.scheduleSettleLocked(room, state)
 		s.unlockState(room, state)
 		leftOpen("an update of this room's has not been stored yet; the settlement is armed again")

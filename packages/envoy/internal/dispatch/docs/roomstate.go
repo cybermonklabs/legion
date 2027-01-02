@@ -29,7 +29,7 @@ type roomState struct {
 	askAuthors        map[string]model.Actor
 	pendingAskAuthors map[string]model.Actor
 	updateClasses     []*queuedClass
-	pendingUpdates    int
+	pendingUpdates    atomic.Int64
 	queuedBytes       int
 	appendLinger      wakeSignal
 	appendsFlushed    time.Time
@@ -46,6 +46,7 @@ type roomState struct {
 	wordingSearched   sync.Map
 	durableAppends    atomic.Int64
 	settleNext        time.Time
+	unsettledSince    time.Time
 	roomGeneration    uint64
 	editsFrom         uint64
 	editsThrough      uint64
@@ -216,10 +217,9 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 	successor.closed, successor.closedRead, successor.opened = state.closed, state.closedRead, state.opened
 	successor.keptUntil = state.keptUntil
 	successor.updateClasses = carried
-	successor.pendingUpdates = state.pendingUpdates
+	successor.pendingUpdates.Store(state.pendingUpdates.Swap(0))
 	successor.queuedBytes = carriedBytes
 	successor.durableAppends.Store(durable)
-	state.pendingUpdates = 0
 	state.queuedBytes -= carriedBytes
 	state.durableAppends.Add(-durable)
 	state.appendLinger.wake()
@@ -247,7 +247,7 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 	state.updateClasses = append(state.updateClasses, queued)
 	s.commitHooks.classQueued(room, class.cursor, class.seq, class.contentChanged, stored)
 	if class.durable {
-		state.pendingUpdates++
+		state.pendingUpdates.Add(1)
 		state.durableAppends.Add(1)
 	} else {
 		state.recordRepairLocked(class)
@@ -272,7 +272,7 @@ func (s *Service) consumeUpdateClass(room string, update []byte) (*queuedClass, 
 	}
 	class.handed = true
 	if class.durable {
-		state.pendingUpdates--
+		state.pendingUpdates.Add(-1)
 		s.countsFellLocked(room, state)
 	}
 	return class, state, true
@@ -322,7 +322,7 @@ func (s *Service) hasPendingUpdates(room string) bool {
 }
 
 func (state *roomState) pendingLocked() bool {
-	return state.pendingUpdates > 0
+	return state.pendingUpdates.Load() > 0
 }
 
 func (s *Service) hasDurableAppend(room string) bool {
@@ -717,4 +717,15 @@ func (s *Service) reserveConnection() bool {
 
 func (s *Service) releaseConnection() {
 	s.connections.Add(-1)
+}
+
+func (state *roomState) raiseByEditLocked(generation uint64) {
+	if state.roomGeneration != state.editsThrough {
+		state.editsFrom = state.roomGeneration
+	}
+	state.roomGeneration, state.editsThrough = generation, generation
+}
+
+func (state *roomState) onlyEditsSinceLocked(generation uint64) bool {
+	return state.roomGeneration == state.editsThrough && generation >= state.editsFrom
 }
