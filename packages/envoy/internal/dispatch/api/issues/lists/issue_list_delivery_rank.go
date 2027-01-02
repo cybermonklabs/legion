@@ -96,6 +96,11 @@ func (s *Server) readDeliveryRankPage(ctx context.Context, tx pgx.Tx, read v2Iss
 	if page.items, err = s.readFirstPageItems(ctx, tx, read, keys); err != nil {
 		return deliveryRankPage{}, err
 	}
+	for _, candidate := range candidates {
+		if _, _, err := apiissues.ReadDeliveryRank(ctx, tx, []string{candidate.key}, readable); err != nil {
+			return deliveryRankPage{}, err
+		}
+	}
 	ranks := issueDeliveryRanks(keys, loaded)
 	for index := range page.items {
 		page.items[index].DeliveryRank = ranks[page.items[index].Key]
