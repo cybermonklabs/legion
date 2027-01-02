@@ -20,8 +20,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPost, "/messages/{id}/deliveries"),
-	WriteClass:  routing.ScopeProject,
-	ID:          &routing.IDRoute{Kind: "message", NotFound: apicode.MessageNotFound},
+	WriteClass:  core.ScopeProjectForAPI,
+	ID:          &core.IdRoute{Kind: "comment", NotFound: apicode.MessageNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: model.MessageDelivery{}, Request: createDeliveryInput{},
 	},
