@@ -7,7 +7,6 @@ package issuetext
 import (
 	"cmp"
 	"context"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -26,15 +25,6 @@ const maxTargetBytes = 2048
 
 const isoMillis = "2006-01-02T15:04:05.000Z"
 
-// Liveness is what is known of the holder of a claim: its state (live, unresponsive, gone or
-// unknown), when it was last seen and when another session may take the claim, each "" where it
-// is not known. Times are written as Dispatch or the listener gave them.
-type Liveness struct {
-	HolderState string
-	LastSeen    string
-	TakeableAt  string
-}
-
 // Holding is whether the holder of a claim holds it now.
 type Holding string
 
@@ -49,37 +39,21 @@ const (
 )
 
 // Agents is what the listener says of the sessions that hold claims: the title and the liveness
-// of each session it lists. A nil *Agents knows no session.
+// of each session it lists, its state and, where the listener gives it, when it was last seen, to
+// the millisecond. A nil *Agents knows no session.
 type Agents struct {
 	Titles   map[string]string
-	Liveness map[string]Liveness
+	Liveness map[string]issues.ClaimLiveness
 }
 
 // ClaimOptions changes ClaimText. Read is the liveness that the issue's read gives, which wins
-// over the listener's field by field. Name, when set, writes the holder's label, for example as a
-// link. AsOf, when set, is the past time of a read, which reads no liveness.
+// over the listener's field by field; nil or a null field says nothing. Name, when set, writes the
+// holder's label, for example as a link. AsOf, when set, is the past time of a read, which reads no
+// liveness.
 type ClaimOptions struct {
-	Read Liveness
+	Read *issues.ClaimLiveness
 	Name func(label string) string
 	AsOf string
-}
-
-// LivenessOf is the liveness that a read says of the holder of its claim; a nil read says nothing.
-func LivenessOf(read *issues.ClaimLiveness) Liveness {
-	if read == nil {
-		return Liveness{}
-	}
-	var l Liveness
-	if read.HolderState != nil {
-		l.HolderState = *read.HolderState
-	}
-	if read.LastSeen != nil {
-		l.LastSeen = read.LastSeen.Format(time.RFC3339Nano)
-	}
-	if read.TakeableAt != nil {
-		l.TakeableAt = read.TakeableAt.Format(time.RFC3339Nano)
-	}
-	return l
 }
 
 // LiveAgents reads the title and liveness of each session through the step ListAgentState: each
@@ -97,18 +71,19 @@ func LiveAgents(ctx context.Context, x dispatchcli.Exec, sessions []string) *Age
 			named = append(named, id)
 		}
 	}
-	agents := &Agents{Titles: map[string]string{}, Liveness: map[string]Liveness{}}
+	agents := &Agents{Titles: map[string]string{}, Liveness: map[string]issues.ClaimLiveness{}}
 	for page := range slices.Chunk(named, contracts.KnownSessionsMax) {
 		var answer issues.AgentStatePage
-		in := dispatchcli.StepInput{Query: url.Values{"id": slices.Clone(page)}}
+		in := dispatchcli.StepInput{Query: issues.AgentStatesQuery{ID: page}.Values()}
 		if _, err := x.Step(ctx, ListAgentState, in, &answer); err != nil {
 			return nil
 		}
 		for _, agent := range answer.Items {
 			agents.Titles[agent.SessionID] = agent.Title
-			l := Liveness{HolderState: agent.State}
+			l := issues.ClaimLiveness{HolderState: &agent.State}
 			if agent.LastSeen != nil && *agent.LastSeen != 0 {
-				l.LastSeen = time.UnixMilli(*agent.LastSeen).UTC().Format(isoMillis)
+				seen := time.UnixMilli(*agent.LastSeen).UTC()
+				l.LastSeen = &seen
 			}
 			agents.Liveness[agent.SessionID] = l
 		}
@@ -190,11 +165,11 @@ func serviceLabel(subject string) string {
 // ClaimHolds says whether the holder of claim holds it now. A person always holds it. A session
 // holds it as its holder state says; with no state it holds it when titles lists it, and else it
 // is unknown.
-func ClaimHolds(claim issues.Claim, titles map[string]string, liveness Liveness) Holding {
+func ClaimHolds(claim issues.Claim, titles map[string]string, liveness issues.ClaimLiveness) Holding {
 	if claim.Actor.Kind != "session" {
 		return Holds
 	}
-	switch liveness.HolderState {
+	switch stateOf(liveness) {
 	case "gone":
 		return Lapsed
 	case "live":
@@ -211,20 +186,23 @@ func ClaimHolds(claim issues.Claim, titles map[string]string, liveness Liveness)
 }
 
 // ClaimTakeableAt is when another session may take a claim: the time the liveness gives, else
-// for an unresponsive holder its last sight plus contracts.IssueClaimUnresponsiveGrace, with
-// milliseconds, else "".
-func ClaimTakeableAt(liveness Liveness) string {
-	if liveness.TakeableAt != "" {
-		return liveness.TakeableAt
+// for an unresponsive holder its last sight after the epoch plus
+// contracts.IssueClaimUnresponsiveGrace, with milliseconds, else "".
+func ClaimTakeableAt(liveness issues.ClaimLiveness) string {
+	if liveness.TakeableAt != nil {
+		return liveness.TakeableAt.Format(time.RFC3339Nano)
 	}
-	if liveness.HolderState != "unresponsive" || liveness.LastSeen == "" {
+	if stateOf(liveness) != "unresponsive" || liveness.LastSeen == nil || liveness.LastSeen.UnixMilli() <= 0 {
 		return ""
 	}
-	seen, err := time.Parse(time.RFC3339Nano, liveness.LastSeen)
-	if err != nil || seen.UnixMilli() <= 0 {
+	return time.UnixMilli(liveness.LastSeen.UnixMilli()).Add(contracts.IssueClaimUnresponsiveGrace).UTC().Format(isoMillis)
+}
+
+func stateOf(liveness issues.ClaimLiveness) string {
+	if liveness.HolderState == nil {
 		return ""
 	}
-	return time.UnixMilli(seen.UnixMilli()).Add(contracts.IssueClaimUnresponsiveGrace).UTC().Format(isoMillis)
+	return *liveness.HolderState
 }
 
 // ClaimText is the claim's holder, since when, and a mark of its liveness: " · liveness unknown",
@@ -247,17 +225,17 @@ func ClaimText(claim issues.Claim, agents *Agents, opts ClaimOptions) string {
 		}
 		return head
 	}
-	liveness := holderLiveness(claim, agents, opts.Read)
+	liveness, seen := holderLiveness(claim, agents, opts.Read)
 	switch ClaimHolds(claim, titles, liveness) {
 	case Unknown:
 		return head + " · liveness unknown"
 	case Lapsed:
 		return head + " · not running"
 	case Unresponsive:
-		if liveness.LastSeen == "" {
+		if seen == "" {
 			return head + " · unresponsive"
 		}
-		mark := " · unresponsive since " + liveness.LastSeen
+		mark := " · unresponsive since " + seen
 		if takeable := ClaimTakeableAt(liveness); takeable != "" {
 			mark += ", takeable at " + takeable
 		}
@@ -266,19 +244,33 @@ func ClaimText(claim issues.Claim, agents *Agents, opts ClaimOptions) string {
 	return head
 }
 
-func holderLiveness(claim issues.Claim, agents *Agents, read Liveness) Liveness {
+func holderLiveness(claim issues.Claim, agents *Agents, read *issues.ClaimLiveness) (issues.ClaimLiveness, string) {
+	var liveness issues.ClaimLiveness
+	if read != nil {
+		liveness = *read
+	}
+	if liveness.HolderState != nil && *liveness.HolderState == "" {
+		liveness.HolderState = nil
+	}
+	seen := ""
+	if liveness.LastSeen != nil {
+		seen = liveness.LastSeen.Format(time.RFC3339Nano)
+	}
 	if claim.Actor.Kind != "session" || agents == nil {
-		return read
+		return liveness, seen
 	}
 	row, listed := agents.Liveness[claim.Actor.ID]
 	if !listed {
-		return read
+		return liveness, seen
 	}
-	return Liveness{
-		HolderState: cmp.Or(read.HolderState, row.HolderState),
-		LastSeen:    cmp.Or(read.LastSeen, row.LastSeen),
-		TakeableAt:  cmp.Or(read.TakeableAt, row.TakeableAt),
+	if liveness.HolderState == nil && stateOf(row) != "" {
+		liveness.HolderState = row.HolderState
 	}
+	if liveness.LastSeen == nil && row.LastSeen != nil {
+		liveness.LastSeen, seen = row.LastSeen, row.LastSeen.Format(isoMillis)
+	}
+	liveness.TakeableAt = cmp.Or(liveness.TakeableAt, row.TakeableAt)
+	return liveness, seen
 }
 
 // AdvanceText is one priority that an issue advances, and whether the issue states it ("own") or

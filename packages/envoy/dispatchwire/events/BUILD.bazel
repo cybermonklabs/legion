@@ -5,7 +5,12 @@ go_library(
     srcs = [
         "github.go",
         "issue.go",
+        "issue_log.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/events",
     visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/posts",
+    ],
 )

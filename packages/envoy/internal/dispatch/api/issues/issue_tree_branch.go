@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	wireissues "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -20,13 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 )
 
-type IssueTreeQuery struct {
-	Branch         string `query:"branch"`
-	Kind           string `query:"kind" enum:"issue"`
-	Cursor         string `query:"cursor"`
-	CommentsBefore string `query:"comments_before"`
-	View           string `query:"view" enum:"plan,conversation"`
-}
+type IssueTreeQuery = wireissues.IssueTreeQuery
 
 type TreeQuery struct {
 	Branch, Kind, View, Reader string               `json:"-" dispatch:"private"`

@@ -10,11 +10,12 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/docref"
 )
 
-type issueRead = issues.IssueReadFields[artifactRow, readAsk]
+type issueRead = issues.IssueReadFields[artifactRow, posts.AskV2]
 type issueEvent = events.Event[issues.Actor, json.RawMessage, struct{}]
 
 type issueReadOutput struct {

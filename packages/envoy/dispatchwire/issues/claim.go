@@ -1,6 +1,12 @@
 package issues
 
-import "time"
+import (
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire"
+)
 
 // Claim is the session or person that works an issue, and since when.
 type Claim struct {
@@ -36,4 +42,24 @@ type AgentState struct {
 	Title     string `json:"title"`
 	State     string `json:"state"`
 	LastSeen  *int64 `json:"last_seen"`
+}
+
+// AgentStatesQuery names the sessions of GET /api/v2/agents/states, by id or by the role each holds,
+// and one page of them.
+type AgentStatesQuery struct {
+	dispatchwire.PageQuery `dispatch:"private"`
+	ID                     []string `query:"id"`
+	Role                   []string `query:"role"`
+}
+
+// Values encodes the page, where it is set, and one parameter for each id and each role.
+func (q AgentStatesQuery) Values() url.Values {
+	values := q.PageQuery.Values()
+	if len(q.ID) != 0 {
+		values["id"] = slices.Clone(q.ID)
+	}
+	if len(q.Role) != 0 {
+		values["role"] = slices.Clone(q.Role)
+	}
+	return values
 }

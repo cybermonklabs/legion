@@ -69,6 +69,7 @@ go_library(
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",

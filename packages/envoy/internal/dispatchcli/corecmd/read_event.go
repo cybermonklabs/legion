@@ -7,63 +7,13 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type issueEventPayload struct {
-	ID             string          `json:"id"`
-	Under          string          `json:"under"`
-	Body           *string         `json:"body"`
-	Question       string          `json:"question"`
-	Answer         eventAskAnswer  `json:"answer"`
-	PreviousAnswer json.RawMessage `json:"previous_answer"`
-	AskedOf        *string         `json:"asked_of"`
-	EditedAt       *string         `json:"edited_at"`
-	DeletedAt      *string         `json:"deleted_at"`
-	DeletedBy      *issues.Actor   `json:"deleted_by"`
-	Name           string          `json:"name"`
-	Version        json.RawMessage `json:"version"`
-	Kind           string          `json:"kind"`
-	Reason         string          `json:"reason"`
-	FromVersion    *int            `json:"from_version"`
-	ToVersion      *int            `json:"to_version"`
-	Editors        []string        `json:"editors"`
-	Artifact       struct {
-		Name string `json:"name"`
-	} `json:"artifact"`
-	Nodes  []eventChangedNode `json:"nodes"`
-	Status string             `json:"status"`
-	Forced *struct {
-		Past []string `json:"past"`
-	} `json:"forced"`
-	Close *struct {
-		Disposition string `json:"disposition"`
-		FoldedInto  string `json:"folded_into"`
-		Reason      string `json:"reason"`
-	} `json:"close"`
-	Repo   string  `json:"repo"`
-	Number int     `json:"number"`
-	From   *string `json:"from"`
-	To     *string `json:"to"`
-	Source string  `json:"source"`
-}
-
-type eventAskAnswer struct {
-	Selected []string `json:"selected"`
-	Text     string   `json:"text"`
-}
-
-type eventChangedNode struct {
-	Address string            `json:"address"`
-	Kind    string            `json:"kind"`
-	Act     string            `json:"act"`
-	Under   string            `json:"under"`
-	Fields  map[string]string `json:"fields"`
-}
-
 func readEventLine(event issueEvent) string {
-	var payload issueEventPayload
+	var payload events.IssueLogPayload
 	_ = json.Unmarshal(event.Payload, &payload)
 	line := fmt.Sprintf("- #%d %s", event.Seq, event.Type)
 	if ref := eventRef(event, payload); ref != "" {
@@ -79,7 +29,7 @@ func readEventLine(event issueEvent) string {
 	return line
 }
 
-func eventRef(event issueEvent, payload issueEventPayload) string {
+func eventRef(event issueEvent, payload events.IssueLogPayload) string {
 	if event.Type == "node.changed" && len(payload.Nodes) == 1 {
 		return payload.Nodes[0].Address
 	}
@@ -97,16 +47,15 @@ func eventRef(event issueEvent, payload issueEventPayload) string {
 	return "dispatch://" + *event.IssueKey + "/" + kind + "/" + payload.ID
 }
 
-func eventHead(kind string, payload issueEventPayload) string {
+func eventHead(kind string, payload events.IssueLogPayload) string {
 	switch kind {
 	case "ask.opened", "ask.anchor_refreshed", "ask.edited", "ask.handed_back", "ask.resolved":
 		return eventTextHead(payload.Question)
 	case "ask.answered":
-		head := eventTextHead(payload.Question) + " -> " + eventAskAnswerHead(payload.Answer)
-		if payload.PreviousAnswer != nil {
-			var previous eventAskAnswer
-			_ = json.Unmarshal(payload.PreviousAnswer, &previous)
-			head += " (was: " + eventAskAnswerHead(previous) + ")"
+		answer := readValue(payload.Answer)
+		head := eventTextHead(payload.Question) + " -> " + eventAskAnswerHead(answer.Selected, answer.Text)
+		if previous := payload.PreviousAnswer; previous != nil {
+			head += " (was: " + eventAskAnswerHead(previous.Selected, previous.Text) + ")"
 		}
 		return head
 	case "ask.asked_of":
@@ -114,12 +63,8 @@ func eventHead(kind string, payload issueEventPayload) string {
 	case "comment.created", "comment.answered", "comment.anchor_refreshed", "comment.edited", "comment.resolved", "comment.reopened", "comment.deleted", "suggestion.accepted", "suggestion.rejected", "message.created", "message.answered", "message.edited", "message.deleted":
 		return postEventHead(payload)
 	case "artifact.version":
-		var version struct {
-			Number  int    `json:"number"`
-			Summary string `json:"summary"`
-		}
-		_ = json.Unmarshal(payload.Version, &version)
-		return eventTextHead(fmt.Sprintf("%s v%d%s", payload.Name, version.Number, eventReason(version.Summary)))
+		version := readValue(payload.Version)
+		return eventTextHead(fmt.Sprintf("%s v%d%s", payload.Name, version.Number, eventReason(readValue(version.Summary))))
 	case "artifact.approved", "artifact.changes_requested":
 		return artifactReviewEventHead(kind, payload)
 	case "artifact.human_edited":
@@ -131,11 +76,11 @@ func eventHead(kind string, payload issueEventPayload) string {
 	case "node.changed":
 		heads := make([]string, len(payload.Nodes))
 		for i, node := range payload.Nodes {
-			heads[i] = node.head()
+			heads[i] = changedNodeHead(node)
 		}
 		return eventTextHead(strings.Join(heads, "; "))
 	case "artifact.removed", "artifact.restored":
-		return eventTextHead(payload.Artifact.Name)
+		return eventTextHead(readValue(payload.Artifact).Name)
 	case "issue.created", "issue.updated", "issue.closed":
 		return issueStatusEventHead(kind, payload)
 	case "issue.pull_request_attribution_changed":
@@ -155,15 +100,15 @@ func eventTextHead(value string) string {
 	return head
 }
 
-func eventAskAnswerHead(answer eventAskAnswer) string {
-	selected := strings.Join(answer.Selected, ", ")
-	if selected != "" && answer.Text != "" {
-		return eventTextHead(selected + " - " + answer.Text)
+func eventAskAnswerHead(options []string, answer *string) string {
+	selected, text := strings.Join(options, ", "), readValue(answer)
+	if selected != "" && text != "" {
+		return eventTextHead(selected + " - " + text)
 	}
-	return eventTextHead(selected + answer.Text)
+	return eventTextHead(selected + text)
 }
 
-func postEventHead(payload issueEventPayload) string {
+func postEventHead(payload events.IssueLogPayload) string {
 	if payload.DeletedAt != nil {
 		by := "its author"
 		if payload.DeletedBy != nil {
@@ -181,13 +126,12 @@ func postEventHead(payload issueEventPayload) string {
 	return head
 }
 
-func artifactReviewEventHead(kind string, payload issueEventPayload) string {
+func artifactReviewEventHead(kind string, payload events.IssueLogPayload) string {
 	verb := "approved"
 	if kind == "artifact.changes_requested" {
 		verb = "changes requested"
 	}
-	var version int
-	_ = json.Unmarshal(payload.Version, &version)
+	version := readValue(payload.Version).Number
 	reviewer := ""
 	switch payload.Kind {
 	case "plan_review":
@@ -207,7 +151,7 @@ func eventVersionNumber(number *int) string {
 	return fmt.Sprint(*number)
 }
 
-func (node eventChangedNode) head() string {
+func changedNodeHead(node events.ChangedNode) string {
 	act := readOr(node.Act, "changed")
 	if node.Kind == "supersession" {
 		branch := readOr(node.Under, "?")
@@ -219,7 +163,7 @@ func (node eventChangedNode) head() string {
 	return act + " " + readOr(node.Kind, "node") + " " + readOr(node.Address, "?")
 }
 
-func issueStatusEventHead(kind string, payload issueEventPayload) string {
+func issueStatusEventHead(kind string, payload events.IssueLogPayload) string {
 	head := "status " + payload.Status
 	if kind == "issue.created" && payload.Forced != nil {
 		if len(payload.Forced.Past) == 0 {

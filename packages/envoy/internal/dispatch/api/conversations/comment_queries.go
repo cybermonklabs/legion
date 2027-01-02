@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -42,12 +43,7 @@ func (s *Server) listComments(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-type commentReadQuery struct {
-	AsOf            string `query:"as_of"`
-	DeliverySession string `query:"delivery_session"`
-	DeliveryTarget  string `query:"delivery_target"`
-	DeliveryAttempt int    `query:"delivery_attempt"`
-}
+type commentReadQuery = posts.CommentReadQuery
 
 func (s *Server) getComment(w http.ResponseWriter, r *http.Request) {
 	replaced, ok := s.admitsDirectPostReadAs(w, r)

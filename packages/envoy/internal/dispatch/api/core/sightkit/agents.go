@@ -1,6 +1,7 @@
 package sightkit
 
 import (
+	wireissues "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
@@ -47,11 +48,7 @@ const OwnedPodSessionsStatement = `select listed.id
 			select from agent_sessions used
 			where used.id = listed.id and not (($4::jsonb->'sees') ?& (used.target_project_keys || used.project_key))))`
 
-type AgentStatesQuery struct {
-	wirekit.PageQuery `dispatch:"private"`
-	ID                []string `query:"id"`
-	Role              []string `query:"role"`
-}
+type AgentStatesQuery = wireissues.AgentStatesQuery
 
 func CheckAgentStatesQuery(query AgentStatesQuery) error {
 	if len(query.ID)+len(query.Role) == 0 {

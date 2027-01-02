@@ -2,6 +2,11 @@
 // standard library alone.
 package dispatchwire
 
+import (
+	"net/url"
+	"strconv"
+)
+
 // Page is one page of a list, with how many items the whole list has.
 type Page[T any] struct {
 	Items  []T `json:"items"`
@@ -26,4 +31,25 @@ type PageQuery struct {
 // AsOfQuery names when a historical read took place.
 type AsOfQuery struct {
 	AsOf string `query:"as_of"`
+}
+
+// Values encodes the page: limit and offset, each where it is above zero.
+func (q PageQuery) Values() url.Values {
+	values := make(url.Values)
+	if q.Limit > 0 {
+		values.Set("limit", strconv.Itoa(q.Limit))
+	}
+	if q.Offset > 0 {
+		values.Set("offset", strconv.Itoa(q.Offset))
+	}
+	return values
+}
+
+// Values encodes the cut; a read of now has no parameter.
+func (q AsOfQuery) Values() url.Values {
+	values := make(url.Values)
+	if q.AsOf != "" {
+		values.Set("as_of", q.AsOf)
+	}
+	return values
 }

@@ -10,6 +10,7 @@ go_library(
         "issue_read.go",
         "patch.go",
         "state.go",
+        "tree.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/issues",
     visibility = ["//visibility:public"],

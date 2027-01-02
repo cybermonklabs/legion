@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	wireposts "github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -56,11 +57,7 @@ type AskReadV2Query struct {
 }
 
 // IssueAsksV2Query asks for the asks on an issue or a document.
-type IssueAsksV2Query struct {
-	routing.PageQuery
-	State   string   `query:"state" closedset:"all_or_ask_state" default:"all"`
-	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
-}
+type IssueAsksV2Query = wireposts.IssueAsksV2Query
 
 type including struct {
 	threads bool

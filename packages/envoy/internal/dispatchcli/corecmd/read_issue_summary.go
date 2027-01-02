@@ -16,13 +16,6 @@ import (
 
 const leftOutLiveness = "whether a session runs now"
 
-type issueFieldPresence struct {
-	ResolvedPriority json.RawMessage `json:"resolved_priority"`
-	Advances         json.RawMessage `json:"advances"`
-	ResolvedRepo     json.RawMessage `json:"resolved_repo"`
-	DueDate          json.RawMessage `json:"due_date"`
-}
-
 func formatIssueSummary(ctx context.Context, x dispatchcli.Exec, text *strings.Builder, out *issueReadOutput, body []byte, asOf string) {
 	issue := out.issueRead
 	var claimActor *issues.Actor
@@ -41,7 +34,7 @@ func formatIssueSummary(ctx context.Context, x dispatchcli.Exec, text *strings.B
 		fmt.Fprintf(text, "Left out at %s: %s\n", asOf, strings.Join(out.LeftOut, ", "))
 	}
 
-	var present issueFieldPresence
+	var present issues.IssueFieldPresence
 	_ = json.Unmarshal(body, &present)
 	fmt.Fprintf(text, "Title: %s\nKey: %s\nLink: %s\nStatus: %s\n", issue.Title, issue.Key, x.Link("/issues/"+url.PathEscape(issue.Key)), issue.Status)
 	fmt.Fprintf(text, "Assignee: %s\n", readOr(readValue(issue.Assignee), "unassigned"))
@@ -84,7 +77,7 @@ func readIssueClaimLine(issue issueRead, agents *issuetext.Agents, asOf string) 
 	if issue.Reach != nil {
 		read = &issue.Reach.ClaimLiveness
 	}
-	return issuetext.ClaimText(*issue.Claim, agents, issuetext.ClaimOptions{Read: issuetext.LivenessOf(read), AsOf: asOf})
+	return issuetext.ClaimText(*issue.Claim, agents, issuetext.ClaimOptions{Read: read, AsOf: asOf})
 }
 
 func issueComponentsText(components *issues.IssueComponents, asOf string) string {
@@ -173,7 +166,7 @@ func issueRouteText(issue issueRead, agents *issuetext.Agents, asOf string) stri
 	return route
 }
 
-func formatIssueRepoAndDueDate(text *strings.Builder, issue issueRead, present issueFieldPresence) {
+func formatIssueRepoAndDueDate(text *strings.Builder, issue issueRead, present issues.IssueFieldPresence) {
 	switch {
 	case present.ResolvedRepo == nil:
 		text.WriteString("Repository: unknown (this Dispatch server predates repository fields; upgrade it)\n")

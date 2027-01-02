@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -101,10 +102,7 @@ type ResolveCommentStateInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
-type issueCommentsV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Artifact       string `query:"artifact"`
-}
+type issueCommentsV2Query = posts.IssueCommentsV2Query
 
 type messageReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks"`

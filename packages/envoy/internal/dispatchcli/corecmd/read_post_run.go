@@ -2,10 +2,8 @@ package corecmd
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -13,157 +11,170 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
 
-type readAnchor struct {
-	ArtifactID string `json:"artifact_id"`
-	Quote      string `json:"quote"`
+type commentReadOutput struct {
+	Comment posts.Comment      `json:"comment"`
+	Replies []posts.Comment    `json:"replies"`
+	History []posts.Correction `json:"history,omitempty"`
 }
 
-type readComment struct {
-	ID        string        `json:"id"`
-	IssueKey  *string       `json:"issue_key"`
-	Author    issues.Actor  `json:"author"`
-	Body      string        `json:"body"`
-	Anchor    *readAnchor   `json:"anchor"`
-	ReplyTo   *string       `json:"reply_to"`
-	Answers   *string       `json:"answers"`
-	AskID     *string       `json:"ask_id"`
-	Resolved  bool          `json:"resolved"`
-	DeletedAt *time.Time    `json:"deleted_at"`
-	DeletedBy *issues.Actor `json:"deleted_by"`
-	EditedAt  *string       `json:"edited_at"`
-	CreatedAt time.Time     `json:"created_at"`
-}
-
-type readAsk struct {
-	ID        string          `json:"id"`
-	IssueKey  *string         `json:"issue_key"`
-	Author    issues.Actor    `json:"author"`
-	State     string          `json:"state"`
-	Question  string          `json:"question"`
-	Anchor    *readAnchor     `json:"anchor"`
-	Answer    json.RawMessage `json:"answer"`
-	CreatedAt time.Time       `json:"created_at"`
-	Thread    *struct {
-		Replies []readComment `json:"replies"`
-	} `json:"thread,omitempty"`
-}
-
-type correction struct {
-	Body string       `json:"body"`
-	At   string       `json:"at"`
-	By   issues.Actor `json:"by"`
+type messageReadOutput struct {
+	Message posts.Message      `json:"message"`
+	Replies []posts.Message    `json:"replies"`
+	History []posts.Correction `json:"history,omitempty"`
 }
 
 func runReadPost(ctx context.Context, x dispatchcli.Exec, target readTarget, options readOptions) error {
 	if options.blocks || options.output != "" || options.direction != "" {
 		return clikit.Usage("This post reference takes --as-of or, for corrections, --history.")
 	}
-	path := map[string]string{"id": target.slug}
-	query := url.Values{}
-	name := "read-" + target.kind
-	if options.asOf != "" {
-		if options.history {
-			return clikit.Usage("Use --history without --as-of.")
-		}
-		name += "-at-cut"
-		query.Set("as_of", options.asOf)
+	if options.asOf != "" && options.history {
+		return clikit.Usage("Use --history without --as-of.")
 	}
-	var text strings.Builder
-	if target.kind == "ask" {
-		var ask readAsk
-		var legacy struct {
-			Ask     readAsk       `json:"ask"`
-			Replies []readComment `json:"replies"`
-		}
-		if options.asOf != "" {
-			if _, err := x.Step(ctx, name, dispatchcli.StepInput{Path: path, Query: query}, &legacy); err != nil {
-				return err
-			}
-			ask = legacy.Ask
-		} else if _, err := x.Step(ctx, name, dispatchcli.StepInput{Path: path, Query: query}, &ask); err != nil {
+	path := map[string]string{"id": target.slug}
+	switch target.kind {
+	case "ask":
+		return readAskPost(ctx, x, target, path, options.asOf)
+	case "message":
+		return readMessagePost(ctx, x, target, path, options)
+	default:
+		return readCommentPost(ctx, x, target, path, options)
+	}
+}
+
+func readAskPost(ctx context.Context, x dispatchcli.Exec, target readTarget, path map[string]string, asOf string) error {
+	var ask posts.Ask
+	var replies []posts.Comment
+	var out any
+	if asOf != "" {
+		var read posts.AskRead
+		if _, err := x.Step(ctx, "read-ask-at-cut", dispatchcli.StepInput{Path: path, Query: dispatchwire.AsOfQuery{AsOf: asOf}.Values()}, &read); err != nil {
 			return err
 		}
-		if ask.ID == "" || target.owner != "" && readValue(ask.IssueKey) != target.owner {
-			return readFailure("ASK_NOT_FOUND", "No ask matches this reference.")
+		ask, replies = read.Ask, read.Replies
+		out = struct {
+			Ask posts.Ask `json:"ask"`
+		}{read.Ask}
+	} else {
+		var read posts.AskV2
+		if _, err := x.Step(ctx, "read-ask", dispatchcli.StepInput{Path: path}, &read); err != nil {
+			return err
 		}
-		fmt.Fprintf(&text, "Ask: %s\nStatus: %s\nQuestion: %s\n", ask.ID, ask.State, ask.Question)
-		if len(ask.Answer) > 0 && string(ask.Answer) != "null" {
-			fmt.Fprintf(&text, "Answer: %s\n", readAnswer(ask.Answer))
+		ask = read.Ask
+		if read.Thread != nil {
+			replies = read.Thread.Replies
 		}
-		replies := legacy.Replies
-		if ask.Thread != nil {
-			replies = ask.Thread.Replies
-		}
-		for _, reply := range replies {
-			text.WriteString(commentText("reply", reply) + "\n")
-		}
-		return printReadResult(x, struct {
-			Ask readAsk `json:"ask"`
-		}{ask}, text.String())
+		out = struct {
+			Ask posts.AskV2 `json:"ask"`
+		}{read}
 	}
-	var thread struct {
-		readComment
-		Comment readComment   `json:"comment"`
-		Message readComment   `json:"message"`
-		Replies []readComment `json:"replies"`
-		History []correction  `json:"history,omitempty"`
+	if ask.ID == "" || target.owner != "" && readValue(ask.IssueKey) != target.owner {
+		return readFailure("ASK_NOT_FOUND", "No ask matches this reference.")
 	}
-	if _, err := x.Step(ctx, name, dispatchcli.StepInput{Path: path, Query: query}, &thread); err != nil {
-		return err
+	var text strings.Builder
+	fmt.Fprintf(&text, "Ask: %s\nStatus: %s\nQuestion: %s\n", ask.ID, ask.State, ask.Question)
+	if answer := ask.Answer; answer != nil {
+		fmt.Fprintf(&text, "Answer: %s\n", readOr(readValue(answer.Text), strings.Join(answer.Selected, ", ")))
 	}
-	post := thread.readComment
+	for _, reply := range replies {
+		text.WriteString(commentText("reply", reply) + "\n")
+	}
+	return printReadResult(x, out, text.String())
+}
+
+func readCommentPost(ctx context.Context, x dispatchcli.Exec, target readTarget, path map[string]string, options readOptions) error {
+	var out commentReadOutput
 	if options.asOf != "" {
-		post = thread.Comment
-		if target.kind == "message" {
-			post = thread.Message
+		var read posts.CommentRead
+		if _, err := x.Step(ctx, "read-comment-at-cut", dispatchcli.StepInput{Path: path, Query: posts.CommentReadQuery{AsOf: options.asOf}.Values()}, &read); err != nil {
+			return err
 		}
+		out.Comment, out.Replies = read.Comment, read.Replies
+	} else {
+		var read posts.CommentReadV2
+		if _, err := x.Step(ctx, "read-comment", dispatchcli.StepInput{Path: path}, &read); err != nil {
+			return err
+		}
+		out.Comment, out.Replies = read.Comment, read.Replies
 	}
+	post := out.Comment
 	if post.ID == "" || target.owner != "" && readValue(post.IssueKey) != target.owner {
 		return readFailure("POST_NOT_FOUND", "No post matches this reference.")
 	}
-	if target.kind == "message" {
-		thread.Message = post
-	} else {
-		thread.Comment = post
-	}
+	var text strings.Builder
 	if options.history {
-		var page dispatchwire.Page[correction]
-		if _, err := x.Step(ctx, "list-"+target.kind+"-correction", dispatchcli.StepInput{Path: path}, &page); err != nil {
+		history, err := readCorrections(ctx, x, "list-comment-correction", path, post.ID, &text)
+		if err != nil {
 			return err
 		}
-		thread.History = page.Items
-		fmt.Fprintf(&text, "History: %s\n", post.ID)
-		for _, change := range thread.History {
-			fmt.Fprintf(&text, "%s · %s\n%s\n", readActor(change.By), change.At, change.Body)
-		}
-	} else {
-		text.WriteString(commentText(target.kind, post) + "\n")
-		if len(thread.Replies) != 0 {
-			text.WriteString("Reply chain:\n")
-		}
-		for _, reply := range thread.Replies {
-			text.WriteString(commentText("reply", reply) + "\n")
-		}
+		out.History = history
+		return printReadResult(x, out, text.String())
 	}
-	return printReadResult(x, thread, text.String())
+	text.WriteString(commentText("comment", post) + "\n")
+	if len(out.Replies) != 0 {
+		text.WriteString("Reply chain:\n")
+	}
+	for _, reply := range out.Replies {
+		text.WriteString(commentText("reply", reply) + "\n")
+	}
+	return printReadResult(x, out, text.String())
 }
 
-func readAnswer(raw json.RawMessage) string {
-	var body struct {
-		Text     string   `json:"text"`
-		Selected []string `json:"selected"`
+func readMessagePost(ctx context.Context, x dispatchcli.Exec, target readTarget, path map[string]string, options readOptions) error {
+	var out messageReadOutput
+	if options.asOf != "" {
+		var read posts.MessageRead
+		if _, err := x.Step(ctx, "read-message-at-cut", dispatchcli.StepInput{Path: path, Query: dispatchwire.AsOfQuery{AsOf: options.asOf}.Values()}, &read); err != nil {
+			return err
+		}
+		out.Message, out.Replies = read.Message, read.Replies
+	} else {
+		var read posts.MessageReadV2
+		if _, err := x.Step(ctx, "read-message", dispatchcli.StepInput{Path: path}, &read); err != nil {
+			return err
+		}
+		out.Message, out.Replies = read.Message, read.Replies
 	}
-	if json.Unmarshal(raw, &body) != nil {
-		return string(raw)
+	post := out.Message
+	if post.ID == "" || target.owner != "" && readValue(post.IssueKey) != target.owner {
+		return readFailure("POST_NOT_FOUND", "No post matches this reference.")
 	}
-	return readOr(body.Text, strings.Join(body.Selected, ", "))
+	var text strings.Builder
+	if options.history {
+		history, err := readCorrections(ctx, x, "list-message-correction", path, post.ID, &text)
+		if err != nil {
+			return err
+		}
+		out.History = history
+		return printReadResult(x, out, text.String())
+	}
+	text.WriteString(messageText("message", post) + "\n")
+	if len(out.Replies) != 0 {
+		text.WriteString("Reply chain:\n")
+	}
+	for _, reply := range out.Replies {
+		text.WriteString(messageText("reply", reply) + "\n")
+	}
+	return printReadResult(x, out, text.String())
+}
+
+func readCorrections(ctx context.Context, x dispatchcli.Exec, step string, path map[string]string, id string, text *strings.Builder) ([]posts.Correction, error) {
+	var page posts.Corrections
+	if _, err := x.Step(ctx, step, dispatchcli.StepInput{Path: path}, &page); err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(text, "History: %s\n", id)
+	for _, change := range page.Items {
+		fmt.Fprintf(text, "%s · %s\n%s\n", readActor(change.EditedBy), change.EditedAt.Format(time.RFC3339Nano), change.Body)
+	}
+	return page.Items, nil
 }
 
 func readIssueComments(ctx context.Context, x dispatchcli.Exec, path map[string]string, key string) error {
-	comments, err := readPostPages[readComment](ctx, x, "list-issue-comment", path, nil)
+	comments, err := readPostPages[posts.Comment](ctx, x, "list-issue-comment", path, "")
 	if err != nil {
 		return err
 	}
@@ -176,8 +187,8 @@ func readIssueComments(ctx context.Context, x dispatchcli.Exec, path map[string]
 		text.WriteString(commentText("comment", comment) + "\n")
 	}
 	return printReadResult(x, struct {
-		Key   string        `json:"key"`
-		Items []readComment `json:"items"`
+		Key   string          `json:"key"`
+		Items []posts.Comment `json:"items"`
 	}{key, comments}, text.String())
 }
 
@@ -188,16 +199,16 @@ func readOpenArtifactThreads(ctx context.Context, x dispatchcli.Exec, record art
 		path = map[string]string{"key": *record.IssueKey}
 		askStep, commentStep = "list-issue-ask", "list-issue-comment"
 	}
-	asks, err := readPostPages[readAsk](ctx, x, askStep, path, url.Values{"state": {"open"}})
+	asks, err := readPostPages[posts.AskV2](ctx, x, askStep, path, "open")
 	if err != nil {
 		return nil, err
 	}
-	comments, err := readPostPages[readComment](ctx, x, commentStep, path, nil)
+	comments, err := readPostPages[posts.Comment](ctx, x, commentStep, path, "")
 	if err != nil {
 		return nil, err
 	}
 	var threads []string
-	byID := make(map[string]readComment, len(comments))
+	byID := make(map[string]posts.Comment, len(comments))
 	for _, comment := range comments {
 		byID[comment.ID] = comment
 	}
@@ -232,7 +243,7 @@ func readOpenArtifactThreads(ctx context.Context, x dispatchcli.Exec, record art
 	return threads, nil
 }
 
-func commentRoot(post readComment, byID map[string]readComment) string {
+func commentRoot(post posts.Comment, byID map[string]posts.Comment) string {
 	seen := make(map[string]bool)
 	for post.ReplyTo != nil {
 		if seen[post.ID] {
@@ -248,8 +259,8 @@ func commentRoot(post readComment, byID map[string]readComment) string {
 	return post.ID
 }
 
-func commentText(kind string, post readComment) string {
-	line := fmt.Sprintf("%s %s · %s · %s", kind, post.ID, readActor(post.Author), post.CreatedAt.Format(time.RFC3339Nano))
+func commentText(kind string, post posts.Comment) string {
+	line := postHead(kind, post.ID, post.Author, post.CreatedAt)
 	if post.Anchor != nil && post.Anchor.Quote != "" {
 		line += "\n> " + post.Anchor.Quote
 	}
@@ -259,36 +270,54 @@ func commentText(kind string, post readComment) string {
 	if post.Answers != nil && (post.ReplyTo == nil || *post.Answers != *post.ReplyTo) {
 		line += "\nAnswers: " + *post.Answers
 	}
-	if post.DeletedAt != nil {
-		return line + "\nDeleted: " + post.DeletedAt.Format(time.RFC3339Nano) + " by " + readActor(readValue(post.DeletedBy))
-	}
-	if post.EditedAt != nil {
-		line += "\nEdited: " + *post.EditedAt
-	}
-	if post.Body != "" {
-		line += "\n" + post.Body
-	}
-	return line
+	return line + postTail(post.DeletedAt, post.DeletedBy, post.EditedAt, post.Body)
 }
 
-func readPostPages[T any](ctx context.Context, x dispatchcli.Exec, name string, path map[string]string, filters url.Values) ([]T, error) {
-	q := documents.LookupQuery{Limit: 50}
+func messageText(kind string, post posts.Message) string {
+	return postHead(kind, post.ID, post.Author, post.CreatedAt) + postTail(post.DeletedAt, post.DeletedBy, post.EditedAt, post.Body)
+}
+
+func postHead(kind, id string, author issues.Actor, createdAt time.Time) string {
+	return fmt.Sprintf("%s %s · %s · %s", kind, id, readActor(author), createdAt.Format(time.RFC3339Nano))
+}
+
+func postTail(deletedAt *time.Time, deletedBy *issues.Actor, editedAt *string, body string) string {
+	if deletedAt != nil {
+		return "\nDeleted: " + deletedAt.Format(time.RFC3339Nano) + " by " + readActor(readValue(deletedBy))
+	}
+	tail := ""
+	if editedAt != nil {
+		tail += "\nEdited: " + *editedAt
+	}
+	if body != "" {
+		tail += "\n" + body
+	}
+	return tail
+}
+
+func readPostPages[T any](ctx context.Context, x dispatchcli.Exec, name string, path map[string]string, state string) ([]T, error) {
+	page := dispatchwire.PageQuery{Limit: 50}
 	var rows []T
 	for {
-		query := q.Values()
-		for key, values := range filters {
-			query[key] = values
+		var query url.Values
+		switch name {
+		case "list-issue-comment":
+			query = posts.IssueCommentsV2Query{PageQuery: page}.Values()
+		case "list-artifact-comment":
+			query = documents.ArtifactCommentsV2Query{PageQuery: page}.Values()
+		default:
+			query = posts.IssueAsksV2Query{PageQuery: page, State: state}.Values()
 		}
-		var page dispatchwire.Page[T]
-		if _, err := x.Step(ctx, name, dispatchcli.StepInput{Path: path, Query: query}, &page); err != nil {
+		var answer dispatchwire.Page[T]
+		if _, err := x.Step(ctx, name, dispatchcli.StepInput{Path: path, Query: query}, &answer); err != nil {
 			return nil, err
 		}
-		rows = append(rows, page.Items...)
-		q.Offset += len(page.Items)
-		if q.Offset >= page.Total {
+		rows = append(rows, answer.Items...)
+		page.Offset += len(answer.Items)
+		if page.Offset >= answer.Total {
 			return rows, nil
 		}
-		if len(page.Items) == 0 {
+		if len(answer.Items) == 0 {
 			return nil, readFailure("POST_PAGE_INCOMPLETE", "Dispatch returned an empty page before the reported total.")
 		}
 	}
@@ -299,8 +328,8 @@ func readIssueReferences(ctx context.Context, x dispatchcli.Exec, path map[strin
 		return nil, clikit.Usage("Use --references without --as-of for an issue.")
 	}
 	var page dispatchwire.Page[artifactRef]
-	query := url.Values{"relation": {"mentions_" + options.direction}, "limit": {"50"}, "offset": {strconv.Itoa(options.offset)}}
-	if _, err := x.Step(ctx, "list-issue-reference", dispatchcli.StepInput{Path: path, Query: query}, &page); err != nil {
+	q := issues.IssueReferencesV2Query{PageQuery: dispatchwire.PageQuery{Limit: 50, Offset: options.offset}, Relation: []string{"mentions_" + options.direction}}
+	if _, err := x.Step(ctx, "list-issue-reference", dispatchcli.StepInput{Path: path, Query: q.Values()}, &page); err != nil {
 		return nil, err
 	}
 	var refs []string
@@ -313,36 +342,16 @@ func readIssueReferences(ctx context.Context, x dispatchcli.Exec, path map[strin
 	return refs, nil
 }
 
-type issueTreeNode struct {
-	ID       string         `json:"id"`
-	Issue    string         `json:"issue"`
-	Kind     string         `json:"kind"`
-	State    string         `json:"state"`
-	BlockID  string         `json:"block_id"`
-	Text     string         `json:"text"`
-	Author   []issues.Actor `json:"author"`
-	Revision string         `json:"revision"`
-	Parent   *struct {
-		ID string `json:"id"`
-	} `json:"parent"`
-	PlanPosition *int `json:"plan_position"`
-	PlanStart    *int `json:"plan_start"`
-	PlanDone     *int `json:"plan_done"`
-}
-
 func readIssueTree(ctx context.Context, x dispatchcli.Exec, key string, options readOptions) error {
 	if options.asOf != "" {
 		return clikit.Usage("Use --view without --as-of.")
 	}
-	var nodes []issueTreeNode
-	query := url.Values{"view": {options.view}}
+	var nodes []issues.IssueTreeNode
+	q := issues.IssueTreeQuery{View: options.view}
 	seen := make(map[string]bool)
 	for {
-		var page struct {
-			Nodes  []issueTreeNode `json:"nodes"`
-			Cursor *string         `json:"cursor"`
-		}
-		if _, err := x.Step(ctx, "list-tree", dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: query}, &page); err != nil {
+		var page issues.IssueTreeRead
+		if _, err := x.Step(ctx, "list-tree", dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: q.Values()}, &page); err != nil {
 			return err
 		}
 		nodes = append(nodes, page.Nodes...)
@@ -353,7 +362,7 @@ func readIssueTree(ctx context.Context, x dispatchcli.Exec, key string, options 
 			return readFailure("TREE_PAGE_REPEATED", "Dispatch repeated its tree cursor.")
 		}
 		seen[*page.Cursor] = true
-		query.Set("cursor", *page.Cursor)
+		q.Cursor = *page.Cursor
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "Key: %s\nView: %s\n", key, options.view)
@@ -383,8 +392,8 @@ func readIssueTree(ctx context.Context, x dispatchcli.Exec, key string, options 
 		}
 	}
 	return printReadResult(x, struct {
-		Key   string          `json:"key"`
-		View  string          `json:"view"`
-		Items []issueTreeNode `json:"items"`
+		Key   string                 `json:"key"`
+		View  string                 `json:"view"`
+		Items []issues.IssueTreeNode `json:"items"`
 	}{key, options.view, nodes}, text.String())
 }

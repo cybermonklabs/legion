@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/posts",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",

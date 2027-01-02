@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	wireissues "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -52,10 +53,7 @@ type IssueDecisionsV2 struct {
 	IndexOwed                        *displaymodel.IndexOwed `json:"index_owed,omitempty"`
 }
 
-type issueReferencesV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Relation       []string `query:"relation,comma" enum:"members,links,linked_from,mentions_out,mentions_in"`
-}
+type issueReferencesV2Query wireissues.IssueReferencesV2Query
 
 func (query issueReferencesV2Query) relations() ([]string, error) {
 	if len(query.Relation) == 0 {
