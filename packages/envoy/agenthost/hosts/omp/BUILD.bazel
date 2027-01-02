@@ -2,11 +2,17 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "omp",
-    srcs = ["omp.go"],
+    srcs = [
+        "omp.go",
+        "session.go",
+        "tools.go",
+    ],
     importpath = "github.com/sjawhar/envoy/agenthost/hosts/omp",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/abi/engine",
+        "@com_github_modelcontextprotocol_go_sdk//jsonrpc",
         "@com_github_modelcontextprotocol_go_sdk//mcp",
     ],
 )
