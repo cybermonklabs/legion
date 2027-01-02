@@ -505,6 +505,46 @@ cmd_restart() {
   wait_quiet "$build after the restart"
 }
 
+# cmd_rebuild BUILD COMMIT: that build at another commit, on the rows that prepare made. It is for a
+# first look at a repair: the copied rows keep the schema of the builds that prepare had.
+cmd_rebuild() {
+  local src=$ROOT/src-$1-${2:0:12} repo
+  repo=$(git -C "$here" rev-parse --show-toplevel)
+  git -C "$repo" cat-file -e "$2^{commit}" 2>/dev/null || git -C "$repo" fetch --quiet --depth 1 https://github.com/cybermonklabs/legion.git "$2"
+  [ -d "$src" ] || git -C "$repo" worktree add --quiet --detach "$src" "$2" >&2
+  build_server "$1" "$src"
+}
+
+# cmd_lab: each line of testdata/overload-lab.txt that it has not run yet, as shell in this script, with
+# o for the script itself. Then it fails, so that the Job takes the next commit of the rig and its new lines.
+cmd_lab() {
+  local line ran=$OV/lab-ran.txt
+  touch "$ran"
+  while read -r line; do
+    [ -n "$line" ] && [[ $line != \#* ]] && ! grep -qxF -- "$line" "$ran" || continue
+    printf '%s\n' "$line" >>"$ran"
+    note "lab from $(date -u +%T): $line"
+    (eval "$line") </dev/null || note "lab: that line failed"
+  done <"$here/testdata/overload-lab.txt"
+  die "the lab waits for its next lines"
+}
+o() { "$here/overload.sh" "$@"; }
+
+# look NAME: what sessions, statements and goroutines did in the run NAME, for the log.
+look() {
+  local from to
+  from=$(date -u -d "$(jq -r '.[0].from' "$RUNS/$1/overload-steps.json")" +%s)
+  to=$(stat -c %Y "$RUNS/$1/verdict.json")
+  python3 -I "$here/job/overload_lab.py" sessions "$OVERLOAD_OUT" "$from" "$to" || true
+  python3 -I "$here/job/overload_lab.py" statements "$OVERLOAD_OUT" "$from" "$to" || true
+}
+
+# stacks_after SECONDS: the goroutines of the first server, that many seconds from now.
+stacks_after() {
+  sleep "$1"
+  curl -fsS --max-time 20 "http://127.0.0.1:$(pprof_port 0)/debug/pprof/goroutine?debug=2" >"$OVERLOAD_OUT/stacks-$(date +%s).txt" || true
+}
+
 # own_mix: from here on the mix is the run's own copy, which names the large issues of the seed, where
 # it has any, and holds no entry of OVERLOAD_UNSENT.
 own_mix() {
@@ -891,6 +931,8 @@ case $1 in
   prepare) cmd_prepare ;;
   install) cmd_install "$(build_of "${2:-}")" ;;
   restart) cmd_restart ;;
+  rebuild) cmd_rebuild "$(build_of "${2:-}")" "${3:?a commit}" ;;
+  lab) cmd_lab ;;
   run) [ $# -ge 4 ] || usage; shift; cmd_run "$@" ;;
   search) cmd_search ;;
   four) cmd_four ;;

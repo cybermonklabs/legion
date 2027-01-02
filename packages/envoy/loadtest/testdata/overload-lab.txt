@@ -1,0 +1,6 @@
+# Lines of overload.sh lab: shell, each run once.
+o install head
+RUN_WARMUP=3m o run lab-1 6.95 search=2m@1
+(stacks_after 210; stacks_after 30; stacks_after 30) & RUN_WARMUP=1m o run lab-2 10.42 reference=2m@1,overload=3m@2,after=3m@1; wait
+look lab-2
+for f in "$OVERLOAD_OUT"/stacks-*.txt; do echo "== $f"; python3 -I "$here/job/overload_lab.py" stacks "$f"; done
