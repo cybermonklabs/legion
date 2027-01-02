@@ -506,3 +506,44 @@ func TestTheFillWaitsForAReadReplica(t *testing.T) {
 	}
 	requirePieces(t, store, "once the replica is close", id, fmt.Sprintf("v1 × %d", len(filetext.Pieces(text))))
 }
+
+// TestTheFillWaitsForTheFillOfTheSearchResults: while a server that searches every file still owes the results a file
+// stored before, the fill writes no file, says so and looks again in ten seconds. It goes on once the results owe none, and
+// on a server that takes no stored file into the results.
+func TestTheFillWaitsForTheFillOfTheSearchResults(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	text := longFileText("word")
+	written := fmt.Sprintf("v1 × %d", len(filetext.Pieces(text)))
+	ids := make([]string, 3)
+	for at := range ids {
+		ids[at] = storeLongFileBefore(t, store, fmt.Sprintf("%d.log", at), time.Duration(at+1)*time.Hour, "text", &text)
+	}
+	if _, err := store.OweFilePiecesOfStoredFiles(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	seedSearchItemsExec(t, store, "a pace without a rest", `update file_text_pieces_fill set duty = 1, wal_bytes_per_second = 1e15`)
+	seedSearchItemsExec(t, store, "a file that the results owe", `insert into file_text_search_owed values ($1) on conflict do nothing`, ids[2])
+
+	store.FileSearch = FileSearchAll
+	runFilePiecesTurn(t, store)
+	requirePieces(t, store, "while the results owe a file", ids[0], "none")
+	if fill := readFilePiecesFill(t, store); fill.WaitsFor == "" || fill.Due < 5*time.Second || fill.Due > 10*time.Second {
+		t.Errorf("while the results owe a file the fill stands at %+v, want it to wait for them and to look again in 10 s", fill)
+	}
+
+	store.FileSearch = FileSearchUploads
+	seedSearchItemsExec(t, store, "the next look", `update file_text_pieces_fill set next_at = now()`)
+	runFilePiecesTurn(t, store)
+	requirePieces(t, store, "on a server that takes no stored file into the results", ids[0], written)
+
+	store.FileSearch = FileSearchAll
+	seedSearchItemsExec(t, store, "the end of what the results owe", `delete from file_text_search_owed`)
+	seedSearchItemsExec(t, store, "the next look", `update file_text_pieces_fill set next_at = now()`)
+	runFilePiecesTurn(t, store)
+	requirePieces(t, store, "once the results owe nothing", ids[1], written)
+	if fill := readFilePiecesFill(t, store); !fill.Owes || fill.WaitsFor != "" {
+		t.Errorf("once the results owe nothing the fill stands at %+v, want it to wait for nothing", fill)
+	}
+}

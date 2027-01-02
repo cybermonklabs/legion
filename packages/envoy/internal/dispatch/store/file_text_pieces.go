@@ -230,7 +230,7 @@ const (
 	filePiecesTurnHold    = 2 * time.Minute
 	filePiecesTurnEndWait = 5 * time.Second
 	filePiecesIdleTurn    = time.Second
-	filePiecesReplicaLook = 10 * time.Second
+	filePiecesWaitLook    = 10 * time.Second
 )
 
 const takeFilePiecesTurnQuery = `
@@ -239,13 +239,17 @@ const takeFilePiecesTurnQuery = `
 	returning next_at, duty, wal_bytes_per_second, pg_current_wal_insert_lsn()::text,
 	          case when (select max(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) from pg_replication_slots
 	                      where slot_type = 'physical' and restart_lsn is not null) > replica_behind_bytes
-	               then 'a read replica that is more than ' || pg_size_pretty(replica_behind_bytes) || ' behind' end`
+	               then 'a read replica that is more than ' || pg_size_pretty(replica_behind_bytes) || ' behind'
+	               when $2 and exists (select from file_text_search_owed)
+	               then 'the fill of the search results, which still has stored files to take in' end`
 
 // RunFilePiecesFillTurn writes the pieces of the newest file that the fill owes, in the turn that all processes share
 // (file_text_pieces_fill.next_at): it does nothing while another process has the turn, the last turn's rest has not passed
 // or the fill is paused. It reads the operator's settings at each turn, and rests after it as duty.FillPacing says for the
 // file's time and the write-ahead log that the whole cluster wrote meanwhile. While a physical replication slot is further
-// behind than replica_behind_bytes it writes no file, and says so in waits_for.
+// behind than replica_behind_bytes, or the server takes the files stored before into the search results
+// (OweFileSearchItemsMissing), it writes no file, and says so in waits_for. Only a server with FileSearchAll takes them in,
+// so with every other value it does not wait for those that are still owed.
 //
 // The turn is held for longer than one file can take, so a process that stops in its turn keeps the others out for two
 // minutes at most.
@@ -254,14 +258,14 @@ func (s *Store) RunFilePiecesFillTurn(ctx context.Context) error {
 	var pace duty.FillPacing
 	var walStart string
 	var waitsFor *string
-	switch err := s.Pool.QueryRow(ctx, takeFilePiecesTurnQuery, filePiecesTurnHold.Seconds()).
+	switch err := s.Pool.QueryRow(ctx, takeFilePiecesTurnQuery, filePiecesTurnHold.Seconds(), s.FileSearch == FileSearchAll).
 		Scan(&heldUntil, &pace.Duty, &pace.WALBytesPerSecond, &walStart, &waitsFor); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
 		return fmt.Errorf("take the turn of the fill of the long files' pieces: %w", err)
 	}
-	rest := filePiecesReplicaLook
+	rest := filePiecesWaitLook
 	var err error
 	if waitsFor == nil {
 		rest, err = s.fillFilePieces(ctx, pace, walStart)
