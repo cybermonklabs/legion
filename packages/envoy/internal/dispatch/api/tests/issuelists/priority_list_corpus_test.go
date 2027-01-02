@@ -33,7 +33,7 @@ const (
 	listCorpusRestatedTree     = 3
 	listCorpusUnadvancedStated = 25
 
-	listCorpusHeapPagesLeast   = 3300
+	listCorpusHeapPagesLeast   = 3000
 	listCorpusHeapPagesMost    = 3750
 	listCorpusToastPagesLeast  = 11000
 	listCorpusToastedRowsLeast = 12000

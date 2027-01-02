@@ -26,6 +26,7 @@ func TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening(t *testin
 		`insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, $1, '[]' from artifacts`, text); err != nil {
 		t.Fatalf("write a version past the search vector limit: %v", err)
 	}
+	makeVersionWords(t, store)
 	var opening bool
 	if err := store.Pool.QueryRow(ctx,
 		`select search @@ to_tsquery('english', 'w000001') from artifact_versions where number = 1`).Scan(&opening); err != nil {

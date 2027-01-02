@@ -247,6 +247,13 @@ var searchTriggers = map[string][]string{
 		"issues.search_upkeep_issues_truncate",
 		"issues.search_upkeep_issues_update",
 	},
+	"keeps a post that search reads as a comment, or not at all, from a row of search_items, and makes no words": {
+		"search_items.search_items_comment_owner",
+		"search_items.search_items_no_message",
+	},
+	"writes the comment of a message that an earlier build wrote, and owes that comment its windows": {
+		"messages.write_comment_of_message",
+	},
 	"records for good that the database has switched to search upkeep": {
 		"search_upkeep_state.search_upkeep_state_switched",
 	},
