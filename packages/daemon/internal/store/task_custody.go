@@ -973,6 +973,27 @@ func (s *Store) BindTaskProcessAt(ctx context.Context, saved SavedTaskLaunch, lo
 	return s.bindTaskProcess(ctx, saved, loc.Sandbox.Generation, &loc, nil)
 }
 
+// BindTaskProcessBeforeBrief binds the launch to the live process that takes it, before its brief is written.
+// The empty branch says that the brief is still to come, where no branch at all would say that the task ran
+// before the daemon recorded branches.
+func (s *Store) BindTaskProcessBeforeBrief(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
+	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Sandbox == nil {
+		return ErrTaskCustodyChanged
+	}
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockTaskClaim(ctx, tx, saved.Claim); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update task_agent_launches set branch = ''
+			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid and claim_token = $5
+			  and branch is null and session = '' and process_generation = 0 and process_locator is null`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Claim); err != nil {
+			return err
+		}
+		return bindTaskProcess(ctx, tx, saved, loc.Sandbox.Generation, &loc, nil)
+	})
+}
+
 func (s *Store) BindPreparedTaskPod(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
 	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Runtime != runtime.RuntimeSandbox || loc.OutsideTask {
 		return ErrTaskCustodyChanged

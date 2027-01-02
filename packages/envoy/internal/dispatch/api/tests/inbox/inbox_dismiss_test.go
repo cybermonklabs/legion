@@ -602,8 +602,8 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 		unreadAgain(t, database, threads)
 		mark := testserver.DatabaseNow(t, database.Pool)
 		dismissing := apitest.SetThroughV2("dismissed_through", mark, nil)
-		held := apitest.HoldGateThread(t, database, threads[0])
-		first, second, queued := raceBehindGate(t, round, held,
+		held := apitest.HoldGateThread(t, database)
+		first, second, queued := raceBehindGate(t, round, database, held,
 			[2]string{"the first dismiss", "the second dismiss"},
 			func() *httptest.ResponseRecorder {
 				return apitest.PatchMarksV2(t, handler, "alice", dismissing)
