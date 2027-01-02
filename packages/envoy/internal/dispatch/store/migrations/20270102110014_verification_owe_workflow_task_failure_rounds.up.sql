@@ -10,14 +10,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_workflow_task_failure_rounds_insert after insert on workflow_task_failure_rounds
-  for each row execute function verification_owe_on_issue_row();
-create trigger verification_owe_workflow_task_failure_rounds_update after update on workflow_task_failure_rounds
-  for each row when ((old.issue_key, old.id, old.inputs, old.members, old.failed, old.reports, old.released, old.finished_at,
-      old.merged_into)
-    is distinct from (new.issue_key, new.id, new.inputs, new.members, new.failed, new.reports, new.released, new.finished_at,
-      new.merged_into))
-  execute function verification_owe_on_issue_row();
-create trigger verification_owe_workflow_task_failure_rounds_delete after delete on workflow_task_failure_rounds
-  for each row execute function verification_owe_on_issue_row();
