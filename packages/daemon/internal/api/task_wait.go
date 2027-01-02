@@ -109,7 +109,8 @@ func (s *server) endTaskWait(w http.ResponseWriter, r *http.Request, held superv
 			continue
 		}
 		for _, launch := range launches {
-			if wait.Attempt == launch.Attempt && wait.Task == launch.Task && wait.Launch == launch.Launch && wait.Session == held.Session && wait.Current {
+			if owner, found, err := store.TaskWaitLaunch(ctx, s.pool, held.Issue, wait.Task, wait.Attempt, wait.Launch); err == nil && found && wait.Current {
+				launch = owner
 				reason := report.WaitEndInterrupted
 				if !s.now().Before(wait.WakeAt) {
 					reason = report.WaitEndDeadline
