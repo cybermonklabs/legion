@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -116,6 +117,111 @@ func TestClusteredNatsHubListenerNetworkPolicy(t *testing.T) {
 	rules := spec["ingress"].([]any)
 	require.Len(t, rules, 1, "one rule, and no other source reaches the listener")
 	require.Equal(t, podRule(9020, tailnetPodLabels), rules[0])
+}
+
+var exampleFrontPeer = map[string]any{
+	"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "envoy-front"}},
+	"podSelector":       map[string]any{"matchLabels": map[string]any{"app": "envoy-listener-front"}},
+}
+
+func frontRule(peer map[string]any) map[string]any {
+	return map[string]any{"from": []any{peer}, "ports": []any{map[string]any{"port": 9020.0}}}
+}
+
+func behindFront(l *gcp.ClusteredHubListenerArgs, mode string) *gcp.ClusteredHubListenerArgs {
+	l.ClientNamespaces = []string{"legion"}
+	l.RoleFront, l.RoleGroup, l.RolePrincipalPrefix = mode, exampleListenerRoleGroup, exampleListenerPrincipalPrefix
+	l.RoleFrontNamespace, l.RoleFrontPods = "envoy-front", map[string]string{"app": "envoy-listener-front"}
+	return l
+}
+
+func clusteredListenerIngress(t *testing.T, args *gcp.ClusteredNatsHubArgs) []any {
+	t.Helper()
+	rules, _ := runClusteredHub(t, args).Named(t, networkPolicyType, clusteredListenerName).Inputs.Mappable()["spec"].(map[string]any)["ingress"].([]any)
+	return rules
+}
+
+func TestClusteredNatsHubListenerUnderAnEnforcingRoleFrontAdmitsTheFrontAlone(t *testing.T) {
+	t.Parallel()
+	placements := map[string]func(*gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs{
+		"listener":         ownListener,
+		"tailnet.listener": func(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs { return withCredential(listener(a)) },
+	}
+	for path, place := range placements {
+		args := clusteredArgs()
+		behindFront(place(args), "enforce")
+		rules := clusteredListenerIngress(t, args)
+		require.Contains(t, rules, frontRule(exampleFrontPeer), path)
+		for _, rule := range rules {
+			from, _ := rule.(map[string]any)["from"].([]any)
+			require.NotEmpty(t, from, "%s: a rule with no peer admits every source", path)
+			for _, peer := range from {
+				require.Equal(t, exampleFrontPeer, peer, "%s: every port of the listener's pod serves its API, which no peer but the front may reach", path)
+			}
+		}
+	}
+}
+
+func TestClusteredNatsHubListenerAdmitsItsRoleFrontBesideItsDirectPeersUntilEnforce(t *testing.T) {
+	t.Parallel()
+	direct := []any{podRule(9020, tailnetPodLabels), namespaceRule(9020, "legion")}
+	inHubNamespace := map[string]any{
+		"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "envoy"}},
+		"podSelector":       exampleFrontPeer["podSelector"],
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*gcp.ClusteredHubListenerArgs)
+		want []any
+	}{
+		{"off with no pods", func(l *gcp.ClusteredHubListenerArgs) {
+			l.RoleFront, l.RoleFrontNamespace, l.RoleFrontPods = "off", "", nil
+		}, direct},
+		{"unset with pods", func(l *gcp.ClusteredHubListenerArgs) { l.RoleFront = "" }, slices.Concat(direct, []any{frontRule(exampleFrontPeer)})},
+		{"off with pods in the hub's namespace", func(l *gcp.ClusteredHubListenerArgs) { l.RoleFront, l.RoleFrontNamespace = "off", "" },
+			slices.Concat(direct, []any{frontRule(inHubNamespace)})},
+	} {
+		args := clusteredArgs()
+		tc.edit(behindFront(ownListener(args), "enforce"))
+		require.Equal(t, tc.want, clusteredListenerIngress(t, args), tc.name)
+	}
+}
+
+func TestClusteredNatsHubRefusesARoleFrontWithoutThePodsOfTheFront(t *testing.T) {
+	t.Parallel()
+	type A = gcp.ClusteredNatsHubArgs
+	front := func(a *A) *gcp.ClusteredHubListenerArgs { return behindFront(ownListener(a), "enforce") }
+	for _, tc := range []struct {
+		name, input, refusal string
+		edit                 func(*A)
+	}{
+		{"enforce with no pods", "listener.roleFrontPods", "listener.roleFrontPods is required when listener.roleFront is enforce", func(a *A) {
+			l := front(a)
+			l.RoleFrontNamespace, l.RoleFrontPods = "", nil
+		}},
+		{"enforce among spaces with no pods", "listener.roleFrontPods", "listener.roleFrontPods is required", func(a *A) {
+			l := front(a)
+			l.RoleFront, l.RoleFrontNamespace, l.RoleFrontPods = " enforce ", "", nil
+		}},
+		{"a namespace with no pods", "listener.roleFrontNamespace", "listener.roleFrontNamespace needs listener.roleFrontPods", func(a *A) { front(a).RoleFrontPods = nil }},
+		{"a namespace that is no DNS label", "listener.roleFrontNamespace", "must be a DNS label", func(a *A) { front(a).RoleFrontNamespace = "Envoy" }},
+		{"a label value that is no label", "listener.roleFrontPods", "must be a Kubernetes label", func(a *A) { front(a).RoleFrontPods = map[string]string{"app": "front door"} }},
+		{"a label prefix that is no DNS subdomain", "listener.roleFrontPods", "must be a Kubernetes label", func(a *A) {
+			front(a).RoleFrontPods = map[string]string{"Example.com/app": "front"}
+		}},
+		{"pods on a tailnet listener with no client namespace", "tailnet.listener.roleFrontPods", "tailnet.listener.roleFrontPods is given on a tailnet.listener with no clientNamespaces", func(a *A) {
+			listener(a).RoleFrontPods = map[string]string{"app": "envoy-listener-front"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			args := clusteredArgs()
+			tc.edit(args)
+			_, err := gcp.ResolveClusteredNatsHub(args)
+			requireInputError(t, err, tc.input)
+			require.ErrorContains(t, err, tc.refusal)
+		})
+	}
 }
 
 // If this test fails because it is brittle, delete it.

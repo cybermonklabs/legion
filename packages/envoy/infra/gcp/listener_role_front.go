@@ -11,6 +11,11 @@ import (
 type roleFrontInput struct{ name, value string }
 
 func listenerRoleFrontEnv(front, group, principalPrefix roleFrontInput) ([]string, error) {
+	_, env, err := listenerRoleFront(front, group, principalPrefix)
+	return env, err
+}
+
+func listenerRoleFront(front, group, principalPrefix roleFrontInput) (rolefront.Front, []string, error) {
 	inputs := []struct {
 		roleFrontInput
 		setting string
@@ -19,12 +24,13 @@ func listenerRoleFrontEnv(front, group, principalPrefix roleFrontInput) ([]strin
 	for _, in := range inputs {
 		values[in.name] = in.value
 	}
-	if _, err := rolefront.Load(func(name string) string { return values[name] }, front.name, group.name, principalPrefix.name); err != nil {
+	loaded, err := rolefront.Load(func(name string) string { return values[name] }, front.name, group.name, principalPrefix.name)
+	if err != nil {
 		var setting *rolefront.SettingError
 		if errors.As(err, &setting) {
-			return nil, core.InputErrorf(setting.Setting, "%v", err)
+			return rolefront.Front{}, nil, core.InputErrorf(setting.Setting, "%v", err)
 		}
-		return nil, err
+		return rolefront.Front{}, nil, err
 	}
 	var env []string
 	for _, in := range inputs {
@@ -32,5 +38,5 @@ func listenerRoleFrontEnv(front, group, principalPrefix roleFrontInput) ([]strin
 			env = append(env, in.setting+"="+in.value)
 		}
 	}
-	return env, nil
+	return loaded, env, nil
 }

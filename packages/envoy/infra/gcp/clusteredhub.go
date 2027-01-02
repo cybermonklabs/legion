@@ -2,10 +2,12 @@ package gcp
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
@@ -233,6 +235,9 @@ type ClusteredHubListenerArgs struct {
 	SourceCheck             bool     `pulumi:"sourceCheck,optional"`
 	ReplaceUnderHold        bool     `pulumi:"replaceUnderHold,optional"`
 
+	RoleFrontNamespace string            `pulumi:"roleFrontNamespace,optional"`
+	RoleFrontPods      map[string]string `pulumi:"roleFrontPods,optional"`
+
 	Alarms *ListenerAlarmsArgs `pulumi:"alarms,optional"`
 }
 
@@ -387,6 +392,10 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 		list(path+".oidcAccounts", l.OidcAccounts)
 		fields = append(fields, field{path + ".roleFront", l.RoleFront}, field{path + ".roleGroup", l.RoleGroup},
 			field{path + ".rolePrincipalPrefix", l.RolePrincipalPrefix}, field{path + ".consumerNames", l.ConsumerNames})
+		fields = append(fields, field{path + ".roleFrontNamespace", l.RoleFrontNamespace})
+		for _, key := range slices.Sorted(maps.Keys(l.RoleFrontPods)) {
+			fields = append(fields, field{path + ".roleFrontPods", key}, field{path + ".roleFrontPods", l.RoleFrontPods[key]})
+		}
 	}
 	listener("listener", args.Listener)
 	if t := args.Tailnet; t != nil {

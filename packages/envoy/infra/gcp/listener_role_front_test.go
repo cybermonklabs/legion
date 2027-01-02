@@ -80,6 +80,7 @@ func TestClusteredNatsHubRendersItsListenersRoleFrontOnlyWhenItsInputsAreGiven(t
 	args = clusteredArgs()
 	l := ownListener(args)
 	l.RoleFront, l.RoleGroup, l.RolePrincipalPrefix = "enforce", exampleListenerRoleGroup, exampleListenerPrincipalPrefix
+	l.RoleFrontPods = map[string]string{"app": "envoy-listener-front"}
 	env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, runClusteredHub(t, args), clusteredListenerName), "listener"))
 	require.Equal(t, "enforce", env["ENVOY_ROLE_FRONT"])
 	require.Equal(t, exampleListenerRoleGroup, env["ENVOY_ROLE_GROUP"])

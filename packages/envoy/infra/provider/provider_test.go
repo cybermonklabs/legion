@@ -323,10 +323,13 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	listener := s.Types["envoy-infra:gcp:ClusteredHubListener"]
 	require.ElementsMatch(t, []string{
 		"image", "machineId", "nkey", "seedSecretName", "seedSecretKey", "natsAudience", "clientNamespaces", "allowedHosts",
-		"oidcIssuer", "oidcAudience", "oidcAccounts", "senderMessagesPerMinute", "senderMessageBurst", "cpu", "memory",
-		"consumerNames", "replaceUnderHold", "sourceCheck", "alarms",
+		"oidcIssuer", "oidcAudience", "oidcAccounts", "roleFront", "roleGroup", "rolePrincipalPrefix", "roleFrontNamespace", "roleFrontPods",
+		"senderMessagesPerMinute", "senderMessageBurst", "cpu", "memory", "consumerNames", "replaceUnderHold", "sourceCheck", "alarms",
 	}, slices.Collect(maps.Keys(listener.Properties)))
 	require.ElementsMatch(t, []string{"image"}, listener.Required)
+	require.Equal(t, "string", listener.Properties["roleFrontNamespace"].Type)
+	require.Equal(t, "object", listener.Properties["roleFrontPods"].Type)
+	require.Equal(t, "string", listener.Properties["roleFrontPods"].AdditionalProperties.Type)
 	require.Equal(t, "string", listener.Properties["natsAudience"].Type)
 	require.False(t, listener.Properties["natsAudience"].Secret, "natsAudience is an audience, no secret")
 	require.Equal(t, "string", listener.Properties["consumerNames"].Type)

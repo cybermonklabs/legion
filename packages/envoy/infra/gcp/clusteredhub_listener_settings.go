@@ -1,13 +1,19 @@
 package gcp
 
 import (
+	"maps"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/rolefront"
 )
+
+var kubernetesLabelRule = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`)
 
 type clusteredHubListener struct {
 	image, machineID              string
@@ -24,6 +30,9 @@ type clusteredHubListenerCredential struct {
 	issuer, audience string
 	accounts         []string
 	roleFront        []string
+	enforce          bool
+	frontNamespace   string
+	frontPods        map[string]string
 }
 
 func clusteredHubListenerArgs(args *ClusteredNatsHubArgs) (*ClusteredHubListenerArgs, string, error) {
@@ -209,6 +218,12 @@ func clusteredHubListenerCredentialFor(args *ClusteredNatsHubArgs, l *ClusteredH
 				given = append(given, in.name)
 			}
 		}
+		if l.RoleFrontNamespace != "" {
+			given = append(given, path+".roleFrontNamespace")
+		}
+		if len(l.RoleFrontPods) > 0 {
+			given = append(given, path+".roleFrontPods")
+		}
 		if len(given) > 0 {
 			return nil, core.InputErrorf(given[0], "%s is given on a tailnet.listener with no clientNamespaces, which serves the tailnet hosts with no credential, so it would check nothing; declare the listener as listener, or give it clientNamespaces, to require a token of its callers", given[0])
 		}
@@ -244,11 +259,54 @@ func clusteredHubListenerCredentialFor(args *ClusteredNatsHubArgs, l *ClusteredH
 		}
 		seen[account] = i
 	}
-	env, err := listenerRoleFrontEnv(roleFront[0], roleFront[1], roleFront[2])
+	front, env, err := listenerRoleFront(roleFront[0], roleFront[1], roleFront[2])
 	if err != nil {
 		return nil, err
 	}
-	return &clusteredHubListenerCredential{issuer: l.OidcIssuer, audience: l.OidcAudience, accounts: l.OidcAccounts, roleFront: env}, nil
+	if err := checkRoleFrontPods(l, path, front); err != nil {
+		return nil, err
+	}
+	credential := &clusteredHubListenerCredential{issuer: l.OidcIssuer, audience: l.OidcAudience, accounts: l.OidcAccounts, roleFront: env, enforce: front.Enforced()}
+	if len(l.RoleFrontPods) > 0 {
+		credential.frontNamespace, credential.frontPods = args.Namespace, l.RoleFrontPods
+		if l.RoleFrontNamespace != "" {
+			credential.frontNamespace = l.RoleFrontNamespace
+		}
+	}
+	return credential, nil
+}
+
+func checkRoleFrontPods(l *ClusteredHubListenerArgs, path string, front rolefront.Front) error {
+	if l.RoleFrontNamespace != "" {
+		if !dnsLabel(l.RoleFrontNamespace) {
+			return core.InputErrorf(path+".roleFrontNamespace", "%s.roleFrontNamespace %q must be a DNS label, the namespace of the front's pods", path, l.RoleFrontNamespace)
+		}
+		if len(l.RoleFrontPods) == 0 {
+			return core.InputErrorf(path+".roleFrontNamespace", "%s.roleFrontNamespace needs %s.roleFrontPods: it names the namespace of the pods that %s.roleFrontPods selects", path, path, path)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(l.RoleFrontPods)) {
+		if !kubernetesLabel(key, l.RoleFrontPods[key]) {
+			return core.InputErrorf(path+".roleFrontPods", "%s.roleFrontPods %q=%q must be a Kubernetes label: an optional DNS subdomain and / before a name, and a value, "+
+				"each of letters, digits, '-', '_' and '.', at most 63, starting and ending with a letter or digit", path, key, l.RoleFrontPods[key])
+		}
+	}
+	if front.Enforced() && len(l.RoleFrontPods) == 0 {
+		return core.InputErrorf(path+".roleFrontPods", "%s.roleFrontPods is required when %s.roleFront is enforce: the listener then takes each caller's roles from the %s header, "+
+			"which any peer that its NetworkPolicy admits could send itself, so the NetworkPolicy admits the front's pods alone", path, path, rolefront.Header)
+	}
+	return nil
+}
+
+func kubernetesLabel(key, value string) bool {
+	name := key
+	if prefix, rest, found := strings.Cut(key, "/"); found {
+		if !dnsSubdomain(prefix) {
+			return false
+		}
+		name = rest
+	}
+	return kubernetesLabelRule.MatchString(name) && kubernetesLabelRule.MatchString(value)
 }
 
 func issuerURL(raw string) bool {
