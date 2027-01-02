@@ -61,7 +61,7 @@ jobs:
           printf 'checkout=%s\nimage=%s\nworkflow=%s\nrun=%s\nattempt=%s\n' \
             "$TESTED_SHA" "$LEGION_E2E_IMAGE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
             > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/input.txt"
-      - name: Use the same disposable broker identity for the daemon and the test client
+      - name: Configure the disposable broker identity and Kind CPU requests
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -79,7 +79,15 @@ jobs:
               "\t}\n"
               "\ttokens := "
           )
-          path.write_text(source.replace(anchor, fixture))
+          resources = "\tr.cfg.Runtime = podConfig.Runtime\n"
+          if source.count(resources) != 1:
+              raise SystemExit("expected one Kubernetes configuration in the baseline fixture")
+          configured = (
+              resources
+              + '\tr.cfg.Runtime.Kubernetes.Resources.Issue.CPURequest = "500m"\n'
+              + '\tr.cfg.Runtime.Kubernetes.RepositoryCache.Resources.CPURequest = "250m"\n'
+          )
+          path.write_text(source.replace(anchor, fixture).replace(resources, configured))
           PY
           test "$(git diff --name-only)" = packages/daemon/internal/daemon/first_message_pod_kind_live_test.go
       - name: Run the workspace scenarios
