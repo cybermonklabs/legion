@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -42,7 +43,20 @@ func cutSet(t *testing.T) crafted {
 			"create table \"quoted\nSET lock_timeout = 5;\nidentifier\" (id integer primary key);\n" +
 			"insert into \"quoted\nSET lock_timeout = 5;\nidentifier\" values (1);\n" +
 			"do $do$ begin create rule session_text_keep as on delete to session_text do instead insert into session_text values (2, 'rule\nSET lock_timeout = 5;\nlast'); end $do$;\n",
-		"0002_seeds.up.sql": "create table seeded (id integer primary key, made_at timestamptz not null default now(), xid xid8 not null default pg_current_xact_id());\n" +
+		"0002_seeds.up.sql": "comment on table plain_t is 'the owner''s table;\nSET lock_timeout = 5;\nlast';\n" +
+			"comment on column plain_t.label is 'a label that a later comment replaces';\n" +
+			"comment on column plain_t.label is 'a label';\n" +
+			"comment on column child_t.parent is 'a comment that goes';\n" +
+			"comment on column child_t.parent is null;\n" +
+			"do $do$ begin\n" +
+			"  comment on constraint plain_t_label_check on plain_t is 'a check';\n" +
+			"  comment on trigger plain_t_touch on plain_t is 'a trigger';\n" +
+			"  comment on function plain_t_touch() is 'a function';\n" +
+			"  comment on index child_t_pkey is 'an index';\n" +
+			"  comment on rule session_text_keep on session_text is 'a rule';\n" +
+			"  comment on schema public is 'the schema';\n" +
+			"end $do$;\n" +
+			"create table seeded (id integer primary key, made_at timestamptz not null default now(), xid xid8 not null default pg_current_xact_id());\n" +
 			"insert into seeded (id) values (2), (1);\n" +
 			"update plain_t set label = 'c' where id = 1;\n",
 	})
@@ -50,7 +64,7 @@ func cutSet(t *testing.T) crafted {
 
 func cutOf(t *testing.T, server, repo, from, release string, cut, version int) (string, error) {
 	t.Helper()
-	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo, from: from, release: release, cut: cut, version: version, lists: shipped})
+	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo, from: from, release: release, cut: cut, version: version, lists: shipped})
 	t.Logf("the cut of %s through %d ended with %v", from, cut, err)
 	return text, err
 }
@@ -104,6 +118,14 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		"SET LOCAL check_function_bodies = false;\n",
 		"UPDATE public.seeded SET made_at = now() WHERE id IN ('1'::integer, '2'::integer);\n",
 		"UPDATE public.seeded SET xid = pg_current_xact_id() WHERE id IN ('1'::integer, '2'::integer);\n",
+		"COMMENT ON TABLE public.plain_t IS 'the owner''s table;\nSET lock_timeout = 5;\nlast';\n",
+		"COMMENT ON COLUMN public.plain_t.label IS 'a label';\n",
+		"COMMENT ON CONSTRAINT plain_t_label_check ON public.plain_t IS 'a check';\n",
+		"COMMENT ON TRIGGER plain_t_touch ON public.plain_t IS 'a trigger';\n",
+		"COMMENT ON FUNCTION public.plain_t_touch() IS 'a function';\n",
+		"COMMENT ON INDEX public.child_t_pkey IS 'an index';\n",
+		"COMMENT ON RULE session_text_keep ON public.session_text IS 'a rule';\n",
+		"COMMENT ON SCHEMA public IS 'the schema';\n",
 	} {
 		if !strings.Contains(text, line) {
 			t.Errorf("the baseline holds no line %q", line)
@@ -111,6 +133,9 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	}
 	if strings.Contains(text, "CLUSTER ON") {
 		t.Error("the baseline marks an index clustered, which no replay does")
+	}
+	if count := strings.Count(text, "\nCOMMENT ON "); count != 8 {
+		t.Errorf("the baseline holds %d comments; want the 8 that the files leave, without those of the extension", count)
 	}
 	for _, rows := range [][2]string{
 		{"INSERT INTO public.plain_t (id, label) VALUES (1, 'c');", "INSERT INTO public.plain_t (id, label) VALUES (2, 'b');"},
@@ -209,6 +234,46 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		}
 	})
 
+	t.Run("a clock that a file rounds to the minute", func(t *testing.T) {
+		t.Parallel()
+		repo := newScratchRepo(t)
+		commit := repo.commit(refusalSet(t).with(crafted{"0002_extra.up.sql": "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, date_trunc('minute', now() + interval '30 seconds'));\n"}))
+		repo.setMain(commit)
+		began := time.Now()
+		_, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 2, version: cutVersion, lists: shipped})
+		if asks := (undecided{}); !errors.As(err, &asks) || asks.advice != ofAChangedClock || !strings.Contains(err.Error(), "late.at in the first replay") {
+			t.Errorf("the cut answers %v; want a question to a person on late.at", err)
+		}
+		if took := time.Since(began); took < time.Minute {
+			t.Errorf("the cut took %s, so its two replays can write one minute", took)
+		}
+	})
+
+	for _, row := range []struct {
+		name  string
+		files crafted
+		cut   int
+		pause time.Duration
+	}{
+		{"a clock with an offset that ends in the run of the next file", crafted{"0002_extra.up.sql": "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, clock_timestamp() + interval '3 seconds');\n", "0003_next.up.sql": "select pg_sleep(4);\n"}, 3, 0},
+		{"a clock with an offset that ends after the replay and before the check", crafted{"0002_extra.up.sql": "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, clock_timestamp() + interval '10 seconds');\n"}, 2, 10 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			repo := newScratchRepo(t)
+			commit := repo.commit(refusalSet(t).with(row.files))
+			repo.setMain(commit)
+			log := watched{at: "cut: replayed the ", do: func() { time.Sleep(row.pause) }}
+			_, err := cutBaseline(context.Background(), &log, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: row.cut, version: cutVersion, lists: shipped})
+			if log.do != nil {
+				t.Fatalf("the cut did not say that it replayed the files: %s", log.String())
+			}
+			if asks := (undecided{}); !errors.As(err, &asks) || asks.advice != ofAChangedClock || !strings.Contains(err.Error(), "late.at in the first replay") || !strings.Contains(err.Error(), "0002_extra.up.sql:2") {
+				t.Errorf("the cut answers %v; want a question to a person on late.at", err)
+			}
+		})
+	}
+
 	login := loginOf(t, server)
 	const afterReplay = "the replay made what no baseline carries"
 	for _, row := range []struct {
@@ -216,12 +281,31 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		want            []string
 	}{
 		{"a varying column of no kind", "create table rolled (id integer primary key, n double precision);\ninsert into rolled (id, n) values (1, random());\n", []string{"rolled.n", "0002_extra.up.sql:2", "random"}},
-		{"a comment on a table", "do $do$ begin comment on table t is 'a table'; end $do$;\n", []string{afterReplay, "comment on table t"}},
-		{"a comment on a trigger", "do $do$ begin comment on trigger trg on t is 'a trigger'; end $do$;\n", []string{afterReplay, "comment on trigger trg on table t"}},
+		{"a clock with an offset in the last file", "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, clock_timestamp() + interval '30 seconds');\n", []string{"late.at in the first replay", "clock time", "0002_extra.up.sql:2"}},
+		{"a transaction time with an offset", "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, now() + interval '30 seconds');\n", []string{"late.at in the first replay", "transaction time", "0002_extra.up.sql:2"}},
+		{"the day of the session", "create table dated (id integer primary key, day date);\ninsert into dated values (1, current_date);\n", []string{"dated.day", secondZone, "0002_extra.up.sql:2"}},
+		{"the day of the session in a key", "create table dated (day date primary key);\ninsert into dated values (current_date);\n", []string{"differ in more than cells", "dated: row", "is in the first and not in the second"}},
+		{"the day of the session in a table without a key", "create table dated (day date);\ninsert into dated values (current_date);\n", []string{"differ in more than cells", "dated has no primary key"}},
+		{"the day of the session in a sequence", "create sequence numbers;\nselect setval('numbers', to_char(now(), 'YYYYMMDD')::bigint);\n", []string{"the sequences of two replays differ", firstZone, secondZone, "sequence numbers"}},
+		{"the day of the session in the name of a table", "do $do$ begin execute format('create table %I (id integer primary key)', 'dated_' || current_date); end $do$;\n", []string{"the schemas of two replays differ", "dated_"}},
+		{"the day of a transaction time", "create table dated (id integer primary key, day date);\ninsert into dated values (1, now());\n", []string{"dated.day in the first replay", "transaction time", "0002_extra.up.sql:2"}},
+		{"a transaction time in a column without a zone", "create table late (id integer primary key, at timestamp);\ninsert into late values (1, now() at time zone 'UTC');\n", []string{"late.at in the first replay", "transaction time", "timestamp without time zone", "0002_extra.up.sql:2"}},
+		{"a clock in a column without a zone", "create table late (id integer primary key, at timestamp);\ninsert into late values (1, clock_timestamp() at time zone 'UTC');\n", []string{"late.at in the first replay", "clock time", "timestamp without time zone", "0002_extra.up.sql:2"}},
+		{"a fixed time with its zone in a column without one", "create table launches (id integer primary key, at timestamp);\ninsert into launches values (1, timestamptz '2027-01-31 09:00:00+00');\n", []string{"launches.at differs between two replays", "0002_extra.up.sql:2"}},
+		{"a time without its zone", "create table launches (id integer primary key, at timestamptz);\ninsert into launches values (1, '2027-01-31');\n", []string{"launches.at differs between two replays", firstZone, secondZone, "0002_extra.up.sql:2"}},
+		{"the hour of a clock", "create table dated (id integer primary key, hour timestamptz);\ninsert into dated values (1, date_trunc('hour', clock_timestamp()));\n", []string{"dated.hour in the first replay", "clock time", "0002_extra.up.sql:2"}},
+		{"the day of the session from a function", "create table dated (id integer primary key, day date);\ncreate function fill_days() returns void language plpgsql as $f$ begin insert into dated values (1, current_date); end $f$;\nselect fill_days();\n", []string{"dated.day", secondZone}},
+		{"the day of the session in a default that a block writes", "do $do$ begin execute format('alter table t add column day date default %L', current_date); end $do$;\n", []string{"the schemas of two replays differ", firstZone, secondZone, "day date DEFAULT"}},
+		{"the disabled trigger of a foreign key", "create table child (id integer primary key references t (id));\nalter table child disable trigger all;\n", []string{afterReplay, "a trigger of constraint child_id_fkey on table child, on child, is not enabled"}},
+		{"a comment on a function of an extension", "create extension if not exists btree_gin;\ncomment on function gin_extract_value_int4(int4, internal) is 'ours';\n", []string{afterReplay, "function gin_extract_value_int4(integer,internal): 'ours'"}},
+		{"a comment on a function of PostgreSQL", "comment on function pg_catalog.now() is 'ours';\n", []string{afterReplay, "function now(): 'ours'"}},
+		{"a comment on an extension in a block", "create extension if not exists btree_gin;\ndo $do$ begin comment on extension btree_gin is 'ours'; end $do$;\n", []string{afterReplay, "extension btree_gin: 'ours'"}},
+		{"a comment on the database in a block", "do $do$ begin execute format('comment on database %I is %L', current_database(), 'ours'); end $do$;\n", []string{afterReplay, "the database: 'ours'"}},
 		{"a grant on a table to another role", "do $do$ begin execute 'gr' || 'ant select on t to pg_monitor'; end $do$;\n", []string{afterReplay, "table t", "pg_monitor"}},
 		{"a grant on a column to another role", "do $do$ begin execute 'gr' || 'ant select (c) on t to pg_monitor'; end $do$;\n", []string{afterReplay, "column c of table t", "pg_monitor"}},
 		{"a grant on a function to another role", "do $do$ begin execute 'gr' || 'ant execute on function f() to pg_monitor'; end $do$;\n", []string{afterReplay, "function f()", "pg_monitor"}},
 		{"a policy for another role", "create policy p on t to pg_monitor using (true);\n", []string{afterReplay, "policy p on table t", "pg_monitor"}},
+		{"a policy that a later statement gives to another role", "create policy p on t using (true);\nalter policy p on t to pg_monitor;\n", []string{afterReplay, "policy p on table t", "pg_monitor"}},
 		{"a policy on schema_migrations", "create policy p on schema_migrations to public using (true);\n", []string{afterReplay, "CREATE POLICY p ON public.schema_migrations"}},
 		{"a policy on index_build_declarations", "create policy p on index_build_declarations to public using (true);\n", []string{afterReplay, "index_build_declarations, which the dump leaves out, has what the runner does not make: CREATE POLICY p ON public.index_build_declarations"}},
 		{"an index on index_build_declarations", "create index owed on index_build_declarations (owed_since);\n", []string{afterReplay, "index_build_declarations, which the dump leaves out, has what the runner does not make: CREATE INDEX owed ON public.index_build_declarations"}},
@@ -243,7 +327,6 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		{"a function of another owner", "do $do$ begin alter function f() owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of function f() is pg_database_owner"}},
 		{"a type of another owner", "do $do$ begin alter type ty owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of type ty is pg_database_owner"}},
 		{"a schema of another owner", "do $do$ begin alter schema s owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of schema s is pg_database_owner"}},
-		{"a comment on schema public", "do $do$ begin comment on schema public is 'another comment'; end $do$;\n", []string{afterReplay, "schema public", "another comment"}},
 		{"schema public's owner", "do $do$ begin alter schema public owner to " + login + "; end $do$;\n", []string{afterReplay, "schema public", login}},
 		{"a grant on a function to the login that cuts", "revoke execute on function f() from public;\ngrant execute on function f() to " + login + ";\n", []string{"0002_extra.up.sql: grant execute on function f() to " + login, "a role that the baseline does not make"}},
 		{"a grant on a table to the login that cuts", "grant select on t to " + login + ";\n", []string{"0002_extra.up.sql: grant select on t to " + login, "a role that the baseline does not make"}},
@@ -261,6 +344,21 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), word) {
 					t.Errorf("the cut is not refused with %q", word)
 				}
+			}
+			asks, advice := undecided{}, ofAStatement
+			if !errors.As(err, &asks) {
+				t.Fatalf("the cut answers %v; want a question to a person", err)
+			}
+			for words, of := range map[string]string{
+				"differs between two replays": ofAVaryingColumn, "differ in more than cells": ofAVaryingColumn, "the sequences of two replays differ": ofASequence, "the files leave another value": ofAChangedClock,
+				"the schemas of two replays differ": ofTheSchemas, afterReplay: ofAnObject, "the replay's default privileges": ofAnObject,
+			} {
+				if strings.Contains(asks.Error(), words) {
+					advice = of
+				}
+			}
+			if asks.advice != advice {
+				t.Errorf("the cut advises %q; want %q", asks.advice, advice)
 			}
 		})
 	}
@@ -341,7 +439,7 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: commit, release: commit, cut: 10, version: cutVersion})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: asRole, repo: repo.dir, from: commit, release: commit, cut: 10, version: cutVersion})
 	if err != nil {
 		t.Fatalf("cut as the quoted role: %v", err)
 	}
@@ -358,7 +456,7 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 			changed := set.with(crafted{"0002_owner.up.sql": row.statement + ";\n"})
 			from := repo.commit(changed)
 			repo.setMain(from)
-			if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: from, release: from, cut: 10, version: cutVersion}); !errors.As(err, new(undecided)) || !strings.Contains(err.Error(), row.want) {
+			if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: asRole, repo: repo.dir, from: from, release: from, cut: 10, version: cutVersion}); !errors.As(err, new(undecided)) || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("cut as the quoted role with another %s owner answered %v; want %q", row.name, err, row.want)
 			}
 		})
@@ -420,7 +518,7 @@ func TestTheCutRefusesACutNoFileHoldsBeforeItBuildsTheSourceDriver(t *testing.T)
 	}
 	from := repo.commit(cutSet(t))
 	repo.setMain(from)
-	_, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{repo: repo.dir, from: from, release: from, cut: 7, version: cutVersion})
+	_, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{noWait: true, repo: repo.dir, from: from, release: from, cut: 7, version: cutVersion})
 	if err == nil || errors.As(err, new(undecided)) || !strings.Contains(err.Error(), "the cut 7 is no ordinary file's version") {
 		t.Fatalf("the cut through version 7, which no file holds, answered %v; want the refusal of the cut before any build", err)
 	}
@@ -433,7 +531,7 @@ func TestTheCutTakesSchemaFactsThatEachReplayNumbersInAnotherOrder(t *testing.T)
 	set := crafted{
 		"0001_facts.up.sql": graphFacts + "('attribute', 'first', 'since', 'value', '24');\n",
 		"0002_more.up.sql": "insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at)\n" +
-			"select 'attribute', case when n % 2 = 0 then 'stamped-' else 'dated-' end || n, 'since', 'value', '24', case when n % 2 = 0 then now() else '2026-01-01' end\n" +
+			"select 'attribute', case when n % 2 = 0 then 'stamped-' else 'dated-' end || n, 'since', 'value', '24', case when n % 2 = 0 then now() else '2026-01-01 00:00:00+00' end\n" +
 			"from generate_series(1, 40) n order by random();\n",
 	}
 	repo := newScratchRepo(t)
@@ -454,7 +552,7 @@ func TestTheCutTakesSchemaFactsThatEachReplayNumbersInAnotherOrder(t *testing.T)
 	defer func() { _ = conn.Close(ctx) }()
 	var stamped, dated int
 	if err := conn.QueryRow(ctx, `select count(*) filter (where from_id like 'stamped-%' and at = (select applied_at from schema_migrations where version = $1)),
-			count(*) filter (where from_id not like 'stamped-%' and at = '2026-01-01')
+			count(*) filter (where from_id not like 'stamped-%' and at = '2026-01-01 00:00:00+00')
 		from graph_tuples`, cutVersion).Scan(&stamped, &dated); err != nil {
 		t.Fatal(err)
 	}

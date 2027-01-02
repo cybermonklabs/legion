@@ -111,9 +111,10 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 		_, _ = fmt.Fprintf(w, "inventory %s: %s\n", label, fmt.Sprintf(format, args...))
 	}
 	check := pgmigrate.CheckRecorded(set, recorded)
-	versions := map[int]bool{}
+	versions, rows := map[int]bool{}, map[int]pgmigrate.Recorded{}
 	for _, row := range recorded {
 		versions[row.Version] = true
+		rows[row.Version] = row
 	}
 	var baselines []pgmigrate.Migration
 	for _, m := range set {
@@ -141,6 +142,22 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	for _, version := range check.NoFile {
 		line("version %d has no file in this set; the next run leaves its row as it is", version)
 	}
+	newest, _ := pgmigrate.NewestBaseline(set)
+	asNamed := 0
+	for _, version := range pgmigrate.CoveredWithoutFile(set) {
+		row, pinned := rows[version], pinnedIn(newest, version)
+		switch {
+		case !versions[version]:
+		case row.Unnamed || row.Identity == pinned.Identity && (row.Applied == "" || row.Applied == pinned.Applied):
+			asNamed++
+		default:
+			line("version %d is recorded as %s, and baseline %s names %s applied sha256:%s. This set has no file of that version, so this command cannot tell if the file accepted that text. Do not change the row. baseline cut reads the file from Git history and judges the row",
+				version, recordedText(row), newest.Name, pinned.Identity, pinned.Applied)
+		}
+	}
+	if asNamed > 0 {
+		line("%d rows have no file in this set, and none records another text than baseline %s names", asNamed, newest.Name)
+	}
 	if len(check.Refusals) > 0 || len(check.Missing) > 0 {
 		line("the next run refuses this table, so it applies and records nothing")
 	} else {
@@ -152,6 +169,18 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 		line("NOT ELIGIBLE")
 	}
 	return eligible
+}
+
+func recordedText(row pgmigrate.Recorded) string {
+	text := row.Identity.Name
+	for _, sum := range []struct{ kind, hex string }{{"", row.Identity.Checksum}, {"applied ", row.Applied}} {
+		if sum.hex == "" {
+			text += " with no " + sum.kind + "checksum"
+		} else {
+			text += " " + sum.kind + "sha256:" + sum.hex
+		}
+	}
+	return text
 }
 
 func writeNextRun(line func(string, ...any), set []pgmigrate.Migration, versions map[int]bool, baselines []pgmigrate.Migration) {

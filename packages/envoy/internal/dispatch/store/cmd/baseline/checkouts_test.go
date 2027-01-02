@@ -93,7 +93,7 @@ func newFirstCut(t *testing.T) (c *cutCheckout, ran crafted, source string) {
 	source = repo.commit(first)
 	repo.git("tag", "legion-envoy-v1.0.0")
 	repo.setMain(source)
-	older, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: source, release: source, cut: 2, version: 20261201000000})
+	older, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: source, release: source, cut: 2, version: 20261201000000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +133,11 @@ func (c *cutCheckout) run(args ...string) (int, string, string) {
 func (c *cutCheckout) runOn(template string, args ...string) (int, string, string) {
 	c.t.Helper()
 	stdout, stderr := watched{at: c.at, do: c.do}, bytes.Buffer{}
-	next := &nextCut{stdout: &stdout, stderr: &stderr, template: template, now: func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }, lookPath: c.lookPath}
+	next := &nextCut{noWait: true, stdout: &stdout, stderr: &stderr, template: template, now: func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }, lookPath: c.lookPath}
 	if c.lookPath == nil {
 		next.lookPath = exec.LookPath
 	}
-	code := next.run(append([]string{"--repo", c.dir}, args...))
+	code := next.run(c.t.Context(), append([]string{"--repo", c.dir}, args...))
 	c.t.Logf("baseline cut %q exited %d\nstdout:\n%sstderr:\n%s", args, code, stdout.String(), stderr.String())
 	return code, stdout.String(), stderr.String()
 }
@@ -354,6 +354,28 @@ func (r *scratchRepo) runLines(text string, commands ...string) (printed string)
 		printed = out
 	}
 	return printed
+}
+
+func (r *scratchRepo) addsEntry(text string) {
+	r.t.Helper()
+	_, lines, _ := strings.Cut(text, "     issue=<issue>\n")
+	lines, _, _ = strings.Cut(lines, "\n\n")
+	if out, err := r.shell(r.t.TempDir(), "issue=EXAMPLE-1\n"+lines); err != nil {
+		r.t.Fatalf("the lines of the changelog entry ended with %v\n%s", err, out)
+	}
+}
+
+func (r *scratchRepo) findsFile(printed, held, file, text string) {
+	r.t.Helper()
+	tmp := r.t.TempDir()
+	find := strings.Replace(printedLines(r.t, printed, "git grep -l "), "<name>", held, 1)
+	if found, err := r.shell(tmp, find); err != nil || !strings.Contains(found, "/"+file+"\n") {
+		r.t.Errorf("the printed line %q answers %q, %v; want the file %s", find, found, err, file)
+	}
+	show := strings.Replace(printedLines(r.t, printed, "for commit in "), "<file>", file, 1)
+	if shown, err := r.shell(tmp, show); err != nil || shown != text {
+		r.t.Errorf("the printed line %q shows %q, %v; want %q", show, shown, err, text)
+	}
 }
 
 func printedLines(t *testing.T, text, command string) string {

@@ -293,13 +293,15 @@ func openStoreWithALongStep(t *testing.T) *Store {
 
 func awaitTrue(t *testing.T, s *Store, what, query string, args ...any) {
 	t.Helper()
-	testwait.Eventually(t, what, func() bool {
-		var holds bool
-		if err := s.Pool.QueryRow(testwait.Context(t), query, args...).Scan(&holds); err != nil {
-			t.Fatalf("read %s: %v", what, err)
-		}
-		return holds
-	})
+	testwait.Eventually(t, what, func() bool { return isTrue(t, s, what, query, args...) })
+}
+
+func isTrue(t *testing.T, s *Store, what, query string, args ...any) (holds bool) {
+	t.Helper()
+	if err := s.Pool.QueryRow(testwait.Context(t), query, args...).Scan(&holds); err != nil {
+		t.Fatalf("read %s: %v", what, err)
+	}
+	return holds
 }
 
 // holdStepGate keeps each step that comes to the gate there until the test lets go. Its session is in
@@ -321,7 +323,12 @@ func holdStepGate(t *testing.T, s *Store) (letGo func()) {
 
 func awaitAtStepGate(t *testing.T, s *Store, what string) {
 	t.Helper()
-	awaitTrue(t, s, what, `select exists (select from pg_locks where locktype = 'advisory' and not granted and objid = $1::int::oid
+	testwait.Eventually(t, what, func() bool { return isAtStepGate(t, s, what) })
+}
+
+func isAtStepGate(t *testing.T, s *Store, what string) bool {
+	t.Helper()
+	return isTrue(t, s, what, `select exists (select from pg_locks where locktype = 'advisory' and not granted and objid = $1::int::oid
 		and database = (select oid from pg_database where datname = current_database()))`, stepGate)
 }
 
@@ -854,6 +861,9 @@ func TestAStepThatHangsAfterItsCancelIsNotWaitedForForever(t *testing.T) {
 // cleans up, neither that process nor another one cancels it again, although a build waits by then.
 // The step is one that was cut off, and its clean-up gets to its end.
 //
+// On its way to the limit, the clock stops at the first look, which can still read it there. So the
+// test moves the clock to each later look too.
+//
 // Negative controls: a step that only its statement_timeout ends is not cut off at the limit; where
 // a look takes no lease of the cancels, another process ends the clean-up.
 func TestAStepAtItsLimitGetsOneCancelHoweverLongItCleansUp(t *testing.T) {
@@ -871,7 +881,12 @@ func TestAStepAtItsLimitGetsOneCancelHoweverLongItCleansUp(t *testing.T) {
 	fake.AwaitArmed(t, "the step's first look", 1)
 	pid := awaitStepAsleep(t, s)
 	fake.Set(time.Unix(0, 0).Add(SearchIndexStepTimeout))
-	awaitAtStepGate(t, s, "the step to clean up")
+	testwait.Eventually(t, "the step to clean up", func() bool {
+		if looks := fake.Armed(); len(looks) > 0 {
+			fake.Set(looks[0])
+		}
+		return isAtStepGate(t, s, "the step to clean up")
+	})
 
 	built := buildElsewhere(t, s, pid)
 	if ended, err := s.EndSearchIndexStepWaitedFor(ctx); err != nil || ended {
