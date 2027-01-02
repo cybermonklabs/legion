@@ -3,7 +3,7 @@
 -- 20261228153458_task_workflow_imports and 20261228153502_task_launch_custody carry no way back, so a
 -- rollback keeps them recorded with their six tables, and a roll forward does not apply them again.
 -- The way back of 20261222035058_tree_fence drops legion_tree_fence() with cascade, and with it the
--- fence triggers of these tables. This migration makes each of the twelve that is missing, as those
+-- fence triggers of these tables. This migration makes each of the twelvE that is missing, as those
 -- two migrations make them. Its way back deletes only its version row, so a rollback below it leaves
 -- it unrecorded, and each roll forward that reaches it applies it again, also one that passes through
 -- a release in between, and on a store that an earlier release rolled forward without it.
