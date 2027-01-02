@@ -2232,6 +2232,426 @@ tests:
               summary: The two stores of the role groups' records have differed for 5 minutes, and the roles go on with only one of them.
       - {eval_time: 10m, alertname: envoy_role_group_stores_differ, exp_alerts: []}
 
+  - name: 'envoy_role_no_listener: two listeners end their hand-overs'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_pass_subscribed{pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '1x2 0x5 1x4'
+      - series: 'envoy_listener_role_pass_subscribed{pod="envoy-listener-b",instance="10.0.0.22:9020"}'
+        values: '1x2 0x10'
+      - series: 'envoy_listener_role_pass_subscribed{pod="dispatch-listener-a",instance="10.0.0.23:9020"}'
+        values: '0x13'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-role-service",namespace="example"}'
+        values: '2x13'
+    promql_expr_test:
+      - expr: max(last_over_time(envoy_listener_role_pass_subscribed[2m]))
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: max(last_over_time(envoy_listener_role_pass_subscribed[2m]))
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kube_deployment_spec_replicas{deployment=~".+-role-service"})'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - eval_time: 6m
+        alertname: envoy_role_no_listener
+        exp_alerts:
+          - exp_annotations:
+              summary: For 3 minutes no listener has taken the sends that the role service hands over, so the messages for roles that the listeners serve wait.
+      - eval_time: 8m30s
+        alertname: envoy_role_no_listener
+        exp_alerts:
+          - exp_annotations:
+              summary: For 3 minutes no listener has taken the sends that the role service hands over, so the messages for roles that the listeners serve wait.
+      - {eval_time: 9m, alertname: envoy_role_no_listener, exp_alerts: []}
+
+  - name: 'envoy_role_no_listener: one listener alone that restarts and is back at the third minute'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_pass_subscribed{pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '1x2 0 _x2 1x6'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-role-service",namespace="example"}'
+        values: '2x12'
+    promql_expr_test:
+      - expr: max(last_over_time(envoy_listener_role_pass_subscribed[2m]))
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: max(last_over_time(envoy_listener_role_pass_subscribed[2m]))
+        eval_time: 5m30s
+        exp_samples: []
+    alert_rule_test:
+      - {eval_time: 3m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_role_no_listener, exp_alerts: []}
+
+  - name: 'envoy_role_no_listener: one of two listeners takes no send'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_pass_subscribed{pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '1x10'
+      - series: 'envoy_listener_role_pass_subscribed{pod="envoy-listener-b",instance="10.0.0.22:9020"}'
+        values: '0x10'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-role-service",namespace="example"}'
+        values: '2x10'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_role_no_listener, exp_alerts: []}
+
+  - name: 'envoy_role_no_listener: a listener that takes no send, on a stack without the role service'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_pass_subscribed{pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '0x10'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-catchup",namespace="example"}'
+        values: '2x10'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_role_no_listener, exp_alerts: []}
+
+  - name: 'envoy_role_no_service: neither of two copies is ready'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_ready{pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '1x2 0x5 1x4'
+      - series: 'envoy_role_service_ready{pod="envoy-role-service-b",instance="10.0.0.32:8080"}'
+        values: '1x2 0x10'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-role-service",namespace="example"}'
+        values: '2x13'
+    promql_expr_test:
+      - expr: max(last_over_time(envoy_role_service_ready[2m]))
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: max(last_over_time(envoy_role_service_ready[2m]))
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kube_deployment_spec_replicas{deployment=~".+-role-service"})'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - eval_time: 6m
+        alertname: envoy_role_no_service
+        exp_alerts:
+          - exp_annotations:
+              summary: For 3 minutes no copy of the role service has been ready, so every message that a program sends through it waits.
+      - eval_time: 8m30s
+        alertname: envoy_role_no_service
+        exp_alerts:
+          - exp_annotations:
+              summary: For 3 minutes no copy of the role service has been ready, so every message that a program sends through it waits.
+      - {eval_time: 9m, alertname: envoy_role_no_service, exp_alerts: []}
+
+  - name: 'envoy_role_no_service: both copies end without a staleness marker'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_ready{pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '1x2 _x11'
+      - series: 'envoy_role_service_ready{pod="envoy-role-service-b",instance="10.0.0.32:8080"}'
+        values: '1x2 _x11'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-role-service",namespace="example"}'
+        values: '2x13'
+    promql_expr_test:
+      - expr: max(last_over_time(envoy_role_service_ready[2m]))
+        eval_time: 3m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: max(last_over_time(envoy_role_service_ready[2m]))
+        eval_time: 4m
+        exp_samples: []
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - eval_time: 7m
+        alertname: envoy_role_no_service
+        exp_alerts:
+          - exp_annotations:
+              summary: For 3 minutes no copy of the role service has been ready, so every message that a program sends through it waits.
+
+  - name: 'envoy_role_no_service: one copy alone that restarts and is back at the third minute'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_ready{pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '1x2 0 _x2 1x6'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-role-service",namespace="example"}'
+        values: '1x12'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_role_no_service, exp_alerts: []}
+
+  - name: 'envoy_role_no_service: one of two copies is away'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_ready{pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '1x10'
+      - series: 'envoy_role_service_ready{pod="envoy-role-service-b",instance="10.0.0.32:8080"}'
+        values: '1x2 0 _x7'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-role-service",namespace="example"}'
+        values: '2x10'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_role_no_service, exp_alerts: []}
+
+  - name: 'envoy_role_no_listener and envoy_role_no_service: no process serves its series'
+    interval: 30s
+    input_series:
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-role-service",namespace="example"}'
+        values: '2x24'
+    promql_expr_test:
+      - expr: 'sum(kube_deployment_spec_replicas{deployment=~".+-role-service"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_no_listener, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_role_no_listener
+        exp_alerts:
+          - exp_annotations:
+              summary: For 3 minutes no listener has taken the sends that the role service hands over, so the messages for roles that the listeners serve wait.
+      - {eval_time: 0s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_no_service, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_role_no_service
+        exp_alerts:
+          - exp_annotations:
+              summary: For 3 minutes no copy of the role service has been ready, so every message that a program sends through it waits.
+
+  - name: 'envoy_role_no_listener and envoy_role_no_service: a stack without the role service'
+    interval: 30s
+    input_series:
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-catchup",namespace="example"}'
+        values: '2x24'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_role_no_service, exp_alerts: []}
+
+  - name: 'envoy_role_no_listener and envoy_role_no_service: the role service is scaled to no replica'
+    interval: 30s
+    input_series:
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-role-service",namespace="example"}'
+        values: '0x24'
+    promql_expr_test:
+      - expr: 'sum(kube_deployment_spec_replicas{deployment=~".+-role-service"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 3m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_role_no_listener, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_no_service, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_role_no_service, exp_alerts: []}
+
+  - name: 'envoy_role_sends_all_fail: five sends of Dispatch without a result beside agents that have some'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_sends_total{caller_kind="dispatch",outcome="unavailable",reason="no_listener",pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '0x2 1 2 3 4 5x7'
+      - series: 'envoy_role_service_sends_total{caller_kind="dispatch",outcome="delivered",reason="",pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '0x14'
+      - series: 'envoy_role_service_sends_total{caller_kind="session",outcome="delivered",reason="",pod="envoy-role-service-b",instance="10.0.0.32:8080"}'
+        values: '0x3 1 2 3 4x7'
+      - series: 'envoy_role_service_sends_total{caller_kind="session",outcome="unavailable",reason="no_listener",pod="envoy-role-service-b",instance="10.0.0.32:8080"}'
+        values: '0x6 3 6x6'
+    promql_expr_test:
+      - expr: 'sum by (caller_kind) (increase(envoy_role_service_sends_total{outcome!~"unavailable|error",reason!="forbidden_caller"}[10m]))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{caller_kind="dispatch"}'
+            value: 0
+          - labels: '{caller_kind="session"}'
+            value: 0
+      - expr: sum by (caller_kind) (round(increase(envoy_role_service_sends_total[10m])))
+        eval_time: 6m
+        exp_samples:
+          - labels: '{caller_kind="dispatch"}'
+            value: 4
+          - labels: '{caller_kind="session"}'
+            value: 3
+      - expr: sum by (caller_kind) (round(increase(envoy_role_service_sends_total[10m])))
+        eval_time: 7m
+        exp_samples:
+          - labels: '{caller_kind="dispatch"}'
+            value: 5
+          - labels: '{caller_kind="session"}'
+            value: 7
+      - expr: 'sum by (caller_kind) (increase(envoy_role_service_sends_total{outcome!~"unavailable|error",reason!="forbidden_caller"}[10m]))'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{caller_kind="dispatch"}'
+            value: 0
+          - labels: '{caller_kind="session"}'
+            value: 4
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - eval_time: 7m
+        alertname: envoy_role_sends_all_fail
+        exp_alerts:
+          - exp_labels: {caller_kind: dispatch}
+            exp_annotations:
+              summary: In 10 minutes one kind of caller has made more sends to the role service than the threshold allows, and none of them had a result.
+      - eval_time: 11m
+        alertname: envoy_role_sends_all_fail
+        exp_alerts:
+          - exp_labels: {caller_kind: dispatch}
+            exp_annotations:
+              summary: In 10 minutes one kind of caller has made more sends to the role service than the threshold allows, and none of them had a result.
+      - {eval_time: 12m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+
+  - name: 'envoy_role_sends_all_fail: five sends of daemons on two copies, without a result for three reasons'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_sends_total{caller_kind="daemon",outcome="unavailable",reason="stores_unavailable",pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '0 1 2x6'
+      - series: 'envoy_role_service_sends_total{caller_kind="daemon",outcome="refused",reason="forbidden_caller",pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '0 0 1x6'
+      - series: 'envoy_role_service_sends_total{caller_kind="daemon",outcome="error",reason="invalid_request",pod="envoy-role-service-b",instance="10.0.0.32:8080"}'
+        values: '0 0 0 1 2x4'
+    promql_expr_test:
+      - expr: sum by (caller_kind) (round(increase(envoy_role_service_sends_total[10m])))
+        eval_time: 4m
+        exp_samples:
+          - labels: '{caller_kind="daemon"}'
+            value: 5
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - eval_time: 4m
+        alertname: envoy_role_sends_all_fail
+        exp_alerts:
+          - exp_labels: {caller_kind: daemon}
+            exp_annotations:
+              summary: In 10 minutes one kind of caller has made more sends to the role service than the threshold allows, and none of them had a result.
+
+  - name: 'envoy_role_sends_all_fail: ten failures and one send with a result'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_sends_total{caller_kind="dispatch",outcome="unavailable",reason="no_answer",pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '0+1x10'
+      - series: 'envoy_role_service_sends_total{caller_kind="dispatch",outcome="refused",reason="unclaimed",pod="envoy-role-service-b",instance="10.0.0.32:8080"}'
+        values: '0 0 1x8'
+    promql_expr_test:
+      - expr: sum by (caller_kind) (round(increase(envoy_role_service_sends_total[10m])))
+        eval_time: 10m
+        exp_samples:
+          - labels: '{caller_kind="dispatch"}'
+            value: 11
+      - expr: 'sum by (caller_kind) (increase(envoy_role_service_sends_total{outcome!~"unavailable|error",reason!="forbidden_caller"}[10m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{caller_kind="dispatch"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 5m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+
+  - name: 'envoy_role_sends_all_fail: four sends of a copy that has counted before'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_sends_total{caller_kind="session",outcome="unavailable",reason="no_answer",pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '100x10 101 102 103 104x6'
+    promql_expr_test:
+      - expr: sum by (caller_kind) (round(increase(envoy_role_service_sends_total[10m])))
+        eval_time: 14m
+        exp_samples:
+          - labels: '{caller_kind="session"}'
+            value: 4
+    alert_rule_test:
+      - {eval_time: 14m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_role_sends_all_fail, exp_alerts: []}
+
   # From 3m on one listener follows a new record, and the other one reads the old one until 6m. The side is a label,
   # so each of them starts a new series there, and the old one ends with no staleness marker, as a managed Prometheus
   # leaves it: it still counts for 5 minutes.
@@ -2288,6 +2708,31 @@ tests:
               summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
       - {eval_time: 6m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 8m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+
+  - name: 'envoy_role_group_listeners_differ: only the listener beside Dispatch, in a namespace of its own, stays on an old record'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_group_number{group="group.rest",side="service",namespace="example",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '4x2 5x5'
+      - series: 'envoy_listener_role_group_number{group="group.rest",side="service",namespace="example",pod="envoy-listener-b",instance="10.0.0.22:9020"}'
+        values: '4x2 5x5'
+      - series: 'envoy_listener_role_group_number{group="group.rest",side="service",namespace="example-dispatch",pod="example-dispatch-listener-a",instance="10.0.0.31:9020"}'
+        values: '4x8'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - eval_time: 4m
+        alertname: envoy_role_group_listeners_differ
+        exp_alerts:
+          - exp_labels: {group: group.rest}
+            exp_annotations:
+              summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
 
   # The two scrapes that see a change are one interval apart.
   - name: 'envoy_role_group_listeners_differ: two listeners that follow a change at one scrape''s distance'
