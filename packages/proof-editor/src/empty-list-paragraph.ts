@@ -1,5 +1,5 @@
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
-import type { NodeSchema } from "@milkdown/transformer";
+import type { NodeSchema, SerializerState } from "@milkdown/transformer";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
 import { withBlockIdSpec } from "./editor/schema/block-ids";
@@ -17,17 +17,26 @@ function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
   return item.copy(item.content.cut(item.child(0).nodeSize));
 }
 
-function isEmptiedTaskOverSublistOrHeading(item: ProseMirrorNode): boolean {
-  const second = item.maybeChild(1)?.type.name;
-  return (
-    item.attrs.checked != null &&
-    opensWithEmptyParagraph(item) &&
-    (isListType(second) || second === "heading")
-  );
+function opensWithEmptyLine(item: ProseMirrorNode): boolean {
+  return item.attrs.checked == null && opensWithEmptyParagraph(item);
+}
+
+function isEmptyTask(item: ProseMirrorNode): boolean {
+  return item.attrs.checked != null && opensWithEmptyParagraph(item);
+}
+
+function writeEmptyTask(state: SerializerState, item: ProseMirrorNode): void {
+  const { checked, label, listType, spread } = item.attrs;
+  state.openNode("listItem", undefined, { checked, label, listType, spread });
+  state.openNode("paragraph");
+  state.addNode("link", [], undefined, { url: "" });
+  state.closeNode();
+  state.next(withoutEmptyParagraph(item).content);
+  state.closeNode();
 }
 
 function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
-  if (!opensWithEmptyParagraph(item)) return false;
+  if (!opensWithEmptyLine(item)) return false;
   const second = item.maybeChild(1);
   if (second?.type.name === "heading") return true;
   const first =
@@ -39,15 +48,14 @@ function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
 }
 
 function firstLineHoldsMarkersAlone(item: ProseMirrorNode): boolean {
-  return opensWithEmptyParagraph(item) && !writesSecondBlockOnMarkerLine(item);
+  return opensWithEmptyLine(item) && !writesSecondBlockOnMarkerLine(item);
 }
 
 function spreadAndOpensWithBlock(item: ProseMirrorNode): boolean {
   const second = item.maybeChild(1)?.type.name;
   return (
     item.attrs.spread === true &&
-    item.attrs.checked == null &&
-    opensWithEmptyParagraph(item) &&
+    opensWithEmptyLine(item) &&
     second !== undefined &&
     second !== "paragraph" &&
     !isListType(second)
@@ -61,7 +69,7 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
     const first = child.firstChild;
     if (
       before?.type.name === "paragraph" &&
-      before.content.size > 0 &&
+      (before.content.size > 0 || (index === 1 && isEmptyTask(item))) &&
       isListType(child.type.name) &&
       first !== null &&
       spreadAndOpensWithBlock(first)
@@ -80,11 +88,11 @@ export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
     toMarkdown: {
       ...spec.toMarkdown,
       runner(state, node) {
-        const item = isEmptiedTaskOverSublistOrHeading(node)
-          ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
-          : node;
-        const written = writesSecondBlockOnMarkerLine(item) ? withoutEmptyParagraph(item) : item;
-        spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written));
+        const item = withSpreadSubItemsOnMarkerLine(
+          writesSecondBlockOnMarkerLine(node) ? withoutEmptyParagraph(node) : node
+        );
+        if (isEmptyTask(item)) writeEmptyTask(state, item);
+        else spec.toMarkdown.runner(state, item);
       },
     },
   };
@@ -102,6 +110,5 @@ export const nonInterruptingSublistJoin: NonNullable<RemarkStringifyOptions["joi
   const opening = first?.children.at(0);
   if (opening?.type !== "paragraph" || opening.children?.length) return;
   const next = first?.children.at(1);
-  if (next === undefined || next.type === "list") return 1;
-  if (next.type !== "paragraph" && typeof first?.checked !== "boolean") return 1;
+  if (next?.type !== "paragraph") return 1;
 };

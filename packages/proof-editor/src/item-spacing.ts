@@ -5,6 +5,7 @@ interface SpacedNode {
   ordered?: boolean | null;
   start?: number | null;
   spread?: boolean | null;
+  checked?: boolean | null;
   children?: SpacedNode[];
   data?: { directiveLabel?: boolean };
 }
@@ -58,6 +59,8 @@ const FOOTNOTE_INDENT = "    ";
 
 const EMPTY: Block = { kind: "empty", node: { type: "paragraph" }, children: [], breaks: false };
 
+const WORDS: Block = { kind: "paragraph", node: { type: "text" }, children: [], breaks: false };
+
 function holdsBreak(node: SpacedNode): boolean {
   return node.type === "break" || node.children?.some(holdsBreak) === true;
 }
@@ -70,10 +73,13 @@ function blockOf(node: SpacedNode): Block {
   const kind = KINDS.get(node.type) ?? "paragraph";
   if (!HOLDS_BLOCKS.has(kind)) return { kind, node, children: [], breaks: holdsBreak(node) };
   let nodes = (node.children ?? []).filter((child) => child.data?.directiveLabel !== true);
-  if (nodes.length > 1 && nodes[0]?.type === "paragraph" && holdsOnlyBreaks(nodes[0])) {
+  const [first] = nodes;
+  const opensUnwritten = first?.type === "paragraph" && holdsOnlyBreaks(first);
+  if (opensUnwritten && nodes.length > 1 && typeof node.checked !== "boolean") {
     nodes = nodes.slice(1);
   }
   const children = nodes.map(blockOf);
+  if (typeof node.checked === "boolean") children[0] = WORDS;
   return { kind, node, children: children.length > 0 ? children : [EMPTY], breaks: false };
 }
 
