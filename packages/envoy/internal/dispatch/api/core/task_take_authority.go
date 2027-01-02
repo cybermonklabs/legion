@@ -31,20 +31,12 @@ func (writer IssueWriter) provesArchitect(architect, project string) bool {
 		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject.Is(project)
 }
 
-// architectSelectsUntakenPlan reports whether the request's own login may select the plan of issue, whose plan task no
-// team holds: the issue's current architect while the issue runs, or, for an open issue without an architect of its
-// own, the nearest architect above it.
-func architectSelectsUntakenPlan(ctx context.Context, q Queryer, writer IssueWriter, issue, project string) (bool, error) {
-	architect, of, err := nearestPlanArchitect(ctx, q, issue)
-	if err != nil || architect == "" || !writer.provesArchitect(architect, project) {
-		return false, err
+func architectSelectsUntakenPlan(ctx context.Context, q Queryer, writer IssueWriter, issue, project string) (string, error) {
+	architect, selects, err := untakenPlanArchitect(ctx, q, issue)
+	if err != nil || !selects || !writer.provesArchitect(architect, project) {
+		return "", err
 	}
-	if of == issue {
-		return true, RequireActiveTaskIssue(ctx, q, issue)
-	}
-	var open bool
-	err = q.QueryRow(ctx, `select closed_at is null from issues where key = $1`, issue).Scan(&open)
-	return open, err
+	return architect, nil
 }
 
 func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt, architectSession string) error {
@@ -68,8 +60,8 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 				}
 				return relayedTreeArchitect(ctx, q, issue, architectSession)
 			}
-			if allowed, err := architectSelectsUntakenPlan(ctx, q, writer, issue, project); allowed || err != nil {
-				return "", err
+			if selector, err := architectSelectsUntakenPlan(ctx, q, writer, issue, project); selector != "" || err != nil {
+				return selector, err
 			}
 		}
 		return "", Errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
@@ -144,22 +136,22 @@ func nearestPlanArchitect(ctx context.Context, q Queryer, issue string) (session
 	return session, of, err
 }
 
-func relayedTreeArchitect(ctx context.Context, q Queryer, issue, relayed string) (string, error) {
+func untakenPlanArchitect(ctx context.Context, q Queryer, issue string) (architect string, selects bool, err error) {
 	architect, of, err := nearestPlanArchitect(ctx, q, issue)
+	if err != nil || architect == "" || of == issue {
+		return architect, architect != "", err
+	}
+	err = q.QueryRow(ctx, `select closed_at is null from issues where key = $1`, issue).Scan(&selects)
+	return architect, selects, err
+}
+
+func relayedTreeArchitect(ctx context.Context, q Queryer, issue, relayed string) (string, error) {
+	architect, selects, err := untakenPlanArchitect(ctx, q, issue)
 	if err != nil || architect == "" {
 		return "", err
 	}
-	if architect != relayed {
+	if architect != relayed || !selects {
 		return "", errNotPlanArchitect
-	}
-	if of != issue {
-		var open bool
-		if err := q.QueryRow(ctx, `select closed_at is null from issues where key = $1`, issue).Scan(&open); err != nil {
-			return "", err
-		}
-		if !open {
-			return "", errNotPlanArchitect
-		}
 	}
 	return relayed, nil
 }
