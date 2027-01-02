@@ -6,6 +6,7 @@
       {
         "name": "limit",
         "in": "query",
+        "description": "The most things that the page holds.",
         "schema": {
           "default": 50,
           "maximum": 200,
@@ -16,6 +17,7 @@
       {
         "name": "offset",
         "in": "query",
+        "description": "How many things stand before the page.",
         "schema": {
           "default": 0,
           "minimum": 0,
@@ -25,6 +27,7 @@
       {
         "name": "project",
         "in": "query",
+        "description": "Counts the work and the faults of these projects alone. It leaves out no priority.",
         "schema": {
           "items": {
             "type": "string"
@@ -35,6 +38,7 @@
       {
         "name": "include",
         "in": "query",
+        "description": "fault_issues adds to each fault its issues.",
         "schema": {
           "items": {
             "enum": [

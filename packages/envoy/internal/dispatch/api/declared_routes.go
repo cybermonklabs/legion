@@ -32,3 +32,17 @@ func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
 	})
 	return slices.Compact(out)
 }
+
+// DryRunRoutes is each of routes, the composed routes of a server, whose query takes dry_run, so that a
+// request can only try what the route does.
+func DryRunRoutes(routes []core.Route) []MountedRoute {
+	var out []MountedRoute
+	for _, route := range composedRoutes(routes, nil) {
+		if query, err := route.QuerySchema(); err == nil {
+			if _, takes := query.Field("dry_run"); takes {
+				out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
+			}
+		}
+	}
+	return out
+}

@@ -91,7 +91,7 @@ func (s *Server) readPriorityTrees(ctx context.Context, trees bool, rows []displ
 	reader.Resolve()
 }
 
-func (s *Server) readPriorityReferences(ctx context.Context, trees bool, reader func() (model.Actor, error), rows []displaymodel.PriorityRow) {
+func (s *Server) readPriorityReferences(ctx context.Context, trees bool, rows []displaymodel.PriorityRow) {
 	if !trees {
 		return
 	}
@@ -117,11 +117,11 @@ func (s *Server) readPriorityReferences(ctx context.Context, trees bool, reader 
 		return
 	}
 	var answers []displaymodel.ReferenceTarget
-	actor, err := reader()
-	if err == nil {
-		cited := s.ReadDisplayTrees(ctx, true)
-		if answers, err = graphkit.Of(s.Server).ReferenceTargets(ctx, actor, actor.Reader(), distinct, cited); err == nil {
-			cited.Resolve()
+	err := core.ErrNoAdmittedCaller
+	if actor, _, admitted := core.AdmittedCallerIn(ctx); admitted {
+		texts := s.ReadDisplayTrees(ctx, true)
+		if answers, err = graphkit.Of(s.Server).ReferenceTargets(ctx, actor, actor.Reader(), distinct, texts); err == nil {
+			texts.Resolve()
 		}
 	}
 	if err != nil {
@@ -186,13 +186,7 @@ func (s *Server) listPriorities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.readPriorityTrees(r.Context(), texttrees.Wanted(r), body.Priorities)
-	s.readPriorityReferences(r.Context(), texttrees.Wanted(r), func() (model.Actor, error) {
-		actor, _, admitted := core.AdmittedCallerOf(r)
-		if !admitted {
-			return model.Actor{}, core.ErrNoAdmittedCaller
-		}
-		return actor, nil
-	}, body.Priorities)
+	s.readPriorityReferences(r.Context(), texttrees.Wanted(r), body.Priorities)
 	routing.WriteJSON(w, http.StatusOK, body)
 }
 
@@ -397,16 +391,10 @@ func priorityEvent(actor model.Actor, id, change string) model.Event {
 	return model.PriorityUpdated.New(model.Event{}, actor, model.PriorityEventPayload{ID: id, Change: change})
 }
 
-// id answer (refusePriorityWrite). A priority somebody deleted still answers its history: the
 func (s *Server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	_, held, err := prioritystore.Read(r.Context(), s.Deps.Store.Pool, id)
-	if err != nil {
+	if err := s.priorityHeld(r.Context(), id); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !held {
-		core.WriteError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
 		return
 	}
 	acts, err := priorityActsOf(r.Context(), s.Deps.Store.Pool, id)

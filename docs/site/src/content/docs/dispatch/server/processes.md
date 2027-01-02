@@ -480,9 +480,10 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The previous build must keep reading and writing the migrated schema: spread a change over releases by the [store rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases).
 
 - **An event's static recipients.**
-  This build's outbox sends an event with a mark to the recipients recorded for it, and the build before ignores marks: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
-  So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and while it is `off`, both builds choose an event's recipients by their lookups.
-  Leave it off until the release that turns it on: before that, a server of an earlier release can still take the publisher hold, during a roll or after a rollback.
+  A write records who its event reaches and marks the event, and the outbox sends a marked event to the recipients recorded for it; it chooses those of an event with no mark by its lookups as it publishes.
+  With `DISPATCH_RECIPIENTS_AT_COMMIT` set to `off`, a write marks no event.
+  Each build that the rollback floor lets serve knows the mark, which `legion-envoy-v81.0.0` was the first release to hold (cybermonklabs/legion#11527).
+  Nothing in a running server enforces that floor: a process of a build before `legion-envoy-v81.0.0` can start and serve beside this one, and it sends a marked event by its own lookups.
   [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
   A role's row holds when the event's copy was first tried and why its last try failed.
   `outbox_role_copy_expiries` keeps those facts after the first kept copy expires.

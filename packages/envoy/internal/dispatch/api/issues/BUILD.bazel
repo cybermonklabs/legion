@@ -251,6 +251,8 @@ go_library(
         "timeline_done.go",
         "timeline_estimates.go",
         "timeline_outputs.go",
+        "timeline_outside_writes.go",
+        "timeline_write_types.go",
         "v2_issues.go",
         "v2_logs.go",
         "v2_nodes.go",
@@ -348,11 +350,14 @@ go_test(
         "plan_graph_test.go",
         "server_stand_ins_test.go",
         "timeline_child_runs_test.go",
+        "timeline_outside_writes_test.go",
         "timeline_test.go",
+        "timeline_write_types_test.go",
     ],
     embed = [":issues"],
     shards = 1,  # keep
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/requestkit",

@@ -34,7 +34,7 @@ var ExpectedItemsQuery = `
 	select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
 	       a.name, a.slug,
 	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(latest.text),
-	       coalesce(latest.vector, ''::tsvector)::text
+	       coalesce(latest.vector, document_version_words(latest.text), ''::tsvector)::text
 	  from artifacts a
 	  cross join lateral (
 	    select v.created_at, ` + versions.TextOf("v") + ` as text, ` + versions.SearchOf("v") + ` as vector from artifact_versions v

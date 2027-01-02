@@ -24,7 +24,6 @@ depends_on:
   envoy-listener: build
 paths:
   - packages/envoy/internal/dispatch/store/searchtest
-  - packages/envoy/internal/dispatch/searchbound
   - packages/envoy/internal/dispatch/searchorigin
   - packages/envoy/internal/dispatch/rerank
   - packages/envoy/internal/dispatch/model/search_model.go

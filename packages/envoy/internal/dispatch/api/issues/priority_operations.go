@@ -64,13 +64,7 @@ func (h priorityHandlers) list(ctx context.Context, in *priorities.ListInput) (*
 	if in.Limit > 0 {
 		answer.Page = core.PageOf(body.Priorities, in.Query())
 		s.readPriorityTrees(ctx, wantsTrees(ctx), answer.Items)
-		s.readPriorityReferences(ctx, wantsTrees(ctx), func() (model.Actor, error) {
-			caller, _, err := in.Callers().Admitted()
-			if err != nil {
-				return model.Actor{}, err
-			}
-			return caller.(model.Actor), nil
-		}, answer.Items)
+		s.readPriorityReferences(ctx, wantsTrees(ctx), answer.Items)
 	}
 	if !summary {
 		answer.WorkUnderNoPriority.ByProject = &body.WorkUnderNoPriority.ByProject
@@ -204,5 +198,5 @@ func writerOf(callers routing.Callers, supplied *model.Actor) (model.Actor, erro
 
 func wantsTrees(ctx context.Context) bool {
 	request, _ := routing.RequestOf(ctx)
-	return request.Headers.Get(texttrees.Header) == "1"
+	return texttrees.WantedBy(request.Headers)
 }
