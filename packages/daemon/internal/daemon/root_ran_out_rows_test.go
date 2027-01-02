@@ -24,6 +24,12 @@ import (
 // ranOutRoot is a root whose architect's admission start the runtime refused three times, so the architect's claim
 // failed with its launch budget spent and the daemon asked the root's assignee one question. Every launch of the
 // architect stays refused, so each launch after that end counts in launches.
+//
+// On the join no failure budget ends an architect (supervise's exhausts): INFRA-3570's hour hold holds its launch
+// at the limit. So the failed claim here is one that a release before the join ended and stored. The first daemon
+// stops with the architect held after its three refused launches. The claim is then stored as that release stored
+// it, failed with its launch budget spent and no exhausted_at. A second daemon boots on the store, replays that end
+// (replayTerminal), and asks the root's assignee.
 type ranOutRoot struct {
 	r            *p0StartLive
 	clock        *hourClock
@@ -65,9 +71,27 @@ func newRanOutRoot(t *testing.T) *ranOutRoot {
 		t.Fatal(err)
 	}
 	o.architect, o.questions = architect, "/api/v2/issues/"+o.key+"/messages"
-	testwait.Eventually(t, o.key+"'s architect to fail", func() bool {
-		held, found, err := r.st.ReadClaim(context.Background(), architect)
-		return err == nil && found && held.State == supervise.StateFailed
+	var held supervise.Claim
+	testwait.Eventually(t, o.key+"'s architect to be held after its three refused launches", func() bool {
+		var found bool
+		held, found, err = r.st.ReadClaim(context.Background(), architect)
+		return err == nil && found && o.launches.Load() == 3 && !supervise.IsGone(held.State)
+	})
+	r.d.stop()
+	if held, _, err = r.st.ReadClaim(context.Background(), architect); err != nil || o.launches.Load() != 3 {
+		t.Fatalf("premise: %s's architect after the first daemon stopped: %+v, %v, after %d launches, want 3", o.key, held, err,
+			o.launches.Load())
+	}
+	ended := held
+	ended.State, ended.Generation, ended.FailureCause = supervise.StateFailed, held.Generation+1, supervise.CauseLaunchRefused
+	ended.Failure, ended.FailedAt = "launch failures ran out: the runtime refuses this launch", o.clock.Now()
+	if _, err := r.st.PutClaim(context.Background(), ended); err != nil {
+		t.Fatalf("store %s's architect as a release before the join ended it: %v", o.key, err)
+	}
+	r.d = startDaemonLogging(t, r.cfg, opts, r.log())
+	testwait.Eventually(t, o.key+"'s architect to be failed after the boot", func() bool {
+		got, found, err := r.st.ReadClaim(context.Background(), architect)
+		return err == nil && found && got.State == supervise.StateFailed && got.Generation == ended.Generation
 	})
 	if o.ended, _, err = r.st.ReadClaim(context.Background(), architect); err != nil {
 		t.Fatal(err)
