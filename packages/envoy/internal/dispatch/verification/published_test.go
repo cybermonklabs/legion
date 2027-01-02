@@ -18,6 +18,13 @@ func (r *owedRig) postRun(t *testing.T, repo, head, check, conclusion string, re
 	}
 }
 
+// writerScope records the scope of a writer of App 42, the App postRun posts as, on publishedRepo:
+// Published answers posted only for a run that writer keeps.
+func (r *owedRig) writerScope(t *testing.T) {
+	t.Helper()
+	r.exec(t, `insert into verification_writer_scope (app_id, repos) values (42, '{acme/widgets}')`)
+}
+
 type publishedAnswer struct {
 	conclusion string
 	revision   int64
@@ -35,9 +42,11 @@ func (r *owedRig) published(t *testing.T, repo, head string) publishedAnswer {
 
 // TestPublishedAnswersTheConfirmedConclusion: Published answers the conclusion and the decision
 // revision of the confirmed Dispatch verification run at the head, under the repository's exact or
-// lower-case name, and nothing where the run is unconfirmed, of another check, or absent.
+// lower-case name, and nothing where the run is unconfirmed, of another check, or absent. The
+// writer's scope names the run's App and repository.
 func TestPublishedAnswersTheConfirmedConclusion(t *testing.T) {
 	r := newOwedRig(t)
+	r.writerScope(t)
 	if got := r.published(t, publishedRepo, owedHeadA); got != (publishedAnswer{}) {
 		t.Fatalf("with no run Published answers %+v, want nothing", got)
 	}
@@ -62,9 +71,11 @@ func TestPublishedAnswersTheConfirmedConclusion(t *testing.T) {
 
 // TestPublishedAnswersNotPostedWhileTheIssueIsOwed: while an issue that owns a pull request open at
 // the head holds an owed mark, Published answers the run's conclusion with posted false. A mark of
-// another issue, or of an issue whose pull request at the head is closed, leaves it posted.
+// another issue, or of an issue whose pull request at the head is closed, leaves it posted. The
+// writer's scope names the run's App and repository.
 func TestPublishedAnswersNotPostedWhileTheIssueIsOwed(t *testing.T) {
 	r := newOwedRig(t)
+	r.writerScope(t)
 	for _, sql := range []string{
 		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 			values ('acme/widgets', 10, '{a}', 'feature/ten', 'main', 'open', 'OWE-1')`,
@@ -103,9 +114,10 @@ func TestPublishedAnswersNotPostedWhileTheIssueIsOwed(t *testing.T) {
 
 // TestVerificationPublishedGivesTheRunIdAppAndCompletionTime: the SQL function answers the run id,
 // the conclusion, the decision revision, the GitHub App and the time the run was posted, beside
-// posted.
+// posted. The writer's scope names the run's App and repository.
 func TestVerificationPublishedGivesTheRunIdAppAndCompletionTime(t *testing.T) {
 	r := newOwedRig(t)
+	r.writerScope(t)
 	r.postRun(t, publishedRepo, owedHeadA, "Dispatch verification", "success", 9, true)
 	var (
 		runID, revision, app int64

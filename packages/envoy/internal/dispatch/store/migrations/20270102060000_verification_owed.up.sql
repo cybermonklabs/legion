@@ -1,12 +1,22 @@
--- 20270102060000_verification_owed.up.sql: the Dispatch verification writer's owed marks, its stored
--- decisions, the functions that mark an issue owed, and the one answer of whether the writer's check
--- run stands at a head.
+-- 20270102060000_verification_owed.up.sql: the Dispatch verification writer's owed marks, the scope
+-- it last prepared them for, its stored decisions, the functions that mark an issue owed, and the
+-- one answer of whether the writer's check run stands at a head.
 --
--- verification_owed holds one row for each input change of an issue whose open pull requests the
--- writer decides again. app_id is null on every mark but those the writer's catch-up writes for the
--- heads whose confirmed run is of another GitHub App. No foreign key: a mark takes no lock on the
--- issue's row. The triggers that call verification_owe come in the migrations after this one, one
--- migration for each input table, since each takes that table's SHARE ROW EXCLUSIVE lock.
+-- verification_owed holds one row for each issue whose open pull requests the writer owes a
+-- decision. Every mark goes through verification_owe, one upsert: it adds the row, or moves a row
+-- that stands to its next generation (gen), due at once with no failure. So the table holds one row
+-- for each owed issue however often its inputs change, whether or not a writer runs. The writer
+-- deletes a row, or backs it off, only where both its id and its generation are still the ones it
+-- read, so a mark made while it decided is never lost. A new row starts at generation 1 again, and
+-- its new id tells it from the row it replaces. No foreign key: a mark takes no lock on the issue's
+-- row. The triggers that call verification_owe come in the migrations after this one, one migration
+-- for each input table, since each takes that table's SHARE ROW EXCLUSIVE lock.
+--
+-- verification_writer_scope holds one row: the GitHub App and the repositories (lower-case, sorted)
+-- that the owed marks were last prepared for. A writer whose App or repositories differ marks every
+-- open pull request of its own repositories and records its scope in one transaction, before it
+-- serves any mark: a writer of other repositories may have served an issue's mark without deciding
+-- a head outside its scope, and a run of another App is not this writer's.
 --
 -- verification_decisions keeps every decision the writer stored, each with its revision. A stored
 -- decision is never changed or removed: the check run, the route and the command name it by that
@@ -19,15 +29,21 @@
 -- drops it all, after the trigger migrations' down files.
 create table verification_owed (
     id bigint generated always as identity primary key,
-    issue_key text not null,
+    issue_key text not null unique,
+    gen bigint not null default 1,
     due_at timestamptz not null default now(),
     -- failures counts the writer's failed rounds of the mark, a small number.
     -- squawk-ignore prefer-bigint-over-int
-    failures integer not null default 0 check (failures >= 0),
-    app_id bigint
+    failures integer not null default 0 check (failures >= 0)
 );
-create index verification_owed_due on verification_owed (due_at);
-create index verification_owed_issue on verification_owed (issue_key, id);
+create index verification_owed_due on verification_owed (due_at, id);
+
+create table verification_writer_scope (
+    id boolean primary key default true check (id),
+    app_id bigint not null,
+    repos text[] not null,
+    prepared_at timestamptz not null default now()
+);
 
 create table verification_decisions (
     revision bigint generated always as identity primary key,
@@ -47,11 +63,12 @@ create index verification_decisions_pull_head_issue on verification_decisions (l
 create index verification_decisions_pull on verification_decisions (lower(repo), number, revision desc);
 create index verification_decisions_head on verification_decisions (lower(repo), head_sha, revision desc);
 
--- The read login reads both tables whole: neither holds a secret.
+-- The read login reads the three tables whole: none holds a secret.
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (id, issue_key, due_at, failures, app_id) on verification_owed to dispatch_reader;
+    grant select (id, issue_key, gen, due_at, failures) on verification_owed to dispatch_reader;
+    grant select (id, app_id, repos, prepared_at) on verification_writer_scope to dispatch_reader;
     grant select (revision, repo, number, head_sha, issue_key, pass, legion_pr, counted, missing, decided_at)
       on verification_decisions to dispatch_reader;
   end if;
@@ -74,13 +91,16 @@ create trigger verification_decisions_append_only
   before update or delete on verification_decisions
   for each row execute function verification_decisions_append_only();
 
--- verification_owe marks an issue owed and wakes the writer. A null or empty key marks nothing.
+-- verification_owe marks an issue owed and wakes the writer, in the caller's transaction: it adds
+-- the issue's row, or moves the row to its next generation, due at once with no failure. A null or
+-- empty key marks nothing.
 create function verification_owe(p_issue text) returns void language plpgsql as $$
 begin
   if p_issue is null or p_issue = '' then
     return;
   end if;
-  insert into verification_owed (issue_key) values (p_issue);
+  insert into verification_owed as owed (issue_key) values (p_issue)
+  on conflict (issue_key) do update set gen = owed.gen + 1, due_at = now(), failures = 0;
   perform pg_notify('dispatch_verification_owed', '');
 end $$;
 
@@ -571,15 +591,20 @@ revoke all on function verification_owe_on_workflow_task_pull_requests() from pu
 
 -- verification_published answers the confirmed Dispatch verification check run at a head: its run
 -- id, conclusion, the revision of the decision it posted, its GitHub App and when it was posted.
--- posted is false while an issue that owns a pull request open at that head holds an owed mark: that
--- issue's inputs moved since, and the writer has not decided it again. No row where no confirmed
+-- posted is true only where the run is of the GitHub App that the writer's recorded scope names, the
+-- repository is in that scope, and no issue that owns a pull request open at that head holds an
+-- owed mark, due or in its backoff: a run outside the scope is one no writer keeps, and a mark says
+-- that the issue's inputs moved and the writer has not decided it again. No row where no confirmed
 -- run stands at the head. The writer posts under the repository's lower-case name, and a reader may
 -- give either that name or the exact one.
 create function verification_published(p_repo text, p_head text)
 returns table (check_run_id bigint, conclusion text, revision bigint, app_id bigint, completed_at timestamptz, posted boolean)
 language sql stable as $$
   select v.check_run_id, v.conclusion, v.decision_revision, v.app_id, v.posted_at,
-         not exists (
+         exists (
+           select from verification_writer_scope s
+           where s.app_id = v.app_id and lower(p_repo) = any(s.repos))
+         and not exists (
            select from pull_request_heads h
            join verification_owed o on o.issue_key = verification_pr_issue(h.repo, h.number)
            where lower(h.repo) = lower(p_repo) and h.head_sha = p_head and h.state = 'open')

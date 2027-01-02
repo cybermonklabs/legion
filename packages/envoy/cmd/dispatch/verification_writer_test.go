@@ -2,14 +2,11 @@ package main
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -25,30 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recordingVerificationWriter stands in for the writer: it records each catch-up and the run, and
-// fails its first catch-ups.
+// recordingVerificationWriter stands in for the writer: it records its run.
 type recordingVerificationWriter struct {
-	failures int
-
 	mu     sync.Mutex
 	calls  []string
-	times  []time.Time
-	now    func() time.Time
 	leases duty.Leases
 	wake   <-chan struct{}
 	ran    chan struct{}
-}
-
-func (w *recordingVerificationWriter) CatchUp(context.Context) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.calls = append(w.calls, "catch-up")
-	w.times = append(w.times, w.now())
-	if w.failures > 0 {
-		w.failures--
-		return errors.New("the catch-up's read failed")
-	}
-	return nil
 }
 
 func (w *recordingVerificationWriter) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
@@ -92,10 +72,9 @@ func verificationWriterState(t *testing.T, database *store.Store, on bool, repos
 // entry in DISPATCH_VERIFICATION_REPOS, the boot builds no writer, starts no job and listens on no
 // owed channel, whatever App client it holds. On with an entry it listens on the owed channel and
 // builds the writer on the merge window's primary App client and its App id, with the named check
-// publisher of Dispatch verification; its job catches up once and then runs under its own lease,
-// woken by that channel. A catch-up that fails runs again after a second, and the run starts only
-// after a catch-up succeeds. With an entry but no App key, or an App client that names no App id,
-// the boot builds no writer and says why.
+// publisher of Dispatch verification; its job runs the writer once under its own lease, woken by
+// that channel (each pass of the writer catches up first). With an entry but no App key, or an App
+// client that names no App id, the boot builds no writer and says why.
 func TestTheVerificationWriterStartsOnlyWithItsEntries(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -160,18 +139,13 @@ func TestTheVerificationWriterStartsOnlyWithItsEntries(t *testing.T) {
 			t.Errorf("the writer is %+v; want App 5341305, the database's pool, a reader and the entries %v", writer, entries)
 		}
 
-		fake := clocktest.New(time.Date(2027, 1, 2, 6, 0, 0, 0, time.UTC))
-		fake.MoveAtEachArm(t)
-		recording := &recordingVerificationWriter{failures: 1, now: fake.Now, ran: make(chan struct{})}
-		state.runVerificationWriter(recording, fake)
+		recording := &recordingVerificationWriter{ran: make(chan struct{})}
+		state.runVerificationWriter(recording)
 		testwait.Receive(t, "the writer's run to start", recording.ran)
 		recording.mu.Lock()
 		defer recording.mu.Unlock()
-		if want := []string{"catch-up", "catch-up", "run"}; !slices.Equal(recording.calls, want) {
+		if want := []string{"run"}; !slices.Equal(recording.calls, want) {
 			t.Errorf("the writer's job called %q; want %q", recording.calls, want)
-		}
-		if len(recording.times) == 2 && recording.times[1].Sub(recording.times[0]) != time.Second {
-			t.Errorf("the catch-up ran again %s after it failed; want 1s", recording.times[1].Sub(recording.times[0]))
 		}
 		if row := jobs[jobVerificationWriter]; !slices.Equal(row.callers, []string{"verification writer"}) || !slices.Equal(row.duties, []string{"verification-writer"}) {
 			t.Errorf("the writer's job declares the callers %q and the leases %q; want the caller %q for the writer's lease %q",

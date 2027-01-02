@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/clock"
@@ -14,17 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/verification"
 )
 
-// The writer's job retries a catch-up that failed after verificationCatchUpRetry, and doubles the
-// wait after each further failure up to verificationCatchUpRetryMax. The run starts only after a
-// catch-up succeeds, so a head whose marks predate the boot is never left undecided.
-const (
-	verificationCatchUpRetry    = time.Second
-	verificationCatchUpRetryMax = time.Minute
-)
-
 // verificationWriterRun is what the writer's job calls on verification.Writer.
 type verificationWriterRun interface {
-	CatchUp(ctx context.Context) error
 	Run(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 }
 
@@ -74,24 +64,14 @@ func (state *startupState) startVerificationWriter() {
 		return
 	}
 	slog.Info("dispatch: verification writer on", "repositories", entries, "check", checknames.DispatchVerificationCheck, "app_id", writer.AppID)
-	state.runVerificationWriter(writer, clock.Real())
+	state.runVerificationWriter(writer)
 }
 
-// runVerificationWriter starts the writer's job: it catches up until a catch-up succeeds, then
-// runs under the job's own lease caller, woken by the owed channel.
-func (state *startupState) runVerificationWriter(writer verificationWriterRun, clk clock.Clock) {
+// runVerificationWriter starts the writer's job: it runs under the job's own lease caller, woken by
+// the owed channel. Each pass of the writer catches up first, so no catch-up runs here.
+func (state *startupState) runVerificationWriter(writer verificationWriterRun) {
 	ctx, lease, wake := state.ctx, state.leases.jobs[jobVerificationWriter], state.wakes.verificationOwed
 	state.runner.startJob(jobVerificationWriter, func() {
-		for wait := verificationCatchUpRetry; ; wait = min(2*wait, verificationCatchUpRetryMax) {
-			err := writer.CatchUp(ctx)
-			if err == nil {
-				break
-			}
-			slog.Error("dispatch: verification writer catch-up failed", "retry_in", wait, "error", err)
-			if clk.Sleep(ctx, wait) != nil {
-				return
-			}
-		}
 		writer.Run(ctx, lease, wake)
 	})
 }
