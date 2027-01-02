@@ -116,7 +116,7 @@ func MyAgentRootFilter(row string) string {
 		  ))`
 }
 
-// AgentDismissals is the relation of the dismissals of the person $1 that stand for viewer: login, comment_id and dismissed_at.
+// AgentDismissals is the relation of the dismissals of the person $1 that stand for viewer: comment_id and dismissed_at.
 // One with no list in uncovered covers every reply that the conversation has. One with a list leaves those replies out, and
 // stands while viewer may read none of them. The list is compared by id and by no time: the trigger
 // user_agent_comment_thread_dismissed_clear writes it, or deletes the row, in the transaction that writes a session's reply.
@@ -125,8 +125,8 @@ func MyAgentRootFilter(row string) string {
 // read of their index alone.
 func AgentDismissals(viewer string) string {
 	return `(
-			select login, comment_id, dismissed_at from user_agent_comment_thread_dismissed
-			where comment_id not in (` + endedAgentDismissals(viewer) + `)
+			select comment_id, dismissed_at from user_agent_comment_thread_dismissed
+			where login = $1 and comment_id not in (` + endedAgentDismissals(viewer) + `)
 		)`
 }
 
@@ -172,13 +172,13 @@ func UncoveredReplies(viewer string) string {
 // The set is read once and hashed rather than probed per root, which is the difference between
 // reading the person's marks and reading one index entry for every thread they have ever
 // dismissed: the probe was 66 ms of the Inbox read's 69 at 10,000 of them, and
-// the set is one index-only scan of the same marks. `not in` over a materialized set is what asks
+// the set is one scan of the index of the same marks. `not in` over a materialized set is what asks
 // the planner for the hash; a correlated `not exists` leaves it free to loop, and with the roots
 // estimated at one row it does.
 func myAgentDismissedRootSet(viewer string) string {
 	return `
 	dismissed_roots as materialized (
-		select d.comment_id from ` + AgentDismissals(viewer) + ` d where d.login = $1
+		select d.comment_id from ` + AgentDismissals(viewer) + ` d
 	),`
 }
 
@@ -258,8 +258,8 @@ func MyAgentRootsWithFacts(viewer string) string {
 
 // MyAgentUnreadRoots and MyAgentInboxRoots are the roots the Inbox's own two states read, one `roots`
 // set per state, each carrying the root and the dismissal mark, which only the Dismissed view's rows
-// have. They leave a dismissed root out before they read anything of its thread: the mark alone says
-// it is dismissed (MyAgentDismissedRoot), so the test is one anti-join against the person's own marks
+// have. They leave a dismissed root out before they read anything of its thread: whether a dismissal
+// stands is asked once of the person's own (myAgentDismissedRootSet), so the test is one anti-join
 // rather than a walk of every thread they ever dismissed. The unread state leaves them out too, and
 // may: a dismissal marks every reply in the thread read by id that the person may read then, and ends for
 // each viewer who may read a reply written since (AgentDismissals), so a root whose dismissal stands holds

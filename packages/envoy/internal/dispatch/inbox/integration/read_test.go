@@ -365,9 +365,9 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 // answer from the agent it is addressed to, for each kind of agent that a conversation can be with
 // or begun by and each kind of reader, whether the older build stored the first post as a message
 // or this one stored it as a comment. The first groups the conversations by their parties, the
-// second judges one conversation and the third one post. access.PartyClause over the person and the
-// agent that wrote an answer, which inboxsql.AgentDismissals asks once for each writer, refuses no
-// answer that access.PostClause passes.
+// second judges one conversation and the third one post. A dismissal that leaves out an answer of any
+// agent ends for exactly the readers that inboxsql.ReplyRead passes, so the question that
+// inboxsql.AgentDismissals asks once for each writer refuses no answer that its reader may read.
 func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -441,7 +441,7 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		slices.Sort(held)
 		return held
 	}
-	partly, beganAlone := 0, 0
+	partly, beganAlone, viewers := 0, 0, map[string]string{}
 	for _, reader := range []struct {
 		name  string
 		actor model.Actor
@@ -464,6 +464,7 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 			}
 		}
 		viewer := string(access.VisibilityArgument(resolved))
+		viewers[reader.name] = viewer
 		grouped := seenOf(`with `+inboxsql.SeenConversations(inboxsql.MyAgentInboxRoots("$4"), "$4")+`
 			select root_id from seen_conversations`, viewer)
 		judged := seenOf(inboxsql.MyAgentInboxRoots("$4")+`
@@ -471,14 +472,6 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		of := func(clause func(alias, viewer string) string) []string {
 			t.Helper()
 			return seenOf(inboxsql.MyAgentInboxRoots("$4")+` select root.id from roots r join comments root on root.id = r.root_id where `+clause("root", "$4"), viewer)
-		}
-		byWriter := seenOf(inboxsql.MyAgentInboxRoots("$4")+`
-			select r.root_id from roots r join comments answer on answer.reply_to = r.root_id and answer.body = '`+answered+`'
-			where `+access.PartyClause(`array['person:' || $1, 'session:' || `+access.WritingSession("answer.author")+`]`, "$4"), viewer)
-		for _, root := range judged {
-			if !slices.Contains(byWriter, root) {
-				t.Errorf("%s reads the answer of %q and is refused its writer", reader.name, named([]string{root}))
-			}
 		}
 		for by, seen := range map[string][]string{"SeenConversations": grouped, "ConversationClause": of(access.ConversationClause)} {
 			if !slices.Equal(seen, judged) {
@@ -495,6 +488,25 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	}
 	if beganAlone != 2 {
 		t.Errorf("%d first posts are read by a reader who does not read an answer, want the two that core wrote to secret", beganAlone)
+	}
+
+	for _, writer := range []string{"core", "core-2", "secret", "both", "unknown"} {
+		exec(t, s.db, `insert into comments (direct_session_id, reply_to, answers, author, body)
+			select direct_session_id, id, id, jsonb_build_object('kind', 'session', 'id', $2::text), 'Ask ' || $2 from comments where id = any($1::uuid[])`,
+			slices.Collect(maps.Keys(names)), writer)
+		exec(t, s.db, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at, uncovered)
+			select $1, reply_to, now(), array[id] from comments where reply_to = any($2::uuid[]) and body = 'Ask ' || $3
+			on conflict (comment_id, login) do update set uncovered = excluded.uncovered`, alice, slices.Collect(maps.Keys(names)), writer)
+		for reader, viewer := range viewers {
+			ended := seenOf(inboxsql.MyAgentInboxRoots("$4")+` select root_id from roots`, viewer)
+			readable := seenOf(inboxsql.MyAgentMarks+`
+				roots as (select comment_id as root_id, uncovered from user_agent_comment_thread_dismissed where login = $1 and $3::text is null)
+				select r.root_id from roots r join comments root on root.id = r.root_id join comments answer on answer.id = any(r.uncovered)
+				where `+inboxsql.ReplyRead("answer", "root.direct_session_id", "$4"), viewer)
+			if !slices.Equal(ended, readable) {
+				t.Errorf("for %s the dismissals of %q have ended beside an answer of %s, want those of %q, where they may read it", reader, named(ended), writer, named(readable))
+			}
+		}
 	}
 }
 

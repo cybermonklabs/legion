@@ -31,8 +31,7 @@ func myAgentDismissedRootsHead(viewer string) string {
 	roots as (
 		select d.comment_id as root_id, d.dismissed_at
 		from ` + inboxsql.AgentDismissals(viewer) + ` d
-		where d.login = $1
-		  and ` + myAgentRootIsDirect
+		where ` + myAgentRootIsDirect
 }
 
 func myAgentDismissedRoots(viewer string) string {

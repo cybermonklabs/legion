@@ -84,8 +84,8 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			"user_agent_comment_thread_dismissed_login_dismissed_at", "user_agent_comment_thread_dismissed", "dismissed_at",
 		},
 		{
-			"the clear trigger's delete",
-			`delete from user_agent_comment_thread_dismissed
+			"the clear trigger's update",
+			`update user_agent_comment_thread_dismissed set uncovered = array_append(uncovered, $1::text::uuid)
 				where comment_id = $1::text::uuid`,
 			[]any{cursorThread},
 			"user_agent_comment_thread_dismissed_pkey", "user_agent_comment_thread_dismissed", "",

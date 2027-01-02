@@ -174,10 +174,10 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 var storedMarksOf = map[string]storedMarks{
 	"message": {
 		every: `select r.comment_id::text, r.dismissed_at from ` + inboxsql.AgentDismissals(inboxsql.EveryRow) + ` r
-		where r.login = $1 and ($2::text is null or r.comment_id::text = $2) order by r.comment_id`,
+		where $2::text is null or r.comment_id::text = $2 order by r.comment_id`,
 		held: `with dismissed as materialized (
 			select r.comment_id, r.dismissed_at from ` + inboxsql.AgentDismissals("$3") + ` r
-			where r.login = $1 and ($2::text is null or r.comment_id::text = $2)
+			where $2::text is null or r.comment_id::text = $2
 		), ` + inboxsql.SeenConversations(`with roots as (select comment_id as root_id from dismissed)`, "$3") + `
 		select r.comment_id::text, r.dismissed_at from dismissed r
 		where r.comment_id in (select seen.root_id from seen_conversations seen)

@@ -97,21 +97,23 @@ var (
 const (
 	inboxDismissMarkAgentThreads = `
 	with named as materialized (
-		select root, position, array(
-			select missed.answer from unnest($4::uuid[], $5::uuid[]) as missed(root, answer) where missed.root = named.root
-		) as uncovered
-		from unnest($3::uuid[]) with ordinality as named(root, position)
+		select root, uncovered
+		from unnest($3::uuid[]) as dismissed(root)
+		left join (
+			select root, array_agg(answer) as uncovered from unnest($4::uuid[], $5::uuid[]) as missed(root, answer) group by root
+		) missed using (root)
 	), kept as materialized (
 		select comment_id, uncovered from user_agent_comment_thread_dismissed where login = $1 and comment_id = any($3::uuid[])
 	), written as (
 		insert into user_agent_comment_thread_dismissed as held (login, comment_id, dismissed_at, uncovered)
-		select $1, root, least($2::text::timestamptz, now()), nullif(uncovered, '{}') from named
-		order by position
+		select $1, root, least($2::text::timestamptz, now()), uncovered from named
+		order by root
 		-- What a dismissal covers stays covered, so only the replies that both leave out stay left out.
 		on conflict (comment_id, login) do update
 		  set dismissed_at = greatest(held.dismissed_at, excluded.dismissed_at),
 		      uncovered = nullif(array(select unnest(held.uncovered) intersect select unnest(excluded.uncovered)), '{}')
-		  where held.dismissed_at < excluded.dismissed_at or held.uncovered is not null
+		  where held.dismissed_at < excluded.dismissed_at
+		     or exists (select unnest(held.uncovered) except select unnest(excluded.uncovered))
 		returning comment_id, uncovered
 	)
 	select written.comment_id::text,
@@ -288,12 +290,12 @@ func (s *Server) dismissInboxThreadsIn(
 		}
 	}
 	if len(read.agentRoots) > 0 {
-		sessions, roots, inserted, err := s.dismissInboxAgentThreads(ctx, tx, login, plan, read)
+		sessions, roots, covered, err := s.dismissInboxAgentThreads(ctx, tx, login, plan, read)
 		if err != nil {
 			return 0, 0, nil, err
 		}
 		changed += roots
-		dismissed += inserted
+		dismissed += covered
 		for _, session := range sessions {
 			events = append(events, userAgentStateEvent(actor, session))
 		}
@@ -411,7 +413,7 @@ func (s *Server) dismissInboxAgentThreads(
 	}
 	args := inboxMarkArgs(login, plan.writeMark(), read.agentRoots)
 	if !plan.restore {
-		args = append(args, slices.Concat([]string{}, read.uncoveredRoots), slices.Concat([]string{}, read.uncoveredAnswers))
+		args = append(args, read.uncoveredRoots, read.uncoveredAnswers)
 	}
 	rows, err := tx.Query(ctx, plan.markAgentThreads, args...)
 	if err != nil {
@@ -422,12 +424,12 @@ func (s *Server) dismissInboxAgentThreads(
 	dismissed := 0
 	for rows.Next() {
 		var root string
-		var inserted bool
-		if err := rows.Scan(&root, &inserted); err != nil {
+		var coversMore bool
+		if err := rows.Scan(&root, &coversMore); err != nil {
 			return nil, 0, 0, fmt.Errorf("scan a dismissed agent thread: %w", err)
 		}
 		changed[root] = struct{}{}
-		if inserted {
+		if coversMore {
 			dismissed++
 		}
 	}

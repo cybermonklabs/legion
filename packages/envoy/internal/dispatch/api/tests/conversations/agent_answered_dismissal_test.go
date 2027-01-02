@@ -389,6 +389,48 @@ func (d *answeredDismissals) wantStoredAfterHidden(t *testing.T, root model.Mess
 	return hidden
 }
 
+// TestTwoDismissalsAtOnceCountOnce: of two dismissals of a conversation that its person sends at the same time, one answers that it
+// dismissed it and appends an event. The other changes nothing, so it answers 0 and appends none, whichever answers there are.
+func TestTwoDismissalsAtOnceCountOnce(t *testing.T) {
+	t.Parallel()
+	d := newAnsweredDismissals(t)
+	for _, leftOut := range []bool{false, true} {
+		root := d.ask(t, d.outsider.name, "Which port is it?")
+		d.answer(t, root, dismissalAgent)
+		if leftOut {
+			d.answer(t, root, d.HiddenSession)
+		}
+		everyOne := map[string]any{"kind": []string{"agent"}, "dismiss_through": testserver.DatabaseNow(t, d.Rig.Database.Pool).UTC().Format(time.RFC3339Nano)}
+		events := apitest.CountEvents(t, d.Rig.Database, model.UserAgentStateUpdatedEventType)
+		held := apitest.HoldGateRow(t, d.Rig.Database, "the conversation's first post", `select 1 from comments where id = $1 for update`, root.ID)
+		answered := make(chan *httptest.ResponseRecorder, 2)
+		for range cap(answered) {
+			go func() { answered <- d.outsider.send(http.MethodPost, "/api/v1/me/inbox/dismiss", everyOne) }()
+		}
+		apitest.AwaitWaitersBehind(t, held.Tx, cap(answered), "both dismissals to find the conversation", "its first post", func() {
+			select {
+			case response := <-answered:
+				t.Fatalf("a dismissal answered %d %s before the other one found the conversation", response.Code, response.Body.String())
+			default:
+			}
+		})
+		held.Release()
+		var dismissed []int
+		for range cap(answered) {
+			response := testwait.Receive(t, "a dismissal to answer", answered)
+			if response.Code != http.StatusOK {
+				t.Fatalf("a dismissal of two at once: %d %s, want 200", response.Code, response.Body.String())
+			}
+			dismissed = append(dismissed, apitest.DismissedBy(t, response))
+		}
+		slices.Sort(dismissed)
+		appended := apitest.CountEvents(t, d.Rig.Database, model.UserAgentStateUpdatedEventType) - events
+		if !slices.Equal(dismissed, []int{0, 1}) || appended != 1 {
+			t.Errorf("with a hidden answer %t, two dismissals at once answer %v and append %d events, want one of them to count and one event", leftOut, dismissed, appended)
+		}
+	}
+}
+
 // TestTheListOfMarksAsksOnceForEachAgent: the list of marks asks once whether its reader may read the answers of the agent that
 // the conversations are with, and once of each other agent that answered in them.
 func TestTheListOfMarksAsksOnceForEachAgent(t *testing.T) {

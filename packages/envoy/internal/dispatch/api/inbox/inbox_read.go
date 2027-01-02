@@ -302,8 +302,8 @@ func (s *Server) markInboxReadUnder(
 // user_threads_comment (0095) on a comment, and on an Agent thread's reply it is the only one of
 // the two that does anything at all: that other trigger records no row for a comment with no
 // issue and no document, and an Agent thread's posts carry neither. So a session's reply takes the
-// thread's root - the row the clear trigger locks before its delete - before any row of this
-// caller's it reaches. A dismiss that took the caller's rows first and the root second would be
+// thread's root - the row the clear trigger locks before it writes or deletes a mark - before any row of
+// this caller's it reaches. A dismiss that took the caller's rows first and the root second would be
 // the opposite order, and the two would meet each holding what the other waits for.
 //
 // PUT /api/v1/me/threads/{id}/read takes steps 1, 2 and 4 for its one thread, step 1 exclusively

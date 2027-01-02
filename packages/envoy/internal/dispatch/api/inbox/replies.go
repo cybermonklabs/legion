@@ -149,7 +149,7 @@ var myDismissedReachesQuery = `
 		  and ` + inboxsql.ThreadVisible("u.project_key", "$4") + `
 	) or exists (
 		select 1 from ` + inboxsql.AgentDismissals("$4") + ` d
-		where d.login = $1 and (d.dismissed_at, d.comment_id) >= ($2::text::timestamptz, $3::uuid)
+		where (d.dismissed_at, d.comment_id) >= ($2::text::timestamptz, $3::uuid)
 		  and ` + myAgentRootListed("d.comment_id", "$4") + `
 	)`
 
