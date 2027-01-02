@@ -67,8 +67,8 @@ func TestAParentIsTheSessionOfTheSpanTheSubagentsFirstSpanNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if child.ParentSessionID == nil || *child.ParentSessionID != "C" || child.AgentName != "helper" {
-		t.Errorf("helper parent %v, agent %q; want C and helper", child.ParentSessionID, child.AgentName)
+	if child.ParentSessionID == nil || *child.ParentSessionID != "C" || child.AgentName == nil || *child.AgentName != "helper" {
+		t.Errorf("helper parent %v, agent %v; want C and helper", child.ParentSessionID, child.AgentName)
 	}
 }
 

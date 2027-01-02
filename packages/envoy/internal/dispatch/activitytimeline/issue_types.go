@@ -50,13 +50,15 @@ type IssueAgent struct {
 
 // SubagentSum is the sum over a set of subagents inside the window: how many there were and
 // how many of each agent name, how many were active in each bucket, how many compactions they
-// recorded, and their time, each subagent's own time added up.
+// recorded, their time, each subagent's own time added up, and when the newest step that one of
+// them ended ended, null when none ended one.
 type SubagentSum struct {
 	Count       int              `json:"count"`
 	ByName      map[string]int   `json:"by_name" nullable:"false"`
 	Activity    []SubagentBucket `json:"activity" nullable:"false"`
 	Compactions int              `json:"compactions"`
 	TimeByPart  SpanTime         `json:"time_by_part"`
+	LastStepAt  *time.Time       `json:"last_step_at"`
 }
 
 // SubagentBucket is one bucket of the window in which subagents of the issue did something: its

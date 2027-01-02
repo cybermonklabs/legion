@@ -42,15 +42,15 @@ func TestMeasureMatchesAHandCount(t *testing.T) {
 		t.Errorf("time = %+v, want %+v", f.time, wantTime)
 	}
 	wantBuckets := []SpanBucket{
-		{Bucket: 0, At: at(0), WorkMs: min(5), ModelMs: min(2), ToolMs: min(3)},
-		{Bucket: 1, At: at(5), WorkMs: min(5), ToolMs: min(5)},
-		{Bucket: 2, At: at(10), WorkMs: min(1), ModelMs: min(1), ToolMs: min(4), WaitingMs: min(4)},
-		{Bucket: 3, At: at(15), ToolMs: min(5), WaitingMs: min(5)},
-		{Bucket: 4, At: at(20), ToolMs: min(5), WaitingMs: min(5), Compactions: 1},
-		{Bucket: 5, At: at(25), ToolMs: min(5), WaitingMs: min(5)},
-		{Bucket: 6, At: at(30), ToolMs: min(5), WaitingMs: min(5)},
-		{Bucket: 7, At: at(35), ToolMs: min(5), WaitingMs: min(5)},
-		{Bucket: 8, At: at(40), WorkMs: min(2), ModelMs: min(2), ToolMs: min(1), WaitingMs: min(1)},
+		{Bucket: 0, At: at(0), ActiveMs: min(5), WorkMs: min(5), ModelMs: min(2), ToolMs: min(3)},
+		{Bucket: 1, At: at(5), ActiveMs: min(5), WorkMs: min(5), ToolMs: min(5)},
+		{Bucket: 2, At: at(10), ActiveMs: min(5), WorkMs: min(1), ModelMs: min(1), ToolMs: min(4), WaitingMs: min(4)},
+		{Bucket: 3, At: at(15), ActiveMs: min(5), ToolMs: min(5), WaitingMs: min(5)},
+		{Bucket: 4, At: at(20), ActiveMs: min(5), ToolMs: min(5), WaitingMs: min(5), Compactions: 1},
+		{Bucket: 5, At: at(25), ActiveMs: min(5), ToolMs: min(5), WaitingMs: min(5)},
+		{Bucket: 6, At: at(30), ActiveMs: min(5), ToolMs: min(5), WaitingMs: min(5)},
+		{Bucket: 7, At: at(35), ActiveMs: min(5), ToolMs: min(5), WaitingMs: min(5)},
+		{Bucket: 8, At: at(40), ActiveMs: min(3), WorkMs: min(2), ModelMs: min(2), ToolMs: min(1), WaitingMs: min(1)},
 	}
 	if !reflect.DeepEqual(f.activity, wantBuckets) {
 		t.Errorf("activity = %+v, want %+v", f.activity, wantBuckets)

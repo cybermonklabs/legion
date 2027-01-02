@@ -131,12 +131,13 @@ type ToolTime struct {
 }
 
 // SpanBucket is one bucket of the window in which a session did something: its number from the
-// window's start and the instant it starts, the time of model calls, tool calls, waits and work
-// inside it, each as SpanTime counts it, and how many compactions. A bucket with nothing in it is
-// left out.
+// window's start and the instant it starts, the time of model calls, tool calls, waits, work and
+// activity inside it, each as SpanTime counts it, and how many compactions. A bucket with nothing
+// in it is left out.
 type SpanBucket struct {
 	Bucket      int       `json:"bucket"`
 	At          time.Time `json:"at"`
+	ActiveMs    int64     `json:"active_ms"`
 	WorkMs      int64     `json:"work_ms"`
 	ModelMs     int64     `json:"model_ms"`
 	ToolMs      int64     `json:"tool_ms"`

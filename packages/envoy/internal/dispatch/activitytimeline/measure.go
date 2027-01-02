@@ -136,7 +136,8 @@ func measure(spans []Span, window activity.Window) figures {
 	f.startedAt, f.lastEventAt = &first, &last
 	model, tool, waiting, work = union(model), union(tool), union(waiting), union(work)
 	f.time.ModelMs, f.time.ToolMs, f.time.WaitingMs, f.time.WorkMs = total(model), total(tool), total(waiting), total(work)
-	f.time.ActiveMs = total(union(append(slices.Clone(model), tool...)))
+	active := union(append(slices.Clone(model), tool...))
+	f.time.ActiveMs = total(active)
 	if clipped, ok := clip(first, last, window); ok {
 		f.time.SpanMs = clipped.to.Sub(clipped.from).Milliseconds()
 	}
@@ -149,6 +150,7 @@ func measure(spans []Span, window activity.Window) figures {
 	spread(tool, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).ToolMs += ms })
 	spread(waiting, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).WaitingMs += ms })
 	spread(work, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).WorkMs += ms })
+	spread(active, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).ActiveMs += ms })
 	spread(union(all), window.From, step, func(n int, _ int64) { f.active[n] = true })
 	for _, held := range buckets {
 		f.activity = append(f.activity, *held)

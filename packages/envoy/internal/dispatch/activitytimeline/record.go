@@ -74,7 +74,7 @@ func (r PGRecord) Issues(ctx context.Context, keys []string) ([]IssueRef, error)
 const tiesQuery = `
 	with tied as (
 		select s.issue_key, s.session_id from issue_sessions s
-		where s.issue_key = any($1::text[]) and s.first_at < least($3, $4)
+		where s.issue_key = any($1::text[]) and s.first_at < least($3::timestamptz, $4::timestamptz)
 			and ($2::text[] is null or s.session_id = any($2::text[]))
 		union
 		select i.key, i.claimed_by ->> 'id' from issues i

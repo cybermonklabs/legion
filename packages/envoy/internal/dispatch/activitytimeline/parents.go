@@ -147,6 +147,9 @@ func subagentSum(sessions []string, figuresOf map[string]figures) SubagentSum {
 		f := figuresOf[session]
 		sum.Count++
 		sum.ByName[f.agentName]++
+		if f.lastStep != nil && (sum.LastStepAt == nil || f.lastStep.At.After(*sum.LastStepAt)) {
+			sum.LastStepAt = new(f.lastStep.At)
+		}
 		sum.Compactions += len(f.compactions)
 		sum.TimeByPart.ActiveMs += f.time.ActiveMs
 		sum.TimeByPart.ModelMs += f.time.ModelMs
