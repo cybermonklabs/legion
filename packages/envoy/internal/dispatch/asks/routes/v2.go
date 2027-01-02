@@ -109,6 +109,9 @@ func NoAsk(id string) *apicode.Refused { return askops.NoAsk(id) }
 
 // ListV2 lists the asks that the caller may open, on /api/v2.
 func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error) {
+	if in.Agent != "" && in.AuthorSession != "" {
+		return AskListV2{}, apicode.Refuse(apicode.InvalidQuery, "agent, author_session: both name the agent that asked; send agent alone")
+	}
 	if err := refuseListAtCut(r.Context(), in); err != nil {
 		return AskListV2{}, err
 	}
@@ -122,7 +125,7 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 	}
 	sort, descending := strings.CutPrefix(in.Sort, "-")
 	list := asking.List{Page: asks.Page(in.Query()), Snoozes: include.marks, Show: include.showing(), Filter: asks.Filter{
-		State: in.State, Projects: in.Project, Session: in.AuthorSession, From: given(in.From), To: given(in.To),
+		State: in.State, Projects: in.Project, Session: cmp.Or(in.Agent, in.AuthorSession), From: given(in.From), To: given(in.To),
 		Created: sort == "created_at", Descending: descending,
 	}}
 	if in.Source != "" {

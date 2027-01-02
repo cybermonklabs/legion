@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `GET /api/v2/asks?agent=<session>` lists the asks of one agent, at the present and at a past time.
+  `author_session=` is its older name and answers the same. A request that sends both is
+  `400 INVALID_QUERY`.
+time: 2027-01-02T08:15:00Z
+custom:
+  Issue: INFRA-10469
