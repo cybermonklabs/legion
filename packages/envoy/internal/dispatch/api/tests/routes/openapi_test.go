@@ -109,7 +109,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	routes := renderedRoutes()
+	routes := apptest.ReadOnlyTable()
 	for _, file := range files {
 		t.Run(filepath.Base(file.Path), func(t *testing.T) {
 			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(file.Bytes))
@@ -779,16 +779,12 @@ func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testin
 	if err := json.Unmarshal(files[at].Bytes, &document); err != nil {
 		t.Fatal(err)
 	}
-	hooks := slices.DeleteFunc(renderedRoutes(), func(route core.ApiRouteForTest) bool {
+	hooks := slices.DeleteFunc(apptest.ReadOnlyTable(), func(route core.ApiRouteForTest) bool {
 		return testserver.OpenAPIPathOf(route) != api.OpenAPITestHooksDocumentPath
 	})
 	if keyed := requireInvocationHeaders(t, document, hooks); keyed == 0 {
 		t.Fatal("no test hook is a keyed write, so this test read no header")
 	}
-}
-
-func renderedRoutes() []core.ApiRouteForTest {
-	return slices.DeleteFunc(apptest.ReadOnlyTable(), testserver.MadeUp)
 }
 
 func requireInvocationHeaders(t *testing.T, document map[string]any, routes []core.ApiRouteForTest) int {

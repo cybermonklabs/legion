@@ -162,9 +162,9 @@ type closedHolder struct {
 	ByName  map[string]answerPart `json:"by_name"`
 }
 
-type inlineSchema struct{}
+type inlineTestSchema struct{}
 
-func (inlineSchema) Schema(huma.Registry) *huma.Schema {
+func (inlineTestSchema) Schema(huma.Registry) *huma.Schema {
 	return &huma.Schema{Type: huma.TypeString, Enum: []any{"left", "right"}}
 }
 
@@ -178,8 +178,8 @@ func (twoTyped) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
 }
 
 type selfDescribingHolder struct {
-	Inline inlineSchema `json:"inline"`
-	Value  twoTyped     `json:"value"`
+	Inline inlineTestSchema `json:"inline"`
+	Value  twoTyped         `json:"value"`
 }
 
 type unionArmA struct {
