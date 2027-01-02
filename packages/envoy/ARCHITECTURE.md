@@ -503,6 +503,12 @@ The six share one module, which pins their dependency versions, and one image; t
   A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
   Existing policy, acting-machine admission and subject-token bounds remain separate and apply before the token is stored.
   A listener fixture advances its selected lifecycle clock only between completed signed calls and socket checks, with instance-qualified observations; an abandoned check makes further advancement unsafe.
+  The ordinary Linux grade reader admits an installation from the installer's authenticated request and the exact GitHub facts it reads through the broker's own App installation, and keeps that App's credential on the broker side.
+  Its other evidence is its own PostgreSQL records: admissions, retirements, observations, the producers they verified, and the writer's import receipts.
+  It reserves each forwarded GitHub read, each roster tip read, each admission read and each artifact download before sending it.
+  It binds each read and continuation to the current installation and the durable observation.
+  The broker mints the scoped credential before it reserves a forward.
+  The initial quota check supplies the rate window before the broker can reserve a read.
 
 - `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, and moves a session to the native path and back.
   For session mail it reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
@@ -3018,8 +3024,12 @@ The six share one module, which pins their dependency versions, and one image; t
   A close, or any other write of an issue, therefore reads no order, and its time does not grow with the project.
   A write that changes an input of the order stages a row for each project whose order it can move, in `delivery_rank_order_wakes`, and its commit raises those projects' revisions, so two different orders never share a revision.
   It stages no project whose order holds none of the issues that it affects, because a new revision there would tell the project's readers that an issue hidden from them changed.
+  It reads these projects in its last step and locks none of them, so a write that works on many documents holds up no other issue of its project.
+  A link that commits while the write goes on can join another project to them, which the write cannot see.
+  So each such write also leaves its issues in `delivery_rank_order_writes`, in its own transaction, and the publisher reads the projects of those issues again after the commit, stages what the write missed, and removes the row.
+  Of two writes that commit beside each other, the publisher reads the later one after both, so no order stays old, also where the server of a write has stopped.
   It finds these projects with the rights of the tables' owner (`store.OwnerFindsMovedRankOrders`): with the writer's own rights it would pass over a project that the writer cannot see, and that project's order would stay old without an error.
-  Of an issue's status the order sees only four groups, so a step within one group stages nothing (`deliveryrank.StatusMoves`), and an issue is judged by a blocker's close and parent alone, and with planned blocker delivery on by that blocker's own blockers too (`deliveryrank.AffectedProjects`): a change of what `rankInputs` reads is a change of those two functions and of the writes that stage.
+  Of an issue's status the order sees only four groups, so a step within one group stages nothing (`deliveryrank.StatusMoves`), and an issue is judged by a blocker's close and parent alone, and with planned blocker delivery on by that blocker's own blockers too (`deliveryrank.MovedProjects`): a change of what `rankInputs` reads is a change of those two functions and of the writes that stage.
   With planned blocker delivery on, the triggers on pull requests, workflow tasks and the other inputs of that delivery stage projects too (`delivery_rank_queue_inputs`).
   They find them with the database's `delivery_rank_order_projects`, which leaves out no project whose order cannot move, so such a project can get an event for an order that did not change.
   A change of what `rankInputs` reads is a change of that function too.

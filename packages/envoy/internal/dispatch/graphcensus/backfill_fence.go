@@ -12,13 +12,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func writeUnderOwners[Row any](ctx context.Context, database *store.Store, what string, batch []Row,
+type fillRuns bool
+
+const (
+	fillRunsOnce   fillRuns = true
+	fillIsRepeated fillRuns = false
+)
+
+func writeUnderOwners[Row any](ctx context.Context, database *store.Store, what string, runs fillRuns, batch []Row,
 	lock, write func(ctx context.Context, tx pgx.Tx, part []Row) error,
 ) error {
 	for len(batch) > 0 {
 		var part []Row
 		if err := database.Pool.InBackground(ctx, store.BackgroundStep{
-			Name: "graph-backfill", Subject: what, Hold: -1, OutsidePlaces: true,
+			Name: "graph-backfill", Subject: what, Hold: -1, OutsidePlaces: bool(runs),
 			Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
 				part = batch
 				if most > 0 {

@@ -28,7 +28,7 @@ func backfillComments(ctx context.Context, database *store.Store) (KindBackfill,
 }
 
 func writeCommentRows(ctx context.Context, database *store.Store, budget *int) (done KindBackfill, more bool, err error) {
-	done = KindBackfill{Kind: graphstore.KindComment}
+	done, runs := KindBackfill{Kind: graphstore.KindComment}, fillRuns(budget == nil)
 	after := zeroUUID
 	for {
 		if budget != nil && *budget == 0 {
@@ -53,7 +53,7 @@ func writeCommentRows(ctx context.Context, database *store.Store, budget *int) (
 			writable, writableCauses = append(writable, id), append(writableCauses, causes[index])
 		}
 		if len(writable) > 0 {
-			rows, nodes, tuples, err := writeCommentBatch(ctx, database, writable, writableCauses)
+			rows, nodes, tuples, err := writeCommentBatch(ctx, database, runs, writable, writableCauses)
 			if err != nil {
 				return done, false, err
 			}
@@ -130,7 +130,7 @@ var CommentRowsStatement = `
 		limit $2
 	`
 
-func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64) (comments, nodes, tuples int64, err error) {
+func writeCommentBatch(ctx context.Context, database *store.Store, runs fillRuns, ids []string, causes []int64) (comments, nodes, tuples int64, err error) {
 	batch := make([]commentCause, len(ids))
 	for index, id := range ids {
 		batch[index] = commentCause{id: id, event: causes[index]}
@@ -141,7 +141,7 @@ func writeCommentBatch(ctx context.Context, database *store.Store, ids []string,
 		}
 		return ids, causes
 	}
-	err = writeUnderOwners(ctx, database, "comments", batch,
+	err = writeUnderOwners(ctx, database, "comments", runs, batch,
 		func(ctx context.Context, tx pgx.Tx, batch []commentCause) error {
 			ids, _ := split(batch)
 			return refs.LockCommentOwners(ctx, tx, ids)

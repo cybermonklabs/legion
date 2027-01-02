@@ -60,7 +60,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("read the unmarked comment: %d row(s), %v; want 1", len(ids), err)
 	}
-	first, _, _, err := writeCommentBatch(ctx, database, ids, causes)
+	first, _, _, err := writeCommentBatch(ctx, database, fillIsRepeated, ids, causes)
 	if err != nil {
 		t.Fatalf("write the first run's batch: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("take the first run's comment away: %v", err)
 	}
-	written, _, _, err := writeCommentBatch(ctx, database, ids, causes)
+	written, _, _, err := writeCommentBatch(ctx, database, fillIsRepeated, ids, causes)
 	if err != nil {
 		t.Fatalf("write the second run's cached batch: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `delete from comments where id = $1`, removed); err != nil {
 		t.Fatal(err)
 	}
-	written, _, _, err := writeCommentBatch(ctx, database, ids, causes)
+	written, _, _, err := writeCommentBatch(ctx, database, fillIsRepeated, ids, causes)
 	if err != nil || written != 1 {
 		t.Fatalf("the batch counts %d row(s) written (%v), want the standing comment alone", written, err)
 	}

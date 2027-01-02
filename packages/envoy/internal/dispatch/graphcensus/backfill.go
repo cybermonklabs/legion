@@ -387,7 +387,7 @@ var endedPreventionDocumentsRead = `
 
 func writeEndedPreventions(ctx context.Context, database *store.Store, documents []string) (int64, error) {
 	var retracted int64
-	err := writeUnderOwners(ctx, database, "prevented_by tuples at checks nobody runs", documents,
+	err := writeUnderOwners(ctx, database, "prevented_by tuples at checks nobody runs", fillRunsOnce, documents,
 		func(ctx context.Context, tx pgx.Tx, documents []string) error {
 			return lockDocumentOwners(ctx, tx, `ref_key = any($1)`, documents)
 		},

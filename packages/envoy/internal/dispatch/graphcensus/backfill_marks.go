@@ -47,7 +47,7 @@ var StaleDocumentsStatement = `
 
 func markStaleBatch(ctx context.Context, database *store.Store, batch []string, rule int) ([]string, error) {
 	var marked []string
-	err := writeUnderOwners(ctx, database, "documents another release indexed", batch,
+	err := writeUnderOwners(ctx, database, "documents another release indexed", fillRunsOnce, batch,
 		func(ctx context.Context, tx pgx.Tx, batch []string) error {
 			return lockDocumentOwners(ctx, tx, `id = any($1::uuid[])`, batch)
 		},

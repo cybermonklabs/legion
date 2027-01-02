@@ -135,7 +135,7 @@ func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRo
 		}
 		return documents
 	}
-	err = writeUnderOwners(ctx, database, "blocks", batch,
+	err = writeUnderOwners(ctx, database, "blocks", fillRunsOnce, batch,
 		func(ctx context.Context, tx pgx.Tx, batch []blockRow) error {
 			return lockDocumentOwners(ctx, tx, `id = any($1::uuid[])`, documents(batch))
 		},
