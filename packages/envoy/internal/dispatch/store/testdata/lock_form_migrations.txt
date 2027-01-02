@@ -81,3 +81,6 @@
 20270101230001_request_key_steps_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
+20270102040900_base_tip_pushes.up.sql
+20270102041000_repository_base_places.up.sql
+20270102041100_window_followed.up.sql

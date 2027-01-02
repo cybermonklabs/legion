@@ -5,16 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -283,63 +282,39 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 			t.Fatalf("approval with an open review request: %+v, want NO", got)
 		}
 	})
-	for _, immediate := range []bool{true, false} {
-		name := "trunk push defers readiness debt until commit"
-		if immediate {
-			name = "control locks debt during the trunk push"
+	t.Run("a push to the default branch and a sweep that reads the same commit both commit", func(t *testing.T) {
+		if _, err := r.pool.Exec(ctx, `update workflow_task_github_readiness_owed set pending = false where issue_key = $1`, issue); err != nil {
+			t.Fatal(err)
 		}
-		t.Run(name, func(t *testing.T) {
-			sweep, err := r.pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer sweep.Rollback(ctx)
-			moved, err := RecordTaskBaseTip(ctx, sweep, repository, "main", "new-tip", time.Now())
-			if err != nil || !moved {
-				t.Fatalf("record the uncommitted tip: moved=%t, %v", moved, err)
-			}
-			push, err := r.pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer push.Rollback(ctx)
-			if immediate {
-				if _, err := push.Exec(ctx, `set constraints owe_workflow_task_readiness_trunk immediate`); err != nil {
-					t.Fatal(err)
+		var sweep, push error
+		var both sync.WaitGroup
+		both.Go(func() {
+			sweep = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+				moved, err := RecordTaskBaseTip(ctx, tx, repository, "main", "new-tip", time.Now())
+				if err != nil || !moved {
+					return err
 				}
-			}
-			if _, err := push.Exec(ctx, `update merge_window_repositories
-				set base_sha = 'new-tip', base_moved_at = clock_timestamp() where repo = $1`, repository); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := sweep.Exec(ctx, `set local lock_timeout = '250ms'`); err != nil {
-				t.Fatal(err)
-			}
-			err = oweWindowTaskReadiness(ctx, sweep, repository, 0, "main")
-			if immediate {
-				if err == nil || !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-					t.Fatalf("sweep against an immediate trunk wake: %v, want debt row lock timeout", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("sweep against a pending trunk update: %v", err)
-			}
-			if err := sweep.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if err := advanceWindowTaskBase(ctx, push, repository, "main", "base", "new-tip", nil); err != nil {
-				t.Fatal(err)
-			}
-			if err := push.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			var pending bool
-			if err := r.pool.QueryRow(ctx, `select pending from workflow_task_github_readiness_owed where issue_key = $1`, issue).Scan(&pending); err != nil || !pending {
-				t.Errorf("wake after the committed base change = %t, %v, want pending", pending, err)
-			}
+				return oweWindowTaskReadiness(ctx, tx, repository, 0, "main")
+			})
 		})
-	}
+		both.Go(func() {
+			push = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `update merge_window_repositories
+					set base_sha = 'new-tip', base_moved_at = clock_timestamp() where repo = $1`, repository); err != nil {
+					return err
+				}
+				return advanceWindowTaskBase(ctx, tx, repository, "main", "base", "new-tip", nil)
+			})
+		})
+		both.Wait()
+		if sweep != nil || push != nil {
+			t.Fatalf("the sweep ended with %v and the push with %v, want both committed", sweep, push)
+		}
+		var pending bool
+		if err := r.pool.QueryRow(ctx, `select pending from workflow_task_github_readiness_owed where issue_key = $1`, issue).Scan(&pending); err != nil || !pending {
+			t.Errorf("wake after the committed base change = %t, %v, want pending", pending, err)
+		}
+	})
 }
 
 func TestARecordedTipMovesOnlyWhenItsCommitChanges(t *testing.T) {
@@ -384,6 +359,41 @@ func TestARecordedTipMovesOnlyWhenItsCommitChanges(t *testing.T) {
 		if moved != step.moved || held != step.held || !at.Equal(windowTestStart.Add(step.heldAfter)) {
 			t.Errorf("%s: moved=%t and the row holds %s of %s, want moved=%t and %s of %s", step.name,
 				moved, held, at, step.moved, step.held, windowTestStart.Add(step.heldAfter))
+		}
+	}
+}
+
+// TestAPushAfterALostOneLeavesTheTipUnknown applies each push long after GitHub got it, as a build does
+// that comes back to waiting events.
+func TestAPushAfterALostOneLeavesTheTipUnknown(t *testing.T) {
+	t.Parallel()
+	database, ctx := storetest.Open(t), t.Context()
+	if _, err := database.Pool.Exec(ctx, `insert into workflow_task_readiness_repositories (repo) values ('acme/tips')`); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().Add(-time.Hour)
+	for _, step := range []struct {
+		name, before, after string
+		minute              int
+		held                string
+	}{
+		{name: "the first push", before: "one", after: "two", minute: 1, held: "two"},
+		{name: "a push after a lost one", before: "three", after: "four", minute: 3, held: ""},
+		{name: "the lost push, late", before: "two", after: "three", minute: 2, held: ""},
+		{name: "a push from the last one", before: "four", after: "five", minute: 4, held: "five"},
+		{name: "the same push again", before: "four", after: "five", minute: 4, held: "five"},
+		{name: "a push from before it", before: "one", after: "two", minute: 1, held: "five"},
+	} {
+		at := start.Add(time.Duration(step.minute) * time.Minute)
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			return advanceWindowTaskBase(ctx, tx, "acme/tips", "main", step.before, step.after, &at)
+		}); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		var held string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(sha, '') from workflow_task_readiness_base_tips
+			where repo = 'acme/tips' and base_ref = 'main'`).Scan(&held); err != nil || held != step.held {
+			t.Errorf("after %s the newest commit is %q (%v), want %q", step.name, held, err, step.held)
 		}
 	}
 }
@@ -722,7 +732,7 @@ func testPushOfLinkedHead(t *testing.T, formerRepo string) {
 		{number: 8, task: "second", digit: "b", baseRef: "main", baseTip: before},
 		{number: 9, task: "release", digit: "c", headRef: "main", baseRef: "release/1.0", baseTip: "release-tip"},
 	})
-	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set base_sha = $2
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set base_sha = $2, base_moved_at = clock_timestamp()
 		where repo = $1`, taskReadinessPushRepo, before); err != nil {
 		t.Fatal(err)
 	}

@@ -307,7 +307,8 @@ func windowReviewEvents(e windowEnvelope) ([]windowEvent, error) {
 func windowMainPush(ctx context.Context, db windowDB, e windowEnvelope) ([]windowEvent, error) {
 	var onDefault bool
 	if err := db.QueryRow(ctx, `
-		select exists (select from merge_window_repositories where repo = $1 and 'refs/heads/' || default_branch = $2)`,
+		select exists (select from merge_window_repositories join repository_default_branches b using (repo)
+			where repo = $1 and 'refs/heads/' || b.default_branch = $2)`,
 		e.repo, e.p["ref"]).Scan(&onDefault); err != nil || !onDefault {
 		return nil, err
 	}

@@ -2203,6 +2203,13 @@ The six share one module, which pins their dependency versions, and one image; t
   Only the refresh writes the later batches, each in a transaction of its own, and `repository_default_branches.corrections_after` keeps the place, so a request that changes a branch waits for one batch however many finished pull requests the repository has.
   They need no answer of GitHub and have a time of their own after the reads, so a repository that the App has lost still gets them, and reads that hang do not hold them back.
 
+- The default branch of a repository stands in `repository_default_branches`, and the newest commit that Dispatch knows of each branch in `workflow_task_readiness_base_tips`.
+  The merge window, the merge bot and the gates of a task all read the two there, so a rename or a lost push shows each of them the same branch and the same commit.
+  A push that does not begin at the recorded commit tells that a push before it was lost, and the commit is then null, which means "not known".
+  A gate that needs the commit then leaves its decision open; the start of a task does not wait for it, and takes the commit that the window followed last as its review base.
+  GitHub can still answer the head before a push for a short time (`windowBaseLag`), so until then an answer counts only where it names the commit of the last push (`recordBaseTip` in `internal/dispatch/delivery/window_task_readiness.go`).
+  `merge_window_repositories.followed_branch` and `followed_commit` are no copy of the two facts: they say which branch and which commit the window's own reads were made from, and where they differ from the facts, the window has reads to make again.
+
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   The partitions of `meaning_vectors` are the exception: after the other freezes, the same pass vacuums each of them, with index cleanup, whose freeze is due or whose dead rows autovacuum leaves for too long.
   All these vacuums share the connection, so they run one after the other.

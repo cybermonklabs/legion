@@ -30,9 +30,17 @@ func oweWindowTaskReadiness(ctx context.Context, tx pgx.Tx, repo string, number 
 }
 
 // RecordTaskBaseTip records sha as the head of base, a branch of repo (lower case), that a read
-// of GitHub which started at at answered, unless a read that started later recorded one first. It
-// reports whether the recorded head is new or moved.
+// of GitHub which started at at answered, unless a read that started later recorded one first. For
+// windowBaseLag after a push GitHub can still answer the head before it, so until then the answer
+// counts only if it is the head that the push named. It reports whether the recorded head is new or
+// moved.
 func RecordTaskBaseTip(ctx context.Context, tx pgx.Tx, repo, base, sha string, at time.Time) (bool, error) {
+	return recordBaseTip(ctx, tx, repo, base, sha, "", at)
+}
+
+// recordBaseTip is RecordTaskBaseTip for a caller that also asked GitHub how sha relates to
+// compared, and learned that sha is not the older of the two: sha then follows compared at once.
+func recordBaseTip(ctx context.Context, tx pgx.Tx, repo, base, sha, compared string, at time.Time) (bool, error) {
 	var added, changed bool
 	batch := &pgx.Batch{}
 	batch.Queue(`
@@ -44,15 +52,17 @@ func RecordTaskBaseTip(ctx context.Context, tx pgx.Tx, repo, base, sha string, a
 	})
 	batch.Queue(`
 		with before as (
-			select sha, observed_at from workflow_task_readiness_base_tips
+			select sha, observed_at, pushed_sha, pushed_at from workflow_task_readiness_base_tips
 			where repo = $1 and base_ref = $2
 			for no key update
 		), tip as (
 			update workflow_task_readiness_base_tips held set sha = $3, observed_at = $4
 			from before where held.repo = $1 and held.base_ref = $2 and before.observed_at < $4
+				and (before.pushed_at is null or before.pushed_at <= $4::timestamptz - $6::interval
+					or before.sha = nullif($5, '') or coalesce(before.pushed_sha = $3, true))
 			returning before.sha is distinct from $3 as moved
 		)
-		select exists(select from tip where moved)`, repo, base, sha, at).QueryRow(func(row pgx.Row) error { return row.Scan(&changed) })
+		select exists(select from tip where moved)`, repo, base, sha, at, compared, windowBaseLag).QueryRow(func(row pgx.Row) error { return row.Scan(&changed) })
 	err := tx.SendBatch(ctx, batch).Close()
 	return added || changed, err
 }
@@ -61,7 +71,8 @@ func RecordTaskBaseTip(ctx context.Context, tx pgx.Tx, repo, base, sha string, a
 // "") with an open pull request on base, a branch of repo, and a stored task input, where the merge
 // window does not read repo: a carry of theirs at a head of base that Dispatch recorded earlier no
 // longer counts, so their settle must read base again. Inside the window, the trigger
-// check_states_owe_merge_basis does this.
+// check_states_owe_merge_basis of the two tables that hold the default branch and its newest commit
+// does this.
 func OweOpenTaskPullIssues(ctx context.Context, tx pgx.Tx, repo, base, except string) error {
 	_, err := tx.Exec(ctx, `select check_states_owe(owed.issue_key) from (
 		select distinct h.issue_key from pull_request_heads h
@@ -73,15 +84,21 @@ func OweOpenTaskPullIssues(ctx context.Context, tx pgx.Tx, repo, base, except st
 	return err
 }
 
+// advanceWindowTaskBase records the push of base from before to after, which GitHub got at at. The
+// head is not known from then on where the push does not begin at the recorded one: a push before it
+// is missing. A push that GitHub got before the recorded one came late, and changes nothing.
 func advanceWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, before, after string, at *time.Time) error {
 	_, err := tx.Exec(ctx, `
-		insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at)
-		select $1, $2, nullif($4, ''), clock_timestamp()
-		where exists (select from workflow_task_readiness_repositories watched where watched.repo = $1)
+		insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at, pushed_sha, pushed_at)
+		select $1, $2, nullif($4, ''), clock_timestamp(), nullif($4, ''), least($5, clock_timestamp())
+		where exists (select from merge_window_repositories w where w.repo = $1)
+		   or exists (select from workflow_task_readiness_repositories watched where watched.repo = $1)
 		on conflict (repo, base_ref) do update
-		set sha = case when held.sha = $3 then excluded.sha end, observed_at = excluded.observed_at
-		where held.sha is distinct from excluded.sha
-		  and (held.sha = $3 or $5::timestamptz is null or held.observed_at <= $5)`, repo, base, before, after, at)
+		set sha = case when held.sha in ($3, excluded.sha) then excluded.sha end, observed_at = excluded.observed_at,
+			pushed_sha = excluded.pushed_sha, pushed_at = excluded.pushed_at
+		where (held.sha, held.pushed_sha) is distinct from (excluded.sha, excluded.pushed_sha)
+		  and (held.sha in ($3, excluded.sha) or $5::timestamptz is null or $5 >= case
+			when held.sha is null or held.sha = held.pushed_sha then coalesce(held.pushed_at, held.observed_at) else held.observed_at end)`, repo, base, before, after, at)
 	return err
 }
 
