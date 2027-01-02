@@ -4629,6 +4629,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Another listener leaves the mark out, because its relay takes a marked message for one to the role and asks who holds it.
   Only a listener that presents a service credential of its own asks the role service for mail: the auth service adds those calls to its login, and a fixed NATS user holds none of them.
 
+- For 72 hours after a noted loss of the leases, a listener claims a role again at the heartbeat of a session whose registration names it (`claimAfterLoss`), since such a client claims a role once and hears nothing of the loss.
+  It goes by the session's own registration and never by its copy of the claims, which can name a holder from before the role's group moved to the service.
+  It claims only a role of which the service knows no lease: a lease without a holder says that somebody has held the role since the loss.
+  The claim names the epoch of no holder, so it takes the role from nobody who comes between the question and the claim.
+  The heartbeat succeeds without the claim too, and the next one tries again, so the listener spends at most a second of it on all of the session's roles together.
+  The client never hears the new epoch and goes on stating the one from before the loss.
+  So a release that states an epoch from before the noted loss counts for the lease that the same process of the session holds now.
+  A process that has claimed the role again itself states the newer epoch, and it ends its open releases before it claims.
+
 - A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
   So the first holder after a loss of the leases is above every one before it, and a recovery restores and raises nothing.
   It rests on clocks that agree: an act that uses the time stops where the service's clock and the store's are more than 10 seconds apart.

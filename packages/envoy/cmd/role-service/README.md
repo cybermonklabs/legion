@@ -311,6 +311,8 @@ Those have steps of their own ("The two buckets of the groups' records").
 
 4. If a role stays `unavailable` after a loss of the leases, run the command once more.
 
+A session whose client knows no role service gets its role back at a heartbeat after the 30 seconds: for 72 hours after the noted loss its listener claims each role that the session's registration names and that nobody has held since.
+
 ### What a listener does with a role
 
 A listener that signs in to NATS as a service reads the same two records, each every 2 seconds, and every 200 milliseconds while a group moves.
