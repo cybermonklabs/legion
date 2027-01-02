@@ -181,50 +181,73 @@ func TestTheQuestionSaysThatACallWrittenAsTextDidNotRun(t *testing.T) {
 		question = "Your turn ended, and " + asksReport
 		call     = "court\n<invoke name=\"Bash\">\n<parameter name=\"command\">dispatch report</parameter>\n</invoke>"
 	)
+	says := func(r *rig, id, text string, meta map[string]any) {
+		r.agent.Send(map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": id, "content": acp.TextBlock(text), "_meta": meta})
+	}
 	for name, tc := range map[string]struct {
 		play func(r *rig, turn *agentruntest.Turn)
+		then func(r *rig)
 		want []string
 	}{
-		"the last message holds one": {func(r *rig, turn *agentruntest.Turn) {
+		"the last message holds one": {play: func(r *rig, turn *agentruntest.Turn) {
 			r.startTask(firstLaunch)
 			turn.Say(call)
-		}, []string{asText + question}},
-		"it comes in parts": {func(r *rig, _ *agentruntest.Turn) {
+		}, want: []string{asText + question}},
+		"it comes in parts": {play: func(r *rig, _ *agentruntest.Turn) {
 			r.startTask(firstLaunch)
 			for _, part := range []string{"I report.\n<inv", "oke na", "me=\"Bash\">"} {
-				r.agent.Send(map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": "said-1", "content": acp.TextBlock(part)})
+				says(r, "said-1", part, nil)
 			}
-		}, []string{asText + question}},
-		"the worker did not start its task": {func(r *rig, turn *agentruntest.Turn) {
+		}, want: []string{asText + question}},
+		"the last message of a turn that the program started while the disk was away holds one": {play: func(r *rig, _ *agentruntest.Turn) {
+			r.startTask(firstLaunch)
+			r.save(waitUntil(firstLaunch, time.Now().Add(time.Hour)))
+		}, then: func(r *rig) {
+			wantPrompts(r.t, r, "Do m1.")
+			back := r.journalAway()
+			r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+				turn.Say(call)
+				return agentruntest.Outcome{}
+			})
+			pass(time.Second)
+			back()
+			pass(time.Minute)
+		}, want: []string{asText + question}},
+		"the last message of a subagent holds one": {play: func(r *rig, turn *agentruntest.Turn) {
+			r.startTask(firstLaunch)
+			turn.Say("I wait.")
+			says(r, "said-2", call, map[string]any{"claudeCode": map[string]any{"parentToolUseId": "toolu_1"}})
+		}, want: []string{question}},
+		"the worker did not start its task": {play: func(r *rig, turn *agentruntest.Turn) {
 			if err := r.daemon.orders().TaskWaits(r.opened, firstLaunch); err != nil {
 				r.t.Errorf("the word that the task waits: %v", err)
 			}
 			turn.Say(call)
-		}, []string{asText + asksStart}},
-		"an earlier message holds one": {func(r *rig, turn *agentruntest.Turn) {
+		}, want: []string{asText + asksStart}},
+		"an earlier message holds one": {play: func(r *rig, turn *agentruntest.Turn) {
 			r.startTask(firstLaunch)
 			turn.Say(call)
 			turn.Say("I wait.")
-		}, []string{question}},
-		"a real call came after it": {func(r *rig, turn *agentruntest.Turn) {
+		}, want: []string{question}},
+		"a real call came after it": {play: func(r *rig, turn *agentruntest.Turn) {
 			r.startTask(firstLaunch)
 			turn.Say(call)
 			turn.Answer(turn.Call("make"))
-		}, []string{question}},
-		"the last message only names a tool": {func(r *rig, turn *agentruntest.Turn) {
+		}, want: []string{question}},
+		"the last message only names a tool": {play: func(r *rig, turn *agentruntest.Turn) {
 			r.startTask(firstLaunch)
 			turn.Say("I call `dispatch report` with <name> now.")
-		}, []string{question}},
-		"the worker had reported": {func(r *rig, turn *agentruntest.Turn) {
+		}, want: []string{question}},
+		"the worker had reported": {play: func(r *rig, turn *agentruntest.Turn) {
 			r.startTask(firstLaunch)
 			r.save(report())
 			turn.Say(call)
-		}, nil},
-		"the worker had declared a wait": {func(r *rig, turn *agentruntest.Turn) {
+		}},
+		"the worker had declared a wait": {play: func(r *rig, turn *agentruntest.Turn) {
 			r.startTask(firstLaunch)
 			r.save(waitUntil(firstLaunch, time.Now().Add(time.Hour)))
 			turn.Say(call)
-		}, nil},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -240,6 +263,9 @@ func TestTheQuestionSaysThatACallWrittenAsTextDidNotRun(t *testing.T) {
 				r.daemon.receipt = accepted
 				r.launch()
 				r.says("m1")
+				if tc.then != nil {
+					tc.then(r)
+				}
 				wantPrompts(t, r, append([]string{"Do m1."}, tc.want...)...)
 				for i, want := range tc.want {
 					if got := r.prompts()[i+1]; !strings.HasPrefix(got, want) {
