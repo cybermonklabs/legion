@@ -8,13 +8,13 @@ if [ "${1:-}" = --part ]; then
   shift 2
 fi
 junit=
-if [ "${1:-}" = --junit ]; then
-  junit=${XML_OUTPUT_FILE:?Bazel must provide XML_OUTPUT_FILE for --junit}
+if [ "${1:-}" = --junit-xml ]; then
+  junit=${XML_OUTPUT_FILE:?Bazel must provide XML_OUTPUT_FILE for --junit-xml}
   case "$junit" in /*) ;; *) junit=$PWD/$junit ;; esac
   rm -f -- "$junit"
   shift
 fi
-directory=${1:?usage: python-unittest.sh [--part <part>/<number of parts>] [--junit] <directory> <module>...}
+directory=${1:?usage: python-unittest.sh [--part <part>/<number of parts>] [--junit-xml] <directory> <module>...}
 shift
 [ "$#" -gt 0 ] || { echo "python-unittest.sh: no test module to run" >&2; exit 2; }
 root=$TEST_TMPDIR/root
