@@ -340,14 +340,14 @@ func seededProjectionCatalogue(t *testing.T, database *store.Store) projectionCa
 	if err != nil {
 		t.Fatalf("read the seeded catalogue: %v", err)
 	}
-	if len(catalogue.nodes) != 44 || len(catalogue.tuples) != 176 {
-		t.Fatalf("the migrations seed %d catalogue nodes and %d tuples, want 44 and 176", len(catalogue.nodes), len(catalogue.tuples))
+	if len(catalogue.nodes) != 43 || len(catalogue.tuples) != 174 {
+		t.Fatalf("the migrations seed %d catalogue nodes and %d tuples, want 43 and 174", len(catalogue.nodes), len(catalogue.tuples))
 	}
 	return catalogue
 }
 
 func projectionKindFaults(ctx context.Context, query store.Queryer, expected projectionCatalogue) ([]string, error) {
-	allowed := []string{"block", "block_ref", "comment", "person", "session", "role", "page",
+	allowed := []string{"block", "block_ref", "comment", "person", "session", "role",
 		"supertag", "attribute", "issue", "artifact", "ask", "message", "constraint", "lens_kind"}
 	var faults []string
 	for _, sql := range []string{"select distinct kind from graph_nodes", "select distinct from_kind from graph_tuples"} {

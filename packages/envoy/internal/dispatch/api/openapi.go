@@ -374,6 +374,9 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		if e.version == core.ApiV1 && openAPIIssueEligibility(openAPIStructOf(p.ParentSchema.ReflectType), p.Field) {
 			return jsonschema.ErrSkipProperty
 		}
+		if e.version == core.ApiV2 && p.Name == core.BlockedByMember && e.requestBodies[openAPIStructOf(p.ParentSchema.ReflectType)] {
+			return jsonschema.ErrSkipProperty
+		}
 		return nil
 	}
 	if named, key := e.rawFieldKey(p); named {

@@ -214,7 +214,7 @@ func requirePlaceableKinds(t *testing.T, ctx context.Context, pool *store.Pool) 
 		}
 	}
 	unplaceable := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return placeable[kind] })
-	want := []string{"component", graphstore.KindInteraction, graphstore.KindLensKind, graphstore.KindPage, graphstore.KindPerson, graphstore.KindRole, graphstore.KindSession}
+	want := []string{"component", graphstore.KindInteraction, graphstore.KindLensKind, graphstore.KindPerson, graphstore.KindRole, graphstore.KindSession}
 	if !slices.Equal(unplaceable, want) {
 		t.Fatalf("no node of the kinds %v is under an issue, want %v: a lens is written only on a node under its issue, so its loader names no parent of these", unplaceable, want)
 	}

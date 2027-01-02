@@ -4,30 +4,37 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
+
+// refuseOlderEdgeNames refuses a kind that names edges as /api/v1 alone still does.
+func refuseOlderEdgeNames(asked []string) error {
+	for _, edge := range blockwire.RenamedEdges {
+		if asksFor(asked, edge.Old) {
+			return core.Errorf(apicode.InvalidReference, "the edges %s are named %s: ask for kind=%s", edge.Old, edge.New, edge.New)
+		}
+	}
+	return nil
+}
 
 func edgeKindsToRead(asked []string) []string {
 	kinds := slices.Clone(asked)
 	for _, edge := range blockwire.RenamedEdges {
-		if asksFor(asked, edge.New) && !asksFor(asked, edge.Old) {
+		if asksFor(asked, edge.New) {
 			kinds = append(kinds, edge.Old)
 		}
 	}
 	return kinds
 }
 
-func nameEdgesAsAsked(edges []GraphEdgeRead, asked []string) {
-	asksForNone := !slices.ContainsFunc(asked, func(kind string) bool { return strings.TrimSpace(kind) != "" })
-	names := map[string]string{}
-	for _, edge := range blockwire.RenamedEdges {
-		if asksFor(asked, edge.New) && !asksFor(asked, edge.Old) || asksForNone && edge.Old != "answers" {
-			names[edge.Old] = edge.New
-		}
-	}
+func nameEdgesOnce(edges []GraphEdgeRead) {
 	for index := range edges {
-		if name, renamed := names[edges[index].Kind]; renamed {
-			edges[index].Kind = name
+		for _, edge := range blockwire.RenamedEdges {
+			if edges[index].Kind == edge.Old {
+				edges[index].Kind = edge.New
+			}
 		}
 	}
 }

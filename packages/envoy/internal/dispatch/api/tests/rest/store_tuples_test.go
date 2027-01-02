@@ -151,7 +151,6 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 		{graphstore.KindPerson, model.CanonicalLogin("  Alice@Example.com  ")},
 		{graphstore.KindRole, role},
 		{graphstore.KindSession, session},
-		{graphstore.KindPage, graphstore.RolePageID(role)},
 	} {
 		read, found, err := refs.Node(ctx, database.Pool, apitest.RecordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"}),
 			named.kind, named.id, false)
@@ -168,7 +167,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 
 	nodes := writtenNodes(t, database)
 	for _, kind := range []string{graphstore.KindPerson, graphstore.KindRole, graphstore.KindSession,
-		graphstore.KindPage, "comment", "block"} {
+		"comment", "block"} {
 		if !slices.ContainsFunc(nodes, func(node graphstore.Node) bool { return node.Type.Kind() == kind }) {
 			t.Fatalf("the run wrote no %s node, so the loop below reads none of that kind", kind)
 		}

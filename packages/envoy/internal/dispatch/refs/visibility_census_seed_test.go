@@ -87,15 +87,12 @@ func seedReasoning(t *testing.T, ctx context.Context, database *store.Store) {
 			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})
 	}
-	pageOfAnEarlierBuild := graphstore.RoleNode(graphstore.RolePageID("census-role"), alice, at, graphstore.NoEvent)
-	pageOfAnEarlierBuild.Type = graphstore.TypePage
 	nodes := []graphstore.Node{
 		node(graphstore.KindConstraint, constraint),
 		node(graphstore.KindLens, lens),
 		node(graphstore.KindLens, resultLens),
 		node(graphstore.KindRisk, risk),
 		node(refs.BlockNodeKind, finding),
-		pageOfAnEarlierBuild,
 	}
 	nodes[0].Attributes = graphstore.ConstraintAttributes{Standard: "The census standard."}
 	nodes[3].Attributes = graphstore.RiskAttributes{Heading: "The census risk."}

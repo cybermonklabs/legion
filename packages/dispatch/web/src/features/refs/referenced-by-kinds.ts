@@ -18,7 +18,6 @@ export const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
   lens_kind: "lens_kind",
   message: "Message",
   message_block: "Message",
-  page: "Agent page",
   person: "Person",
   result: "Result",
   risk: "risk",

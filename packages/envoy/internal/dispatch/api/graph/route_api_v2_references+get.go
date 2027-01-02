@@ -15,14 +15,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  core.ReadNoHistoryNoted("Writes nothing itself. With an after position, readReferences waits on the event horizon; the observation may persist event_horizon through writePersisted on its own context, as with since on /api/v1. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (DocsCompactionNote)."),
 		Description: "Edges of one node in the reference graph: to=<dispatch ref> its backlinks or from=<dispatch ref> its " +
 			"links, exactly one (400 INVALID_REFERENCE); kind=<kind>,<kind>... keeps those edge kinds, and a kind this build " +
-			"does not emit is listed in unknown_kinds beside the page rather than refused. Some edges have two names, and " +
-			"kind takes either: needs for a blocked_by between issues and a depends_on between components, part_of for a " +
-			"child_of and for a document's attached_to, and replies_to for a comment's answers. Each edge comes once, under the " +
-			"name kind holds: under the older one (blocked_by, depends_on, child_of, attached_to, answers) where kind holds both, " +
-			"and under the newer one where kind is absent, except that an answers keeps its name there. Where kind holds both or " +
-			"is absent, a reply to the first comment of a thread comes as replies_to, not as answers. " +
+			"does not emit is listed in unknown_kinds beside the page rather than refused. Each edge comes once. " +
+			"needs joins an issue to one it waits on, and a component to one it depends on; part_of joins an issue to its " +
+			"parent, and a document to its issue; and replies_to joins a reply to the comment, the ask or the message that it " +
+			"replies to directly. The names that /api/v1 has for these (blocked_by, depends_on, child_of, attached_to, answers) " +
+			"are 400 INVALID_REFERENCE naming the one to ask for. " +
 			"dependency_kind=build or runtime " +
-			"keeps the edges of that kind between components alone, under either name, and each of them answers its " +
+			"keeps the edges of that kind between components alone, and each of them answers its " +
 			"kind as dependency_kind. within=true with to=<issue> reads the edges that end at the issue or at a document, an ask, a comment " +
 			"or a message of it, or at a block of one, and at names the node such an edge ends at, left out where it ends at the issue itself. " +
 			"An edge that ends at a retired document of the issue names the issue there. " +

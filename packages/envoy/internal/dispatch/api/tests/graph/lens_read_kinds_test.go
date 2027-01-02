@@ -22,11 +22,10 @@ func TestALensReadOnAKindNoLensStandsOnAnswersWhatANodeNobodyHoldsAnswers(t *tes
 	ctx := context.Background()
 	rig.Invoke(rig.Spec, "trade-off", "alice", nil)
 	const session, role = "ses_lens_read_kinds_01", "lens-read-kinds"
-	page := graphstore.RolePageID(role)
 	apitest.WriteAgentNodes(t, rig.Database, "alice", role, session)
 	for _, held := range []struct{ kind, id string }{
 		{graphstore.KindPerson, "alice"}, {graphstore.KindSession, session},
-		{graphstore.KindRole, role}, {graphstore.KindPage, page},
+		{graphstore.KindRole, role},
 	} {
 		node, found, err := graphstore.ReadAnyNode(ctx, rig.Database.Pool, held.kind, held.id)
 		if err != nil || !found || node.Visibility != graphstore.VisibilityProject || node.State != graphstore.StateLive {
@@ -43,7 +42,6 @@ func TestALensReadOnAKindNoLensStandsOnAnswersWhatANodeNobodyHoldsAnswers(t *tes
 		graphstore.KindSession + "/ses_nobody_holds_this_one",
 		graphstore.KindRole + "/" + role,
 		graphstore.KindRole + "/nobody-holds-this-role",
-		graphstore.KindPage + "/" + page,
 	}
 	for _, reader := range []struct {
 		name string

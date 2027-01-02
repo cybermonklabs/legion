@@ -13,7 +13,6 @@ const (
 	KindPerson  = "person"
 	KindSession = "session"
 	KindRole    = "role"
-	KindPage    = "page"
 )
 
 const (
@@ -24,10 +23,6 @@ const (
 	TupleAliasOf     = "alias_of"
 	TupleRecordedAs  = "recorded_as"
 )
-
-func RolePageID(role string) string { return KindRole + "/" + role }
-
-func SessionPageID(session string) string { return KindSession + "/" + session }
 
 func PersonNode(login string, who model.Actor, at time.Time, event int64) Node {
 	return agentNode(TypePerson, model.CanonicalLogin(login), who, at, event)

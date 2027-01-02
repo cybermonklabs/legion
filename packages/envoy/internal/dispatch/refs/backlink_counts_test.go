@@ -348,7 +348,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{"session", "session-backlink"},
 		{"person", "person-backlink@example.com"},
 		{"role", "role-backlink"},
-		{"page", "role/role-backlink"},
 		{"block", notesBlock},
 		{"comment_block", commentBlock},
 		{"comment_block", removedCommentBlock},

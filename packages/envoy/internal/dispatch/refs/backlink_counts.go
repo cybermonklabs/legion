@@ -686,13 +686,12 @@ var backlinkArms = map[string][]backlinkArm{
 		authoredByReasoning,
 	},
 	// A person is pointed at by mentions and by the authored_by tuples the view answers from the
-	// store (authoredByReasoning); a role and a page by mentions alone. The other tuples the
+	// store (authoredByReasoning); a role by mentions alone. The other tuples the
 	// store holds of them - a comment's authored_by, delivered_to, held_by and part_of - are no
-	// arm of graph_edges, so no count reads one. The two empty entries are present so their kind
-	// is counted from the mention arms rather than refused.
+	// arm of graph_edges, so no count reads one. The empty entry is present so its kind is counted
+	// from the mention arms rather than refused.
 	"person": {authoredByReasoning},
 	"role":   {},
-	"page":   {},
 	// A kind of the lens catalogue is pointed at by the has_kind tuple of each lens of that kind,
 	// and a constraint by the constrained_by tuples of each requirement block held to it and of
 	// the lens kind whose source it is, and by the part_of of a lens invoked on it: the view

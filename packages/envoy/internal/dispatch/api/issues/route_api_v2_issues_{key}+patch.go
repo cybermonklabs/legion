@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
-			"needs, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, "+
+			"needs, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, "+
 			"assignee (the email of a person who has signed in, or null), external_links, repo, "+
 			"due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other "+
 			"value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue and 400 STATUS_CHANGE_INPUT beside "+
@@ -57,7 +57,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			issueFoldDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
-			"non-null needs or blocked_by, and a key in both, or an added key that would leave the issue more than %d links "+
+			"non-null needs, and a key in both, or an added key that would leave the issue more than %d links "+
 			"that its writer may see, is 400 BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential "+
 			"does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait "+
 			"on itself is 409 ISSUE_CYCLE; a removed key is not checked. A closed issue refuses both (409 "+
@@ -68,7 +68,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
-			"that sequence. parent null keeps a parent that the caller does not see and is answered as for an issue with no parent; the other fields are judged with the parent that stays. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
+			"that sequence. parent null keeps a parent that the caller does not see and is answered as for an issue with no parent; the other fields are judged with the parent that stays. A parent that would make the issue its own ancestor, and a parent or dependency in needs that would "+
 			"make it wait on itself, or whose check would read the issues under more than 1,024 top issues, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
 			"a close while an issue below is open, and a move of an open issue under a closed issue "+
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
@@ -77,12 +77,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			childReopenRuleText+
 			acceptanceUndoRuleText+ChildStatusRightsText+legionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+
-			"changes nothing appends no event. needs or blocked_by replaces the dependencies that its writer may see, and [] "+
+			"changes nothing appends no event. needs replaces the dependencies that its writer may see, and [] "+
 			"clears them; a dependency on an issue that its writer may not see stays. "+
-			"A non-null needs takes precedence unless both names carry identical JSON bytes, which are read "+
-			"and refused as blocked_by. Equal decoded lists with different whitespace or escape bytes select "+
-			"needs. Invalid selected needs is 400 NEEDS_INPUT. A null under either name is taken as absent: "+
-			"a null needs leaves blocked_by to decide, and with both null or absent the list stays as it is. "+
+			"With needs null or absent the list stays as it is, and an invalid one is 400 NEEDS_INPUT. "+
+			core.BlockedByRefusedText+" "+
 			"With include_children, unlink_children, include_parent or dry_run true, "+
 			"send status and optionally expected_sequence and actor; an option sent as "+
 			"false asks for nothing and is taken as absent. Legacy include_parent true keeps the "+

@@ -49,14 +49,13 @@ func itemIDs(ids []string) []string {
 var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes).withAccess(personSourceReadable))
 var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes).withAccess(sessionSourceReadable))
 var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes).withAccess(roleSourceReadable))
-var _ = declareNodeKind(graphstore.KindPage, resolvedKind(loadStoreNodes).withAccess(pageSourceReadable))
 
-// loadStoreNodes resolves the kinds the node and tuple store holds itself: a person, a session,
-// a role and a role's or a session's page (graphstore). Each is read from graph_nodes, and one
+// loadStoreNodes resolves the kinds the node and tuple store holds itself: a person, a session and
+// a role (graphstore). Each is read from graph_nodes, and one
 // the store has no row for, or holds gone, is absent from the answer, as every other loader leaves
 // out a node that does not exist: a session Dispatch has recorded nothing of is no node of the
 // graph, and the edges at it are omitted until a write records it. A node at any other state is
-// present, and answers the state and the visibility its own row holds. None of the four carries a
+// present, and answers the state and the visibility its own row holds. None of the three carries a
 // dispatch:// address or belongs to a node here: what a session is part of is a tuple, which the
 // reads that show one follow for themselves.
 func loadStoreNodes(read *nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {

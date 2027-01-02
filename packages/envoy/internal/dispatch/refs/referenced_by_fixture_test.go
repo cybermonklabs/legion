@@ -229,7 +229,6 @@ var referencedByMissingSource = map[string]string{
 	graphstore.KindPerson:      "missing",
 	graphstore.KindSession:     "missing",
 	graphstore.KindRole:        "missing",
-	graphstore.KindPage:        "missing",
 	ResultNodeKind:             referencedByMissingUUID,
 	graphstore.KindLensKind:    "missing",
 	graphstore.KindConstraint:  referencedByMissingUUID,

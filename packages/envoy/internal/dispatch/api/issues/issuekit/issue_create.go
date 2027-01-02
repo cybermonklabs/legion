@@ -58,7 +58,8 @@ type IssueDuplicateError struct {
 	Error      string                     `json:"error"`
 }
 
-// createIssueInput is the body of POST /api/v1/issues and of POST /api/v2/issues (createIssueV2).
+// CreateIssueInput is the body of POST /api/v1/issues, and that of POST /api/v2/issues embeds it
+// (CreateIssueV2Input).
 type CreateIssueInput struct {
 	// Project is required of every create, an import of an external owner/repo#n included:
 	// Dispatch finds no project from a repository. Title is not required of a caller: an import
@@ -85,6 +86,12 @@ type CreateIssueInput struct {
 	Repo       json.RawMessage `json:"repo"`
 	DueDate    json.RawMessage `json:"due_date"`
 	Actor      *model.Actor    `json:"actor"`
+}
+
+// CreateIssueV2Input is the body of POST /api/v2/issues, which names what the issue needs in needs
+// alone (core.DecodeIssueNeeds).
+type CreateIssueV2Input struct {
+	CreateIssueInput `dispatch:"private"`
 }
 
 func (input CreateIssueInput) SeededSpec() string {

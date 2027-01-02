@@ -839,7 +839,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 				{key{"comment", p}, key{"comment", p + "-moved"}},
 				{key{"comment", p}, key{"message", p}},
 				{key{"block", "KEPT/doc#b2"}, key{"block", "KEPT/doc#b2-moved"}},
-				{key{"block", "KEPT/doc#b2"}, key{"page", "KEPT/doc#b2"}},
+				{key{"block", "KEPT/doc#b2"}, key{"role", "KEPT/doc#b2"}},
 				{key{"block", "KEPT/doc#b1"}, key{"block", "KEPT/doc#b1-moved"}},
 			} {
 				for _, step := range [][2]key{{move.from, move.to}, {move.to, move.from}} {

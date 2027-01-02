@@ -454,7 +454,7 @@ const edgesWholeDocumentRead = "whole document"
 var edgesProbeCarryingReads = []string{
 	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component",
 	graphstore.KindConstraint, graphstore.KindInteraction, "issue", graphstore.KindLens, graphstore.KindLensBlock,
-	graphstore.KindLensKind, "message", "message_block", "page", "person", ResultNodeKind, graphstore.KindRisk, "role", "session",
+	graphstore.KindLensKind, "message", "message_block", "person", ResultNodeKind, graphstore.KindRisk, "role", "session",
 	edgesWholeDocumentRead,
 }
 
@@ -1851,7 +1851,7 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 			node, blocks = Target{Kind: string(kind), ID: id}, []Target{{Kind: kind.BlockKind(), ID: block}}
 		case "component":
 			node = w.kindsComponent()
-		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole, graphstore.KindPage,
+		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole,
 			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind,
 			ResultNodeKind, graphstore.KindRisk:
 			node = Target{Kind: name, ID: name + "-kinds"}

@@ -280,12 +280,12 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 			if _, _, _, err := writeArms(1, nil, nil, []Claim{claim}, ConditionalTuples{}, false); !errors.Is(err, errPointerInArms) {
 				t.Errorf("writeArms of a risk's part_of claim = %v, want errPointerInArms", err)
 			}
-			page := Claim{
-				FromKind: KindPage, FromID: RolePageID("worker"), Kind: LinkPartOf, ToKind: KindRole, ToID: "worker",
+			session := Claim{
+				FromKind: KindSession, FromID: "worker-session", Kind: LinkPartOf, ToKind: KindRole, ToID: "worker",
 				At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 			}
-			if _, _, err := WriteArms(1, nil, nil, []Claim{page}); err != nil {
-				t.Errorf("WriteArms of a page's part_of = %v, want it taken", err)
+			if _, _, err := WriteArms(1, nil, nil, []Claim{session}); err != nil {
+				t.Errorf("WriteArms of a session's part_of = %v, want it taken", err)
 			}
 		})
 	})
@@ -428,12 +428,12 @@ func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 			t.Errorf("%s of a lens's part_of %s at %s = %v, want errPointerInArms naming %s and %s", call.name, call.form, call.kind, err, TuplePartOf, KindLens)
 		}
 	}
-	page := Claim{
-		FromKind: KindPage, FromID: RolePageID("worker"), Kind: LinkPartOf, ToKind: KindRole, ToID: "worker",
+	session := Claim{
+		FromKind: KindSession, FromID: "worker-session", Kind: LinkPartOf, ToKind: KindRole, ToID: "worker",
 		At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 	}
-	if _, _, err := WriteArms(1, nil, nil, []Claim{page}); err != nil {
-		t.Errorf("WriteArms of a page's part_of claim at a role = %v, want it taken", err)
+	if _, _, err := WriteArms(1, nil, nil, []Claim{session}); err != nil {
+		t.Errorf("WriteArms of a session's part_of claim at a role = %v, want it taken", err)
 	}
 }
 

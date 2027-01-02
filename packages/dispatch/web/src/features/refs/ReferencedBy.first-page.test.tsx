@@ -69,7 +69,6 @@ const NODE_KINDS = [
   "lens_kind",
   "message",
   "message_block",
-  "page",
   "person",
   "result",
   "risk",

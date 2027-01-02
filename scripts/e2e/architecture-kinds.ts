@@ -193,14 +193,14 @@ async function treeComponents(): Promise<Json[]> {
 }
 
 const referencesReads = {
-  v1: { list: "edges", path: "/api/v1/references", query: "" },
-  v2: { list: "items", path: "/api/v2/references", query: "&limit=200" },
+  v1: { edge: "depends_on", list: "edges", path: "/api/v1/references", query: "" },
+  v2: { edge: "needs", list: "items", path: "/api/v2/references", query: "&limit=200" },
 } as const;
 
 async function edgesFrom(version: keyof typeof referencesReads, id: string): Promise<Json[]> {
   const read = referencesReads[version];
   const from = encodeURIComponent(`dispatch://${project}/component/${id}`);
-  const path = `${read.path}?from=${from}&kind=depends_on${read.query}`;
+  const path = `${read.path}?from=${from}&kind=${read.edge}${read.query}`;
   const answer = await asPerson("GET", path);
   const edges = member(answer, read.list);
   if (!Array.isArray(edges)) throw new Error(`GET ${path} answers no list ${read.list}`);
@@ -389,7 +389,9 @@ await runCase("a-client-of-main-reads-as-before", async () => {
           return `${edge.kind} ${edge.direction} ${member(edge.node, "id")}`;
         }),
       (written) =>
-        [...written.edges.keys()].map((target) => `depends_on out ${project}/${target}`).sort()
+        [...written.edges.keys()]
+          .map((target) => `${referencesReads[version].edge} out ${project}/${target}`)
+          .sort()
     );
     note(
       `${read}: ${edges} edges, ${besides} of them with dependency_kind beside kind, direction and node`

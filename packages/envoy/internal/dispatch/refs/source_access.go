@@ -110,17 +110,6 @@ func roleSourceReadable(id string, _ bool, viewer func() string) string {
 	return access.RoleClause(id, viewer())
 }
 
-func pageSourceReadable(id string, _ bool, viewer func() string) string {
-	role, session := graphstore.RolePageID(""), graphstore.SessionPageID("")
-	return `(case when starts_with(` + id + `, '` + role + `') then ` + access.RoleClause(pageSubject(id, role), viewer()) + `
-			when starts_with(` + id + `, '` + session + `') then ` + access.SessionClause(pageSubject(id, session), viewer()) + `
-			else false end)`
-}
-
-func pageSubject(id, prefix string) string {
-	return `substr(` + id + `, ` + strconv.Itoa(len(prefix)+1) + `)`
-}
-
 func resultSourceReadable(id string, _ bool, viewer func() string) string {
 	return `exists (select 1 from check_results source_result where source_result.id = ` + store.CastableUUID(id) +
 		` and ` + access.ResultClause("source_result", viewer()) + ` offset 0)`
