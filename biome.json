@@ -153,6 +153,37 @@
   },
   "overrides": [
     {
+      "includes": ["packages/dispatch/**", "packages/proof-editor/**"],
+      "linter": {
+        "domains": {
+          "react": "recommended"
+        },
+        "rules": {
+          "suspicious": {
+            "noDeprecatedImports": "error"
+          },
+          "correctness": {
+            "noNestedComponentDefinitions": "error",
+            "noUnusedFunctionParameters": "error",
+            "useExhaustiveDependencies": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/proof-editor/src/lib.css"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noImportantStyles": "off"
+          },
+          "style": {
+            "noDescendingSpecificity": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": [
         "packages/envoy-client/src/native/actor.ts",
         "packages/envoy-client/src/native/call-bound.ts",

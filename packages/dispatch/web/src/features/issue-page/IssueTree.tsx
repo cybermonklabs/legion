@@ -14,14 +14,14 @@ import {
 import { useNavigate } from "react-router-dom";
 import { whoAmIQuery } from "../../api/queries";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
+import { useMediaQuery } from "../../hooks/useDialog";
+import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../../lib/roving";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../shell/roving";
-import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
@@ -685,7 +685,6 @@ export function IssueTree({
     );
     return () => listening.abort();
   }, [addressActs, arrive]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts a watch of the reader's acts of its own, and the watch reads nothing of it
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
@@ -694,7 +693,6 @@ export function IssueTree({
     });
     return () => settle.abort();
   }, [arrival]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts the opening again from the state it put in `opening`, which the effect reads from its ref
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;

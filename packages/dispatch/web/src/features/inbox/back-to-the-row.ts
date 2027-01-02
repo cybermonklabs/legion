@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 
 import { keepRow, keptRowOf } from "../../components/list-pane/kept-rows";
 import { traversalsSoFar, useHistoryEntry } from "../../lib/page-address";
-import { moveTheBox, whatScrolls } from "../doc/readers-place";
-import { watchPageMainLandings } from "../shell/roving";
+import { moveTheBox, whatScrolls } from "../../lib/readers-place";
+import { watchPageMainLandings } from "../../lib/roving";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 
 const SELECTED_ROW = '[data-inbox-selected="true"]';
@@ -34,15 +34,13 @@ function keep(list: HTMLElement, id: string, entry: string): void {
 export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean): void {
   const entry = useHistoryEntry();
   const left = useRef<string | undefined>(undefined);
-  const listNow = useRef(list);
-  listNow.current = list;
-  const entryNow = useRef(entry.key);
-  entryNow.current = entry.key;
+  const listNow = useEffectEvent(list);
+  const entryNow = useEffectEvent(() => entry.key);
   useEffect(() => {
     if (!shown) return;
     const listening = new AbortController();
     const note = (event: Event) => {
-      const box = listNow.current();
+      const box = listNow();
       const row =
         box !== null && event.target instanceof Element && box.contains(event.target)
           ? event.target.closest(ROW_SELECTOR)
@@ -50,14 +48,14 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
       if (row !== null) left.current = idOf(row);
     };
     const hold = () => {
-      const box = listNow.current();
+      const box = listNow();
       if (box === null) return;
       const focused = document.activeElement;
       const row =
         (focused !== null && box.contains(focused) ? focused.closest(ROW_SELECTOR) : null) ??
         box.querySelector(SELECTED_ROW)?.closest(ROW_SELECTOR);
       const id = row == null ? left.current : idOf(row);
-      if (id !== undefined) keep(box, id, entryNow.current);
+      if (id !== undefined) keep(box, id, entryNow());
     };
     document.addEventListener("focusin", note, { signal: listening.signal });
     document.addEventListener("keydown", hold, { capture: true, signal: listening.signal });
@@ -102,7 +100,7 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
         holding.abort();
         return;
       }
-      const box = listNow.current();
+      const box = listNow();
       const rows = box === null ? [] : rowsIn(box);
       const row = [kept.id, ...kept.near]
         .map((id) => rows.find((each) => idOf(each) === id))

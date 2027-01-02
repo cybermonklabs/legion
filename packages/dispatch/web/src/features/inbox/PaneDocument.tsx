@@ -24,6 +24,7 @@ import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-p
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
+import { moveTheBox, putTheBoxAt } from "../../lib/readers-place";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import { liveTextQueryOptions, useTextAgainOnFocus } from "../doc/live-text";
@@ -32,7 +33,6 @@ import {
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
-import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import {
   cancelBlockScroll,
   scrollBlockToTop,
@@ -222,7 +222,6 @@ function useDocumentAtBlock({
   const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is the trigger: another item opens at the start of the column, which keeps its scroller, and the effect reads nothing of the item
   useLayoutEffect(() => {
     const column = scroller.current;
     if (openAt === "start" && column !== null && column.scrollTop !== 0) putTheBoxAt(column, 0);
@@ -329,7 +328,6 @@ function useDocumentAtBlock({
     };
   }, [blockId, item, markId, openAt, showsDocument]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs and the setter of `busy`.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();

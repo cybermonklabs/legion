@@ -11,7 +11,6 @@ const Margin = lazy(() => import("./Margin").then((module) => ({ default: module
 export function MarginColumn(props: MarginProps): ReactNode {
   const { key } = useLocation();
   const addressActs = useRef<AbortController | undefined>(undefined);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the address (`key`) is the trigger: each address starts a watch of the reader's acts of its own, and the watch reads nothing of it
   useLayoutEffect(() => {
     const acts = abortOnReaderAct();
     addressActs.current = acts;

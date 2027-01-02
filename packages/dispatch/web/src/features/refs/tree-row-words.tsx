@@ -58,7 +58,6 @@ export function TreeRowWordsHeld({
       };
     },
   }));
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `words` is the trigger: each commit of other rows tells the texts that cite them, which read the rows from a ref
   useLayoutEffect(() => {
     for (const listener of listeners.current) listener();
   }, [words]);

@@ -9,11 +9,11 @@ import {
 } from "./plan";
 import { linkCounts, linkSources } from "./production";
 import { ISSUE, PRODUCTION } from "./production-shapes";
-import { made, preview, seen, stand, useStubPreview } from "./stub-preview";
+import { made, preview, seen, serveStubPreview, stand } from "./stub-preview";
 import { waitUntilPrivate } from "./tuples";
 import { createdSpec, createStandIn, ensureProjects, Preview, writePlan } from "./writes";
 
-useStubPreview();
+serveStubPreview();
 
 describe("the seeder's writes to a stand-in preview", () => {
   test("makes each stand-in project the preview lacks, the private one among them", async () => {

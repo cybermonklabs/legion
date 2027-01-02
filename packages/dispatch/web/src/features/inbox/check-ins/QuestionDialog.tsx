@@ -1,5 +1,5 @@
 import { Button, Field, Textarea } from "@legion/design/ui";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type SubmitEvent, useRef, useState } from "react";
 
 import { QueryError, type QueryErrorProps } from "../../../components/QueryError";
 import { ModalForm } from "../../shell/ModalForm";
@@ -25,7 +25,7 @@ export function QuestionDialog({
   const box = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(prompt);
   const trimmed = text.trim();
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (trimmed !== "" && !pending) onSave(trimmed);
   };

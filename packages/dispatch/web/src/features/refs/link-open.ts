@@ -26,6 +26,7 @@ function safeURL(target: string): URL | undefined {
   } catch {
     // An invalid URL has no destination.
   }
+  return undefined;
 }
 
 function stillBlank(tab: Window): boolean {

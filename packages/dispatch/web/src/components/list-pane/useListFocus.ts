@@ -12,13 +12,8 @@ import {
   landWhereRowStood,
   placeAmongRows,
 } from "../../features/inbox/send-form-landing";
-import { isEditableTarget } from "../../features/shell/keymap";
-import {
-  closestMatching,
-  focusedMatching,
-  roveFocus,
-  roveIndex,
-} from "../../features/shell/roving";
+import { isEditableTarget } from "../../hooks/keymap";
+import { closestMatching, focusedMatching, roveFocus, roveIndex } from "../../lib/roving";
 import { armHandOff, controlBehind, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
 import { ROW_ATTRIBUTE, ROW_SELECTOR, type RowWindow } from "./list-types";
 import type { PaneSelection } from "./pane-selection";
@@ -248,7 +243,6 @@ export function useListFocus<Row extends ListRow>({
    *  calls a ref callback with null whenever the callback's identity changes, so this one is
    *  stable - an arrow written into the JSX would be a new callback every render, called with
    *  null each time, and would drop a record the reader is still owed. */
-  // biome-ignore lint/correctness/useExhaustiveDependencies: paneRef is the page's ref object, the same one on every render
   const holdPane = useCallback((node: HTMLDivElement | null) => {
     paneRef.current = node;
     // The column has gone, taking the question the record was made on off the screen and the
@@ -284,7 +278,6 @@ export function useListFocus<Row extends ListRow>({
   // The handler reads refs alone and nothing of this render, so it never goes stale and the
   // effect has nothing to depend on: it binds once on mount, unbinds on unmount, and no render
   // in between churns it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: listScroller, phoneBarFocus, regionRef and paneRef are the page's ref objects, the same ones on every render
   useEffect(() => {
     const followFocus = () => {
       // `focusin` fires once the focus has landed, so the document already names where.

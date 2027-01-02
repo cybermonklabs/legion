@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, type SubmitEvent, useMemo, useState } from "react";
 
 import { MultiSelect } from "../../../components/MultiSelect";
 import { QueryError, type QueryErrorProps } from "../../../components/QueryError";
@@ -57,7 +57,7 @@ export function AgentDialog({
     () => new Map(options.map((option) => [option.sessionId, option])),
     [options]
   );
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (current !== undefined && !pending) onChoose(current);
   };

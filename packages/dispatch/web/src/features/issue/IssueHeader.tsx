@@ -41,6 +41,8 @@ import {
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useKeymap } from "../../hooks/keymap";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { issueStatuses, openIssueStatuses, statusText } from "../../lib/issue-status";
 import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
@@ -63,8 +65,6 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { useKeymap } from "../shell/keymap";
-import { useMediaQuery } from "../shell/useDialog";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
@@ -184,6 +184,7 @@ export function IssueHeader({
           )
         );
       }
+      return undefined;
     },
   });
   const attention = useRef<HTMLDivElement>(null);
@@ -219,6 +220,7 @@ export function IssueHeader({
       drafts.onIssueSuccess(next ?? issue, input);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
       if (reread !== undefined && input.status !== undefined) return readWithinBound(reread);
+      return undefined;
     },
   });
   const removeLabelsOnly = isClosed && issue.status === "done";

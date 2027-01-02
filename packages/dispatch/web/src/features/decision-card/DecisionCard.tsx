@@ -1,7 +1,7 @@
 import type { Actor, DisplayTree } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button, PaletteScope } from "@legion/design/ui";
-import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useState } from "react";
+import { type MouseEvent, type ReactNode, type Ref, type SubmitEvent, useState } from "react";
 import { Link } from "react-router-dom";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -598,7 +598,7 @@ function ChangeForm({
   const { quote, quoteTree } = change;
   const quoted = useMarkdownHeadline(quoteTree, Number.POSITIVE_INFINITY, EMPTY_CUT);
   const blank = body.trim() === "";
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (blank || change.pending) return;
     onSend();

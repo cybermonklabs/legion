@@ -10,7 +10,7 @@ import {
 
 import { QueryError } from "../../../components/QueryError";
 import { useDelayedFocus } from "../../../components/reader-acts";
-import { CONTROL_LABELS } from "../page-words";
+import { FAILED_READ_WORDS } from "./failed-read-words";
 
 export const FailedLineLeaves = createContext<(() => void) | undefined>(undefined);
 
@@ -74,7 +74,7 @@ export function FailedReadLine({
         failure={failure ?? next.failures}
         message={message}
         onRetry={onRetry}
-        retryLabel={CONTROL_LABELS.retry}
+        retryLabel={FAILED_READ_WORDS.retry}
         retrying={retrying}
       />
     </div>

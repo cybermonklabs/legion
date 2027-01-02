@@ -24,6 +24,7 @@ import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../a
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
+import { putTheBoxAt } from "../../lib/readers-place";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import type { ApprovalFootPress } from "../ask-body/AskBody";
@@ -33,7 +34,6 @@ import { documentPlace } from "../doc/document-define";
 import { useDocumentQuoteReply } from "../doc/document-quote";
 import { liveTextQueryOptions, versionRead } from "../doc/live-text";
 import { ownerAsksQueryOptions } from "../doc/ProofDocument";
-import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
@@ -489,7 +489,6 @@ function ApprovalBody({
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, shownId, blockId);
   const opened = isText(versionQuery.data) ? ask.id : undefined;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {

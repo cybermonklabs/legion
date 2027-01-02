@@ -27,8 +27,10 @@ import { LoadingLine } from "../../components/LoadingLine";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { useNavigationState, usePageAddress } from "../../lib/page-address";
+import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../../lib/readers-place";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, dockedRoom, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
@@ -39,7 +41,6 @@ import { opensIssueDocumentQuote } from "../conversation/composer-model";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
-import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
@@ -59,7 +60,6 @@ import {
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { standsFailed, useReadFailure } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
@@ -288,6 +288,7 @@ function RoleDocumentPanel({
               firstTextTiming={PANEL_CONTENT}
               onEditorHandle={onEditorHandle}
               onFirstText={setDocumentHasWords}
+              ItemMatches={ItemMatchList}
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
               paragraphsActive={active}
@@ -306,7 +307,10 @@ function SpecDocument({
   besideTree,
   issueKey,
   ...documentProps
-}: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
+}: Omit<
+  Extract<ComponentProps<typeof ArtifactDocument>, { owner: { kind: "issue" } }>,
+  "requirementCoverage"
+> & {
   besideTree: boolean;
   issueKey: string;
 }): ReactNode {
@@ -395,19 +399,16 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
   useEffect(() => {
     loadTrigger.current = firstLoadTrigger(pathname, { pushed });
   }, [pathname]);
   const answered = issue.data !== undefined || issue.isError;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
   useEffect(() => {
     if (!answered) return;
     const trigger = loadTrigger.current ?? firstLoadTrigger(pathname);
     loadTrigger.current = undefined;
     return startFirstLoad({ issueKey: route.key, kind: "issue", tab: activeTab }, trigger);
   }, [answered, route.key, activeTab]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger, not a read
   useEffect(() => {
     if (answered) loadTrigger.current = undefined;
   }, [answered, pathname]);

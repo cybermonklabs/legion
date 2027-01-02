@@ -98,6 +98,7 @@ class InsertMenu {
       return;
     }
     if (!empty) return slashQuery($head)?.toLowerCase();
+    return undefined;
   }
 
   isOpenOnEmptyLine(): boolean {

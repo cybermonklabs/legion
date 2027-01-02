@@ -6,7 +6,7 @@ import type {
 } from "@legion/contracts/dispatch-api-v2";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
-import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type SubmitEvent, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { returnFromPlaceOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
@@ -15,6 +15,7 @@ import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { statusText } from "../../lib/issue-status";
+import { focusIsLoose } from "../../lib/roving";
 import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -31,7 +32,6 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { focusIsLoose } from "../shell/roving";
 import { ComponentPicker } from "./ComponentPicker";
 import { useAttachmentRange } from "./useAttachmentRange";
 
@@ -264,7 +264,7 @@ function UnassignedRow({
   const write = useListWrite(issue, project, registry);
   const [reasonOpen, setReasonOpen] = useState(false);
   const [reason, setReason] = useState("");
-  const declareNone = (event: FormEvent<HTMLFormElement>) => {
+  const declareNone = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (write.pending || reason.trim() === "") {
       return;

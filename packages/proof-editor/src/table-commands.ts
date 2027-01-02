@@ -37,6 +37,7 @@ export type TableItem = (typeof ITEMS)[number];
 export function caretParagraph(state: EditorState): ResolvedPos | undefined {
   const { $head, empty } = state.selection;
   if (empty && $head.parent.type === state.schema.nodes.paragraph) return $head;
+  return undefined;
 }
 
 export function slashQuery({ parent, parentOffset }: ResolvedPos): string | undefined {
@@ -45,6 +46,7 @@ export function slashQuery({ parent, parentOffset }: ResolvedPos): string | unde
   if (parentOffset !== size) return;
   const text = parent.textContent;
   if (text.length === size && text.startsWith("/")) return text.slice(1);
+  return undefined;
 }
 
 function paragraphForTable(state: EditorState) {
@@ -56,6 +58,7 @@ function paragraphForTable(state: EditorState) {
   try {
     if ($head.node(depth).canReplaceWith(index, index + 1, table)) return $head;
   } catch {}
+  return undefined;
 }
 
 export function tableFitsAt(state: EditorState): boolean {

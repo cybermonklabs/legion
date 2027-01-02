@@ -179,6 +179,7 @@ web_test_shards(
         "web/src/features/conversation-tree",
         "web/src/features/conversation-tree/views",
         "web/src/features/inbox/check-ins",
+        "web/src/features/issue-page/timeline",
         "web/src/features/issue-threads",
         "web/src/features/push",
         "web/src/features/refs/model-access-change",
@@ -913,28 +914,54 @@ bun_script_test(
     tools = ["node"],
 )
 
-bun_script_test(
+_LINT_ESLINT_SHARES = 10
+
+test_suite(
     name = "lint",
+    tests = [":lint_biome"] + [":lint_eslint_%d" % index for index in range(_LINT_ESLINT_SHARES)],
+)
+
+bun_script_test(
+    name = "lint_biome",
     size = "small",
-    data = glob(
-        [
-            "e2e/**",
-            "scripts/**",
-        ],
-        exclude = [
-            "e2e/__recordings__/**",
-            "e2e/playwright-report/**",
-            "e2e/test-results/**",
-            "e2e/tools/browser-cover/plant/**",
-            "e2e/tools/replay/**",
-        ] + _GENERATED,
-    ) + [
-        ":design_lint_sources",
+    data = _TYPECHECK_DATA + [
         "//:biome_config",
+        "//packages/proof-editor:all_files",
     ],
-    script = "lint:gate",
+    overlay = API_GENERATED,
+    script = "lint:biome",
     tags = ["cpu:4"],
     tools = ["node"],
+)
+
+[
+    bun_script_test(
+        name = "lint_eslint_%d" % index,
+        size = "small",
+        command = [
+            "bun",
+            "web/scripts/lint-eslint.ts",
+            "--shard",
+            "%d/%d" % (index, _LINT_ESLINT_SHARES),
+        ],
+        data = _TYPECHECK_DATA,
+        overlay = API_GENERATED,
+        tags = ["resources:memory:5600"],
+        tools = ["node"],
+    )
+    for index in range(_LINT_ESLINT_SHARES)
+]
+
+bun_test(
+    name = "lint_eslint_test",
+    size = "small",
+    srcs = ["scripts/lint-eslint.test.ts"],
+    bun_args = ["scripts/lint-eslint.test.ts"],
+    data = [
+        _CONTRIBUTIONS_PRELOAD,
+        "web/scripts/lint-eslint.ts",
+    ],
+    script = "test:harness",
 )
 
 # The import rules of web/src and the proof editor (.dependency-cruiser.json), held to the two
@@ -1158,6 +1185,7 @@ bun_build(
     script = "build:web",
     visibility = [
         "//docs/site:__pkg__",
+        "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
@@ -1427,6 +1455,7 @@ filegroup(
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
     ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 _BUILT_OPTIONS = [
@@ -2986,6 +3015,14 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+)
+
+exports_files(
+    [
+        "e2e/agents-direct-post.e2e.ts",
+        "e2e/chromium-netlink.c",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 # keep

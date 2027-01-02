@@ -7,16 +7,8 @@ import { FIRST_CARDS, type NearCards } from "../../lib/near-cards";
 import { AskCard } from "../inbox/AskCard";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
-import {
-  CommentTurn,
-  type IssueDocumentAddress,
-  MessageTurn,
-  type QuoteReply,
-  TargetedMessageTurn,
-  TurnPin,
-  UnreadMark,
-} from "./ConversationCards";
-import type { ReplyTarget } from "./composer-model";
+import { CommentTurn, type IssueDocumentAddress, TurnPin, UnreadMark } from "./ConversationCards";
+import type { BeginReply } from "./composer-model";
 import { type Conversation, sameConversation } from "./conversation-model";
 import { HandoffTurn } from "./HandoffTurn";
 import { HeldUntilNear } from "./held-until-near";
@@ -25,10 +17,9 @@ import { useDrawnCount } from "./use-drawn-count";
 export interface ConversationActions {
   readonly commentAction: (id: string, kind: CommentAction) => void;
   readonly openPhoneThread: (rootId: string) => void;
-  readonly phoneReply: (target: ReplyTarget) => boolean;
+  readonly phoneReply: BeginReply;
   readonly pin: (id: string) => void;
-  readonly quote: QuoteReply;
-  readonly reply: (target: ReplyTarget) => boolean;
+  readonly reply: BeginReply;
   readonly retryCommentAction: () => void;
   readonly setEditing: (rootId: string, id: string | undefined) => void;
   readonly setThreadOpen: (rootId: string, open: boolean) => void;
@@ -102,36 +93,6 @@ function turnBody({
   shared,
 }: ConversationTurnProps): ReactNode {
   const { actions, composerSending, isClosed } = shared;
-  if (item.kind === "targeted-message") {
-    return (
-      <TargetedMessageTurn
-        current={current}
-        currentReplyId={currentReplyId}
-        issueKey={issueKey}
-        item={item}
-        onQuoteReply={composerSending ? undefined : actions.quote}
-        onReply={actions.reply}
-        register={register}
-        replyDisabled={composerSending}
-      />
-    );
-  }
-  if (item.kind === "message") {
-    return (
-      <MessageTurn
-        issueKey={issueKey}
-        current={current}
-        currentReplyId={currentReplyId}
-        item={item}
-        onPin={() => actions.pin(item.id)}
-        onQuoteReply={composerSending ? undefined : actions.quote}
-        onReply={actions.reply}
-        pinned={pinned}
-        register={register}
-        replyDisabled={composerSending}
-      />
-    );
-  }
   if (item.kind === "handoff") {
     return (
       <HandoffTurn
@@ -222,7 +183,6 @@ export function DrawnTurns({
   useEffect(() => {
     onFocusDrawn(focusDrawn ? focusId : undefined);
   }, [focusDrawn, focusId, onFocusDrawn]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `cards`, `shown` and `turnProps` are what the kept elements are drawn from, so a new one of them starts the map afresh; the map reads none of them
   const elements = useMemo(() => new Map<string, ReactNode>(), [cards, shown, turnProps]);
   const turns = shown.slice(0, drawnCount).map((item, index) => {
     const kept = elements.get(item.id);

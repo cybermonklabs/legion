@@ -19,7 +19,6 @@ export function useLandingLifecycle({
 }): void {
   const following = useFollowing();
   const taken = useRef<string | undefined>(undefined);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: The named row can draw while the address and lookup stay the same.
   useEffect(() => {
     if (id === undefined) return;
     const landingKey = `${following}:${id}`;

@@ -1,7 +1,7 @@
 import type { Artifact } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 import {
   type ArtifactOwner,
   api,
@@ -94,7 +94,7 @@ export function CorrectTitle({
       if (endedWithoutVerdict(error)) void refreshArtifact(queryClient, corrected);
     },
   });
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const name = title.trim();
     if (name === "" || name === artifact.name || refusal !== null) {

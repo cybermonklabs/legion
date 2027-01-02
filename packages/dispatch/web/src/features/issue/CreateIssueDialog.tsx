@@ -4,8 +4,8 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button, FIELD_LABEL, Field, Input } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  type FormEvent,
   type ReactNode,
+  type SubmitEvent,
   useEffect,
   useEffectEvent,
   useId,
@@ -20,6 +20,7 @@ import { ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
+import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
@@ -28,7 +29,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { AppDialogActions } from "../shell/AppDialog";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { ModalForm } from "../shell/ModalForm";
-import { useCloseOnNavigation } from "../shell/useDialog";
 import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -135,7 +135,7 @@ export function CreateIssueDialog({
   useEffect(() => {
     if (owed && projectsRead) sendOwed();
   }, [owed, projectsRead]);
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     submit(false);
   };
