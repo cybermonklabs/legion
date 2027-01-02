@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import vectors from "../fixtures/envoy-native/role-pass.json";
 import {
+  decodeRolePassMail,
   decodeRolePassRead,
+  encodeRolePassMail,
   encodeRolePassRead,
   parseRoleGroupNumber,
+  ROLE_PASS_MAIL_SUBJECT,
   type RolePassRead,
   roleGroupNumberText,
 } from "./envoy-native-role-pass";
@@ -24,8 +27,8 @@ const questions = vectors.questions as readonly {
 }[];
 const first = questions[0]?.body as Row;
 
-function changed({ set = {}, unset = [] }: Refusal): string {
-  const record = structuredClone(first);
+function changed({ set = {}, unset = [] }: Refusal, from: Row = first): string {
+  const record = structuredClone(from);
   const parent = (path: string): [Row, string] => {
     const tokens = path.split(".");
     const key = tokens.pop() as string;
@@ -66,6 +69,27 @@ describe("the question who holds a role, from the role service to a listener", (
     const question = decodeRolePassRead(JSON.stringify(first));
     expect(() => encodeRolePassRead({ ...question, role: "a.b" })).toThrow("names no role mailbox");
   });
+});
+
+describe("the word that mail waits, from the role service to the listeners", () => {
+  test("has its own subject", () => {
+    expect(ROLE_PASS_MAIL_SUBJECT).toBe(vectors.mail_subject as typeof ROLE_PASS_MAIL_SUBJECT);
+  });
+
+  for (const row of vectors.mail) {
+    test(`is taken and written again: ${row.name}`, () => {
+      const mail = decodeRolePassMail(row.text);
+      expect(mail).toEqual({ ...row.mail, holder_epoch: BigInt(row.mail.holder_epoch) });
+      if (!row.lenient) expect(encodeRolePassMail(mail)).toBe(row.text);
+    });
+  }
+
+  for (const row of vectors.mail_refused as readonly Refusal[]) {
+    test(`is refused for its reason: ${row.name}`, () => {
+      const body = JSON.parse(vectors.mail[0]?.text ?? "") as Row;
+      expect(() => decodeRolePassMail(changed(row, body))).toThrow(row.refusal);
+    });
+  }
 });
 
 describe("the number of a group's record on a call that is passed on", () => {

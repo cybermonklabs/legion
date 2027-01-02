@@ -4,10 +4,10 @@
 # must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/containment/dispatch-reads
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -283,7 +283,7 @@
- 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
+@@ -279,7 +279,7 @@
  		}
  		b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket, streamedResponse)
+ 		b.service(holder(kvStream+bus.RoleClaimBucket), ClientsAccount, natsgrant.RolesTogether, streamedResponse)
 -		for _, read := range natsgrant.TransferReads() {
 +		for _, read := range natsgrant.TransferReads()[:1] {
  			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
