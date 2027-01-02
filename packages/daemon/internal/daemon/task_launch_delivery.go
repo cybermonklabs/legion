@@ -52,6 +52,13 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 		return nil
 	}
 	if taskLeftPlan(snapshot, launch) {
+		inTurn, err := w.architectInTurn(ctx, snapshot, launch)
+		if err != nil {
+			return err
+		}
+		if inTurn {
+			return w.dropOverTaskDelivery(ctx, launch)
+		}
 		return w.endReleasedTaskLaunch(ctx, launch)
 	}
 	over := !a.Current || taskReportReceipted(a, launch)
@@ -72,6 +79,10 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 			return w.endReleasedTaskLaunch(ctx, launch)
 		}
 	}
+	return w.dropOverTaskDelivery(ctx, launch)
+}
+
+func (w *workflowRuntime) dropOverTaskDelivery(ctx context.Context, launch store.SavedTaskLaunch) error {
 	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
 	if err != nil || !exists {
 		return err
@@ -91,6 +102,23 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 func taskReportReceipted(attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch) bool {
 	r := attempt.Report
 	return r != nil && r.Status != report.Returned && r.ForLaunch(launch.Issue, launch.Attempt, launch.Launch, launch.Session)
+}
+
+func (w *workflowRuntime) architectInTurn(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) (bool, error) {
+	if !snapshot.Open || isOutsideTaskLaunch(launch) {
+		return false, nil
+	}
+	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
+	if err != nil || !exists {
+		return false, err
+	}
+	c := m.View().Claim
+	unpin()
+	if c.Role != claim.RoleArchitect || c.State != supervise.StateWorking || c.Generation != launch.ProcessGeneration || !c.ProcessEndedAt().IsZero() {
+		return false, nil
+	}
+	local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
+	return err == nil && !taskIssueStopped(snapshot, local), err
 }
 
 // taskLeftPlan says that the plan cancelled the task of the launch's team run.
