@@ -514,9 +514,24 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 		t.Fatal(err)
 	}
 	testwait.Returns(t, "the bound task brief to reach the worker", machine.Wait)
+	confirmations := 1
+	if role == claim.RoleReviewer {
+		earlier := conn
+		conn = fake.NewConn()
+		rig.conns.Register(worker, conn)
+		rig.sayReady(worker, machine)
+		if err := workflow.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Returns(t, "the bound task brief to reach the worker's next process", machine.Wait)
+		if got := len(earlier.Prompts()); got != 0 {
+			t.Fatalf("the process from before the review got %d prompts, want none", got)
+		}
+		confirmations = 3
+	}
 	prompts := conn.Prompts()
-	if len(prompts) != 1 || client.confirmations != 1 {
-		t.Fatalf("worker got %d prompts and Dispatch confirmed %d launches, want one of each", len(prompts), client.confirmations)
+	if len(prompts) != 1 || client.confirmations != confirmations {
+		t.Fatalf("worker got %d prompts and Dispatch confirmed its launch %d times, want 1 and %d", len(prompts), client.confirmations, confirmations)
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
 	if err != nil || !found || launch.BindingID == "" || prompts[0].DeliveryID != launch.BindingID {

@@ -191,10 +191,13 @@ func (o *OhMyPi) Settle(ctx context.Context) error {
 	return err
 }
 
-// Capabilities ask for the turns that Oh My Pi starts itself. Without the flag it holds each of them back
-// until the next prompt.
+// Capabilities ask for the turns that Oh My Pi starts itself, which it otherwise holds back until the next prompt, and
+// for what each subagent says and does, which it otherwise tells to no client.
 func (o *OhMyPi) Capabilities() acp.ClientCapabilities {
-	return acp.ClientCapabilities{Meta: acp.Meta{"omp": json.RawMessage(`{"agentTurns":true,"agentMessageCalls":true}`)}}
+	return acp.ClientCapabilities{
+		Meta:      acp.Meta{"omp": json.RawMessage(`{"agentTurns":true,"agentMessageCalls":true}`)},
+		Subagents: &acp.SubagentCapabilities{},
+	}
 }
 
 // Forks is true for an Oh My Pi that can answer a side question aside. An older one offers session/fork too, and opens
@@ -246,8 +249,8 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 func (o *OhMyPi) Keeps() bool { return true }
 
 // Joins is true: Oh My Pi keeps one text of each request, and its pictures behind that. Under session/load it gives each
-// message a new ID, and names the runner's own ID beside it. An older Oh My Pi does not, and then nobody can say which
-// message it is.
+// message a new ID, and names the runner's own ID beside it. An older Oh My Pi does not. One with cursors then still says
+// which message it is, by its row (SentAt), except for a message that went into a turn that ran: that has no cursor.
 func (o *OhMyPi) Joins() bool { return true }
 
 // Update says nothing: the lines of Oh My Pi say which turns it starts itself and which jobs run.
@@ -298,7 +301,8 @@ func (o *OhMyPi) Extension(method string, params json.RawMessage) agentrun.Signa
 // Busy is false: the list of Oh My Pi names a job until its result is in the conversation.
 func (o *OhMyPi) Busy() bool { return false }
 
-// Nested is false: the launcher does not ask Oh My Pi for the updates of subagents.
+// Nested is false: Oh My Pi sends the messages and tool calls of a subagent in a conversation of the subagent's own,
+// which the runner does not take for the agent's.
 func (o *OhMyPi) Nested(acpclient.Update) bool { return false }
 
 // Ending reads how a turn ended. Oh My Pi 19 answers with an error when the model failed. Oh My Pi 18 answers
