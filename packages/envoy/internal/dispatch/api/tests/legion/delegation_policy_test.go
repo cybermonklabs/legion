@@ -65,7 +65,7 @@ func delegationInventoryProbe(t *testing.T, caller *testserver.BrokerCaller, rou
 
 func delegationInventoryProbeAt(t *testing.T, caller *testserver.BrokerCaller, table []core.ApiRouteForTest, route core.ApiRouteForTest, scene apitest.DelegationScene, token, key string) *http.Request {
 	t.Helper()
-	path := testserver.ReadOnlyProbePath(route.Pattern)
+	path := strings.Replace(testserver.ReadOnlyProbeTarget(route, ""), "=TEST-1", "="+scene.Issue, 1)
 	body := testserver.RouteProbePayload(route)
 	name := route.Method + " " + route.Pattern
 	if name == apitest.OutsideTaskGrantsReadRow {

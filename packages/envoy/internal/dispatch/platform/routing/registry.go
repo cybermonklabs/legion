@@ -153,7 +153,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //   - Bytes have the format base64, or the one of their format tag, where Huma states a
 //     contentEncoding.
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
-//     table's emitter reads) has that schema as a field, and as what a field lists or maps to.
+//     table's emitter reads) has that schema as a field, and as what a field lists or maps to. One that
+//     states its schema and has a component (JSONSchemaBytes alone) has the members that it states.
 //   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	requests := typeSet(sets.Requests)
@@ -170,6 +171,9 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 			of = proxy.(proxied).of
 		}
 		followFields(schema, built, version)
+		if stated, ok := reflect.Zero(of).Interface().(statedSchema); ok && !inlineSchemaType(of) {
+			schema.Properties = statedMembers(of, stated)
+		}
 		schema.AdditionalProperties = nil
 		switch {
 		case requests[of]:
@@ -298,8 +302,10 @@ func listClosedSets(r huma.Registry) {
 	}
 }
 
+type statedSchema interface{ JSONSchemaBytes() ([]byte, error) }
+
 type inlineSchemaValue interface {
-	JSONSchemaBytes() ([]byte, error)
+	statedSchema
 	InlineJSONSchema()
 }
 
@@ -333,6 +339,40 @@ func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 		panic(fmt.Sprintf("the schema that %s states: %v", GoTypeName(t), err))
 	}
 	return schema
+}
+
+// statedMembers is the members of the object that t states. Huma's schema holds one type, so a member of
+// several has them as an extension.
+func statedMembers(t reflect.Type, stated statedSchema) map[string]*huma.Schema {
+	var object struct {
+		Properties map[string]map[string]any `json:"properties"`
+	}
+	encoded, err := stated.JSONSchemaBytes()
+	if err == nil {
+		err = json.Unmarshal(encoded, &object)
+	}
+	members := make(map[string]*huma.Schema, len(object.Properties))
+	for name, member := range object.Properties {
+		types, several := member["type"].([]any)
+		if several {
+			delete(member, "type")
+		}
+		schema := &huma.Schema{}
+		if encoded, err = json.Marshal(member); err == nil {
+			err = json.Unmarshal(encoded, schema)
+		}
+		if err != nil {
+			break
+		}
+		if several {
+			schema.Extensions = map[string]any{"type": types}
+		}
+		members[name] = schema
+	}
+	if err != nil {
+		panic(fmt.Sprintf("the schema that %s states: %v", GoTypeName(t), err))
+	}
+	return members
 }
 
 func listedSet(field reflect.StructField, version int) (values []string, listed bool) {

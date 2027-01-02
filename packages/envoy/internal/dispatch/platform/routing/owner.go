@@ -109,7 +109,8 @@ func (owner OwnerKeys) Refusal() error {
 }
 
 // InQuery is the one owner that query names, and nil where it names none and the operation allows
-// that. A key that was sent with no value is refused and never read as absent.
+// that. A key that was sent with no value is refused and never read as absent. A key that the handler checks
+// can stand there several times, as in the address of a next page, and its values are then one list.
 func (owner OwnerKeys) InQuery(query url.Values) (*SentOwner, error) {
 	var sent []SentOwner
 	for _, key := range owner.Keys {
@@ -117,10 +118,10 @@ func (owner OwnerKeys) InQuery(query url.Values) (*SentOwner, error) {
 		switch {
 		case !named, key.NoneIsFilter && slices.Equal(values, []string{QueryNone}):
 			continue
-		case len(values) > 1:
+		case len(values) > 1 && !key.HandlerChecks:
 			return nil, apicode.RefuseInput(key.Name, apicode.InvalidInput, "%s is given %d times; it takes one value", key.Name, len(values))
 		}
-		sent = append(sent, SentOwner{OwnerKey: key, Value: values[0]})
+		sent = append(sent, SentOwner{OwnerKey: key, Value: strings.Join(values, ",")})
 	}
 	return owner.one(sent)
 }
