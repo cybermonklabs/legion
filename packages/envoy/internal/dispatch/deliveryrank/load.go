@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const MaxCandidates = 2000
+const MaxCandidates = issues.DeliveryRankMaxIssues
 
 const MaxClosure = 5000
 

@@ -60,6 +60,7 @@ var modules = []Module{
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
 	{Name: "projectcalls", Build: projectCalls},
 	{Name: "repositories", Build: repositories},
+	{Name: "deliveryrank", Build: deliveryRank},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {

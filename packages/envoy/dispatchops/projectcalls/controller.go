@@ -31,7 +31,6 @@ var PublishController = routing.Declare(Operations, routing.Operation[Controller
 		Caller:       routing.Caller{Kind: routing.CallerProjectController},
 		Sight:        routing.SightProjectSettings, FullMembersOnly: true,
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
-		GoingExempt: "publishing needs the project's proven daemon, and the bar must not propose a clear either",
 		Refusals: []apicode.Refusal{
 			undeclaredKey, projectMissing,
 			{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},

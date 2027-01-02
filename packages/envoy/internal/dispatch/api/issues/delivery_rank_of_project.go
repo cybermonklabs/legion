@@ -1,92 +1,98 @@
 package issues
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	rankops "github.com/sjawhar/envoy/dispatchops/deliveryrank"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
-
-	"context"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
-	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Caller: routing.Caller{Kind: routing.CallerSignedIn},
-		Sight:    routing.SightPath,
-		Resource: "delivery-rank", Kind: routing.KindComputation, DelegationRead: true,
-		NoRequestKey: true,
-		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. "+DeliveryRankRule+" first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. The read takes inputs only from projects that the caller may see, by Dispatch's project access rule. An issue of any other project lends no rank and is absent from read_set. hidden_inputs is always false. An unreadable project answers as a project that does not exist does. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
-		Handler:      (&Server{Server: s}).postDeliveryRank,
-		GoingExempt:  GoingWriteReadAsPost,
-		Body:         routing.RequestBody{Kind: routing.BodyJSON, Type: issues.DeliveryRankRequest{}},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: issues.DeliveryRankDecision{},
-			Also: []routing.StatusBody{{Status: http.StatusOK, Body: issues.DeliveryRankUnread{}}}},
-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, OwnProjectOnly: true,
-		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ValuePastBoundRefusal,
-			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
-			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
-		},
+// DeliveryRankOperations binds the read of a project's delivery rank to a handler that runs on the server
+// that server answers.
+func DeliveryRankOperations(server func() *core.Server) []routing.Binding {
+	return []routing.Binding{
+		routing.Bind(rankops.OfProject, func(ctx context.Context, in *rankops.Input) (*rankops.Answer, error) {
+			caller, err := core.OperationCallerOf(ctx)
+			if err != nil {
+				return nil, err
+			}
+			answer, err := (&Server{Server: server()}).deliveryRankOfProject(ctx, caller.Actor, in.Key, in.Body)
+			if err != nil {
+				return nil, err
+			}
+			return &rankops.Answer{Body: answer}, nil
+		}, routing.Hooks{}),
 	}
-})
+}
 
-func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
+func (s *Server) postDeliveryRankV1(w http.ResponseWriter, r *http.Request) {
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
-	request := core.V2Body[issues.DeliveryRankRequest](r)
-	for _, optional := range []struct {
-		name string
-		list *[]string
-	}{{"holding", &request.Holding}, {"waiting", &request.Waiting}} {
-		if *optional.list != nil {
-			continue
-		}
-		decoded, _ := core.DecodedV2(r)
-		for name := range decoded.Members {
-			if strings.EqualFold(name, optional.name) {
-				s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidBody, "%s must be an array when present", optional.name))
-				return
-			}
-		}
-		*optional.list = []string{}
+	var request issues.DeliveryRankRequest
+	body, err := core.DecodeJSONBody(r, &request)
+	if err == nil {
+		err = refuseNullRankLists(body, request)
 	}
-	if err := validateDeliveryRankRequest(request); err != nil {
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	answer, err := s.deliveryRankOfProject(r.Context(), actor, r.PathValue("key"), request)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func refuseNullRankLists(body []byte, request issues.DeliveryRankRequest) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(body, &members); err != nil {
+		return core.InvalidJSONBody(err)
+	}
+	for name := range members {
+		if strings.EqualFold(name, "holding") && request.Holding == nil || strings.EqualFold(name, "waiting") && request.Waiting == nil {
+			return core.Errorf(apicode.InvalidBody, "%s must be an array when present", strings.ToLower(name))
+		}
+	}
+	return nil
+}
+
+// deliveryRankOfProject answers an issues.DeliveryRankDecision, or an issues.DeliveryRankUnread where the
+// order cannot be read.
+func (s *Server) deliveryRankOfProject(ctx context.Context, actor model.Actor, key string, request issues.DeliveryRankRequest) (any, error) {
+	if err := validateDeliveryRankRequest(request); err != nil {
+		return nil, err
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	ctx := r.Context()
 	tx, err := pool.Snapshot(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	readable, err := DeliveryRankReadable(ctx, tx, actor)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	var readAt time.Time
 	err = tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt)
@@ -94,22 +100,18 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		err = core.Errorf(apicode.ProjectNotFound, "project not found")
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, readable)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	answer := deliveryrank.BuildAnswer(key, request.Returned, request.Starting, request.Holding, request.Waiting, loaded)
 	if answer.Unread != nil {
-		routing.WriteJSON(w, http.StatusOK, issues.DeliveryRankUnread{Project: answer.Project, Unread: *answer.Unread, ReadAt: readAt.UTC()})
-		return
+		return issues.DeliveryRankUnread{Project: answer.Project, Unread: *answer.Unread, ReadAt: readAt.UTC()}, nil
 	}
 	decision := issues.DeliveryRankDecision{
 		Project: answer.Project, Setting: string(deliveryrank.BoardRankAlone), Bands: answer.Bands, Holders: answer.Holders,
@@ -118,7 +120,7 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	if answer.First != "" {
 		decision.First = &answer.First
 	}
-	routing.WriteJSON(w, http.StatusOK, decision)
+	return decision, nil
 }
 
 func validateDeliveryRankRequest(request issues.DeliveryRankRequest) error {

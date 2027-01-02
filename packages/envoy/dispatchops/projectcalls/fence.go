@@ -36,7 +36,6 @@ var RaiseFence = routing.Declare(Operations, routing.Operation[FenceInput, Fence
 		Sight:        routing.SightPath, FullMembersOnly: true,
 		OwnerRules: []ownerrule.Rule{legion.OwnerRaisesFence},
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
-		GoingExempt: "the project's Legion daemon raises its own fence, which no agent's command does",
 		Refusals: []apicode.Refusal{
 			undeclaredKey,
 			{Condition: apicode.FenceRaisedByAnother, Code: apicode.FenceWriter},

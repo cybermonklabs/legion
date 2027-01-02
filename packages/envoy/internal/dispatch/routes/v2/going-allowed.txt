@@ -433,7 +433,6 @@ POST /api/v2/me/capability-checks
 POST /api/v2/messages/{id}/deliveries
 POST /api/v2/messages/{id}/replies
 POST /api/v2/projects/{key}/artifacts
-POST /api/v2/projects/{key}/delivery-rank
 POST /api/v2/projects/{key}/legion-outages
 POST /api/v2/rum/forward
 POST /api/v2/search-records/{id}/opened-hits

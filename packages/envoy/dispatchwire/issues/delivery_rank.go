@@ -5,6 +5,9 @@ import "time"
 // DeliveryRankRule says in the descriptions of the calls how the delivery rank of an issue is made.
 const DeliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
 
+// DeliveryRankMaxIssues is how many issues one request of a delivery rank names at most.
+const DeliveryRankMaxIssues = 2000
+
 // DeliveryRankRequest names the issues of a project that a daemon's admission orders.
 type DeliveryRankRequest struct {
 	Returned []string `json:"returned" required:"true" nullable:"false"`
