@@ -1120,7 +1120,7 @@ export function landOnRow(
     landing.abort();
     if (!row.isConnected) return;
     const now = document.activeElement;
-    const mayMove = now === from || focusOnDocument() || focusIsLeftToOpening();
+    const mayMove = now === from || focusOnDocument();
     if (!mayMove && now?.contains(row) !== true) return;
     focusForFollowing(acts, row, { preventScroll: true });
     if (acts?.aborted === true || !row.contains(document.activeElement)) return;
