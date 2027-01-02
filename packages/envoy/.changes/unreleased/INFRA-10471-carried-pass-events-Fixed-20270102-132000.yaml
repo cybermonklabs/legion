@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The rule by which the lists show a carried pass holds for the events that name a result, too:
+  `result.recorded`, `result.retracted`, `result.superseded` and `check.state_changed`, in the lists of
+  events and in the live events of an open page. They keep the ids and the check of a carried pass that
+  the lists do not show to the reader, and leave out its verdict, commit and role.
+time: 2027-01-02T13:20:00Z
+custom:
+  Issue: INFRA-10471
