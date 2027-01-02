@@ -233,8 +233,8 @@ func (p *plugin) process(ctx context.Context, w work, tests []string, r *ran) (p
 	limited, stop := context.WithTimeout(ctx, p.time+time.Minute)
 	defer stop()
 	// go test gives -test.paniconexit0 as well, so that a test that ends the process with 0 fails.
-	cmd := exec.CommandContext(limited, b.file, "-test.paniconexit0", "-test.v=test2json", "-test.count=1", "-test.run="+pattern,
-		"-test.timeout="+p.time.String(), "-test.parallel="+strconv.Itoa(p.parallel))
+	cmd := exec.CommandContext(limited, b.file, append([]string{"-test.paniconexit0", "-test.v=test2json", "-test.count=1", "-test.run=" + pattern,
+		"-test.timeout=" + p.time.String(), "-test.parallel=" + strconv.Itoa(p.parallel)}, p.args[w.of.Path]...)...)
 	endsWithAll(cmd)
 	cmd.Dir = b.dir
 	// As with go test, a program that a test left running may hold the output for a while (testWaitDelay in cmd/go/internal/test).

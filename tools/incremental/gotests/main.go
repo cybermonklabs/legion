@@ -102,6 +102,8 @@ type plugin struct {
 	skip *regexp.Regexp
 	// set are the variables that the tests of a package get beside those of this process, by the package.
 	set map[string][]variable
+	// args are the arguments that the test program of a package gets behind those of this plug-in, by the package.
+	args map[string][]string
 	// where are the variables and the files that only say where something is, such as a server or this machine.
 	where []string
 	// goRoot is the directory of the Go that builds here.
@@ -197,7 +199,7 @@ func run() error {
 		binaries: map[string]func() (*binary, error){},
 		left:     map[string]int{},
 		gaps:     map[string]map[string]gap{}, ended: map[string]bool{},
-		set: map[string][]variable{}, fails: map[string]*fails{},
+		set: map[string][]variable{}, args: map[string][]string{}, fails: map[string]*fails{},
 	}
 	flag.StringVar(&p.options.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.options.race, "race", false, "build with the race detector")
@@ -236,6 +238,14 @@ func run() error {
 		return err
 	})
 	flag.Func("set", "<package>=<name>=<value>: a variable for the tests of this package alone, such as where a program is that only they start. A value for PATH comes before the others. All tests of the package rest on the value, unless -where names the variable", p.setFlag)
+	flag.Func("arg", "<package>=<argument>: an argument for the test program of this package alone, as go test -args gives it, such as -check where its tests know that flag. All tests of the package rest on it", func(text string) error {
+		of, arg, ok := strings.Cut(text, "=")
+		if !ok || of == "" || arg == "" || strings.HasPrefix(strings.TrimLeft(arg, "-"), "test.") {
+			return errors.New("it is not <package>=<argument>, or the argument is one of package testing, which has an option here")
+		}
+		p.args[of] = append(p.args[of], arg)
+		return nil
+	})
 	flag.Func("where", "comma-separated variables, and files outside of the project by their whole name, that only say where something is, such as a server or this machine (/etc/hosts in a container), so that another value or content starts nothing", func(text string) error {
 		p.where = append(p.where, strings.Split(text, ",")...)
 		return nil
@@ -452,7 +462,7 @@ func (p *plugin) setFlag(text string) error {
 	return nil
 }
 
-// setFor says what -set gives the tests of a package, but for what only says where something is, and false where that is nothing.
+// setFor says what -set and -arg give the tests of a package, but for what only says where something is, and false where that is nothing.
 func (p *plugin) setFor(path string) any {
 	var says []string
 	for _, one := range p.set[path] {
@@ -462,10 +472,14 @@ func (p *plugin) setFor(path string) any {
 			says = append(says, one.name+"="+one.value)
 		}
 	}
+	slices.Sort(says)
+	// The order of the arguments counts.
+	for _, arg := range p.args[path] {
+		says = append(says, "the argument "+arg)
+	}
 	if len(says) == 0 {
 		return false
 	}
-	slices.Sort(says)
 	return strings.Join(says, "\n")
 }
 

@@ -108,3 +108,23 @@ func TestWhatSetRefuses(t *testing.T) {
 		}
 	}
 }
+
+// TestAnArgumentOfOnePackage has a test that writes a file unless a flag tells it to compare, and one in a package that does not know that flag.
+func TestAnArgumentOfOnePackage(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod":      "module example.com/m\n\ngo 1.26\n",
+		"a/a_test.go": "package a\n\nimport (\n\t\"flag\"\n\t\"testing\"\n)\n\nvar check = flag.Bool(\"check\", false, \"\")\n\nfunc TestFlag(t *testing.T) {\n\tif !*check {\n\t\tt.Fatal(flag.Args())\n\t}\n}\n",
+		"b/b_test.go": "package b\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestNone(t *testing.T) { t.Log(len(os.Args)) }\n",
+	})
+	h.pattern = "./..."
+	args := h.args
+	with := func(more ...string) { h.args = append(args[:len(args):len(args)], more...) }
+	h.expect("no argument", "program m/a", "program m/b", "failed m/a TestFlag", "m/b TestNone")
+	with("-arg=example.com/m/a=-check")
+	h.expect("the flag", "m/a TestFlag")
+	h.expect("no edit")
+	with("-arg=example.com/m/a=-check", "-arg=example.com/m/a=more")
+	h.expect("another argument", "m/a TestFlag")
+	with()
+	h.expect("no argument again", "failed m/a TestFlag")
+}

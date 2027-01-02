@@ -330,7 +330,7 @@ func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, ou
 	if err != nil {
 		return nil, nil, strings.TrimSpace(string(text)), err
 	}
-	made, err := compiled.Left(work, now.Path+".test", groups.Own(now))
+	made, err := compiled.Left(work, to, groups.Own(now))
 	if err == nil && made == nil {
 		err = errors.New("the go command left nothing of what it linked")
 	}
