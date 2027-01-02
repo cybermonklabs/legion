@@ -1157,7 +1157,7 @@ func holdCallerPartition(t *testing.T, mounts []callerfixture.CallerMount) {
 	for _, problem := range callerPartitionProblems(t.Name(), dealt, mounts, want, witnesses) {
 		t.Error(problem)
 	}
-	for _, problem := range slices.Concat(recording.misplacedCases(mounts), changedCaseAnswers(want, mounts, callerCodeChanges)) {
+	for _, problem := range slices.Concat(recording.misplaced(mounts), recording.misplacedCases(mounts), changedCaseAnswers(want, mounts, callerCodeChanges)) {
 		t.Error(problem)
 	}
 	rows := slices.Collect(maps.Values(want))
