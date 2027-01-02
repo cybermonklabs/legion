@@ -622,7 +622,7 @@ It differs in these points:
 
 - **Stop.**
   Each person who can send the agent a message can stop its turn, also a turn that another person's message started.
-  Dispatch's log names the person who stopped it.
+  The agent's log names the person who stopped it.
 
 - **A message that the agent has not read.**
   Its row says "The agent reads this at its next turn.", or that a stop came first and the message goes in again with the next turn.
@@ -630,8 +630,7 @@ It differs in these points:
   There is nothing to send again.
 
 - **Model and thinking level.**
-  Choosing one changes the agent's setting directly and puts no message into the conversation.
-  If the agent refuses the change, the line under the message box gives its reason.
+  The view shows both, and cannot change them.
 
 - **After a restart of the program.**
   The page starts again with the conversation that the program loaded.
