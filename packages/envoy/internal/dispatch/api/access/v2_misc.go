@@ -18,7 +18,7 @@ type agentsV2Query struct {
 
 var agentsBySessionID = keyset.Order{Name: "session_id", Fixed: true, Columns: []keyset.Column{{Type: keyset.Text}}}
 
-var agentsByLastSeen = keyset.Order{Name: "last_seen", Columns: []keyset.Column{{Type: keyset.Integer}, {Type: keyset.Text, Descending: true}}}
+var agentsByLastSeen = keyset.Order{Name: "last_seen", Columns: []keyset.Column{{Type: keyset.Integer}}}
 
 type agentsPage struct {
 	core.Page[core.AgentResponse] `dispatch:"private"`
@@ -40,7 +40,7 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		if query.Sort.Field == agentsBySessionID.Name {
 			return keyset.Place{keyset.TextValue(sessionID)}
 		}
-		return keyset.Place{keyset.IntegerValue(roster.LastSeen(sessionID)), keyset.TextValue(sessionID)}
+		return keyset.Place{keyset.IntegerValue(roster.LastSeen(sessionID))}
 	})
 	rows, err := s.agentRows(ctx, roster, sessionIDs)
 	if err != nil {

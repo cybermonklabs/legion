@@ -71,10 +71,6 @@ func (b *LargeBodies) Enter(ctx context.Context, size int64) (leave func(), err 
 	b.once.Do(func() { b.room = semaphore.NewWeighted(LargeBodyRoom) })
 	size = min(size, LargeBodyRoom)
 	if b.room.TryAcquire(size) {
-		if err := ctx.Err(); err != nil {
-			b.room.Release(size)
-			return nil, err
-		}
 		return func() { b.room.Release(size) }, nil
 	}
 	bounded, cancel := context.WithTimeout(ctx, cmp.Or(b.Wait, LargeBodyWait))
