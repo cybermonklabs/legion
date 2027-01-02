@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  While the release before runs beside release 1, and after a rollback, triggers carry each act of it
+  from a message to the comment of the same id: a new message, an edit, a delete, an attempt and its
+  state, an answer and a dismissal. Two things go back from the comment to the message: a delete, and
+  an attempt at the message's own recipient with its state, its take and its withdrawal. Every other
+  write of release 1 stays on the comment. An attempt has one number, whichever build opened it. Where
+  both open one at the same moment, the database refuses the later one and nothing of it is stored.
+  Release 1 sends an attempt that the release before opened at once, under its own key. A rollback
+  starts the release before and runs no down script.
+time: 2026-12-26T03:44:08Z
+custom:
+  Issue: INFRA-9373

@@ -1,4 +1,4 @@
-import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { AskThreadPage, CommentThreadPage } from "@legion/contracts";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
 import { nextFrames } from "./frames";
@@ -48,7 +48,7 @@ const { defaultBrowserType: _engine, ...PHONE } = devices["iPhone 13"];
 
 type ContextOptions = Parameters<typeof asUser>[2];
 
-const LIST_READS = ["comments", "messages", "asks"] as const;
+const LIST_READS = ["comments", "asks"] as const;
 
 type ListRead = (typeof LIST_READS)[number];
 
@@ -72,10 +72,6 @@ async function pageOf(read: ListRead, response: Response) {
   if (read === "comments") {
     const answer: CommentThreadPage = await response.json();
     return { ids: (answer.threads ?? []).map((row) => row.comment.id), next: answer.before };
-  }
-  if (read === "messages") {
-    const answer: MessageThreadPage = await response.json();
-    return { ids: (answer.threads ?? []).map((row) => row.message.id), next: answer.before };
   }
   const answer: AskThreadPage = await response.json();
   return { ids: (answer.threads ?? []).map((ask) => ask.id), next: answer.before };
@@ -399,7 +395,6 @@ async function threadsHoldTheLargestIssue(
     expect.soft(firstPages, "the press reads one first page of each kind").toEqual({
       asks: 1,
       comments: 1,
-      messages: 1,
     });
     expect.soft(pressBytes, "the press reads at most 625 KiB").toBeLessThanOrEqual(PRESS_BYTES);
     expect
@@ -409,7 +404,7 @@ async function threadsHoldTheLargestIssue(
         ),
         "every read is walked to its end"
       )
-      .toEqual([true, true, true]);
+      .toEqual([true, true]);
     expect
       .soft(
         {
