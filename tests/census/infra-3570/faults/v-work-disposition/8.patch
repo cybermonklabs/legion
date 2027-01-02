@@ -1,0 +1,14 @@
+Fault: Count a recorded task cancellation as a passing result for an agreed pending check.
+Expect: the close answered 200 .*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae..e70afcdeeae 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -247,2 +247,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	}
++	if slices.ContainsFunc(workflow.Tasks, func(slot workflowstore.TaskSlot) bool {
++		return slot.Cancelled && slot.CancelReason != nil
++	}) {
++		pending.keys = nil
++	}
+ 	if len(failed.keys) > 0 {

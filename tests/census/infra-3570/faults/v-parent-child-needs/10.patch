@@ -1,0 +1,12 @@
+Fault: Drop the repository qualifier of an input revision: a saved dependency input names the producer's revision without its repository
+Expect: (consumer's input does not name the same attempt and repository-qualified revision:|d started on inputs) \[\{Issue:[A-Z0-9]+-1 .*Repository: Revision:
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f46761..f9eb8e550862 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -643,5 +643,2 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
+ 	result := &TaskDependencyResult{Issue: issue, TaskKey: task.TaskKey(), Attempt: attempt.ID, Revision: attempt.Report.Commit}
+-	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
+-		result.Repository = strings.ToLower(launch.Placement.Repository)
+-	}
+ 	if needsDelivery && workflow.sourceSeparatelyMerges(*task) {

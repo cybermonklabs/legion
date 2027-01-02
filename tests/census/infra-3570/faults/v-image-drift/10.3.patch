@@ -1,0 +1,17 @@
+Fault: the hold of the task a converted worker began is removed, so a worker between turns with its task unfinished loses the due pod
+Expect: after 72 hours, between turns: the round's holds are .*want them to name
+diff --git a/packages/daemon/internal/daemon/taskway_runs.go b/packages/daemon/internal/daemon/taskway_runs.go
+index 413e9b6a4541..ff908c944986 100644
+--- a/packages/daemon/internal/daemon/taskway_runs.go
++++ b/packages/daemon/internal/daemon/taskway_runs.go
+@@ -795,9 +795,4 @@ func (t *taskwayRuns) forgetStarted(token claim.Token) {
+ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
+-	// Read before the started launch, which TurnEnded keeps before it takes the turn's end as told.
+ 	turnOpen := c.State == supervise.StateWorking || !t.stateTold(c.Token, c.Generation) || t.owesTurnEnd(c.Token, c.Generation)
+-	t.mu.RLock()
+-	started, held := t.started[c.Token]
+-	t.mu.RUnlock()
+-	return held && started.generation == c.Generation && !ends.ended(started.launch) || turnOpen && ends.boundOpen(c) ||
+-		ends.boundWaiting(c)
++	return turnOpen && ends.boundOpen(c) || ends.boundWaiting(c)
+ }

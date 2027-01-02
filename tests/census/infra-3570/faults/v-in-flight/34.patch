@@ -1,0 +1,10 @@
+Fault: the continuation of the earlier tester names a new launch number in place of the tester's original launch
+Expect: wrong continuation lookup: 
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe2227631671..d50745997ed9 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -1208,2 +1208,3 @@ func (s legacyTaskWorkflow) continuation(issue, team string, stage store.TaskWor
+ 	}
++	attempt.Launches[0].Number++
+ 	for _, prior := range original.Attempts {

@@ -1,5 +1,5 @@
 Fault: The elapsed launch hold does not resume the architect
-Expect: the end of the failure hour launched the child's architect [], want one resume
+Expect: the end of the failure hour launched the child's architect \[\], want one resume
 diff --git a/packages/daemon/internal/supervise/budgets.go b/packages/daemon/internal/supervise/budgets.go
 --- a/packages/daemon/internal/supervise/budgets.go
 +++ b/packages/daemon/internal/supervise/budgets.go

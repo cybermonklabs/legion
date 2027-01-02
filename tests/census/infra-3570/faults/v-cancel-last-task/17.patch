@@ -1,0 +1,40 @@
+Fault: the register_plan help of the Legion tool no longer tells how to cancel a task: its cancellation item and the descriptions of cancellations and archives are gone
+Expect: ^error: the register_plan help does not tell: the cancellation gives the task ID and the reason; the amended plan can have zero tasks; cancelling unmerged work needs an archive; the archive is a remote tag that reaches the reported commit; the archive names the task by its workflow task key; with no report, the archive tag reaches the head of the task's pull request$
+diff --git a/packages/pi-legion/src/tools.ts b/packages/pi-legion/src/tools.ts
+index 81e6839c4d97..5330810ffc4b 100644
+--- a/packages/pi-legion/src/tools.ts
++++ b/packages/pi-legion/src/tools.ts
+@@ -452,9 +452,6 @@ function toolSchema(pi: PiApi): unknown {
+     version: z.number().optional(),
+     cancellations: z
+       .array(z.object({ task: z.string(), reason: z.string() }))
+-      .describe(
+-        "Give the ID and reason for each task removed from the selected task-form plan. The new version can have no tasks."
+-      )
+       .optional(),
+     transfers: z
+       .array(z.object({ task: z.string(), binding: z.string() }))
+@@ -464,9 +461,6 @@ function toolSchema(pi: PiApi): unknown {
+       .array(
+         z.object({ task: z.string(), repository: z.string(), tag: z.string(), commit: z.string() })
+       )
+-      .describe(
+-        "Use the workflow task key in task. Dispatch verifies that the remote tag reaches the reported commit and the head of the task's pull request."
+-      )
+       .optional(),
+     issues: z.array(z.string()).optional(),
+     task: z
+@@ -691,13 +685,6 @@ export function createLegionTool(deps: {
+         "Use the plan's document slug in references, such as `dispatch://<KEY>/artifact/plan-md#b-<id>`.\n" +
+         "  - Give every unfinished local implementation or joining task another task whose `attests` names it, including work without a separate merge. " +
+         "When you hold the plan task, Dispatch refuses a new version if no task checks that work. `register_plan` names the task to fix.\n" +
+-        "  - In a task-form plan, record what happens to removed work. To cancel a task in the selected plan, remove it from the next version. The new version can have no tasks. " +
+-        "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. Use the authored task ID in `task`. " +
+-        "You can cancel a running check of unchanged work. Dispatch still needs a qualifying pass at merge. " +
+-        "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
+-        "When cancelling unmerged implementation, give `{task, repository, tag, commit}` in `archives`. Use the workflow task key in `task`. " +
+-        "The tag must be on the remote and reach the task's reported commit. " +
+-        "The tag must also reach the head of the task's pull request, and with no report, `commit` names that head.\n" +
+         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +
+         "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest.\n" +
+         "  - For a plan with ordered steps, use `.legion/roles/<role>.md` for a custom role the plan does not define. " +

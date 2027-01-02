@@ -1,0 +1,12 @@
+Fault: a failed review that names the implementation returns the reviewer itself, so the next attempt has the reviewer's task identity instead of the implementation's
+Expect: the daemon cannot return the exact selected attempt \S+: <nil>
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..59d08563fcd8 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -39,2 +39,5 @@ func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]stri
+ 		}
++		if a.Definition.Role == "reviewer" {
++			targets[i] = a.ID
++		}
+ 		failed = append(failed, targets[i])

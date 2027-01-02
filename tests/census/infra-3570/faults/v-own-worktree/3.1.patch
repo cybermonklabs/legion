@@ -1,0 +1,16 @@
+Fault: A's tester's task waits while the issue's implementer is in a turn (its claim reads working, in a turn it started or one its busy agent runs), instead of going at once
+Expect: the tester was prompted \[\] while the implementer's (turn was open|busy turn ran), want its own task at once, once
+diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
+index 2b0dcfa6ea0..ab96427c9cd 100644
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -669,2 +669,9 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
+ 	}
++	if m.claim.Role == claim.RoleTester {
++		if implementer, err := claim.NewToken(m.claim.Project, m.claim.Issue, claim.RoleImplementer); err == nil {
++			if held, found, _ := m.deps.Store.ReadClaim(ctx, implementer); found && held.State == StateWorking {
++				return nil
++			}
++		}
++	}
+ 	if !asking && m.asked.delivery == p.ID {

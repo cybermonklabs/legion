@@ -53,9 +53,9 @@ Docs: docs/first.md
 			ops = append(ops, map[string]any{"op": "replace", "find": edit[0], "with": edit[1]})
 		}
 		apitest.WantStatus(t, fmt.Sprintf("write draft version %d", version), apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-			"/api/v1/artifacts/"+document.ID+"/edits", map[string]any{"ops": ops}, "alice"), http.StatusOK)
+			"/api/v2/artifacts/"+document.ID+"/edits", map[string]any{"ops": ops}, "alice"), http.StatusOK)
 		apitest.WantStatus(t, fmt.Sprintf("read stored version %d", version), apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
-			fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", document.ID, version), nil, "alice"), http.StatusOK)
+			fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", document.ID, version), nil, "alice"), http.StatusOK)
 	}
 	type selectedTaskBrief struct {
 		BlockID    string  `json:"block_id"`

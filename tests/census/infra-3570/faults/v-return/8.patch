@@ -1,0 +1,12 @@
+Fault: acceptance's failure that names its tested task returns the implementer that task attests instead of the task
+Expect: acceptance must record the named test while leaving both attempts held
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..e133e448551 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -39,2 +39,5 @@ func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]stri
+ 		}
++		if in := w.Attempt(targets[i]); a.Definition.Role == "acceptance" && len(in.Inputs) != 0 {
++			targets[i] = in.Inputs[0].Attempt
++		}
+ 		failed = append(failed, targets[i])

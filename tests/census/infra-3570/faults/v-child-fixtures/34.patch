@@ -1,0 +1,15 @@
+Fault: The retired registration commits a handled fact before refusing
+Expect: the registration committed facts:
+diff --git a/packages/daemon/internal/api/architect.go b/packages/daemon/internal/api/architect.go
+--- a/packages/daemon/internal/api/architect.go
++++ b/packages/daemon/internal/api/architect.go
+@@ -183,6 +183,9 @@
+ 	"Request approval of the issue's documents in Dispatch. Legion starts the work that needs the approval when a person approves."
+ 
+ func (s *server) removedGateRoute(w http.ResponseWriter, r *http.Request) {
++	if s.pool != nil {
++		_, _ = intake.ApplyFact(r.Context(), s.pool, "api", "retired-gate", intake.ReparentRead{}, s.handlers...)
++	}
+ 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", gateRouteRemoved)
+ }
+ 

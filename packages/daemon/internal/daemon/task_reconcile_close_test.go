@@ -635,8 +635,13 @@ func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testin
 			st := openOutboxStore(t, isolatedOutboxPool(t))
 			work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 				dispatchProject: project, log: quietLogger(), requestClose: client.RequestClose}
+			appliedBacklog := false
 			queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot) error {
-				return work.applyTaskSnapshot(ctx, current, client, nil)
+				err := work.applyTaskSnapshot(ctx, current, client, nil)
+				if err == nil && current.Issue == issue && current.Status == "backlog" && current.Revision == 11 {
+					appliedBacklog = true
+				}
+				return err
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -651,6 +656,9 @@ func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testin
 				if err := reconcile(revision); err != nil {
 					t.Errorf("after the park, reconcile hint at revision %d: %v", revision, err)
 				}
+			}
+			if !appliedBacklog {
+				t.Error("the daemon did not read and apply the Backlog snapshot at revision 11")
 			}
 			current, err := client.WorkflowSnapshot(t.Context(), issue)
 			if err != nil || current.Status != "backlog" || current.Revision != 11 {

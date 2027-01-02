@@ -1,0 +1,19 @@
+Fault: the troubleshooting guide goes back to the lines that do not say who can register the version, or that the archive is a remote tag that reaches the reported commit and the pull request head
+Expect: ^error: docs/site/src/content/docs/legion/troubleshooting\.md does not tell: only the holder can amend the selected task plan; the archive is a remote tag that reaches the reported commit; with no report, the archive tag reaches the head of the task's pull request$
+diff --git a/docs/site/src/content/docs/legion/troubleshooting.md b/docs/site/src/content/docs/legion/troubleshooting.md
+index bd88a9fc27c8..ba51367933a5 100644
+--- a/docs/site/src/content/docs/legion/troubleshooting.md
++++ b/docs/site/src/content/docs/legion/troubleshooting.md
+@@ -1581,11 +1581,9 @@ If the entire unfinished child is no longer needed, the current managing archite
+ A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
+ 
+ To cancel a task, remove it from the selected task-form plan's next version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
+-Only the architect that owns the issue's plan, or holds the issue's `@plan` task, can register that version.
+ The new version can have no tasks, and the issue still owes its existing verification checks.
+ Move an issue with ordered steps to Backlog in Dispatch to pause its work and keep its plan tasks.
+-Dispatch requires an archive for cancelled unmerged implementation: a tag on the remote that reaches the reported commit.
+-The tag must also reach the head of the task's pull request, and with no report, the archive's `commit` names that head.
++Dispatch requires an archive for cancelled unmerged implementation.
+ Use the workflow task key in `archives[].task`.
+ 
+ ## Which role made a commit

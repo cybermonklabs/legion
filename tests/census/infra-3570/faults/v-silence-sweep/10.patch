@@ -1,5 +1,5 @@
 Fault: Tell the task’s stopped source team about the silent worker
-Expect: the stopped source team received .*want no notice
+Expect: the stopped source team received \[\{Kind:message-refused
 diff --git a/packages/daemon/internal/daemon/taskway_runs.go b/packages/daemon/internal/daemon/taskway_runs.go
 index 413e9b6a454..2fa1bcfd191 100644
 --- a/packages/daemon/internal/daemon/taskway_runs.go

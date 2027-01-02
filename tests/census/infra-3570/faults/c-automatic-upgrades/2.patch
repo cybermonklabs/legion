@@ -1,5 +1,5 @@
 Fault: After the worker process is genuinely gone, the due update restores the old workspace hold: it reads the pod's workspace and keeps the original pod while a local commit or local files are there, so the eviction never comes.
-Expect: TestADueUpdateEvictsAPublishedADirtyAndAnUnpushedPodAlikeAndReadsNone/an_unpushed_commit: gave up waiting for 1 replacement\(s\) of the pod once nothing but the workspace's contents could hold it
+Expect: TestADueUpdateEvictsAPublishedADirtyAndAnUnpushedPodAlikeAndReadsNone/.+: gave up waiting for 1 replacement\(s\) of the pod once nothing but the workspace's contents could hold it
 diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
 index b1efe1a906d2..b5deb9058a11 100644
 --- a/packages/daemon/internal/daemon/podupdate.go

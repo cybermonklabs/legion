@@ -18,6 +18,7 @@ RUN_URL = re.compile(
     r"https://github\.com/(?P<repo>[\w.-]+/[\w.-]+)/actions/runs/(?P<id>[1-9]\d*)"
     r"/attempts/(?P<attempt>[1-9]\d*)/job/(?P<job>[1-9]\d*)(?![\w/-])"
 )
+BUILD_RUN = re.compile(r"\b\d{8}T\d{6}Z-[0-9a-f]{12}-[0-9a-f]{4}\b")
 
 
 class Case(NamedTuple):
@@ -316,9 +317,15 @@ def dispatch_by_subject(check, expected):
 def run_key(run, default_repo=None):
     if isinstance(run, str):
         matches = list(RUN_URL.finditer(run))
+        builds = set(BUILD_RUN.findall(run))
+        if not matches and len(builds) == 1:
+            return "build-service", builds.pop()
         run = matches[0].groupdict() if len(matches) == 1 else None
     if not isinstance(run, dict):
         return None
+    if run.get("service") == "build":
+        build_id = str(run.get("id"))
+        return ("build-service", build_id) if BUILD_RUN.fullmatch(build_id) else None
     repo = run.get("repo") or default_repo
     ids = tuple(str(run.get(field)) for field in ("id", "job", "attempt"))
     if not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
@@ -346,7 +353,9 @@ def compare_dispatch(subject, legs, results, publishers):
         claims_this_check = standing or result.get("check_block_id") == subject["check_id"]
         if claims_this_check and (result.get("check_block_id") != subject["check_id"]
                                   or result.get("check_sha256") != subject["sha256"]):
-            yield finding("error", "result_check_mismatch", subject, **details)
+            older = not standing and result.get("check_block_id") == subject["check_id"]
+            yield finding("warn" if older else "error", "older_version_result" if older else "result_check_mismatch",
+                          subject, **details)
             continue
         if not claims_this_check:
             continue

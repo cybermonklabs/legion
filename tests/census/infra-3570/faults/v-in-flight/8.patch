@@ -1,0 +1,11 @@
+Fault: the conversion capture drops a pending start: the owed supervise start in the outbox is left out of the retained import source
+Expect: the final capture did not include the other writer's wait and exact owed start: \[\]
+diff --git a/packages/daemon/internal/store/migrations/20261228153458_task_workflow_imports.up.sql b/packages/daemon/internal/store/migrations/20261228153458_task_workflow_imports.up.sql
+index fe2d81915a93..647d0c01d2c0 100644
+--- a/packages/daemon/internal/store/migrations/20261228153458_task_workflow_imports.up.sql
++++ b/packages/daemon/internal/store/migrations/20261228153458_task_workflow_imports.up.sql
+@@ -175,3 +175,3 @@ select i.key, i.project, md5(jsonb_build_array('task-workflow-import', i.project
+     from outbox o where o.issue = i.key and o.kind in (
+-      'supervise', 'task_branch', 'task_attestation_read', 'wait_due', 'core_point', 'notice', 'owner_step_notice',
++      'task_branch', 'task_attestation_read', 'wait_due', 'core_point', 'notice', 'owner_step_notice',
+       'agent_message', 'step_record', 'plan_record', 'dispatch_status'

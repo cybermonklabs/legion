@@ -1,0 +1,15 @@
+Fault: dispatch plan register --help goes back to the text that does not say the task ID, zero tasks, the archive key, or that unmerged work needs a remote tag that reaches the reported commit and the pull request head
+Expect: ^error: dispatch plan register --help does not tell: the cancellation gives the task ID and the reason; the amended plan can have zero tasks; cancelling unmerged work needs an archive; the archive is a remote tag that reaches the reported commit; the archive names the task by its workflow task key; with no report, the archive tag reaches the head of the task's pull request$
+diff --git a/packages/envoy-client/src/dispatch-architect-command-list.ts b/packages/envoy-client/src/dispatch-architect-command-list.ts
+index 46231fd732e2..9e2731b49ea7 100644
+--- a/packages/envoy-client/src/dispatch-architect-command-list.ts
++++ b/packages/envoy-client/src/dispatch-architect-command-list.ts
+@@ -10,7 +10,7 @@ export const ARCHITECT_COMMANDS = [
+     name: PLAN_REGISTER_COMMAND,
+     sentence: "Register a version of an issue's plan with the Legion daemon",
+     help: () =>
+-      `dispatch plan register --issue <key> --document <slug or ID> --version <n> [--cancellations <json>] [--transfers <json>] [--archives <json>] [--dry-run]\n\nRegister a version of an issue's plan with the Legion daemon. Prints the registered version and its tasks.\n\n--cancellations  A list of {"task", "reason"}: the ID of each task that the new version cancels, and the reason. The new version can have no tasks.\n--transfers      A list of {"task", "binding"}: each task that keeps its work under a new binding.\n--archives       A list of {"task", "repository", "tag", "commit"}: where the work of a cancelled task is kept. Use the workflow task key in "task". A cancelled task with unmerged work needs an archive: a tag on the remote that reaches its reported commit. The tag must also reach the head of the task's pull request, and with no report, "commit" names that head.\n\nOnly the architect that owns the issue's plan can do this, or the one whose team took the task @plan of the issue. The issue's own architect owns the plan, and the one that manages the issue where it has none.\n${NEEDS}`,
++      `dispatch plan register --issue <key> --document <slug or ID> --version <n> [--cancellations <json>] [--transfers <json>] [--archives <json>] [--dry-run]\n\nRegister a version of an issue's plan with the Legion daemon. Prints the registered version and its tasks.\n\n--cancellations  A list of {"task", "reason"}: each running task that the new version stops.\n--transfers      A list of {"task", "binding"}: each task that keeps its work under a new binding.\n--archives       A list of {"task", "repository", "tag", "commit"}: where the work of a removed task is kept.\n\nOnly the architect that owns the issue's plan can do this, or the one whose team took the task @plan of the issue. The issue's own architect owns the plan, and the one that manages the issue where it has none.\n${NEEDS}`,
+   },
+   {
+     name: TASK_TAKE_COMMAND,

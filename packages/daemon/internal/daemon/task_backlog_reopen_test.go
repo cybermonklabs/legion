@@ -1289,3 +1289,357 @@ func TestAnUnlabeledChildsClosedTaskOpensOnlyAfterAStopSinceItsStart(t *testing.
 		})
 	}
 }
+
+func TestAStoppedHeldPodStartsNoAgentUntilTheTodoResumesEachOnItsOwnTask(t *testing.T) {
+	t.Parallel()
+	r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)},
+		dispatch.WorkflowTask{ID: "cross-check", Role: "tester", Type: "testing", Agent: "other-tester", Needs: []string{}, Merges: new(false)})
+	r.patch(map[string]string{"repo": "acme/widgets"})
+	st, rt := r.w.bootStore, r.rt
+	clock := &heldClock{}
+	rt.Now = clock.Now
+	boot := func() *supervisor {
+		t.Helper()
+		sup := r.w.outbox.supervisor
+		sup.deps.Runtime, sup.deps.Clock = rt, clock
+		sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+		sup.deps.Store = launchGatedStore{Store: st, release: &projectRelease{}, podTries: r.w.podTriesStopped}
+		sup.deps.CheckProcessStart = r.w.checkProcessStart
+		r.w.limits = supervise.Limits{LaunchFailures: 3}
+		r.w.now = clock.Now
+		return sup
+	}
+	sup := boot()
+	starts := func() int { return len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")) }
+	claimRow := func(token claim.Token) supervise.Claim {
+		t.Helper()
+		c, found, err := st.ReadClaim(r.ctx, token)
+		if err != nil || !found {
+			t.Fatalf("read %s: found %t, err %v", token, found, err)
+		}
+		return c
+	}
+	machine := func(token claim.Token) *supervise.Machine {
+		t.Helper()
+		m, unpin, found, err := sup.MachineOf(r.ctx, token)
+		if err != nil || !found {
+			t.Fatalf("load %s: found %t, err %v", token, found, err)
+		}
+		t.Cleanup(unpin)
+		return m
+	}
+	handle := func(m *supervise.Machine, event supervise.Event) {
+		t.Helper()
+		if err := m.Handle(r.ctx, event); err != nil {
+			t.Fatalf("apply %T: %v", event, err)
+		}
+	}
+	register := func(m *supervise.Machine, session string) {
+		t.Helper()
+		c := m.Claim()
+		sup.deps.Conns.(*fake.Conns).Register(c.Token, fake.NewConn())
+		handle(m, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session,
+			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: sup.deps.PluginContract})
+		handle(m, supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: session})
+	}
+	held := func() bool {
+		t.Helper()
+		held, err := store.ReadOnly(r.ctx, r.w.pool, "read the issue's pod hold", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return record.PodTriesStopped(ctx, tx, r.issue)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+
+	r.reconcile("to take both tasks")
+	r.reconcile("to start both workers")
+	before, _ := r.read()
+	if len(before.Tasks) != 2 || starts() != 2 {
+		t.Fatalf("Dispatch lists %d tasks and the runtime made %d starts, want two of each", len(before.Tasks), starts())
+	}
+	workers := map[string]store.SavedTaskLaunch{}
+	for _, slot := range before.Tasks {
+		l, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+		if err != nil || !found || l.ProcessLocator == nil {
+			t.Fatalf("task %s has launch %+v, found %t, err %v, want a recorded process", slot.Key, l, found, err)
+		}
+		workers[slot.Key] = l
+		register(machine(l.Claim), "session-"+slot.ID)
+	}
+	r.reconcile("to give each worker its task")
+	if _, err := st.OpenTreeLifecycle(r.ctx, r.w.projectID, r.issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	architect := mustClaimToken(t, r.issue, claim.RoleArchitect)
+	m, unpin, _, err := sup.Create(r.ctx, supervise.Claim{
+		Token: architect, Project: r.w.projectID, Tree: r.issue, Issue: r.issue, Role: claim.RoleArchitect, State: supervise.StateQueued,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unpin)
+	handle(m, supervise.RequestSpawn{Claim: architect})
+	register(m, "session-architect")
+	const architectTask = "architect-original-task"
+	handle(m, supervise.RequestDeliver{Claim: architect, ID: architectTask, Task: "Review the two checks."})
+	m.Wait()
+	saved := map[claim.Token]supervise.Claim{architect: claimRow(architect)}
+	for _, l := range workers {
+		saved[l.Claim] = claimRow(l.Claim)
+		if task := saved[l.Claim].Pending; task == nil || task.TaskLaunch == nil || *task.TaskLaunch != l.TaskLaunch {
+			t.Fatalf("worker %s holds task %+v, want its Dispatch launch %+v", l.Claim, task, l.TaskLaunch)
+		}
+	}
+	if a := saved[architect]; a.Pending == nil || a.Pending.ID != architectTask || a.Locator == nil || starts() != 3 {
+		t.Fatalf("architect holds %+v after %d starts, want its original task on the third process", a, starts())
+	}
+	for n := range 3 {
+		clock.advance(time.Minute)
+		pods := &podFailures{}
+		pods.workflow.Store(r.w)
+		if err := pods.failed(r.ctx, runtime.PodFailure{Issue: r.issue, PodUID: fmt.Sprintf("failed-pod-%d", n), Node: "node-7",
+			At: clock.Now(), Created: clock.Now().Add(-time.Second), Frozen: true, Cause: "launcher readiness probe failed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !held() {
+		t.Fatal("three freezes before any finished turn left the pod unheld")
+	}
+	for token, c := range saved {
+		rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Gone})
+		err := machine(token).Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+			Locator: *c.Locator, Kind: runtime.Gone, At: clock.Now(), Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}})
+		if err != nil && !errors.Is(err, errPodTriesStopped) {
+			t.Fatalf("observe the frozen pod of %s: %v", token, err)
+		}
+	}
+
+	r.receive(r.move("backlog"))
+	if held() {
+		t.Fatal("the person's Stop left the pod held")
+	}
+	if by := r.stoppedBy(); by != r.issue {
+		t.Fatalf("the person's Stop left %s stopped by %q", r.issue, by)
+	}
+	r.restart()
+	sup = boot()
+	m = machine(architect)
+	for token := range saved {
+		recovered := machine(token)
+		err := recovered.Handle(r.ctx, supervise.RecordedDeath{Claim: token, Generation: recovered.Claim().Generation})
+		if err != nil && !errors.Is(err, supervise.ErrLaunchWaits) && !errors.Is(err, supervise.ErrRetryOwedRelaunch) {
+			t.Fatalf("recover %s while its issue is stopped: %v", token, err)
+		}
+	}
+	m.RetryWaitingLaunch()
+	m.Wait()
+	for range 3 {
+		r.reconcile("while the issue is stopped after restart")
+	}
+	if got := starts(); got != 3 {
+		t.Fatalf("while the issue is stopped the runtime started %d processes in total after the restart, want only the original three", got)
+	}
+
+	r.receive(r.move("todo"))
+	if by := r.stoppedBy(); by != "" {
+		t.Fatalf("the person's Todo left %s stopped by %q", r.issue, by)
+	}
+	r.move("in_progress")
+	for range 3 {
+		r.reconcile("after the person's Todo")
+	}
+	m.RetryWaitingLaunch()
+	m.Wait()
+	r.reconcile("after the architect's retry")
+	resumed := rt.CallsOf("Resume")
+	resumedOnce := func(token claim.Token, c supervise.Claim) bool {
+		return slices.ContainsFunc(resumed, func(call fake.Call) bool {
+			return call.Spec.Claim == token && call.Spec.ResumeSessionID == c.Session && call.Spec.ResumeSessionFile == c.SessionFile &&
+				call.Spec.AgentProgram == ""
+		})
+	}
+	a, now := saved[architect], claimRow(architect)
+	task := ""
+	if now.Pending != nil {
+		task = now.Pending.ID
+	}
+	if !resumedOnce(architect, a) || task != architectTask || now.Budgets != a.Budgets {
+		t.Errorf("after the person's Todo the old-protocol architect did not resume its conversation %s on its original task %s: task %q, budget %+v, %d resumes in all",
+			a.Session, architectTask, task, now.Budgets, len(resumed))
+	}
+	after, _ := r.read()
+	for _, slot := range after.Tasks {
+		old := workers[slot.Key]
+		l, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+		s := saved[old.Claim]
+		if err != nil || !found || l.Claim != old.Claim || l.ProcessGeneration <= old.ProcessGeneration || !resumedOnce(old.Claim, s) ||
+			claimRow(old.Claim).Budgets != s.Budgets {
+			t.Errorf("after the person's Todo the worker of %s did not resume its conversation %s on its task: launch of %s at generation %d, found %t, err %v",
+				slot.Key, s.Session, l.Claim, l.ProcessGeneration, found, err)
+		}
+	}
+	if len(resumed) != 3 || starts() != 6 {
+		t.Fatalf("after the person's Todo the runtime made %d resumes and %d starts in total, want each of the three agents resumed once", len(resumed), starts())
+	}
+}
+
+func TestAClosedHeldPodStartsNoAgentAfterARestartAndStaysClosed(t *testing.T) {
+	t.Parallel()
+	r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)},
+		dispatch.WorkflowTask{ID: "cross-check", Role: "tester", Type: "testing", Agent: "other-tester", Needs: []string{}, Merges: new(false)})
+	const repo = "acme/widgets"
+	r.patch(map[string]string{"repo": repo})
+	if _, err := r.w.pool.Exec(r.ctx, `update issues set repo = $2, github_repo = $2, default_branch = 'main' where key = $1`, r.issue, repo); err != nil {
+		t.Fatal(err)
+	}
+	st, rt := r.w.bootStore, r.rt
+	clock := &heldClock{}
+	rt.Now = clock.Now
+	boot := func() *supervisor {
+		t.Helper()
+		r.w.engine = workflow.New(r.w.records, workflow.Config{Project: r.w.dispatchProject, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+		r.w.admission = admit.New(r.w.records, r.w.engine, 1, r.w.dispatchProject, quietLogger())
+		r.queue.lifecycleHandlers = admit.Handlers(r.w.records, r.w.dispatchProject, r.w.engine, r.w.admission)
+		sup := r.w.outbox.supervisor
+		sup.deps.Runtime, sup.deps.Clock = rt, clock
+		sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+		sup.deps.Store = launchGatedStore{Store: st, release: &projectRelease{}, podTries: r.w.podTriesStopped}
+		sup.deps.CheckProcessStart = r.w.checkProcessStart
+		r.w.limits = supervise.Limits{LaunchFailures: 3}
+		r.w.now = clock.Now
+		return sup
+	}
+	sup := boot()
+	starts := func() int { return len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")) }
+	machine := func(token claim.Token) *supervise.Machine {
+		t.Helper()
+		m, unpin, found, err := sup.MachineOf(r.ctx, token)
+		if err != nil || !found {
+			t.Fatalf("load %s: found %t, err %v", token, found, err)
+		}
+		t.Cleanup(unpin)
+		return m
+	}
+	handle := func(m *supervise.Machine, event supervise.Event) {
+		t.Helper()
+		if err := m.Handle(r.ctx, event); err != nil {
+			t.Fatalf("apply %T: %v", event, err)
+		}
+	}
+	register := func(m *supervise.Machine, session string) {
+		t.Helper()
+		c := m.Claim()
+		sup.deps.Conns.(*fake.Conns).Register(c.Token, fake.NewConn())
+		handle(m, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session,
+			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: sup.deps.PluginContract})
+		handle(m, supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: session})
+	}
+	held := func() bool {
+		t.Helper()
+		held, err := store.ReadOnly(r.ctx, r.w.pool, "read the issue's pod hold", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return record.PodTriesStopped(ctx, tx, r.issue)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+
+	if _, err := st.OpenTreeLifecycle(r.ctx, r.w.projectID, r.issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	r.reconcile("to take both tasks")
+	r.reconcile("to start both workers")
+	before, _ := r.read()
+	if len(before.Tasks) != 2 || starts() != 2 {
+		t.Fatalf("Dispatch lists %d tasks and the runtime made %d starts, want two of each", len(before.Tasks), starts())
+	}
+	lost := map[claim.Token]runtime.Locator{}
+	for _, slot := range before.Tasks {
+		l, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+		if err != nil || !found || l.ProcessLocator == nil {
+			t.Fatalf("task %s has launch %+v, found %t, err %v, want a recorded process", slot.Key, l, found, err)
+		}
+		lost[l.Claim] = *l.ProcessLocator
+		register(machine(l.Claim), "session-"+slot.ID)
+	}
+	r.reconcile("to give each worker its task")
+	architect := mustClaimToken(t, r.issue, claim.RoleArchitect)
+	m, unpin, _, err := sup.Create(r.ctx, supervise.Claim{
+		Token: architect, Project: r.w.projectID, Tree: r.issue, Issue: r.issue, Role: claim.RoleArchitect, State: supervise.StateQueued,
+		Generation: 1, ServingGeneration: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unpin)
+	handle(m, supervise.RequestSpawn{Claim: architect})
+	register(m, "session-architect")
+	handle(m, supervise.RequestDeliver{Claim: architect, ID: "architect-original-task", Task: "Review the two checks."})
+	m.Wait()
+	if c := m.Claim(); c.Locator == nil || starts() != 3 {
+		t.Fatalf("architect %+v after %d starts, want it on the third process", c, starts())
+	}
+	lost[architect] = *m.Claim().Locator
+	for n := range 3 {
+		clock.advance(time.Minute)
+		pods := &podFailures{}
+		pods.workflow.Store(r.w)
+		if err := pods.failed(r.ctx, runtime.PodFailure{Issue: r.issue, PodUID: fmt.Sprintf("failed-pod-%d", n), Node: "node-7",
+			At: clock.Now(), Created: clock.Now().Add(-time.Second), Frozen: true, Cause: "launcher readiness probe failed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !held() {
+		t.Fatal("three freezes before any finished turn left the pod unheld")
+	}
+	for token, at := range lost {
+		rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Gone})
+		err := machine(token).Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+			Locator: at, Kind: runtime.Gone, At: clock.Now(), Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}})
+		if err != nil && !errors.Is(err, errPodTriesStopped) {
+			t.Fatalf("observe the frozen pod of %s: %v", token, err)
+		}
+	}
+
+	r.receive(r.move("done"))
+	if held() {
+		t.Fatal("the person's Close left the pod held")
+	}
+	runner := &outbox{pool: r.w.pool, records: r.w.records, supervisor: sup, trees: st, project: r.w.projectID,
+		dispatchProject: r.w.dispatchProject, log: quietLogger(), now: clock.Now,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
+	var due []record.OutboxRow
+	if err := store.Transact(r.ctx, r.w.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		due, err = r.w.records.DueRows(ctx, tx, r.w.dispatchProject, r.issue, []record.OutboxKind{record.OutboxKindSupervise}, clock.Now().Add(time.Hour))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range due {
+		if err := runner.execute(r.ctx, row); err != nil {
+			t.Fatalf("deliver the close's supervise row %d: %v", row.ID, err)
+		}
+	}
+	r.restart()
+	sup = boot()
+	for token := range lost {
+		recovered := machine(token)
+		if err := recovered.Handle(r.ctx, supervise.RecordedDeath{Claim: token, Generation: recovered.Claim().Generation}); err != nil {
+			t.Logf("the recovery of %s while its issue is closed answered %v", token, err)
+		}
+	}
+	machine(architect).RetryWaitingLaunch()
+	machine(architect).Wait()
+	for range 3 {
+		r.reconcile("while the issue is closed after restart")
+	}
+	if got := starts(); got != 3 {
+		t.Fatalf("while the issue is closed the runtime started %d processes in total after the restart, want only the original three", got)
+	}
+	if row, err := r.client.IssueRow(r.ctx, r.issue); err != nil || row.Status != "done" {
+		t.Fatalf("the closed issue stands at %s after the restart, err %v, want it closed", row.Status, err)
+	}
+}

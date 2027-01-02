@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 
 
+# In a Bun row, a comma followed by a space belongs to the subtest title.
 HEADER = "check_sha256 runner target test subtests role fault_id patch".split()
 CHECK_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*\Z")
 LABEL = re.compile(r"//[a-zA-Z0-9_./+~-]*:[a-zA-Z0-9_./+~-]+\Z")
@@ -23,9 +24,12 @@ GO_TEST = re.compile(r"(?:Test|Example|Benchmark|Fuzz)(?:[A-Z0-9_]|$)")
 GO_PROGRESS = re.compile(r"^=== (RUN|NAME|CONT|PAUSE)\s+(.*)$")
 GO_END = re.compile(r"^\s*--- (PASS|FAIL|SKIP): (.*) \([\d.]+s\)$")
 GO_DIAGNOSTIC = re.compile(r"^\s+\S+\.go:[0-9]+:\s+\S")
+GO_CONTINUATION = " " * 8
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
 BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
+BUN_MATCHER_DIFF = re.compile(r"(?m)^- Expected +- [0-9]+\n\+ Received +\+ [0-9]+\n?\Z")
 ABSENCE = {"UNMAPPED", "ABSENT", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED", "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
+CASE_NAME_LIMIT = 300
 
 
 class Refusal(ValueError):
@@ -47,7 +51,7 @@ class Row:
 
     @property
     def names(self):
-        children = split_subtests(self.subtests)
+        children = split_subtests(self.subtests, self.go)
         if self.go:
             return [self.test, *(f"{self.test}/{item}" for item in children)]
         return [f"{self.test} > {item}" for item in children] or [self.test]
@@ -79,8 +83,8 @@ def split_list(value, separator=","):
     return [piece.strip() for piece in re.split(separator, value) if piece.strip() not in {"", "-"}]
 
 
-def split_subtests(value):
-    return split_list(value, r",(?!_)")
+def split_subtests(value, go):
+    return split_list(value, r",(?!_)" if go else r",(?![_ ])")
 
 
 def check_name(value):
@@ -107,7 +111,7 @@ def read_map(directory, check):
             raise Refusal("UNMAPPED", f"Unknown role or runner in {path.name}")
         if row.runner == "bazel" and (not LABEL.fullmatch(row.target) or not row.test):
             raise Refusal("UNMAPPED", f"Invalid Bazel target or case in {path.name}")
-        if row.role == "control_case" and row.runner == "bazel" and not split_subtests(row.subtests):
+        if row.role == "control_case" and row.runner == "bazel" and not split_subtests(row.subtests, row.go):
             raise Refusal("UNMAPPED", f"In-test control has no subtest in {path.name}")
         if row.role == "control" and (not row.fault_id or not row.patch):
             raise Refusal("CONTROL_NOT_APPLIED", f"Control has no fault id or patch in {path.name}")
@@ -124,9 +128,27 @@ def assert_clean(head):
         raise Refusal("CONTROL_NOT_APPLIED", "The checkout is no longer clean at the tested head")
 
 
+def go_message_line(raw):
+    text, opens, closes, index = [], False, False, 0
+    while index < len(raw):
+        char = raw[index]
+        if char == "\x1b" and index + 1 < len(raw):
+            text.append(raw[index + 1])
+            index += 2
+            continue
+        if char == "\x0f" and index == 0:
+            opens = True
+        elif char == "\x0e" and index == len(raw) - 1:
+            closes = True
+        else:
+            text.append(char)
+        index += 1
+    return "".join(text), opens, closes
+
+
 def go_cases(log):
     ran, ends = defaultdict(int), defaultdict(list)
-    assertions = defaultdict(list)
+    assertions, messages = defaultdict(list), {}
     current, package_end = None, None
     framed = "\x16=== RUN" in log
     for raw in log.split("\n"):
@@ -142,26 +164,58 @@ def go_cases(log):
         elif end:
             status, name = end.groups()
             ends[name].append(status.lower())
+            messages.pop(name, None)
             current = None
         elif runner_line and line in {"PASS", "FAIL"}:
             package_end = line
-        elif current and "\x0f" in raw and GO_DIAGNOSTIC.match(line):
-            assertions[current].append(line.strip())
+        elif current and not runner_line:
+            text, opens, closes = go_message_line(raw)
+            if opens:
+                messages[current] = [text]
+            elif current in messages and text.startswith(GO_CONTINUATION):
+                messages[current].append(text)
+            elif current in messages:
+                del messages[current]
+                continue
+            else:
+                continue
+            if closes:
+                message = messages.pop(current)
+                if GO_DIAGNOSTIC.match(message[0]):
+                    assertions[current].append("\n".join(part.strip() for part in message))
     cases = {}
     for name, outcomes in ends.items():
         if ran[name] != 1 or len(outcomes) != 1:
             continue
-        cases[name] = (outcomes[0], "\n".join(assertions[name]) or None)
+        cases[name] = (outcomes[0], tuple(assertions[name]))
     return cases, package_end
+
+
+def bun_failure_details(failure, assertion_count):
+    message = failure.get("message", "")
+    body = "".join(failure.itertext())
+    words = f"{message}\n{body}"
+    if CRASH.search(words):
+        return (), True
+    if (failure.get("type") == "Error" and re.fullmatch(r"[1-9][0-9]*", assertion_count)
+            and BUN_MATCHER_DIFF.search(message) and body.startswith(f"Error: {message}")):
+        return (message.split("\n", 1)[0],), False
+    assertion = BUN_ASSERTION.search(words)
+    if assertion:
+        return (words[assertion.start():].splitlines()[0],), False
+    return (), False
 
 
 def xml_cases(xml):
     if not xml:
-        return {}
+        return {}, False, None
     root = ElementTree.fromstring(xml)
     results = defaultdict(list)
+    crashed = False
+    first_failed = None
 
     def collect(node, suites):
+        nonlocal crashed, first_failed
         if node.tag == "testsuite" and node.get("name"):
             suites = [*suites, node.get("name")]
         if node.tag != "testcase":
@@ -171,20 +225,26 @@ def xml_cases(xml):
         name = node.get("name", "")
         failure = node.find("failure")
         if node.find("error") is not None:
-            result = ("fail", None)
+            crashed = True
+            result = ("fail", ())
         elif failure is not None:
-            words = "\n".join([failure.get("message", ""), "".join(failure.itertext())])
-            assertion = BUN_ASSERTION.search(words)
-            result = ("fail", words[assertion.start():].splitlines()[0] if assertion and not CRASH.search(words) else None)
+            messages, crash = bun_failure_details(failure, node.get("assertions", ""))
+            crashed |= crash
+            result = ("fail", messages)
         elif node.find("skipped") is not None or node.get("status") in {"notrun", "skipped", "disabled"}:
-            result = ("skip", None)
+            result = ("skip", ())
         else:
-            result = ("pass", None)
-        for title in {name, " > ".join([*suites, name]), " ".join([*suites, name])}:
+            result = ("pass", ())
+        display_suites = suites[1:] if suites and suites[0] == node.get("file") else suites
+        display_name = " > ".join([*display_suites, name])
+        if first_failed is None and result[0] == "fail":
+            first_failed = display_name
+        titles = {name, display_name, " > ".join([*suites, name]), " ".join([*suites, name])}
+        for title in titles:
             results[title].append(result)
 
     collect(root, [])
-    return {name: items[0] for name, items in results.items() if len(items) == 1}
+    return {name: items[0] for name, items in results.items() if len(items) == 1}, crashed, first_failed
 
 
 @dataclass
@@ -201,6 +261,13 @@ class TestRun:
     @property
     def cached(self):
         return any(self.cached_locally) or any(self.cached_remotely)
+
+
+def diagnostic_case_name(name):
+    name = redact_output(name)
+    if len(name) > CASE_NAME_LIMIT:
+        return name[:CASE_NAME_LIMIT - 1] + "…"
+    return name
 
 
 def target_failure_line(log):
@@ -237,16 +304,19 @@ def read_attempts(events, target, go, code):
                     if path.is_file():
                         reports[item["name"]] = path.read_text(encoding="utf-8", errors="replace")
             log = reports.get("test.log", "")
-            if observed.statuses[-1] == "FAILED":
-                observed.diagnostic = observed.diagnostic or target_failure_line(log)
             observed.crash |= bool(CRASH.search(log))
             if go:
+                if observed.statuses[-1] == "FAILED":
+                    observed.diagnostic = observed.diagnostic or target_failure_line(log)
                 reported, terminal = go_cases(log)
                 required = {"PASSED": "PASS", "FAILED": "FAIL"}.get(observed.statuses[-1])
                 if required is not None and terminal != required and reported:
                     observed.crash = True
             else:
-                reported = xml_cases(reports.get("test.xml"))
+                reported, crashed, first_failed = xml_cases(reports.get("test.xml"))
+                observed.crash |= crashed
+                if observed.statuses[-1] == "FAILED" and first_failed and not observed.diagnostic:
+                    observed.diagnostic = f"Bun case failed: {diagnostic_case_name(first_failed)}"
             for name, finding in reported.items():
                 cases[name].append(finding)
     if observed.cached:
@@ -284,7 +354,9 @@ def run_bazel(row, directory, commands, test_flags=None):
     receipt.update(statuses=observed.statuses, cached_locally=observed.cached_locally,
                    cached_remotely=observed.cached_remotely)
     if run.returncode and not observed.cached:
-        receipt["diagnostic"] = observed.diagnostic or "\n".join(run.stdout.splitlines()[-20:])
+        if observed.diagnostic:
+            observed.diagnostic = redact_output(observed.diagnostic)
+        receipt["diagnostic"] = observed.diagnostic or redact_output("\n".join(run.stdout.splitlines()[-20:]))
     return observed
 
 
@@ -309,10 +381,36 @@ def expected_cases(observed, names, control, expect=None):
         return None
     if "pass" in ends or observed.code == 0:
         return "CONTROL_STAYS_GREEN"
-    if "FAILED" not in observed.statuses or any(not observed.cases[name][1] for name in names):
+    if "FAILED" not in observed.statuses:
         return "CONTROL_CRASH"
-    if expect is not None and any(not expect.search(observed.cases[name][1]) for name in names):
+    if any(not observed.cases[name][1] for name in names):
+        return "CONTROL_NO_OWN_FAILURE"
+    if expect is not None and any(not any(map(expect.search, observed.cases[name][1])) for name in names):
         return "CONTROL_WRONG_FAILURE"
+    return None
+
+
+def no_own_failure_detail(observed, names, go):
+    details = []
+    for name in names:
+        if observed.cases[name][1]:
+            continue
+        detail = f"{name} has no assertion of its own."
+        if go:
+            failed = (case for case, (end, _) in observed.cases.items()
+                      if end == "fail" and case.startswith(f"{name}/"))
+            subtest = min(failed, key=lambda case: not observed.cases[case][1], default=None)
+            if subtest is not None:
+                detail += f" {diagnostic_case_name(subtest)} failed."
+        details.append(detail)
+    return " ".join(details)
+
+
+def expect_line(messages, expect):
+    for message in messages:
+        found = expect.search(message)
+        if found:
+            return message.split("\n")[message.count("\n", 0, found.start())]
     return None
 
 
@@ -378,7 +476,7 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
         if row.role != "treatment":
             faults[(row.role, row.fault_id, row.patch)].append(row)
     fault_reports = {key: {"kind": key[0], "id": key[1], "patch": key[2] or None,
-                           "applied": False, "first_failing_line": None} for key in faults}
+                           "applied": False, "first_failing_line": None, "expect_line": None} for key in faults}
     report["faults"] = list(fault_reports.values())
     if not treatments:
         raise Refusal("UNMAPPED", "The map has no treatment")
@@ -401,6 +499,8 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
             detail = f"{row.target} {' '.join(names)} ({phase})"
             if reason == "TARGET_RED":
                 detail += f": {observation.diagnostic or 'Bazel exited ' + str(observation.code)}"
+            elif reason == "CONTROL_NO_OWN_FAILURE":
+                detail += f": {redact_output(no_own_failure_detail(observation, names, row.go))}"
             issues.append((reason, detail))
         return reason
 
@@ -425,9 +525,14 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
                 names = row.control_names
                 record(row, "fault", names, observed, expect)
                 for name in names:
-                    end, line = ("cached", None) if observed.cached else observed.cases.get(name, ("absent", None))
-                    if end == "fail" and line and not fault["first_failing_line"]:
-                        fault["first_failing_line"] = line.splitlines()[0]
+                    end, found = ("cached", ()) if observed.cached else observed.cases.get(name, ("absent", ()))
+                    if end != "fail" or not found:
+                        continue
+                    if not fault["first_failing_line"]:
+                        fault["first_failing_line"] = found[0].splitlines()[0]
+                    line = expect_line(found, expect)
+                    if line and not fault["expect_line"] and line != fault["first_failing_line"]:
+                        fault["expect_line"] = line
 
         try:
             apply_fault(group[0], patch_root, report["head"], fault, replay)
@@ -464,8 +569,9 @@ def save_report(args, report):
     lines.extend(["", f"{len(report['cases'])} case results across {len(report['commands'])} Bazel calls."])
     for fault in report["faults"]:
         lines.extend(["", f"- `{fault['id']}` {'applied' if fault['applied'] else 'did not apply'}"])
-        if fault["first_failing_line"]:
-            lines.extend(["", "      " + fault["first_failing_line"]])
+        for line in (fault["first_failing_line"], fault["expect_line"]):
+            if line:
+                lines.extend(["", "      " + line])
     summary = redact_output("\n".join(lines)) + "\n"
     (output / f"{args.check}.md").write_text(summary, encoding="utf-8")
     if destination := os.environ.get("GITHUB_STEP_SUMMARY"):

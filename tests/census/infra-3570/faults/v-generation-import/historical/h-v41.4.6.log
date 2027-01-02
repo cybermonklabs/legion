@@ -1,0 +1,84 @@
+# commit: 0d96bd3e0125782a022e0cae9ad1ede678e35a84 (legion-v41.4.6)
+# added test files only: packages/daemon/internal/daemon/reason_802_two_generation_test.go (copied from fix 14b129f43c015e2eb0c894ab11bd619671a6f6b6), packages/daemon/internal/daemon/task_workflow_import_test.go (fix's test hunk applied)
+# test-only shim: reason_802_two_generation_test.go:567 source.WithEndedReportsForImport(issue, stage.Generation) -> source.WithEndedReports(issue) (TestImportKeepsTheFailedImplementationReturnedToItsOwnStep, not run here)
+# packages/envoy/scripts/nats-server-stamp.sh does not exist at this commit; run without it
+# run at: 2027-01-02T06:32:12Z
+# command: go -C packages/daemon test ./internal/daemon -run '^TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration$' -v -timeout 15m
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration
+=== PAUSE TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration
+=== CONT  TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newest-delivered
+    reason_802_two_generation_test.go:187: generation 3 run 5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 imported as &{ID:5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 Task:default TeamRun:legion Current:false Result:false StartedAt:<nil> Previous: Inputs:[] Launches:[{WorkflowLaunch:{Number:1 Session:session-9633-implementer Retired:true Agent: Placement:0x2bcea4b7a1e0 EndedAt:<nil> ScopeEndedAt:<nil> BindingID: EndResult: ReportWriteRoute:} BindingID:dcad6d1c-be3c-538f-9fbb-614016f8adac}] PreparedPlacement:<nil> Report:0x2bcea52e8300 Decision:pass CheckSerial:0 PlanVersion:<nil> Role:implementer Type: Model: LegacyTask:default LegacyPlace:1 LegacyReviewID:0}, want historical task default with result=true
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/reversed-order
+    reason_802_two_generation_test.go:187: generation 3 run 5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 imported as &{ID:5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 Task:default TeamRun:legion Current:false Result:false StartedAt:<nil> Previous: Inputs:[] Launches:[{WorkflowLaunch:{Number:1 Session:session-9633-implementer Retired:true Agent: Placement:0x2bcea4b7a300 EndedAt:<nil> ScopeEndedAt:<nil> BindingID: EndResult: ReportWriteRoute:} BindingID:dcad6d1c-be3c-538f-9fbb-614016f8adac}] PreparedPlacement:<nil> Report:0x2bcea52e8600 Decision:pass CheckSerial:0 PlanVersion:<nil> Role:implementer Type: Model: LegacyTask:default LegacyPlace:1 LegacyReviewID:0}, want historical task default with result=true
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/missing-newest-evidence
+    reason_802_two_generation_test.go:176: generation 2 run 1440cf74-0000-4000-8000-000000000001 imported as &{ID:1440cf74-0000-4000-8000-000000000001 Task:default TeamRun:legion Current:false Result:true StartedAt:<nil> Previous: Inputs:[] Launches:[{WorkflowLaunch:{Number:1 Session:session-9633-generation-2-first Retired:true Agent: Placement:0x2bcea4b7a420 EndedAt:<nil> ScopeEndedAt:<nil> BindingID: EndResult: ReportWriteRoute:} BindingID:f0e06476-7190-5414-a154-7af10aca200f}] PreparedPlacement:<nil> Report:0x2bcea52e8b00 Decision:pass CheckSerial:0 PlanVersion:<nil> Role:implementer Type: Model: LegacyTask:default LegacyPlace:1 LegacyReviewID:0}, want historical task default with result=false
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/superseded-newest-head
+    reason_802_two_generation_test.go:176: generation 2 run 1440cf74-0000-4000-8000-000000000001 imported as &{ID:1440cf74-0000-4000-8000-000000000001 Task:default TeamRun:legion Current:false Result:true StartedAt:<nil> Previous: Inputs:[] Launches:[{WorkflowLaunch:{Number:1 Session:session-9633-generation-2-first Retired:true Agent: Placement:0x2bcea4b7a600 EndedAt:<nil> ScopeEndedAt:<nil> BindingID: EndResult: ReportWriteRoute:} BindingID:f0e06476-7190-5414-a154-7af10aca200f}] PreparedPlacement:<nil> Report:0x2bcea52e9200 Decision:pass CheckSerial:0 PlanVersion:<nil> Role:implementer Type: Model: LegacyTask:default LegacyPlace:1 LegacyReviewID:0}, want historical task default with result=false
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/ambiguous-newest-generation
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block/forward
+    reason_802_two_generation_test.go:268: generation 3 run 5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 imported as &{ID:5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 Task:default TeamRun:legion Current:false Result:false StartedAt:<nil> Previous: Inputs:[] Launches:[{WorkflowLaunch:{Number:1 Session:session-9633-implementer Retired:true Agent: Placement:0x2bcea4b7a8a0 EndedAt:<nil> ScopeEndedAt:<nil> BindingID: EndResult: ReportWriteRoute:} BindingID:dcad6d1c-be3c-538f-9fbb-614016f8adac}] PreparedPlacement:<nil> Report:0x2bcea4a9eb00 Decision:pass CheckSerial:0 PlanVersion:<nil> Role:implementer Type: Model: LegacyTask:default LegacyPlace:1 LegacyReviewID:0}, want historical task default with result=true
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block/reverse
+    reason_802_two_generation_test.go:268: generation 3 run 5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 imported as &{ID:5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 Task:default TeamRun:legion Current:false Result:false StartedAt:<nil> Previous: Inputs:[] Launches:[{WorkflowLaunch:{Number:1 Session:session-9633-implementer Retired:true Agent: Placement:0x2bcea4b7ac60 EndedAt:<nil> ScopeEndedAt:<nil> BindingID: EndResult: ReportWriteRoute:} BindingID:dcad6d1c-be3c-538f-9fbb-614016f8adac}] PreparedPlacement:<nil> Report:0x2bcea4a9f600 Decision:pass CheckSerial:0 PlanVersion:<nil> Role:implementer Type: Model: LegacyTask:default LegacyPlace:1 LegacyReviewID:0}, want historical task default with result=true
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches/forward
+    reason_802_two_generation_test.go:315: generation 3 run 5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 imported as &{ID:5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 Task:default TeamRun:legion Current:false Result:true StartedAt:<nil> Previous: Inputs:[] Launches:[{WorkflowLaunch:{Number:1 Session:session-9633-implementer Retired:true Agent: Placement:0x2bcea4b7ad20 EndedAt:<nil> ScopeEndedAt:<nil> BindingID: EndResult: ReportWriteRoute:} BindingID:dcad6d1c-be3c-538f-9fbb-614016f8adac}] PreparedPlacement:<nil> Report:0x2bcea4a9f800 Decision:pass CheckSerial:0 PlanVersion:<nil> Role:implementer Type: Model: LegacyTask:default LegacyPlace:1 LegacyReviewID:0}, want historical task default with result=false
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches/reverse
+    reason_802_two_generation_test.go:315: generation 3 run 5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 imported as &{ID:5c897a43-a9c3-5f4f-9ade-afd4f4baaa34 Task:default TeamRun:legion Current:false Result:true StartedAt:<nil> Previous: Inputs:[] Launches:[{WorkflowLaunch:{Number:1 Session:session-9633-implementer Retired:true Agent: Placement:0x2bcea4b7ae40 EndedAt:<nil> ScopeEndedAt:<nil> BindingID: EndResult: ReportWriteRoute:} BindingID:dcad6d1c-be3c-538f-9fbb-614016f8adac}] PreparedPlacement:<nil> Report:0x2bcea4a9fc00 Decision:pass CheckSerial:0 PlanVersion:<nil> Role:implementer Type: Model: LegacyTask:default LegacyPlace:1 LegacyReviewID:0}, want historical task default with result=false
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches/forward
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches/reverse
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report-first
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report-last
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run/with-sole-newer-fact
+    reason_802_two_generation_test.go:425: generation 2 run 1440cf74-0000-4000-8000-000000000001 imported as &{ID:1440cf74-0000-4000-8000-000000000001 Task:default TeamRun:legion Current:false Result:true StartedAt:<nil> Previous: Inputs:[] Launches:[{WorkflowLaunch:{Number:1 Session:session-9633-generation-2-first Retired:true Agent: Placement:0x2bcea4b7b2c0 EndedAt:<nil> ScopeEndedAt:<nil> BindingID: EndResult: ReportWriteRoute:} BindingID:f0e06476-7190-5414-a154-7af10aca200f}] PreparedPlacement:<nil> Report:0x2bcea5484900 Decision:pass CheckSerial:0 PlanVersion:<nil> Role:implementer Type: Model: LegacyTask:default LegacyPlace:1 LegacyReviewID:0}, want historical task default with result=false
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run/clear-sole-newer-fact
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head/with-sole-newer-fact
+    reason_802_two_generation_test.go:425: generation 2 run 1440cf74-0000-4000-8000-000000000001 imported as &{ID:1440cf74-0000-4000-8000-000000000001 Task:default TeamRun:legion Current:false Result:true StartedAt:<nil> Previous: Inputs:[] Launches:[{WorkflowLaunch:{Number:1 Session:session-9633-generation-2-first Retired:true Agent: Placement:0x2bcea4b7b4a0 EndedAt:<nil> ScopeEndedAt:<nil> BindingID: EndResult: ReportWriteRoute:} BindingID:f0e06476-7190-5414-a154-7af10aca200f}] PreparedPlacement:<nil> Report:0x2bcea5484e00 Decision:pass CheckSerial:0 PlanVersion:<nil> Role:implementer Type: Model: LegacyTask:default LegacyPlace:1 LegacyReviewID:0}, want historical task default with result=false
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head/clear-sole-newer-fact
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head/with-sole-newer-fact
+    reason_802_two_generation_test.go:425: generation 2 run 1440cf74-0000-4000-8000-000000000001 imported as &{ID:1440cf74-0000-4000-8000-000000000001 Task:default TeamRun:legion Current:false Result:true StartedAt:<nil> Previous: Inputs:[] Launches:[{WorkflowLaunch:{Number:1 Session:session-9633-generation-2-first Retired:true Agent: Placement:0x2bcea4b7b680 EndedAt:<nil> ScopeEndedAt:<nil> BindingID: EndResult: ReportWriteRoute:} BindingID:f0e06476-7190-5414-a154-7af10aca200f}] PreparedPlacement:<nil> Report:0x2bcea5485300 Decision:pass CheckSerial:0 PlanVersion:<nil> Role:implementer Type: Model: LegacyTask:default LegacyPlace:1 LegacyReviewID:0}, want historical task default with result=false
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head/clear-sole-newer-fact
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/planning-only-newer-activity
+=== RUN   TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/uncounted-newer-activity
+--- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration (0.00s)
+    --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newest-delivered (0.00s)
+    --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/reversed-order (0.00s)
+    --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/missing-newest-evidence (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report (0.00s)
+    --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/superseded-newest-head (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/ambiguous-newest-generation (0.00s)
+    --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block (0.00s)
+        --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block/forward (0.00s)
+        --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/independent-task-generations-and-unrelated-block/reverse (0.00s)
+    --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head (0.00s)
+        --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches (0.00s)
+            --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches/forward (0.00s)
+            --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/other-block-matches/reverse (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches (0.00s)
+            --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches/forward (0.00s)
+            --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/crossed-block-passed-head/selected-block-matches/reverse (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report-first (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/current-report-last (0.00s)
+    --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run (0.00s)
+        --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run/with-sole-newer-fact (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/newer-passed-head-without-work-run/clear-sole-newer-fact (0.00s)
+    --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head (0.00s)
+        --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head/with-sole-newer-fact (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-pass-without-passed-head/clear-sole-newer-fact (0.00s)
+    --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head (0.00s)
+        --- FAIL: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head/with-sole-newer-fact (0.00s)
+        --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/counted-newer-run-without-passed-head/clear-sole-newer-fact (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/planning-only-newer-activity (0.00s)
+    --- PASS: TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration/uncounted-newer-activity (0.00s)
+FAIL
+sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none
+FAIL	github.com/sjawhar/legion/daemon/internal/daemon	0.307s
+FAIL
+# exit: 1

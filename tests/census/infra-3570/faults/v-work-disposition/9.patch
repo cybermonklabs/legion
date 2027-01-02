@@ -1,0 +1,20 @@
+Fault: Discard a child’s agreed close checks when its parent drops the child view.
+Expect: the close answered 200 .*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae..71709bf60f7 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -247,2 +247,13 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	}
++	if before.Parent != nil {
++		parentPlan, err := workflowstore.NewestPlan(ctx, q, *before.Parent)
++		if err != nil {
++			return nil, err
++		}
++		if parentPlan != nil && !slices.ContainsFunc(parentPlan.Tasks, func(task workflowstore.PlanTask) bool {
++			return task.ChildIssue == before.Key
++		}) {
++			failed.keys, pending.keys = nil, nil
++		}
++	}
+ 	if len(failed.keys) > 0 {

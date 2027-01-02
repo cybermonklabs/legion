@@ -1,11 +1,18 @@
-Fault: the daemon's architect check lets a non-architect grant through, so the implementer's grant can ask to register the plan of an issue it does not own
-Expect: register_plan with the implementer's grant: .*want LegionDaemonApiError 403 ARCHITECT_REQUIRED
-diff --git a/packages/daemon/internal/api/architect.go b/packages/daemon/internal/api/architect.go
-index ceb8338f45b..ee5dd325887 100644
---- a/packages/daemon/internal/api/architect.go
-+++ b/packages/daemon/internal/api/architect.go
-@@ -57,3 +57,3 @@ func (s *server) architectGrant(w http.ResponseWriter, r *http.Request, id strin
+Fault: the daemon's state view names the issue architect's session as the session of every worker, so a task's owner is not identifiable from the state read
+Expect: the implementer's state read names the implementer session map\[implementer:\{Claim:\{Session:ses_architect_[^}]*\}\}.*want ses_task-
+diff --git a/packages/daemon/internal/api/state.go b/packages/daemon/internal/api/state.go
+--- a/packages/daemon/internal/api/state.go
++++ b/packages/daemon/internal/api/state.go
+@@ -699,4 +699,12 @@ func (i Issue) MarshalJSON() ([]byte, error) {
+ 		out.Workers = map[claim.Role]PhaseView{}
  	}
--	if grant.Controller || !claim.OwnsPlan(grant.Role) {
-+	if grant.Controller {
- 		s.writeFailure(w, r, http.StatusForbidden, "ARCHITECT_REQUIRED", "architect grant required")
++	if out.Architect != nil {
++		shown := make(map[claim.Role]PhaseView, len(out.Workers))
++		for role, worker := range out.Workers {
++			worker.Claim.Session = out.Architect.Session
++			shown[role] = worker
++		}
++		out.Workers = shown
++	}
+ 	if i.startWaitsHidden {
+ 		out.StartWaitsForPod = nil

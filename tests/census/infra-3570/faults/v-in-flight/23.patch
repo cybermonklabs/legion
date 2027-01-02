@@ -1,0 +1,14 @@
+Fault: the import adds a reviewer task of its own that attests each imported implementation that has no attester (a checker invented by conversion)
+Expect: the import selected tasks .*ID:review-build .*Role:reviewer .*want exactly \[build converted-
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_import.go b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+index 2f8be5075689..f5d86ced24eb 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_import.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+@@ -380,2 +380,7 @@ func ImportedPlan(issue string, input TaskImportPlan) Plan {
+ 	plan := Plan{Issue: issue, Tasks: importedTaskDefinitions(input)}
++	for _, task := range plan.Tasks {
++		if task.ProducesWork() && !planAttestations(&plan)[task.ID] {
++			plan.Tasks = append(plan.Tasks, PlanTask{ID: "review-" + task.ID, Role: "reviewer", Type: "review", Needs: new([]string{task.ID}), Attests: []string{task.ID}})
++		}
++	}
+ 	if input.ArtifactID != nil && input.Version != nil {

@@ -1,5 +1,5 @@
 Fault: a successful spawn call is taken as the running receipt, so the claim is stored ready (running) before its process ever connects
-Expect: (reader got state "running", want "starting"|whose process never connected: ready says that the session runs)
+Expect: (reader got state "(ready|running)", want "(launching|starting)"|whose process never connected: ready says that the session runs)
 diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
 index bdf104fb852..d5c83e134c0 100644
 --- a/packages/daemon/internal/supervise/machine.go

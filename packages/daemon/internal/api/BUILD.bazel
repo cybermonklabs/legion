@@ -221,6 +221,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestANarrowedBodySaysSo",
             "TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes",
         ]),
     ],

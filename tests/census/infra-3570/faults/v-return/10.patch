@@ -1,0 +1,12 @@
+Fault: Legion sends the architect a separate notice when a task reaches its third failed round
+Expect: the architect received a separate notice between the third-round boundary and the capture
+diff --git a/packages/daemon/internal/daemon/task_start.go b/packages/daemon/internal/daemon/task_start.go
+index 0692c23aace..84944a0a0af 100644
+--- a/packages/daemon/internal/daemon/task_start.go
++++ b/packages/daemon/internal/daemon/task_start.go
+@@ -643,2 +643,5 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
+ 	}
++	if taskNeedsRoundCoordination(s.snapshot, s.attempt) {
++		_ = w.noticeTaskLaunchOnce(ctx, s.snapshot.Issue, "round-count", s.attempt.ID, record.Notice{Kind: "review-stuck", Role: claim.RoleArchitect, Reason: "Task " + s.slot.Key + " failed three rounds."})
++	}
+ 	if step.ByCommand {

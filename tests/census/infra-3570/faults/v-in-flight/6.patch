@@ -1,0 +1,12 @@
+Fault: a take of the registered imported plan's work is checked with the fresh-selection refusal (only the plan holder may write the plan)
+Expect: take docs: status=403 .*only the plan holder.s current architect can write the plan
+diff --git a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+index bb2904cc6bd2..bcbaf4c26e4b 100644
+--- a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+@@ -30,2 +30,5 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter,
+ 		}
++		if err := core.RequireTaskPlanSelection(ctx, tx, writer, workflow.Issue, workflow.Project, "", ""); err != nil {
++			return authority, err
++		}
+ 		if held := workflow.Attempt(workflow.PlanCustody.Attempt); held != nil {

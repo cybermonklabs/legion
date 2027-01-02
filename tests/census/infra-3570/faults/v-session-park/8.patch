@@ -1,0 +1,11 @@
+Fault: ParkCarried also requires the same status, so a move between two parked statuses is a fresh stop; the held grandchild, whose agents already exited at the park, keeps its stop rows but its stop receipt changes
+Expect: LEGION-211 after [^=]+ = \{trace:\{stoppedBy:LEGION-209 [^}]*\} held:\{by:LEGION-209 actor:[^ ]+ seq:0 seen:\[LEGION-209@3\]\}\}, want the stop, standing and stop rows it had, \{trace:\{stoppedBy:LEGION-209 [^}]*\} held:\{by:LEGION-209 actor:[^ ]+ seq:0 seen:\[LEGION-209@2\]\}\}
+diff --git a/packages/daemon/internal/workflow/engine_dispatch.go b/packages/daemon/internal/workflow/engine_dispatch.go
+index e8af3b2afd75..f753adfc914c 100644
+--- a/packages/daemon/internal/workflow/engine_dispatch.go
++++ b/packages/daemon/internal/workflow/engine_dispatch.go
+@@ -693,3 +693,3 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
+ func ParkCarried(issue record.Issue, fact intake.DispatchIssue) bool {
+-	return intake.TaskIssueParked(fact.Status) && intake.TaskIssueParked(issue.Status) && intake.TaskIssueParked(issue.DispatchStatus) &&
++	return fact.Status == issue.Status && intake.TaskIssueParked(fact.Status) && intake.TaskIssueParked(issue.Status) && intake.TaskIssueParked(issue.DispatchStatus) &&
+ 		fact.ParkSeq <= issue.LastDispatchSeq

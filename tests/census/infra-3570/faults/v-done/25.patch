@@ -1,0 +1,11 @@
+Fault: Dispatch does not take a confirmed inclusion of the reported commit in the protected merge as delivery, so a confirmed delivery does not close.
+Expect: the close answered 409 \{[^\n]*#close_delivery_missing[\s\S]*want 200
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..a8a921ac4bd3 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -112,3 +112,3 @@ func (w *TaskWorkflow) deriveAttempts() {
+ 		a.Delivered = !generated && pull != nil && w.DeliveryMerge(pull) != "" &&
+-			(w.pullHoldsReport(pull, a.Report) || w.mergeInclusions[w.mergeInclusionOf(a, pull)]) && !w.JoinedDeliveryOwed(pull, a.Report)
++			w.pullHoldsReport(pull, a.Report) && !w.JoinedDeliveryOwed(pull, a.Report)
+ 	}

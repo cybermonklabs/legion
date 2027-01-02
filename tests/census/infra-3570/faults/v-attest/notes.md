@@ -52,6 +52,11 @@ The two checks are twins: one patch each, and a row in each check's own rows fil
 - Fault 17, "refuse the authorized cancellation before it commits": the one authorized cancellation
   in the mapped test is the plan write of the daemon. The mutant refuses every cancellation at the
   plan input, so the write that the test expects to succeed is refused.
+  The first patch refused them in a `default:` case of the switch. Under Bazel, nogo's unreachable
+  analyzer then refused the build (the line after the switch could not be reached), and a go test run
+  does not run that analyzer. The patch now refuses them in an `if` after the switch, with the same
+  refusal. At 62510ddc it builds under Bazel and fails no_other_independent_pass at
+  workflow_task_cancelled_checker_test.go:90 (branch infra-3570/attest-f17 a0fcae40).
 - Faults 15 and 18 both concern what the merge gate reads after a cancellation. The words name them
   separately, and each has its own subtest and its own assertion, so they stay separate.
 ## Patches that show several faults

@@ -1,5 +1,5 @@
 Fault: a converted worker whose launcher holds back an unsent turn end no longer holds the due pod, so it is evicted early
-Expect: did not keep the original pod
+Expect: after 72 hours, unsent turn end: the round's holds are .*want them to name
 diff --git a/packages/daemon/internal/daemon/taskway_runs.go b/packages/daemon/internal/daemon/taskway_runs.go
 index 413e9b6a4541..38c84787c4bf 100644
 --- a/packages/daemon/internal/daemon/taskway_runs.go

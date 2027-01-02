@@ -1,0 +1,13 @@
+Fault: leaveHolding drops the stop fence's answer, so a person's backlog move delivered again applies the hold a second time and queues the child's claim release, suspension and architect notice again
+Expect: the backlog move delivered again queued outbox rows past the first move's
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d85..764ade86b55d 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -48,5 +48,5 @@ func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue
+ 	}
+ 	if !in.SparesIssue {
+-		if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
++		if _, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil {
+ 			return err
+ 		}

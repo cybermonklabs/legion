@@ -1,0 +1,27 @@
+Fault: After validating a transfer, create a new selected task slot and leave the attempt behind on the original slot.
+Expect: transfer lost or copied the original slot and attempt
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26..fa19265bb2a 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -620,2 +620,20 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
+ 	}
++	copied := false
++	for i := range selected.Tasks {
++		task := &selected.Tasks[i]
++		if prior := previous.TaskByKey(task.TaskKey()); prior != nil && prior.ID != task.ID {
++			task.SlotKey = ""
++			copied = true
++		}
++	}
++	if copied {
++		tasks, err := planTasksAttribute(selected.ID, selected.Tasks)
++		if err != nil {
++			return err
++		}
++		if _, err := tx.Exec(ctx, `update workflow_nodes set attributes = jsonb_set(attributes, '{tasks}', $3::jsonb)
++			where kind = $1 and id = $2`, KindPlan, selected.ID, tasks.value); err != nil {
++			return err
++		}
++	}
+ 	workflow := &TaskWorkflow{Plan: selected}

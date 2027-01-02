@@ -129,8 +129,23 @@ case "$identity:${DISPATCH_E2E_SIGNIN:-}" in
       DISPATCH_SIGNING_KEY="$DISPATCH_E2E_SIGNING_KEY"
     )
     ;;
+  cookie:issuer)
+    : "${DISPATCH_E2E_SIGNIN_ISSUER:?DISPATCH_E2E_SIGNIN_ISSUER must name the OpenID Connect issuer DISPATCH_E2E_SIGNIN=issuer signs people in at (e2e/test-person/start-issuer.sh prints it)}"
+    : "${DISPATCH_E2E_SIGNIN_CLIENT_ID:?DISPATCH_E2E_SIGNIN_CLIENT_ID must name the Dispatch client at that issuer}"
+    : "${DISPATCH_E2E_SIGNIN_CLIENT_SECRET_FILE:?DISPATCH_E2E_SIGNIN_CLIENT_SECRET_FILE must name the file that holds the secret of that client}"
+    : "${DISPATCH_E2E_SIGNIN_GROUP:?DISPATCH_E2E_SIGNIN_GROUP must name the sign-in pool group the server admits}"
+    signin_env=(
+      DISPATCH_SIGNIN_ISSUER="$DISPATCH_E2E_SIGNIN_ISSUER"
+      DISPATCH_SIGNIN_CLIENT_ID="$DISPATCH_E2E_SIGNIN_CLIENT_ID"
+      DISPATCH_SIGNIN_GROUP="$DISPATCH_E2E_SIGNIN_GROUP"
+    )
+    signin_secret_env=(
+      DISPATCH_SIGNIN_CLIENT_SECRET="$(<"$DISPATCH_E2E_SIGNIN_CLIENT_SECRET_FILE")"
+      DISPATCH_SIGNING_KEY="${DISPATCH_E2E_SIGNING_KEY:-$(openssl rand -hex 32)}"
+    )
+    ;;
   *)
-    echo "DISPATCH_E2E_SIGNIN must be oidc or unset, not '$DISPATCH_E2E_SIGNIN'" >&2
+    echo "DISPATCH_E2E_SIGNIN must be oidc, issuer or unset, not '$DISPATCH_E2E_SIGNIN'" >&2
     exit 1
     ;;
 esac

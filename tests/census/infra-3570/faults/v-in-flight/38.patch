@@ -1,0 +1,24 @@
+Fault: the old project key production_check: tester reaches the engine, and a fresh merge opens an automatic production check (tester) for it
+Expect: the merge created 1 automatic production checks, want none
+diff --git a/packages/daemon/internal/daemon/workflow_configuration.go b/packages/daemon/internal/daemon/workflow_configuration.go
+index 23aeec055f68..1044d19d0f80 100644
+--- a/packages/daemon/internal/daemon/workflow_configuration.go
++++ b/packages/daemon/internal/daemon/workflow_configuration.go
+@@ -90,2 +90,3 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
+ 		CommentReviews:     project.CommentReviews,
++		ProductionCheckRole: project.ProductionCheck,
+ 		RepositoryRenames:  cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
+diff --git a/packages/daemon/internal/workflow/delivery.go b/packages/daemon/internal/workflow/delivery.go
+index 6fdd78819a27..501307935207 100644
+--- a/packages/daemon/internal/workflow/delivery.go
++++ b/packages/daemon/internal/workflow/delivery.go
+@@ -25,2 +25,9 @@ func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issu
+ 	}
++	if role := e.checkRole(); role != "" {
++		if err := e.store.PutProductionCheck(ctx, tx, record.ProductionCheck{Issue: issue.Key, Project: issue.Project, Tree: issue.Tree,
++			Repo: snapshot.Repo, Number: snapshot.Number, MergeSHA: snapshot.SHA, OpenedAt: e.now(), BoundAt: e.now(), Role: role,
++			Generation: issue.Generation, OpenedGeneration: issue.Generation, Looks: 1}); err != nil {
++			return err
++		}
++	}
+ 	selected, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)

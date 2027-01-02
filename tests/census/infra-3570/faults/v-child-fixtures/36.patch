@@ -1,0 +1,17 @@
+Fault: The retired registration stores a design gate before refusing
+Expect: the registration wrote design gates:
+diff --git a/packages/daemon/internal/api/architect.go b/packages/daemon/internal/api/architect.go
+--- a/packages/daemon/internal/api/architect.go
++++ b/packages/daemon/internal/api/architect.go
+@@ -183,6 +183,11 @@
+ 	"Request approval of the issue's documents in Dispatch. Legion starts the work that needs the approval when a person approves."
+ 
+ func (s *server) removedGateRoute(w http.ResponseWriter, r *http.Request) {
++	if s.pool != nil {
++		_ = store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
++			return s.records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-101", Step: record.DesignStepSpec, ArtifactID: "retired-gate", LatestVersion: 1})
++		})
++	}
+ 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", gateRouteRemoved)
+ }
+ 

@@ -1,0 +1,11 @@
+Fault: the prompt after the third failed round no longer asks the agents to plan the fix together
+Expect: after [0-9]+ failed rounds received coordination=false, want true
+diff --git a/packages/daemon/internal/daemon/task_launch_brief.go b/packages/daemon/internal/daemon/task_launch_brief.go
+index d142343409b..7671852c22b 100644
+--- a/packages/daemon/internal/daemon/task_launch_brief.go
++++ b/packages/daemon/internal/daemon/task_launch_brief.go
+@@ -133,3 +133,3 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
+ 	writeTaskBriefFindings(&text, snapshot, attempt)
+-	if taskNeedsRoundCoordination(snapshot, attempt) {
++	if false && taskNeedsRoundCoordination(snapshot, attempt) {
+ 		text.WriteString("\n\nPlan the fix together before starting the next correction. Review the recorded findings with the agents who checked the work.")

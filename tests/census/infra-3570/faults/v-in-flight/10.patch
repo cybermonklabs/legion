@@ -1,0 +1,12 @@
+Fault: the import drops the converted review's input (the attested edge to the implementation) and its verdict, so the return the review carries has no continuation
+Expect: the import did not continue the returned work at implementer i after attempt 
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_import.go b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+index 2f8be5075689..ed0324d27531 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_import.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+@@ -250,2 +250,5 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
+ 	for _, attempt := range input.Attempts {
++		if attempt.Role == "reviewer" {
++			attempt.Inputs, attempt.Decision = nil, ""
++		}
+ 		if previous := attempt.Previous; previous != "" && (previous == attempt.ID || attempts[previous].Task != attempt.Task) {

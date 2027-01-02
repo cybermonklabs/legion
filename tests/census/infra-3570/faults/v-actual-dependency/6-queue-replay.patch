@@ -1,0 +1,11 @@
+Fault: Re-submit the same native merge queue entry when readiness replays.
+Expect: readiness replay submitted the queued head again
+
+diff --git a/packages/daemon/internal/prompts/roles/merger.md b/packages/daemon/internal/prompts/roles/merger.md
+--- a/packages/daemon/internal/prompts/roles/merger.md
++++ b/packages/daemon/internal/prompts/roles/merger.md
+@@ -38,3 +38,3 @@
+ 
+-   - Queued: do not remove a queue entry, because that restarts every merge group behind it. Wait while an entry ahead conflicts with the head. If the entry stays `UNMERGEABLE`, send its pull request, head, base commit and state once to the agent who can act. While the entry stands, declare a wait on it. <!-- task_by_command: no -->
++   - Queued: do not remove a queue entry, because that restarts every merge group behind it. Wait while an entry ahead conflicts with the head. If the entry stays `UNMERGEABLE`, send its pull request, head, base commit and state once to the agent who can act. On every readiness notice, read the pull request and submit the current head to its native merge queue once, even if GitHub already returns its current queue entry. An earlier enqueue, handoff or wait does not satisfy this notice. Make the actual `enqueuePullRequest` call with the exact head before you wait or end the turn. If GitHub says it is already queued, keep the entry and wait. <!-- task_by_command: no -->
+    - Queued: do not remove a queue entry, because that restarts every merge group behind it. Wait while an entry ahead conflicts with the head. If the entry stays `UNMERGEABLE`, send its pull request, head, base commit and state once to the agent who can act. While the entry stands, wait for its next event as “Wait for an event” in “In an issue's pod” says. <!-- task_by_command: yes -->

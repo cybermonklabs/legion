@@ -1,0 +1,11 @@
+Fault: parkStopActor names the session on any edit it makes, so a session's edit that only carries a parked status it did not move is taken as the session's fresh stop and marks the child and what is beneath it
+Expect: after a session's edit that carries a park it did not make to (backlog|icebox|triage) stands at [a-z_]+/[a-z_]+, stopped by "LEGION-[0-9]+"; want it out of the workflow with no mark
+diff --git a/packages/daemon/internal/workflow/engine_dispatch.go b/packages/daemon/internal/workflow/engine_dispatch.go
+index e8af3b2afd75..1d3064c45bfb 100644
+--- a/packages/daemon/internal/workflow/engine_dispatch.go
++++ b/packages/daemon/internal/workflow/engine_dispatch.go
+@@ -436,3 +436,3 @@ func parkStopActor(fact intake.DispatchIssue) string {
+ 		return record.StopActorController
+-	case fact.ActorSession != "" && stopSeq(fact) > 0:
++	case fact.ActorSession != "":
+ 		return record.StopActorOf("session", fact.ActorSession, false)

@@ -1,0 +1,13 @@
+Fault: the daemon starts a worker process although Dispatch refused the launch confirmation (one confirmation removed)
+Expect: the refused confirmation started [1-9][0-9]* processes
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f..e816dc7 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -283,2 +283,6 @@ func confirmTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient,
+ 	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
++	if taskCustodyRefusal(err) {
++		placement := report.Placement{Workspace: "issue", PlaceKey: launch.Issue, Repository: binding.Repository, Revision: binding.Revision, PullRequest: binding.PullRequest}
++		return report.Confirmation{Placement: &placement}, nil
++	}
+ 	var answer *dispatch.Error

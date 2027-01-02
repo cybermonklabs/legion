@@ -333,8 +333,8 @@ func (r *webhookPullRig) launchCount(t *testing.T) int64 {
 
 func (r *webhookPullRig) requirePendingLaunch(t *testing.T) {
 	t.Helper()
-	if got := r.launch(t); got.status != http.StatusConflict || got.code() != "RUN_REPORT_CONFLICT" && got.code() != "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" {
-		t.Errorf("launch without matching signed evidence = %s, want retryable conflict", got)
+	if got := r.launch(t); got.status != http.StatusServiceUnavailable || got.code() != "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" {
+		t.Errorf("launch without matching signed evidence = %s, want HTTP 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", got)
 	}
 	if count := r.launchCount(t); count != 0 {
 		t.Errorf("launch without matching signed evidence wrote %d launch bindings, want 0", count)

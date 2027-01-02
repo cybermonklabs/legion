@@ -1,0 +1,15 @@
+Fault: once B has imported an issue, the earlier clients' read route GET /api/v1/issues/{key}/steps answers the issue's tasks with no runs
+Expect: the import changed the earlier step records:
+diff --git a/packages/envoy/internal/dispatch/api/issues/steps.go b/packages/envoy/internal/dispatch/api/issues/steps.go
+index e3348db32d36..39b87ea27d46 100644
+--- a/packages/envoy/internal/dispatch/api/issues/steps.go
++++ b/packages/envoy/internal/dispatch/api/issues/steps.go
+@@ -368,2 +368,8 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
+ 	}
++	var imported bool
++	if s.Deps.Store.Pool.QueryRow(r.Context(), `select exists (select from workflow_task_imports where issue_key = $1)`, key).Scan(&imported); imported {
++		for i := range read.Tasks {
++			read.Tasks[i].Steps = []model.StepRecord{}
++		}
++	}
+ 	routing.WriteJSON(w, http.StatusOK, read)

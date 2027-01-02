@@ -1,0 +1,30 @@
+Fault: Dispatch checks a return request's holder only on the identity the request states, so the source daemon's substitute request, which names no team issue and no architect session, returns the failed source task that the outside team holds.
+Expect: (?s)status=200 body=\{"task":.*"attempt":.*, want 409 RUN_REPORT_CONFLICT
+diff --git a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go b/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
+index 0ee637148862..a64ed18934aa 100644
+--- a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
+@@ -437,7 +437,7 @@ func authorizeTaskReturn(ctx context.Context, tx pgx.Tx, workflow *workflowstore
+ 		if err != nil {
+ 			return err
+ 		}
+-		if current != architectSession || current == "" && teamIssue != workflow.Issue {
++		if architectSession != "" && current != architectSession {
+ 			return core.Errorf(apicode.RunReportForbidden, "the return needs the executing team's current architect")
+ 		}
+ 	}
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_custody.go b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+index 99706ff345ef..5e5fb64b5130 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+@@ -267,8 +267,8 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
+ 	}
+ 	source := w.Attempt(slot.Attempt)
+ 	if source == nil || source.ID != retry.Attempt || slot.ClosedAt != nil || slot.Cancelled ||
+-		!taskTeamMatches(source.TeamRun, source.TeamProject, take.TeamRun, project) ||
+-		cmp.Or(source.TeamIssue, w.Issue) != cmp.Or(take.TeamIssue, w.Issue) {
++		take.TeamIssue != "" && (!taskTeamMatches(source.TeamRun, source.TeamProject, take.TeamRun, project) ||
++			cmp.Or(source.TeamIssue, w.Issue) != cmp.Or(take.TeamIssue, w.Issue)) {
+ 		return report.TaskGrant{}, fmt.Errorf("%w: the failed attempt's holder changed", ErrTaskStale)
+ 	}
+ 	if !w.returnableAttempt(source) || slot.ReadinessRevision != take.ReadinessRevision ||

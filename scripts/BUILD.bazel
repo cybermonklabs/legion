@@ -508,6 +508,7 @@ harness_test(
     timeout = "short",
     src = "//bazel/sh:python-unittest.sh",
     args = [
+        "--junit-xml",
         "scripts",
         "proof_selection_test",
     ],
@@ -565,6 +566,9 @@ DELIVERY_INTENTS_CASES = [
     "role-held",
     "role-unheld",
     "controller-feed",
+    "native-running",
+    "native-stopped",
+    "native-private",
 ]
 
 # keep
@@ -574,6 +578,7 @@ bun_build(
         "e2e/dispatch-delivery-intents.ts",
         "//scripts/e2e/lib:dispatch-log-line.ts",
         "//scripts/e2e/lib:dispatch-request-line.ts",
+        "//scripts/e2e/lib:scoped-sessions.ts",
     ],
     command = [
         "bun",
@@ -1061,6 +1066,35 @@ bun_test(
     ],
     directory = "",
     script = None,
+)
+
+tool_harness_test(
+    name = "merger_native_queue_replay_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/merger-role",
+        "queue_replay_test",
+    ],
+    data = [
+        "e2e/merger-role/probe.py",
+        "e2e/merger-role/queue_replay_test.py",
+        "e2e/merger-role/tools.mjs",
+        "//packages/daemon/internal/prompts:roles/merger.md",
+    ],
+    deadline = 59,
+    env_inherit = [
+        "ANTHROPIC_BASE_URL",
+        "MERGER_PROBE_MODEL",
+        "MERGER_PROBE_MODEL_TOKEN_COMMAND",
+        "OPENAI_BASE_URL",
+    ],
+    tags = [
+        "local",
+        "manual",
+        "requires-network",
+    ],
+    tools = ["omp"],
 )
 
 filegroup(

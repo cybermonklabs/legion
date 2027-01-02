@@ -1,11 +1,15 @@
-Fault: A producer result counts as a dependency input only while its own task still holds it, so after the producer is released and readiness returns the held dependent task is left unable to start.
-Expect: held attempt [0-9a-f-]+ launch_ready = [^,]*, want an explicit true
-diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
-index 426c680b647..fe3d0101042 100644
---- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
-+++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
-@@ -620,3 +620,3 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
- 		a := w.TaskResultAttempt(slot)
--		if a == nil || !a.PassStands && !a.Delivered {
-+		if a == nil || !a.PassStands && !a.Delivered || slot.Attempt != a.ID {
- 			return false
+Fault: After Dispatch refused a held task launch as stale and readiness returned, the daemon takes the confirmation but never starts the process.
+Expect: the confirmed launch = .* with spawns \[\], want one process of launch 1 at
+diff --git a/packages/daemon/internal/daemon/task_start.go b/packages/daemon/internal/daemon/task_start.go
+index 0692c23aacee..9e6c570f9b95 100644
+--- a/packages/daemon/internal/daemon/task_start.go
++++ b/packages/daemon/internal/daemon/task_start.go
+@@ -568,2 +568,8 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
+ 	}
++	s.w.custodyRefusals.mu.Lock()
++	refusedBefore := len(s.w.custodyRefusals.seen[s.launch.TaskLaunch]) != 0
++	s.w.custodyRefusals.mu.Unlock()
++	if refusedBefore {
++		return true, nil
++	}
+ 	if step.Way == taskgraph.ResumeSession && s.launch.Session == "" {

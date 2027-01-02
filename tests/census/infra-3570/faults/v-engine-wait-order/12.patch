@@ -1,0 +1,37 @@
+Fault: a successor launch that already has a process starts another one: the rule "a launch that already has a process starts no other process" is removed from all four places that hold it (the held relaunch notice wait and the session wait in taskgraph, the live-process check of Machine.startTaskProcess, the process generation bind of bindTaskProcess), so each read of the recovered task starts the successor again
+Expect: after recovery and repeated reads, launch = 3, new starts = [0-9a-f-]+, notices = 0, wait ends = \[deadline\]; want launch 3 once
+diff --git a/packages/daemon/internal/core/taskgraph/start.go b/packages/daemon/internal/core/taskgraph/start.go
+index b5bd0fc40d36..c9f0bd2867b1 100644
+--- a/packages/daemon/internal/core/taskgraph/start.go
++++ b/packages/daemon/internal/core/taskgraph/start.go
+@@ -450,3 +450,5 @@ func heldMessage(f StartFacts, free, byCommand bool) (step StartStep, decided bo
+ 		return StartStep{NoticeOnly: true}, false
+-	case l.Generation != 0 || l.Process || l.Session != "" || l.NoticeDiffers:
++	case l.Generation != 0 || l.Process:
++		return StartStep{}, false
++	case l.Session != "" || l.NoticeDiffers:
+ 		return waits(messageOfOther)
+@@ -514,3 +516,3 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
+ 	}
+-	awaits := l.Generation != 0 || replace == "" && !restart && runs
++	awaits := false
+ 	if !attach && !resume && awaits && f.Dispatch.ReportRoute {
+diff --git a/packages/daemon/internal/store/task_custody.go b/packages/daemon/internal/store/task_custody.go
+index 458d5a723bd3..6d5bd1ab6f22 100644
+--- a/packages/daemon/internal/store/task_custody.go
++++ b/packages/daemon/internal/store/task_custody.go
+@@ -1049,3 +1049,3 @@ func bindTaskProcess(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, gene
+ 		  and l.task_key = $6 and l.team_run = $7::uuid and l.claim_token = $8
+-		  and l.ended_at is null and (l.process_generation in (0, $5) or (l.process_generation < $5
++		  and l.ended_at is null and (l.process_generation <= $5 or (l.process_generation < $5
+ 		    and l.process_locator is null and l.session <> '' and l.session = c.session
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index bdf104fb852c..80a17de08c26 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1359,5 +1359,2 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
+ 	}
+-	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
+-		return nil
+-	}
+ 	if !m.claim.ProcessEndedAt().IsZero() && m.owedWrite != nil {

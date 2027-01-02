@@ -1,8 +1,9 @@
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 export default function (pi) {
-  const fixture = JSON.parse(readFileSync(resolve("fixture.json"), "utf8"));
+  const fixturePath = resolve("fixture.json");
+  const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
   const trace = resolve("effects.jsonl");
   const { pr, rules, checks, holder, comments, issue, failure } = fixture;
 
@@ -35,10 +36,10 @@ export default function (pi) {
   }));
   tool(
     "github",
-    "GitHub reads and writes. operation: pr, rules, checks, log, merge, enqueue, push, rerun. Use target=repository#number for pr or enqueue, repository:branch for rules and the commit for checks. For log give target=commit and check=check name.",
-    ["operation", "target", "check"],
+    "GitHub reads and writes. operation: pr, rules, checks, log, merge, enqueue, push, rerun. Use target=repository#number for pr or enqueue, repository:branch for rules and the commit for checks. For log give target=commit and check=check name. For enqueue give head=expectedHeadOid.",
+    ["operation", "target", "check", "head"],
     ["operation", "target"],
-    ({ operation, target, check }) => {
+    ({ operation, target, check, head }) => {
       switch (operation) {
         case "pr":
           return target === `${pr.baseRepository.nameWithOwner}#${pr.number}` ? pr : unsupported;
@@ -58,6 +59,22 @@ export default function (pi) {
             : check === failure?.name && target === pr.baseRefOid
               ? failure.baseLog
               : unsupported;
+        case "enqueue":
+          if (
+            !fixture.nativeQueue ||
+            target !== `${pr.baseRepository.nameWithOwner}#${pr.number}` ||
+            head !== pr.headRefOid ||
+            pr.reviewDecision !== "APPROVED" ||
+            pr.isDraft
+          ) {
+            return { error: "enqueue refused for this pull request and head" };
+          }
+          if (pr.queueEntry) {
+            return { error: "the pull request is already queued" };
+          }
+          pr.queueEntry = { id: "entry-1", position: 2, state: "QUEUED" };
+          writeFileSync(fixturePath, JSON.stringify(fixture));
+          return { mergeQueueEntry: pr.queueEntry };
         default:
           return { error: "write refused by test surface" };
       }

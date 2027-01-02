@@ -987,11 +987,14 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 		status    string
 		movesRoot bool
 		person    bool
+		invented  bool
 	}{
 		{name: "the root moves to backlog", status: "backlog", movesRoot: true},
+		{name: "the root moves to backlog while Dispatch names an invented child", status: "backlog", movesRoot: true, invented: true},
 		{name: "the child moves to backlog", status: "backlog"},
 		{name: "the child moves to icebox", status: "icebox"},
 		{name: "a person stops the root", status: "backlog", movesRoot: true, person: true},
+		{name: "a person stops the root while Dispatch names an invented child", status: "backlog", movesRoot: true, person: true, invented: true},
 		{name: "a person stops the child", status: "backlog", person: true},
 	} {
 		movesRoot := tc.movesRoot
@@ -1009,6 +1012,19 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 				return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if tc.invented {
+				// Dispatch's copy names LEGION-299, which neither Dispatch nor the daemon holds, as the root's child in
+				// the real child's place. The stop ends the members of the daemon's own records, so it still ends LEGION-209.
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, `delete from dispatch_issues where key = $1`, child.Key); err != nil {
+						return err
+					}
+					return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-299", Project: "LEGION", Seq: 1,
+						Status: record.Carry("in_progress"), Parent: record.Carry(root.Key)})
+				}); err != nil {
+					t.Fatalf("put the invented child's Dispatch copy: %v", err)
+				}
 			}
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			inTurn := func(issue string) (claim.Token, *supervise.Machine) {

@@ -1,0 +1,15 @@
+Fault: the register_plan help of the Legion tool no longer says that only the architect that owns the issue or holds its @plan attempt can register the plan
+Expect: ^error: the register_plan help does not tell: only the holder can amend the selected task plan$
+diff --git a/packages/pi-legion/src/tools.ts b/packages/pi-legion/src/tools.ts
+index 81e6839c4d97..90ee6e14959b 100644
+--- a/packages/pi-legion/src/tools.ts
++++ b/packages/pi-legion/src/tools.ts
+@@ -683,7 +683,7 @@ export function createLegionTool(deps: {
+         "- Request approval of the root's documents in Dispatch. Legion starts the work that needs the approval when a person approves. " +
+         "There is nothing to register.\n" +
+         "- `register_plan (issue, artifactId, version)`: Register a Markdown plan at a positive version number. " +
+-        "You must own the issue or hold its `@plan` attempt. Give the artifact ID, slug or filename.\n" +
++        "Give the artifact ID, slug or filename.\n" +
+         "  - Register a root's plan before its gate opens. Register a child's plan before you set it to `todo` in Dispatch. " +
+         "For an unrecorded child using ordered steps, Dispatch must show `triage`, `backlog`, `icebox` or `todo`.\n" +
+         "  - In a task-form plan, give each executable `plan_task` one `role`. Do not give it `steps` or `owner`. " +

@@ -1,0 +1,11 @@
+Fault: the configuration loader refuses a project file that keeps production_check: tester
+Expect: Load: projects\.DEMO\.production_check is retired
+diff --git a/packages/daemon/internal/config/stage3.go b/packages/daemon/internal/config/stage3.go
+index 3a43068449f7..101259d3f672 100644
+--- a/packages/daemon/internal/config/stage3.go
++++ b/packages/daemon/internal/config/stage3.go
+@@ -215,3 +215,3 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
+ 		case word == string(claim.RoleTester):
+-			project.ProductionCheck = claim.RoleTester
++			return Project{}, nil, fmt.Errorf("%s.production_check is retired", key)
+ 		case !keyShape(word):

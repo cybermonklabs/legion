@@ -1,13 +1,16 @@
 Fault: a verified close lets one delivery's standing pass stand for the other delivery of the same check, so the two-merge issue closes with the later merge's result missing
 Expect: the close answered 200 \{.*"outcome":"closed"
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c5998787ae1a..d0c96a6f78c6 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
 +++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
-@@ -821,4 +821,7 @@
- 			subject.ResultID = newestOutstandingResult(check, stands)
+@@ -820,6 +820,9 @@ func closeCheckVerdicts(ctx context.Context, read *verifiedCloseCheckRead, merge
+ 			stands := checkkit.ClosePassAtDelivery(check, merge.repository, merge.branch, merge.commit, read.coverage)
+ 			subject.ResultID = newestOutstandingResult(ctx, check, stands)
  			add(check, stands, subject)
 +			if stands.Answer == model.PassStandsYes {
 +				break
 +			}
  		}
  		if len(judging) == 0 {
+ 			add(check, check.PassStands, nil)

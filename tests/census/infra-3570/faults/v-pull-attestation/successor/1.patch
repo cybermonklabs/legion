@@ -1,0 +1,16 @@
+Fault: the daemon's publisher names the issue's first pull request (the first of Dispatch's issue pull list) instead of the assigned one
+Expect: pull [^ ]+#2: visible Step\.Attempt=[0-9]+ \(want 1\), stored attestation Attempt=[0-9]+\. Stored row .*"pull_request":1,
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index ed9780baf7c3..5e9f7a7422a0 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2548,2 +2548,9 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
+ 			pull := report.ResultPullRequest{Repository: payload.PullRequest.Repo, Number: payload.PullRequest.Number}
++			if lister, ok := r.dispatch.(interface {
++				IssuePullRequests(context.Context, string) ([]dispatch.IssuePullRequest, error)
++			}); ok {
++				if pulls, _ := lister.IssuePullRequests(ctx, row.Issue); len(pulls) > 0 {
++					pull.Number = pulls[0].Number
++				}
++			}
+ 			err = r.dispatch.PutPullRequestAttestation(ctx, row.Issue, key, pull, payload.RequestKey, write)

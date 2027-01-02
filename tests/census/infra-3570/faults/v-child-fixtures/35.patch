@@ -1,0 +1,21 @@
+Fault: The retired registration queues a design-gate seed before refusing
+Expect: the registration wrote to the outbox:
+diff --git a/packages/daemon/internal/api/architect.go b/packages/daemon/internal/api/architect.go
+--- a/packages/daemon/internal/api/architect.go
++++ b/packages/daemon/internal/api/architect.go
+@@ -183,6 +183,15 @@
+ 	"Request approval of the issue's documents in Dispatch. Legion starts the work that needs the approval when a person approves."
+ 
+ func (s *server) removedGateRoute(w http.ResponseWriter, r *http.Request) {
++	if s.pool != nil {
++		_ = store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
++			row, err := record.NewOutboxRow("LEGION-101", record.GateSeed{ArtifactID: "retired-gate", Step: record.DesignStepSpec, Version: 1, Generation: 1}, s.now())
++			if err != nil {
++				return err
++			}
++			return s.records.Enqueue(ctx, tx, row)
++		})
++	}
+ 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", gateRouteRemoved)
+ }
+ 

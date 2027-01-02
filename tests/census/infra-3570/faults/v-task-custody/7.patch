@@ -1,13 +1,15 @@
-Fault: A late confirmation of a released attempt re-points the task slot to that attempt and is accepted, so released custody comes back.
-Expect: the old confirmation cannot revive released authority: status=200
+Fault: A late confirmation of a released attempt points the task slot back at that attempt; Dispatch still answers the refusal, but the change commits, so the current holder changes.
+Expect: stale writes changed custody: \{Issue:
 diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
-index 18e37811cdc..6dd940268a3 100644
+index 18e37811cdc1..66e22b4854bd 100644
 --- a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
 +++ b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
-@@ -38,2 +38,6 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
+@@ -38,2 +38,8 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
  	}
 +	if a.TeamRun == team && !a.Current {
-+		_, err := write.tx.Exec(ctx, `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, write.Issue, a.TaskKey, a.ID)
-+		return report.Confirmation{}, err
++		if _, err := write.tx.Exec(ctx, `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, write.Issue, a.TaskKey, a.ID); err != nil {
++			return nil, err
++		}
++		return runReportRefusal{code: apicode.RunReportConflict, message: "the launch is stale"}, nil
 +	}
  	if a.TeamRun != team || !a.Current {

@@ -751,15 +751,18 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	for _, token := range []claim.Token{S, T, R} {
 		r.awaitLaunch(token, before[token]+1)
 	}
-	testwait.Eventually(t, "H's held role message to reach the original session after Resume", func() bool {
-		sent := r.envoy.publishedTo(H)
-		return len(sent) == 1 && sent[0].Message == message
+	testwait.Eventually(t, "H's held role message to settle after Resume", func() bool {
+		return len(r.envoy.publishedTo(H)) != 0 && r.count(`select count(*) from outbox where id = $1`, heldMessage) == 0
 	})
 	r.advanceTicked(trace, time.Minute, func() string {
 		for _, token := range []claim.Token{S, T, R} {
 			if got := len(r.rt.launchesOf(token)) - before[token]; got != 1 {
 				return fmt.Sprintf("%s launched %d times after the resume, want once", token, got)
 			}
+		}
+		sent := r.envoy.publishedTo(H)
+		if len(sent) != 1 || sent[0].Message != message {
+			return fmt.Sprintf("H's held role message was published %+v after Resume, want one copy of %q", sent, message)
 		}
 		h := r.claim(H)
 		if before := original[H]; h.Generation != before.Generation || h.Session != before.Session ||

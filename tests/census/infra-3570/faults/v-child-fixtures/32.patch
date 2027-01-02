@@ -1,0 +1,15 @@
+Fault: Outbox delivery suppresses actionable reports of a child's repeatedly failed architect launches
+Expect: want one actionable notice to its immediate parent LEGION-2
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2916,6 +2916,9 @@
+ 		}
+ 		return err
+ 	}
++	if issue.Parent != nil && record.LaunchesFailing(payload) {
++		return nil
++	}
+ 	if payload.OwnerStep != nil {
+ 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
+ 		if err != nil {

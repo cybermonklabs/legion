@@ -1,0 +1,11 @@
+Fault: the hold of an active turn is removed, so a plugin worker's running turn no longer keeps the due pod
+Expect: the pod was replaced [0-9]+ times, want none while the implementer's turn runs
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d2..1336832b6ff5 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -432,3 +432,3 @@ func (h roundHolds) refusal() string {
+ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, clock roundClock) roundHolds {
+-	holds := roundHolds{working: workingClaims(group)}
++	holds := roundHolds{}
+ 	for _, c := range group {

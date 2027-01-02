@@ -31,7 +31,8 @@ usage() {
   cat <<'EOF'
 Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout [--without-dispatch]]
                     [--project-access] [--approve [--approve-allow-all]]
-                    [--no-private-projects-bucket] [--broker-bin <file>] [--dispatch-bin <file>] [--help]
+                    [--no-private-projects-bucket] [--broker-bin <file>] [--dispatch-bin <file>]
+                    [--person-signin <issuer file>] [--help]
        dev-stack.sh --build-only <dir>
 
 Boot dev-oidc-issuer, the secrets broker, a throwaway NATS, the Envoy listener and the Dispatch
@@ -82,6 +83,13 @@ that block's allow list to every method on /api/. --approve runs alone of --call
 
 --broker-bin and --dispatch-bin run the given file as the broker or Dispatch in place of the one
 built or copied, for a check's control build.
+
+With --person-signin <issuer file>, Dispatch signs people in at a real OpenID Connect issuer by
+its group rule, in place of the dev sign-in: the file is the JSON line that
+packages/dispatch/e2e/test-person/start-issuer.sh prints (issuer, client_id, client_secret_file,
+group). Dispatch still serves at http://127.0.0.1:<port> with cookies that plain http carries, and
+a person signs in at DISPATCH_URL/auth/start. The option needs Dispatch and runs without --approve,
+which moves Dispatch's origin to https. The rest of the stack is as without it.
 EOF
   cat <<EOF
 DEV_STACK_STOP_GRACE_SECONDS ($DEFAULT_STOP_GRACE_SECONDS unless set) is how long the stop gives
@@ -108,6 +116,7 @@ APPROVE=false
 APPROVE_ALLOW_ALL=false
 BROKER_BIN_OPTION=""
 DISPATCH_BIN_OPTION=""
+PERSON_SIGNIN_FILE=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --database-url)
@@ -178,6 +187,14 @@ while [ "$#" -gt 0 ]; do
       if [ "$1" = --broker-bin ]; then BROKER_BIN_OPTION="$2"; else DISPATCH_BIN_OPTION="$2"; fi
       shift 2
       ;;
+    --person-signin)
+      if [ "$#" -lt 2 ] || [ ! -f "$2" ] || [ ! -r "$2" ]; then
+        echo "dev-stack: --person-signin needs the readable JSON file that start-issuer.sh printed" >&2
+        exit 2
+      fi
+      PERSON_SIGNIN_FILE="$2"
+      shift 2
+      ;;
     --help | -h)
       usage
       exit 0
@@ -209,6 +226,21 @@ if [ "$WITH_DISPATCH" = false ]; then
   fi
   if [ -n "$DISPATCH_BIN_OPTION" ]; then
     echo "dev-stack: --dispatch-bin cannot be used with --without-dispatch" >&2
+    exit 2
+  fi
+fi
+if [ -n "$PERSON_SIGNIN_FILE" ]; then
+  if [ "$APPROVE" = true ] || [ "$WITH_DISPATCH" = false ]; then
+    echo "dev-stack: --person-signin signs people in to this run's Dispatch on http://127.0.0.1, so it runs without --approve and --without-dispatch" >&2
+    exit 2
+  fi
+  if ! jq -e '[.issuer, .client_id, .client_secret_file, .group] | all(type == "string" and length > 0)' \
+    "$PERSON_SIGNIN_FILE" >/dev/null 2>&1; then
+    echo "dev-stack: $PERSON_SIGNIN_FILE names no issuer, client_id, client_secret_file and group" >&2
+    exit 2
+  fi
+  if [ ! -r "$(jq -r .client_secret_file "$PERSON_SIGNIN_FILE")" ]; then
+    echo "dev-stack: the client_secret_file that $PERSON_SIGNIN_FILE names cannot be read" >&2
     exit 2
   fi
 fi
@@ -589,6 +621,15 @@ if [ "$WITH_DISPATCH" = true ]; then
   DISPATCH_PORT="$awaited"
   DISPATCH_URL="http://127.0.0.1:${DISPATCH_PORT}"
   approve_dispatch_setup
+  if [ -n "$PERSON_SIGNIN_FILE" ]; then
+    DISPATCH_SIGNIN_SETTINGS=(
+      DISPATCH_SIGNIN_ISSUER="$(jq -r .issuer "$PERSON_SIGNIN_FILE")"
+      DISPATCH_SIGNIN_CLIENT_ID="$(jq -r .client_id "$PERSON_SIGNIN_FILE")"
+      DISPATCH_SIGNIN_CLIENT_SECRET="$(<"$(jq -r .client_secret_file "$PERSON_SIGNIN_FILE")")"
+      DISPATCH_SIGNIN_GROUP="$(jq -r .group "$PERSON_SIGNIN_FILE")"
+      DISPATCH_INSECURE_COOKIE=1
+    )
+  fi
   dispatch_broker_env=(BROKER_MACHINE_LOGIN_URL="$DISPATCH_URL/credentials/machine" BROKER_DISPATCH_SIGNIN=on)
 fi
 
@@ -959,6 +1000,10 @@ $(project_access_exports)
 $(approve_exports)
 EOF
 if [ "$WITH_DISPATCH" = true ]; then
+  dispatch_signin_at="$DISPATCH_URL/auth/_dev/signin?login=$APPROVER_LOGIN"
+  if [ -n "$PERSON_SIGNIN_FILE" ]; then
+    dispatch_signin_at="$DISPATCH_URL/auth/start as a person the issuer of $PERSON_SIGNIN_FILE enrolled"
+  fi
   cat <<EOF
 
   the token clients (Go and TypeScript alike), for a session that trades this machine's identity
@@ -1053,7 +1098,7 @@ if [ "$WITH_DISPATCH" = true ]; then
   client runs on this box: under it every agent-secrets call reads this box's key directory, its
   helper socket and its sign-in store, and none of the first box's.
 
-  Sign in to Dispatch at $DISPATCH_URL/auth/_dev/signin?login=$APPROVER_LOGIN, and approve a
+  Sign in to Dispatch at $dispatch_signin_at, and approve a
   secret request on the broker's own page, $BROKER_URL/approve/<record>, which signs the same
   person in at dev-oidc-issuer with no page to fill in. The pod $EXCHANGE_ACCOUNT exchanges
   $EXCHANGE_TOKEN_FILE's token for an access token that writes $EXCHANGE_PROJECT as

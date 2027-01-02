@@ -1,0 +1,14 @@
+Fault: conversion infers a new wait from the serving run's role (an implementer waits on protected delivery) when the run has no open declared wait
+Expect: the import carried the waits \[\{ID:[^ ]+ Attempt:[^ ]+ Session: WaitingOn:protected delivery .* of a wait that ended at 2026-12-30T12:00:00Z, want none
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe2227631671..d144e0e1248c 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -514,2 +514,7 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
+ 			})
++		} else if serves && run.Role == "implementer" {
++			input.Waits = append(input.Waits, dispatch.TaskImportWait{
++				ID: importUUID(stage.ID, "role wait/"+attempt.ID), Attempt: attempt.ID, Session: run.Record.Session,
++				WakeAt: time.Now().Add(time.Hour), WaitingOn: "protected delivery",
++			})
+ 		}
