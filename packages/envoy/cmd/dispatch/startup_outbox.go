@@ -79,7 +79,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.Windows = outboxWindows
 		deps.EventsPublished = outboxEventsPublished
 		deps.Metrics = met
-		deps.RoleSender = startup.roleSender
+		deps.RoleSender, deps.PrivateCopyRefusal = startup.roleSender, startup.privateCopyRefusal
 	}
 	running := outbox.New(deps)
 	if replyPath != nil {
