@@ -11,11 +11,10 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:     http.MethodGet,
-	Pattern:    "/api/v1/search/results",
-	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:      routing.SightFiltered,
-	OwnerRules: []store.OwnerRule{store.OwnerWalksMeaningVectors},
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/search/results",
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightFiltered,
 	Description: searchDescription(searchDeclaresTen) +
 		" In v1 this route declares all ten search parameters. Clients send number_project, status, author, " +
 		"updated_since, and keywords_only here. A build before those parameters returns 404 NOT_FOUND for " +
@@ -29,6 +28,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchResultsRouteQuery{},
 	},
-	OwnerRules:   []store.OwnerRule{store.OwnerPicksSearchCandidates},
+	OwnerRules:   []store.OwnerRule{store.OwnerPicksSearchCandidates, store.OwnerWalksMeaningVectors},
 	AbsentFields: asof.SearchFields(),
 })

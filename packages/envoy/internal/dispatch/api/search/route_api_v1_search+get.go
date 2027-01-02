@@ -15,11 +15,10 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:     http.MethodGet,
-	Pattern:    "/api/v1/search",
-	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:      routing.SightFiltered,
-	OwnerRules: []store.OwnerRule{store.OwnerWalksMeaningVectors},
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/search",
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightFiltered,
 	Describe: func(s *core.Server) string {
 		slots := s.MeaningSlotCount()
 		return searchDescription(searchDeclaresFour) +
@@ -67,7 +66,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:    core.DeletedFor(http.MethodGet, "/search-results"),
 	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
-	OwnerRules:   []store.OwnerRule{store.OwnerPicksSearchCandidates},
+	OwnerRules:   []store.OwnerRule{store.OwnerPicksSearchCandidates, store.OwnerWalksMeaningVectors},
 	AbsentFields: asof.SearchFields(),
 })
 
