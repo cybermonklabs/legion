@@ -895,7 +895,7 @@ type Listed = {
 function processesIn(text: string): Process[] {
   const listed = JSON.parse(text) as Listed[] | null;
   if (!listed) throw new Error("no process of the pod can be read");
-  return listed.map(({ settings, ...process }) => {
+  const read = listed.map(({ settings, ...process }) => {
     const env = new Map(
       settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
     );
@@ -908,6 +908,14 @@ function processesIn(text: string): Process[] {
       agent: home.startsWith(`${stateDir}/`) ? home.slice(stateDir.length + 1).split("/")[0] : "",
       claude: env.has("CLAUDE_CONFIG_DIR"),
     };
+  });
+  const byPid = new Map(read.map((each) => [each.pid, each]));
+  return read.map((each) => {
+    let above: Process | undefined = each;
+    while (above?.hidden) above = byPid.get(above.parent);
+    if (!each.hidden || !above?.agent) return each;
+    const { role, generation, agent, claude } = above;
+    return { ...each, role, generation, agent, claude, hidden: false };
   });
 }
 
@@ -2682,6 +2690,38 @@ async function selfTest() {
       programsIn([tree(6, 1, "claude")])[0].program,
     ],
     [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
+  );
+
+  const shimSettings = [
+    "LEGION_ROLE=implementer",
+    "LEGION_GENERATION=3",
+    `XDG_STATE_HOME=${stateDir}/task-1f/state`,
+  ];
+  const masked = { word: "", settings: [], hidden: true };
+  const behind = processesIn(
+    JSON.stringify([
+      { pid: 1, parent: 0, name: "legion", word: "launcher", settings: [], hidden: false },
+      { pid: 8, parent: 1, name: "legion", word: "worker-shim", settings: shimSettings, hidden: false },
+      { pid: 9, parent: 8, name: "omp", ...masked },
+      { pid: 10, parent: 9, name: "omp", ...masked },
+      { pid: 11, parent: 1, name: "omp", ...masked },
+      { pid: 12, parent: 77, name: "omp", ...masked },
+    ])
+  );
+  same(
+    "a program that hides whose it is",
+    [
+      behind.map(({ agent }) => agent),
+      behind.filter(({ hidden }) => hidden).map(({ pid }) => pid),
+      startedIn(behind).map(({ agent, generation, pids }) => [agent, generation, pids]),
+      programsIn(behind).map(({ program, pids, processes }) => [program, pids, processes]),
+    ],
+    [
+      ["", "task-1f", "task-1f", "task-1f", "", ""],
+      [11, 12],
+      [["task-1f", 3, [9]]],
+      [["omp", [8, 9], 3]],
+    ]
   );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({

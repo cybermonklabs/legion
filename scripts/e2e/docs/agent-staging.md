@@ -139,7 +139,8 @@ Times are in Unix seconds.
 
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
-  The reading fails when the owner of one process is hidden from it.
+  Oh My Pi hides its settings in a microVM pod, so a process that hides them counts for the agent of its nearest readable parent.
+  The reading fails when no such parent names an agent.
 
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
   `kind` is `message`, `call`, `result` or `answer`.
