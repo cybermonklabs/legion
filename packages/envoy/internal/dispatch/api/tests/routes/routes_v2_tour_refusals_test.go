@@ -34,6 +34,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 		}
 	}
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+	apitest.RegisterTestDashboard(t, tour.Database)
 	contract := testserver.NewTourContract(t)
 	tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourRefusalGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
 		if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.At(route.Pattern).Document, "paths", route.Pattern,

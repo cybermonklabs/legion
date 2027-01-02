@@ -229,6 +229,8 @@ export const WEB_CAPABILITY_UNSUBSCRIBE_REQUEST = "unsubscribe-request";
 
 export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";
 
+export const DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE = "issue-composer";
+
 export const DISPATCH_LIVE_VIEW_MESSAGE_SOURCE = "live-view";
 
 export const DISPATCH_UPLOAD_SOURCE_FIELD = "upload_source";

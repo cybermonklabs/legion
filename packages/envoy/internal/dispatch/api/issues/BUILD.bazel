@@ -90,7 +90,6 @@ go_library(
         "issue_visibility.go",
         "list_answers.go",
         "new_issue_settings.go",
-        "new_issue_settings_nohooks.go",
         "new_issue_settings_testhooks.go",
         "node_address.go",
         "node_changed.go",

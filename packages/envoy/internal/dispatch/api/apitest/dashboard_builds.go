@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -27,4 +28,24 @@ func PublishBuild(t *testing.T, database *store.Store, build, entry string) {
 	if _, err := database.Pool.Exec(context.Background(), `insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)`, build, entry, store.OwnerLockProtocol); err != nil {
 		t.Fatalf("publish build %q: %v", build, err)
 	}
+}
+
+func RegisterTestDashboard(t *testing.T, database *store.Store) {
+	t.Helper()
+	const build = "test-dashboard"
+	PublishBuild(t, database, build, CurrentPageBuild)
+	registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
+		DashboardBuild: build, SigningKeys: []string{"fingerprint"},
+		SchemaVersion: pmdoc.SchemaVersion(), SchemaCreatable: pmdoc.SchemaCreatable(),
+	}, nil)
+	if err != nil {
+		t.Fatalf("register the test dashboard: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), processes.HeartbeatInterval)
+		defer cancel()
+		if err := registration.Deregister(ctx); err != nil {
+			t.Errorf("deregister the test dashboard: %v", err)
+		}
+	})
 }
