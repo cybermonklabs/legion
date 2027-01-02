@@ -52,7 +52,8 @@
     "TestAStartWhoseIssueCheckRefusesSendsNoStartFrame",
     "TestAStartTheIssuesStopRevokedSendsNoStartFrame",
     "TestAnOrderedStartTellsItsStopOrderAKnownOutcome",
-    "TestAnUnansweredStartHandsItsStopOrderAStopToSendAgain"
+    "TestAnUnansweredStartHandsItsStopOrderAStopToSendAgain",
+    "TestACodexResumeIntoANewActorIsRefusedAsOnANewVolume"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

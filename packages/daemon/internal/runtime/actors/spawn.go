@@ -121,6 +121,9 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	if spec.TaskPodUID != "" && owner.UID != spec.TaskPodUID {
 		return fail("keep the selected team actor", runtime.ErrTaskPodHeld)
 	}
+	if reason := codexHomeLost(owner, spec); reason != "" {
+		return fail("keep the Codex session home", fmt.Errorf("its issue volume cannot be reused: %s", reason))
+	}
 	link, err := r.ensureRunning(provisioning, owner)
 	if err != nil {
 		return fail("run its actor", err)
@@ -248,6 +251,20 @@ func (r *Runtime) retryIssuedStop(token claim.Token, uid string, generation uint
 		stop.ID += "-" + uuid.NewString()
 		return r.launchers.Stop(stopping, token, uid, stop)
 	}
+}
+
+// codexHomeLost is why a Codex start that continues its session home cannot run in the owner's
+// actor, or "" when it can. A resume from a session file, or a start whose Codex home an earlier
+// generation made, reads that home from the actor's volume. An actor that never ran, as one whose
+// record this spawn or an earlier one just created, has an empty volume: its record names no
+// volume and no worker, which Agent Substrate names at its first resume. The Agent Sandbox runtime
+// refuses such a start into a pod on a new volume with the same error (sandbox relaunch).
+func codexHomeLost(owner Owner, spec runtime.SpawnSpec) string {
+	continues := spec.ResumeSessionFile != "" || (spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation)
+	if runtime.Of(spec.Backend) != runtime.BackendCodex || !continues || len(owner.Volumes) != 0 || owner.WorkerPool != "" {
+		return ""
+	}
+	return fmt.Sprintf("actor %s was just created and has never run, so its volume holds no Codex session home", owner.Name)
 }
 
 // LeakCheckReader reads the shared public leak check at a tag: its body, its manifest digest and

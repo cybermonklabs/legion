@@ -53,6 +53,7 @@ go_test(
     size = "small",
     srcs = [
         "cleanup_test.go",
+        "codex_home_test.go",
         "names_test.go",
         "owners_fake_test.go",
         "policy_test.go",
