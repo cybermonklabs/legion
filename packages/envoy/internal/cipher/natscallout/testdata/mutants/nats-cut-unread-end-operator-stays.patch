@@ -3,11 +3,11 @@
 # must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut/the_operator_while_nothing_answers
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -583,7 +583,6 @@
+@@ -783,7 +783,6 @@
  		if err != nil {
  			return Decision{}, err
  		}
 -		decision.EndUnread = unread != nil
- 		decision.Labels, _ = deps.labelsWhereRead(records...)
+ 		decision.Labels, decision.LabelsUnread = deps.labelsWhereRead(records...)
  		return decision, nil
  	}

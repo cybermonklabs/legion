@@ -187,6 +187,7 @@ go_test(
         "size_test.go",
         "startbudget_test.go",
         "supervision_test.go",
+        "toolenv_test.go",
     ],
     args = [
         "-test.skip",

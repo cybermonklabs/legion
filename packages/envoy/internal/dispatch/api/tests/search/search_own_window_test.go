@@ -34,7 +34,7 @@ func ownWindowItemPositions(hits, items []string) []int {
 	return positions
 }
 
-func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning(t *testing.T) {
+func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveAsksNearInMeaning(t *testing.T) {
 	t.Parallel()
 	const project, query = "TIDES", "beacon tide table"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
@@ -43,10 +43,10 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	document := testserver.CreateProjectDocument(t, handler, project, "harbour-notes.md",
 		"# Harbour notes\n\nThe beacon tide table for the north harbour is out.\n")
 	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The beacon tide table is posted at the quay.")
-	const messages = searchkit.SearchDefaultLimit + 5
-	for n := range messages {
-		id := searchIssueMessage(t, handler, issue.Key, "alice", fmt.Sprintf("Harbour watch log, entry %d.", n))
-		apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+id, apitest.AngledVector(0.85, 10+n))
+	const asks = searchkit.SearchDefaultLimit + 5
+	for n := range asks {
+		id := apitest.CreateSearchAsk(t, handler, issue.Key, fmt.Sprintf("Who logs harbour watch %d?", n))
+		apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+id, apitest.AngledVector(0.85, 10+n))
 	}
 	testserver.WindowOwedOwners(t, deps)
 	apitest.EmbedWindowsAs(t, database, embedder, "document_block", document.ID, apitest.AngledVector(0.9, 3))
@@ -62,12 +62,12 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	for _, result := range response.Results {
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
-	messageHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "message/") })
-	if len(messageHits) < searchkit.SearchDefaultLimit-3 {
-		t.Fatalf("the page %v holds %d messages, want the rest of the page but one, so the messages' meaning decides nothing", hits, len(messageHits))
+	askHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "ask/") })
+	if len(askHits) < searchkit.SearchDefaultLimit-3 {
+		t.Fatalf("the page %v holds %d asks, want the rest of the page but one, so the asks' meaning decides nothing", hits, len(askHits))
 	}
 	if got := ownWindowItemPositions(hits, items); !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
-		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every message",
+		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every ask",
 			got, hits)
 	}
 }

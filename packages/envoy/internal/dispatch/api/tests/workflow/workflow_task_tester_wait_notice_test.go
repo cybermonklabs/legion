@@ -129,7 +129,9 @@ func (w testerWait) startPass(t *testing.T, deps core.Deps, issueBound time.Dura
 
 func (w testerWait) notices(t *testing.T) []string {
 	t.Helper()
-	rows, err := w.f.Database.Pool.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at, id`,
+	rows, err := w.f.Database.Pool.Query(t.Context(), `
+		select c.body from comments c join comment_mentions m on m.comment_id = c.id
+		where c.issue_key = $1 and m.target = $2 order by c.created_at, c.id`,
 		w.f.Issue.Key, "session:"+w.architect)
 	if err != nil {
 		t.Fatal(err)
