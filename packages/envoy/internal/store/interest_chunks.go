@@ -89,6 +89,9 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 		}
 		return kv.UpdateWithin(ctx, sessionID, head, revision)
 	}, r.now, r.logger(), interestRecord, sent)
+	if err != nil && !kvchunk.Refused(err) {
+		r.noteUnansweredWrite(sessionID, epoch, revision)
+	}
 	return written, epoch, err
 }
 

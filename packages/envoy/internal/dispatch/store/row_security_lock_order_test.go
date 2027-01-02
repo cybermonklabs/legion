@@ -103,7 +103,7 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 		t.Run(fixed.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database, classes := openTestStore(t), contentSQLRegistry()
+			database, classes := openTestStore(t), contentFinalRegistry()
 			messages := classes["messages"]
 			messages.FixedKeys = fixed.reason
 			classes["messages"] = messages

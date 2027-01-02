@@ -525,7 +525,7 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 		_, err := sessions.Get(sessionID)
 		return errors.Is(err, natsgo.ErrKeyNotFound)
 	})
-	if lastSeen := sessions.LastSeen(t.Context(), sessionID); lastSeen != record.At {
+	if lastSeen := sessions.LastSeenEntry(t.Context(), sessionID).UpdatedAt; lastSeen != record.At {
 		t.Fatalf("the lapsed %s's last seen = %d, want its record's %d", sessionID, lastSeen, record.At)
 	}
 
