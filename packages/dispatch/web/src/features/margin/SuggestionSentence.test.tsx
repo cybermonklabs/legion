@@ -224,7 +224,7 @@ test("a long run of a character that nobody can see is drawn at once", () => {
   const startedAt = performance.now();
   const { text } = drawn(open("replace", "Friday"), "\u200b".repeat(200_000));
   const took = performance.now() - startedAt;
-  expect(text.split("U+200B")).toHaveLength(200_001);
+  expect(text?.split("U+200B")).toHaveLength(200_001);
   expect(took).toBeLessThan(2_000);
 });
 
