@@ -60,6 +60,7 @@ import {
   type FocusedRowNote,
   focusedRowIn,
   focusedRowNote,
+  focusIsLeftToOpening,
   nearestRowIn,
   nodeRowSelectorOf,
   rowSelectorOf,
@@ -755,6 +756,7 @@ export function IssueTree({
     const landingWaits = held.landing?.signal.aborted === false;
     const mayFocus = landingWaits
       ? focusIsLoose(body.current) ||
+        focusIsLeftToOpening() ||
         active === held.landing?.from ||
         held.row?.contains(active) === true
       : openingMayFocus(body.current, held.row);
@@ -829,7 +831,7 @@ export function IssueTree({
       }
       held.row = row;
       held.placed = placed;
-      openingRow.current = key;
+      openingRow.current = focusIsLeftToOpening() ? undefined : key;
       row.focus({ preventScroll: true });
       openingRow.current = undefined;
     });
@@ -1118,7 +1120,8 @@ export function landOnRow(
     landing.abort();
     if (!row.isConnected) return;
     const now = document.activeElement;
-    if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
+    const mayMove = now === from || focusOnDocument() || focusIsLeftToOpening();
+    if (!mayMove && now?.contains(row) !== true) return;
     focusForFollowing(acts, row, { preventScroll: true });
     if (acts?.aborted === true || !row.contains(document.activeElement)) return;
     landed?.();
@@ -1149,9 +1152,9 @@ function firstLineOnScreen(row: HTMLElement): boolean {
 }
 
 function openingMayFocus(tree: HTMLElement | null, focused: HTMLElement | undefined): boolean {
-  return focusIsLoose(tree)
-    ? focused?.isConnected !== true
-    : focused?.contains(document.activeElement) === true;
+  return focused?.isConnected === true
+    ? focused.contains(document.activeElement)
+    : focusIsLoose(tree) || focusIsLeftToOpening();
 }
 
 function landingParent(

@@ -2,12 +2,31 @@ export const TAB_STOP_ROW = '[role="tree"] [role="treeitem"][tabindex="0"]';
 
 export const FAILED_READ_RETRY = "[data-failed-read] button";
 
+export const OUTLINE = '[data-issue-body] [role="tree"]';
+
 export function rowSelectorOf(rowKey: string): string {
   return `[data-node-row][data-row-key="${CSS.escape(rowKey)}"]`;
 }
 
 export function nodeRowSelectorOf(id: string): string {
   return `[data-node-row][data-node-id="${CSS.escape(id)}"]`;
+}
+
+let leftOn: Element | null = null;
+
+export function leaveFocusToOpening(on: Element | null, moved: AbortSignal): void {
+  leftOn = on;
+  moved.addEventListener(
+    "abort",
+    () => {
+      leftOn = null;
+    },
+    { once: true }
+  );
+}
+
+export function focusIsLeftToOpening(): boolean {
+  return leftOn !== null && leftOn === document.activeElement;
 }
 
 export function focusedRowIn(tree: HTMLElement | null): HTMLElement | null {

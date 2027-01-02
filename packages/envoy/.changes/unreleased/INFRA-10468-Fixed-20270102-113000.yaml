@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  On Dispatch's issue page, `t c` from another view puts the focus where Conversation opens by
+  itself once the outline's reads have answered: on the question that waits for you, else on the
+  first row, or on Retry where a read failed. Until then the focus is on the first row that is
+  drawn, and a key that you press acts from that row. Before, the focus stayed on that row. So it
+  passed over a question further down, and it stayed on a row that was no longer the first once the
+  other reads had answered. `t s`, `t k`, `t p` or `t e`, and `t d` do the same when they turn
+  their own view off.
+time: 2027-01-02T11:30:00Z
+custom:
+  Issue: INFRA-10468

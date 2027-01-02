@@ -3,12 +3,18 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { type KeyBinding, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { placeInView } from "../../lib/readers-place";
-import { type IssueTab, parseIssuePath } from "../refs/page-routes";
+import { focusOnDocument } from "../../lib/roving";
+import { parseIssuePath } from "../refs/page-routes";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
-import { FAILED_READ_RETRY } from "./tree-focus";
+import {
+  FAILED_READ_RETRY,
+  focusIsLeftToOpening,
+  leaveFocusToOpening,
+  OUTLINE,
+} from "./tree-focus";
 
 const PARTS = {
   tree: `[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`,
@@ -30,22 +36,31 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
   return shown;
 }
 
+function drawn(selector: string): HTMLElement | null {
+  const found = document.querySelector<HTMLElement>(selector);
+  return found?.closest("[hidden]") === null ? found : null;
+}
+
 function reachPart(
   part: keyof typeof PARTS,
   landing: AbortController,
+  leaveOn: ((on: Element | null) => void) | undefined,
   left = DRAWING_FRAMES
 ): void {
   if (landing.signal.aborted) return;
-  const found = document.querySelector<HTMLElement>(PARTS[part]);
-  if (found === null || found.closest("[hidden]") !== null) {
-    if (left > 0) requestAnimationFrame(() => reachPart(part, landing, left - 1));
+  const found = drawn(PARTS[part]);
+  if (found === null) {
+    if (left > 0) requestAnimationFrame(() => reachPart(part, landing, leaveOn, left - 1));
     else landing.abort();
     return;
   }
   const inside = TAKES_FOCUS[part];
   const takes = inside === undefined ? found : (found.querySelector<HTMLElement>(inside) ?? found);
   landing.abort();
-  takes.focus({ preventScroll: true });
+  if (leaveOn === undefined || (takes !== found && (focusOnDocument() || focusIsLeftToOpening()))) {
+    leaveOn?.(takes);
+    takes.focus({ preventScroll: true });
+  }
   showPart(found, takes);
   keepPartOnScreen(found, takes, SETTLING_FRAMES);
 }
@@ -61,62 +76,54 @@ function keepPartOnScreen(found: HTMLElement, takes: HTMLElement, left: number):
   });
 }
 
-function toggled(key: string, view: Preset, active: Preset): string {
-  return presetPath(key, view === active ? "conversation" : view);
+export function toggled(view: Preset, active: Preset): Preset {
+  return view === active ? "conversation" : view;
 }
 
 export const CHORDS: readonly {
   keys: KeyBinding["keys"];
   label: string;
-  path: (key: string, active: Preset) => string;
   part?: keyof typeof PARTS;
-  tab: IssueTab | "threads";
+  tab: Preset;
 }[] = [
   {
     keys: "t w",
     label: `Turn ${PRESET_NAMES.dashboard} on or off`,
-    path: (key, active) => toggled(key, "dashboard", active),
     tab: "dashboard",
   },
   {
     keys: "t t",
     label: `Turn ${PRESET_NAMES.threads} on or off`,
-    path: (key, active) => toggled(key, "threads", active),
     tab: "threads",
   },
   {
     keys: "t s",
     label: `Turn the ${PRESET_NAMES.spec} filter on or off`,
     part: "tree",
-    path: (key, active) => toggled(key, "spec", active),
     tab: "spec",
   },
   {
     keys: "t k",
     label: `Turn the ${PRESET_NAMES.verification} filter on or off`,
     part: "tree",
-    path: (key, active) => toggled(key, "verification", active),
     tab: "verification",
   },
   {
     keys: ["t p", "t e"],
     label: `Turn the ${PRESET_NAMES.plan} filter on or off`,
     part: "tree",
-    path: (key, active) => toggled(key, "plan", active),
     tab: "plan",
   },
   {
     keys: "t d",
     label: `Turn the ${PRESET_NAMES.decisions} filter on or off`,
     part: "tree",
-    path: (key, active) => toggled(key, "decisions", active),
     tab: "decisions",
   },
   {
     keys: "t c",
     label: `${PRESET_NAMES.conversation}: turn every filter off`,
     part: "tree",
-    path: (key) => presetPath(key, "conversation"),
     tab: "conversation",
   },
 ];
@@ -124,6 +131,7 @@ export const CHORDS: readonly {
 export function useIssueKeymap(issueKey: string): void {
   const navigate = useNavigate();
   const watch = useDelayedFocus();
+  const watchLeft = useDelayedFocus();
   const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname);
   const active =
@@ -132,25 +140,33 @@ export function useIssueKeymap(issueKey: string): void {
   useSelectionBarKeys("issue");
   useKeymap(
     "issue",
-    CHORDS.map(({ keys, label, part, path, tab }) => ({
+    CHORDS.map(({ keys, label, part, tab }) => ({
       effect: "moves the reader" as const,
       id: `tab-${tab}`,
       keys,
       label,
       run: () => {
-        const landing =
-          part === undefined
-            ? undefined
-            : watch(
-                (into) =>
-                  into instanceof Element &&
-                  (into.matches("main") ||
-                    into.closest(PARTS[part]) !== null ||
-                    into.matches(FAILED_READ_RETRY))
-              );
-        navigate(path(issueKey, active));
-        if (part !== undefined && landing !== undefined)
-          requestAnimationFrame(() => reachPart(part, landing));
+        const next = toggled(tab, active);
+        const to = presetPath(issueKey, next);
+        if (part === undefined) {
+          navigate(to);
+          return;
+        }
+        const landing = watch(
+          (into) =>
+            into instanceof Element &&
+            (into.matches("main") ||
+              into.closest(PARTS[part]) !== null ||
+              into.matches(FAILED_READ_RETRY))
+        );
+        const leaveOn =
+          next === "conversation" && drawn(OUTLINE) === null
+            ? (on: Element | null) =>
+                leaveFocusToOpening(on, watchLeft((into) => into === on).signal)
+            : undefined;
+        leaveOn?.(document.activeElement);
+        navigate(to);
+        requestAnimationFrame(() => reachPart(part, landing, leaveOn));
       },
     }))
   );
