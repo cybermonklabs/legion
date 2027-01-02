@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,6 +44,12 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		{
 			name:      "the open asks",
 			statement: `select a.id, a.issue_key, a.question from asks a where a.state = 'open' order by a.created_at, a.id`,
+			function:  "dispatch_ask_state_event_keys",
+		},
+		{
+			name:      "the document whose block an ask marks",
+			statement: `select ba.slug from ` + askrows.Judged(askrows.ID, askrows.BlockDocumentSlug) + ` ba(id, slug) where ba.id = $1::uuid`,
+			arguments: []any{"00000000-0000-4000-8000-000000000007"},
 			function:  "dispatch_ask_state_event_keys",
 		},
 		{
