@@ -103,6 +103,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1699,12 +1700,24 @@ func runPackage(most, fewest int, run func(processes int) int, makeTemplates fun
 			makeTemplates(raw, max(2, runtime.GOMAXPROCS(0)/2))
 		}
 	}
+	observeAnswers := answerStatementTarget(os.Getenv("TEST_TARGET"))
+	var beforeErr error
+	if observeAnswers {
+		beforeErr = captureAnswerStatements("before")
+	}
 	started := time.Now()
 	shared.dropMu.Lock()
 	shared.teardownEnd = testdb.TeardownDeadline(started)
 	shared.dropMu.Unlock()
 	code := UnderWriteOracle(func() int { return run(processes) })
 	tests := time.Since(started)
+	if observeAnswers {
+		afterErr := captureAnswerStatements("after")
+		if beforeErr != nil || afterErr != nil {
+			fmt.Fprintf(os.Stderr, "answer statement observation failed: before %v, after %v\n", beforeErr, afterErr)
+			code = max(code, 1)
+		}
+	}
 	code = templatesBeside.end(code)
 	clones.print(os.Stderr, tests)
 	bound := testdb.TeardownDeadline(started)
@@ -1741,6 +1754,70 @@ func runPackage(most, fewest int, run func(processes int) int, makeTemplates fun
 		listSharedTemplates(bound)
 	}
 	return withDropFails(code)
+}
+
+func answerStatementTarget(target string) bool {
+	const sight = "//packages/envoy/internal/dispatch/api/tests/sight:"
+	return target == sight+"session_answers_writers_test" || target == sight+"session_answers_attempts_test"
+}
+
+func captureAnswerStatements(phase string) error {
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		return errors.New("test output directory missing")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rawURL, set, err := serverFromEnv()
+	if err != nil || !set {
+		return errors.New("observer cannot parse the PostgreSQL test server")
+	}
+	server, err := url.Parse(rawURL)
+	if err != nil {
+		return errors.New("observer cannot parse the PostgreSQL test server")
+	}
+	deadline, bounded := ctx.Deadline()
+	config, err := postgresConfig(*server, "answer-statements", "answer-statements", deadline, bounded)
+	if err != nil {
+		return err
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	if phase == "before" {
+		if _, err := conn.Exec(ctx, `create extension if not exists pg_stat_statements`); err != nil {
+			return err
+		}
+		var value int
+		err := conn.QueryRow(ctx, `select 7492 as answer_statement_control from pg_sleep(0.05)`).Scan(&value)
+		if err != nil || value != 7492 {
+			return fmt.Errorf("statement timing control returned %d, error=%v", value, err)
+		}
+	}
+	var raw []byte
+	if err := conn.QueryRow(ctx, `
+		select json_build_object(
+		    'dealloc', (select dealloc from pg_stat_statements_info),
+		    'stats_reset', (select stats_reset from pg_stat_statements_info),
+		    'plan_cache_mode', current_setting('plan_cache_mode'),
+		    'track_planning', current_setting('pg_stat_statements.track_planning'),
+		    'statements', json_agg(s order by s.dbid, s.queryid))
+		from (
+		    select dbid::bigint as dbid, queryid::text,
+		           sum(calls)::bigint as calls, sum(plans)::bigint as plans,
+		           sum(total_plan_time)::float8 as plan_ms, sum(total_exec_time)::float8 as exec_ms,
+		           sum(shared_blks_hit)::bigint as hits, sum(shared_blks_read)::bigint as reads,
+		           min(query) as query
+		    from pg_stat_statements
+		    where toplevel
+		    group by dbid, queryid
+		) s
+	`).Scan(&raw); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(output, "answer-statements-"+phase+".json"), raw, 0600)
 }
 
 // eagerServer is the server Run resolves Open's template on, and RunEager, RunEagerFrom
