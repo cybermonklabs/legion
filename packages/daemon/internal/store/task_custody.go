@@ -797,10 +797,14 @@ func (s *Store) EndUnstartedTaskLaunch(ctx context.Context, saved SavedTaskLaunc
 // EndUnstartedTaskLaunchForRetirement keeps proof that this launch never ran, so a roster replay can
 // retire it normally if the Dispatch call fails after the local end commits.
 func (s *Store) EndUnstartedTaskLaunchForRetirement(ctx context.Context, saved SavedTaskLaunch) (SavedTaskLaunch, error) {
-	if err := s.endUnstartedTaskLaunch(ctx, saved, true); err != nil {
+	if err := s.endUnstartedTaskLaunch(ctx, saved, false); err != nil {
 		return SavedTaskLaunch{}, err
 	}
-	return s.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+	launch, err := s.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+	if err == nil {
+		launch.ScopeEnd = &report.TaskScopeEnd{Kind: report.TaskScopeNotStarted}
+	}
+	return launch, err
 }
 
 func (s *Store) endUnstartedTaskLaunch(ctx context.Context, saved SavedTaskLaunch, forRetirement bool) error {
