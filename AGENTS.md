@@ -55,7 +55,6 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 - Use the daemon Go build Job to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
 
 - To try a change to Dispatch, the listener or the broker on running servers or in a browser, run `packages/envoy/scripts/dev-stack-pod.sh up <name>`: it starts [a stack of your own checkout](docs/testing/a-dispatch-of-your-own-branch.md), with no approval and no slot to wait for.
-  In a pod that refuses `go build`, build its programs in a build Job and give them to `up` with `--binaries`, as that guide says.
 
 ## Pull requests and merging
 
