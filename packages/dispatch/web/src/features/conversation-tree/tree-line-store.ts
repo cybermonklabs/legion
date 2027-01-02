@@ -17,6 +17,14 @@ import {
   madeRowOf,
   onKeptLinesSignedOut,
 } from "./kept-lines";
+import {
+  asPasted,
+  freedByRefusal,
+  isToBeSent,
+  pasteTurns,
+  waitsForAbove,
+  withPastedOptions,
+} from "./pasted-lines";
 import { mayGoAgain, refusalWords } from "./refused-by-closing";
 import { withAnswered } from "./tree-answered";
 import { waitsForItsHalf } from "./tree-cut";
@@ -108,6 +116,8 @@ export interface TreeLineStore {
   readonly attach: (page: { readonly current: LinesPage }) => () => void;
   readonly treeRead: (readAt: number) => void;
   readonly open: (line: Line) => void;
+  readonly paste: (lines: readonly Line[], over: string | undefined) => void;
+  readonly takeOut: (keys: readonly string[]) => void;
   readonly type: (key: string, text: string) => void;
   readonly restartPause: (key: string) => void;
   readonly setNegative: (key: string, negative: string) => void;
@@ -234,7 +244,15 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (line.typed?.by === by && isLeftElsewhere(line, undefined)) startPause(line.key, 0);
     }
   });
-  const { awaitGone, heldBy, holdNameless, isWatched, leftMark, tab, watchMs } = life;
+  const { awaitGone, heldBy, holdNameless, leftMark, tab, watchMs } = life;
+  const turns = pasteTurns((paste) => {
+    if (ended) return;
+    sync();
+    for (const line of lines()) {
+      if (line.pasted === paste && isToBeSent(line)) save(line.key, true);
+    }
+  });
+  const isWatched = (line: Line) => life.isWatched(line) && !turns.isOurs(line);
   const listeners = new Set<() => void>();
   const pages = new Set<{ readonly current: LinesPage }>();
   const flying = new Set<string>();
@@ -483,6 +501,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     stopAsking(key);
     patch(key, ({ guess }) => ({
       ...change,
+      pasted: undefined,
       ...(guess === undefined ? {} : { guess: typedOver(guess, change) }),
       typed: { at: Date.now(), by: tab },
     }));
@@ -524,14 +543,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (line.create !== undefined) return line.create;
     const place = placeOf(line);
     if (place === undefined) return undefined;
-    const above = line.after !== null && isLineKey(line.after) ? lineOf(line.after) : undefined;
-    if (
-      above !== undefined &&
-      above.stored === undefined &&
-      above.failed !== TREE_WORDS.notes.savedElsewhere
-    ) {
-      return undefined;
-    }
+    if (waitsForAbove(line, lineOf)) return undefined;
     const tree = treeOf();
     const built =
       place.under === undefined
@@ -551,7 +563,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const create = {
       key: crypto.randomUUID(),
       negative: line.negative,
-      request: built,
+      request: withPastedOptions(line, built),
       text: line.text,
     };
     patch(line.key, { create, refused: undefined });
@@ -788,6 +800,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const line = lineOf(key);
     if (line === undefined || putAway.has(key) || waitsForItsHalf(line, lines())) return;
     const holder = heldBy(line);
+    if (!turns.maySend(line)) return;
     const waitMs = waitOf(line);
     const frozen = line.stored === undefined ? line.create : line.edit;
     if ((holder !== undefined || waitMs > 0) && (frozen === undefined || !resumed)) {
@@ -799,7 +812,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (resumed) retries.delete(key);
       return;
     }
-    if (onlyAKind(line.text) && line.stored === undefined) return;
+    if (onlyAKind(line.text) && line.stored === undefined && line.pasted === undefined) return;
     if (needsFailsWhen(line)) {
       if (line.tried !== true) patch(key, { tried: true });
       return;
@@ -962,6 +975,9 @@ function createStore(login: string, issueKey: string): HeldStore {
         ? { refusedOver: (frozen as FrozenEdit).over }
         : {}),
     }));
+    if (creating && outright) {
+      for (const each of freedByRefusal(key, lines(), isLive)) save(each.key);
+    }
     if (pages.size === 0) return;
     const newer = lineOf(key);
     const isNext =
@@ -1244,7 +1260,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       for (const [key, wait] of waits) waits.set(key, { ...wait, readAt: held.current.readAt });
       const waiting = lines().filter((line) => {
         if (flying.has(line.key) || waits.has(line.key)) return false;
-        if (line.stored === undefined) return line.create !== undefined;
+        if (line.stored === undefined) return isToBeSent(line);
         const left =
           (line.failed === undefined || needsRevision(line)) &&
           !isRefused(line) &&
@@ -1287,6 +1303,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       emptied();
       ended = true;
       life.end();
+      turns.end();
       pages.clear();
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("pagehide", leaveAll);
@@ -1328,8 +1345,27 @@ function createStore(login: string, issueKey: string): HeldStore {
           row === undefined ? undefined : withAnswered(treeOf(), shown.answered).rows.get(row);
         return withOpened(before, (drawn === undefined ? undefined : rowLine(drawn)) ?? line);
       }),
+    paste: (pasted, over) => {
+      const [first, ...rest] = asPasted(pasted, leftMark());
+      if (first?.pasted === undefined) return;
+      turns.take(first.pasted);
+      if (over !== undefined) stopPause(over);
+      commit((before) => [
+        ...withOpened(over === undefined ? before : withoutLine(before, over), first),
+        ...rest,
+      ]);
+      save(first.key);
+    },
     remove,
     restartPause,
+    takeOut: (keys) => {
+      const out = keys.filter((key) => lineOf(key)?.stored === undefined && !flying.has(key));
+      for (const key of out) {
+        stopTimersOf(key);
+        again.delete(key);
+      }
+      commit((before) => out.reduce(withoutLine, before));
+    },
     setKind: (key, kind, text, place) => {
       const line = lineOf(key);
       if (line === undefined || line.stored !== undefined) return;

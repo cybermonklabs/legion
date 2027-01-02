@@ -41,6 +41,11 @@ export interface Typed {
   readonly left?: true;
 }
 
+export interface LineOption {
+  readonly label: string;
+  readonly description?: string;
+}
+
 export interface Line {
   readonly key: string;
   readonly parent: string | null;
@@ -48,6 +53,9 @@ export interface Line {
   readonly kind: LineKind;
   readonly text: string;
   readonly negative?: string;
+  readonly options?: readonly LineOption[];
+  readonly multiple?: boolean;
+  readonly pasted?: string;
   readonly create?: FrozenWrite;
   readonly stored?: StoredNode;
   readonly edit?: FrozenEdit;

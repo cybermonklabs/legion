@@ -1,6 +1,7 @@
 import type { WriteRequest } from "../../api/client";
 import type { TreeRow } from "./assemble";
 import type { NodeOperation, NodeOperationsAnswer } from "./conversation-wire";
+import type { MadeRow } from "./take-back";
 import type { FrozenEdit, LineKind, LineWords, StoredNode } from "./tree-lines";
 
 export type ActKind = "accept" | "move" | "reject" | "reopen" | "undo";
@@ -17,7 +18,8 @@ export interface NodeMove {
 }
 
 export interface UndoStep {
-  readonly kind: Exclude<ActKind, "undo"> | "create" | "text";
+  readonly kind: Exclude<ActKind, "undo"> | "create" | "paste" | "text";
+  readonly leaves?: string;
   readonly rows: readonly string[];
   readonly addresses: readonly string[];
   readonly text?: string;
@@ -70,5 +72,6 @@ export interface NodeActs {
   reopen(row: TreeRow): void;
   say(row: string, words: string | undefined): void;
   remember(step: UndoStep): void;
+  takeBackAll(made: readonly MadeRow[]): void;
   undo(): void;
 }

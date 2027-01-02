@@ -93,6 +93,12 @@ _INBOX_SEND_TESTS = [
     "web/src/features/inbox/Inbox.own-send-focus.test.tsx",
 ]
 
+_PASTE_ROWS_TESTS = [
+    "web/src/features/conversation-tree/paste-rows.test.ts",
+    "web/src/features/conversation-tree/tree-paste-tabs.test.ts",
+    "web/src/features/conversation-tree/tree-paste.test.tsx",
+]
+
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
 _TREE_LINES_PERSON_TEST = "web/src/features/conversation-tree/tree-lines-person.test.tsx"
@@ -171,7 +177,7 @@ web_test_shards(
     srcs = [":web_unit_closure_srcs"],
     files = glob(
         _WEB_TEST_PATTERNS,
-        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [
+        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + _PASTE_ROWS_TESTS + [
             _SIGN_OUT_TEST,
             _TREE_LINES_PERSON_TEST,
             _TREE_ROW_EDITS_TEST,
@@ -273,6 +279,7 @@ test_suite(
         ":bun_test_web_inbox",
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
+        ":bun_test_web_paste_rows",
         ":bun_test_web_tree_first_paint",
         ":bun_test_web_tree_keys_cut",
         ":bun_test_web_tree_keys_several",
@@ -280,6 +287,17 @@ test_suite(
         ":bun_test_web_tree_options",
         ":bun_test_web_tree_row_edits",
         ":bun_test_web_tree_row_edits_2",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_paste_rows",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = _PASTE_ROWS_TESTS,
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
     ],
 )
 

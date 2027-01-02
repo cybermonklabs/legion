@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useRef, useState } from "react";
 
-import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../api/client";
+import { ApiError, api, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, type TreeRow } from "./assemble";
@@ -14,6 +14,7 @@ import {
   type StateOperation,
 } from "./conversation-wire";
 import { refusalWords } from "./refused-by-closing";
+import { type MadeRow, takeBackRequest, takeBackRows, withStep } from "./take-back";
 import {
   type FrozenEdit,
   type LineWords,
@@ -344,7 +345,7 @@ export function useNodeActs({
             text: opening.from,
             wrote,
           } as const;
-          return [stamp(step), ...others];
+          return withStep(others, stamp(step));
         }, before)
       );
     },
@@ -353,25 +354,16 @@ export function useNodeActs({
 
   const remember = useCallback(
     (step: UndoStep) => {
-      setUndoSteps((before) => [stamp(step), ...before]);
+      setUndoSteps((before) => withStep(before, stamp(step)));
     },
     [stamp]
   );
 
   const takeBack = useCallback(
     (rows: readonly string[], created: StoredNode) => {
-      const id = encodeURIComponent(created.id);
-      const request: WriteRequest =
-        created.kind === "comment"
-          ? deleteCommentRequest(created.id)
-          : {
-              body: { kind: "retracted", reason: TREE_WORDS.takenBack },
-              method: "POST",
-              path: `/api/v1/asks/${id}/resolve`,
-            };
       hold(rows, true);
       api
-        .send(request, { key: crypto.randomUUID(), login })
+        .send(takeBackRequest(created), { key: crypto.randomUUID(), login })
         .then(
           () => note(rows, undefined),
           (error: unknown) => note(rows, refusalWords(error, TREE_WORDS.notes.refused))
@@ -382,6 +374,24 @@ export function useNodeActs({
         });
     },
     [hold, login, note, readAgain]
+  );
+
+  const takeBackAll = useCallback(
+    (made: readonly MadeRow[]) => {
+      if (made.length === 0) return;
+      const rows = made.map(storedRowId);
+      const onRefused = (row: string, error: unknown) =>
+        note([row], refusalWords(error, TREE_WORDS.notes.refused));
+      const taken = { client, issueKey, login, onRefused, onTaken: forget };
+      hold(rows, true);
+      void readAgain()
+        .then(() => takeBackRows(made, taken))
+        .finally(() => {
+          hold(rows, false);
+          void readAgain();
+        });
+    },
+    [client, forget, hold, issueKey, login, note, readAgain]
   );
 
   const undoOne = useCallback(
@@ -469,6 +479,7 @@ export function useNodeActs({
     remember,
     reopen,
     say,
+    takeBackAll,
     undo,
     undoSteps,
   };
