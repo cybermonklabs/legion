@@ -1698,6 +1698,18 @@ class GoTextTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIsNotNone(rollback.named_pattern(name, RECORD.rstrip("/")))
 
+    def test_a_malformed_part_after_a_star_names_no_pattern(self):
+        # Reviewer19718's r5-n1 of round 5: filepath.Match stops at the first part that fails to match, so a
+        # go_match without path.Match's check of the rest passes "a*[" to named_pattern's go_match(element, ""),
+        # and raises ValueError for a changed path such as "ab". Glob matches no file with such an element.
+        for name in ("a*[", "a*[]", "a*\\", "../x/a*["):
+            with self.subTest(name=name):
+                self.assertIsNone(rollback.named_pattern(name, RECORD.rstrip("/")))
+        # Control: the same names with the malformed part completed are patterns.
+        for name in ("a*[b]", "a*[^b]", "a*\\*", "../x/a*[b]"):
+            with self.subTest(name=name):
+                self.assertIsNotNone(rollback.named_pattern(name, RECORD.rstrip("/")))
+
     def test_the_escapes_go_reads_in_a_string_literal_decode_as_go_decodes_them(self):
         # Control for the escapes plan refuses (ReplayClosureTest): the value of each escape the Go
         # specification gives a string literal (String literals), and of the highest byte and code point.
