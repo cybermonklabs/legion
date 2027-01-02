@@ -619,7 +619,7 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 			if err != nil && parents[0] != parent {
 				continue
 			} else if err != nil {
-				t.Fatal(err)
+				t.Fatalf("read the children of role-init %d: %v; the launcher's log:\n%s", parent, err, log.String())
 			}
 			for _, pid := range children {
 				cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
@@ -634,7 +634,7 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 				}
 			}
 		}
-		t.Fatalf("pid %d has below it %v, want one with the argument %q", parent, seen, argument)
+		t.Fatalf("pid %d has below it %v, want one with the argument %q; the launcher's log:\n%s", parent, seen, argument, log.String())
 		return 0
 	}
 	agent := childWith(roleInit, "--mode", true)
