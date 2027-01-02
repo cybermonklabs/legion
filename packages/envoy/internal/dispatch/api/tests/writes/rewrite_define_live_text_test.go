@@ -534,7 +534,7 @@ func TestADefinitionOfAnAskReadsTheTypingThatNoVersionHolds(t *testing.T) {
 	})
 }
 
-func TestAnAskWhoseAnchorSpellsItsDocumentInAnOlderFormIsReadWithIt(t *testing.T) {
+func TestAQuestionWhoseAnchorSpellsItsDocumentInAnOlderFormIsReadWithIt(t *testing.T) {
 	t.Parallel()
 	for _, spelling := range []struct{ name, set string }{
 		{"in capitals", `upper(anchor->>'artifact_id')`},
