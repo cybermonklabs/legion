@@ -140,12 +140,15 @@ func TestTextEditionsFill(t *testing.T) {
 		where s.revision > 1 or s.body_sha256 <> text_edition_sum(c.body) order by 1`); !slices.Equal(left, earlier) {
 		t.Errorf("the fill leaves the comments %q to the job, want those with a second edition or an index that is behind, %q", left, earlier)
 	}
-	w.again()
-	for _, filled := range cases {
-		if got := w.editions(filled.kind, filled.id); !slices.Equal(got, filled.want) {
-			t.Errorf("%s: the editions are\n\t%s\nwant\n\t%s", filled.what, strings.Join(got, "\n\t"), strings.Join(filled.want, "\n\t"))
+	check := func(when string) {
+		for _, filled := range cases {
+			if got := w.editions(filled.kind, filled.id); !slices.Equal(got, filled.want) {
+				t.Errorf("%s %s: the editions are\n\t%s\nwant\n\t%s", filled.what, when, strings.Join(got, "\n\t"), strings.Join(filled.want, "\n\t"))
+			}
 		}
 	}
+	w.again()
+	check("after the first build")
 	before := w.read(`select t::text from (select e.*, e.ctid from text_editions e) t order by 1`)
 	if err := w.fill(); err != nil {
 		t.Fatal(err)
@@ -153,6 +156,13 @@ func TestTextEditionsFill(t *testing.T) {
 	if after := w.read(`select t::text from (select e.*, e.ctid from text_editions e) t order by 1`); !slices.Equal(before, after) {
 		t.Errorf("a second fill changed the rows from\n\t%s\nto\n\t%s", strings.Join(before, "\n\t"), strings.Join(after, "\n\t"))
 	}
+	for _, filled := range cases {
+		if filled.kind == "comment" && len(filled.want) > 0 {
+			w.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', 'comment', $1, 'to_build', 'revision') on conflict do nothing`, filled.id)
+		}
+	}
+	w.again()
+	check("after a second build")
 }
 
 // TestTextEditionsOfACutEvent: a part that changed twice no longer has the time of its first change,
