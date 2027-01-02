@@ -177,6 +177,7 @@ type rigDispatch struct {
 	base, token string
 	cookie      *http.Cookie
 	origin      string
+	transport   http.RoundTripper
 }
 
 func (d rigDispatch) call(method, path string, body, into any, want int) error {
@@ -199,7 +200,7 @@ func (d rigDispatch) call(method, path string, body, into any, want int) error {
 		request.AddCookie(d.cookie)
 		request.Header.Set("Origin", d.origin)
 	}
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+	response, err := (&http.Client{Timeout: 30 * time.Second, Transport: d.transport}).Do(request)
 	if err != nil {
 		return err
 	}
