@@ -13,7 +13,7 @@ const (
 	endedLine   = "supervise: a turn ended"
 )
 
-func wantTurnLine(t *testing.T, h *harness, line string, generation uint64, delivery string) {
+func wantTurnLine(t *testing.T, h *harness, line string, generation uint64) {
 	t.Helper()
 	kept := h.records.of(line)
 	if len(kept) != 1 {
@@ -29,70 +29,39 @@ func wantTurnLine(t *testing.T, h *harness, line string, generation uint64, deli
 	if got, ok := r.attr("generation"); !ok || got.Uint64() != generation {
 		t.Fatalf("%q carries generation %v (present %v), want %d", line, got, ok, generation)
 	}
-	got, ok := r.attr("delivery")
-	switch {
-	case delivery == "" && ok:
-		t.Fatalf("%q carries delivery %v; a turn that is no task's names none", line, got)
-	case delivery != "" && !ok:
-		t.Fatalf("%q carries no delivery, want %s", line, delivery)
-	case delivery != "" && got.String() != delivery:
-		t.Fatalf("%q carries delivery %v, want %s", line, got, delivery)
-	}
 }
 
 func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 	t.Parallel()
-	t.Run("a turn of the task's own in a ready claim", func(t *testing.T) {
+	t.Run("a turn in a ready claim", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 
 		h.must(StreamTurnStart{Claim: testToken})
 
 		h.wantState(StateWorking)
+		wantTurnLine(t, h, startedLine, h.generation())
 
 		h.must(StreamTurnEnd{Claim: testToken})
 
+		wantTurnLine(t, h, endedLine, h.generation())
 	})
 
-	t.Run("a turn that is no task's names no delivery", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-
-		h.must(StreamTurnStart{Claim: testToken})
-
-		h.wantState(StateWorking)
-		wantTurnLine(t, h, startedLine, h.generation(), "")
-	})
-
-	t.Run("a restored claim whose agent answers that it is streaming", func(t *testing.T) {
+	t.Run("a restored ready claim whose launcher says again that a turn runs", func(t *testing.T) {
 		restored := fixture(StateReady)
 		h := newHarnessOf(t, restored)
-		h.conns.Register(testToken, h.conn)
-		h.conn.SetStreaming(true)
 		h.start(restored)
 
-		h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
+		h.must(StreamTurnStart{Claim: testToken, Generation: restored.Generation, Again: true})
 
 		h.wantState(StateWorking)
-	})
-
-	t.Run("a claim whose task was dropped and whose agent is in a turn of its own", func(t *testing.T) {
-		restored := fixture(StateReady)
-		h := newHarnessOf(t, restored)
-		h.conns.Register(testToken, h.conn)
-		h.conn.SetStreaming(true)
-		h.start(restored)
-
-		h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
-
-		h.wantState(StateWorking)
-		wantTurnLine(t, h, startedLine, restored.Generation, "")
+		wantTurnLine(t, h, startedLine, restored.Generation)
 	})
 
 	t.Run("a start whose claim write failed, and the lines that follow it", func(t *testing.T) {
 		h, _ := owedTurnStart(t)
 
-		wantTurnLine(t, h, startedLine, h.generation(), "")
+		wantTurnLine(t, h, startedLine, h.generation())
 		owed := h.records.of("supervise: a claim write the database did not take")
 		if len(owed) != 1 {
 			t.Fatalf("the owed line was written %d times, want once", len(owed))
@@ -158,9 +127,6 @@ func TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog(t *testing.T) 
 		if got, ok := line.r.attr(line.key); !ok || got.Bool() != line.value {
 			t.Errorf("%s carries %s %v (present %v), want %v", line.name, line.key, got, ok, line.value)
 		}
-		if delivery, ok := line.r.attr("delivery"); ok {
-			t.Errorf("%s names delivery %v, want none: neither run is a task's", line.name, delivery)
-		}
 	}
 
 	h.must(StreamTurnEnd{Claim: testToken})
@@ -198,25 +164,16 @@ func TestAReplayedStartOfTheRunningTurnWritesNoTurnLines(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
 
-	h.must(StreamTurnStart{Claim: testToken})
-	replays := 0
-	if replays != 1 {
-		t.Fatalf("the shim replayed %d starts, want 1: the test would prove nothing", replays)
-	}
+	h.must(StreamTurnStart{Claim: testToken, Generation: h.generation()})
+	h.must(StreamTurnStart{Claim: testToken, Generation: h.generation(), Again: true})
 	h.wantState(StateWorking)
 	if s, e := turnLines(h); s != 1 || e != 0 {
-		t.Errorf("one run and the shim's replay of its start wrote %d start lines and %d end lines, want 1 and 0", s, e)
+		t.Errorf("one run and the repeat of its start wrote %d start lines and %d end lines, want 1 and 0", s, e)
 	}
 
 	h.must(StreamTurnEnd{Claim: testToken})
 	if s, e := turnLines(h); s != 1 || e != 1 {
 		t.Errorf("after the run's own end the log holds %d start lines and %d end lines, want 1 and 1", s, e)
-	}
-	ends := h.records.of(endedLine)
-	if _, named := ends[len(ends)-1].attr("delivery"); !named {
-		t.Error("the end line of the task's own run names no delivery")
 	}
 }

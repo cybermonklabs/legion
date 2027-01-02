@@ -44,9 +44,12 @@ func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		failed := errors.New("the record did not answer")
-		_ = Standing(context.Background(), func(context.Context) (bool, error) { return false, failed })
-		if got := h.claim(); got.State != StateReady {
-			t.Fatalf("the claim is %s holding, want it ready holding nothing", got.State)
+		ctx := Standing(context.Background(), func(context.Context) (bool, error) { return false, failed })
+		if err := h.m.Handle(ctx, RequestEnd{Claim: testToken}); !errors.Is(err, failed) {
+			t.Fatalf("the suspension = %v, want the reading's failure", err)
+		}
+		if got := h.claim().State; got != StateReady || len(h.calls("Stop")) != 0 {
+			t.Fatalf("the claim is %s with %d stops, want it ready and nothing stopped", got, len(h.calls("Stop")))
 		}
 	})
 }

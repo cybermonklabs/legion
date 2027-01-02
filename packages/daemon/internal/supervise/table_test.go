@@ -14,46 +14,36 @@ import (
 
 func samples() map[string][]Event {
 	byType := map[string][]Event{
-		"RuntimeObservation":    {RuntimeObservation{}},
-		"StreamHello":           {StreamHello{}},
-		"StreamTurnStart":       {StreamTurnStart{}},
-		"StreamTurnEnd":         {StreamTurnEnd{}},
-		"ProjectReleaseCleared": {},
-		"StreamPromptResult":    {},
-		"StreamToolStep":        {},
-		"StreamAnswered":        {},
-		"StreamClosed":          {},
-		"StreamLateRefusal":     {},
-		"PromptAcked":           {},
-		"PromptRefused":         {PromptRefused{}},
-		"PodUpdateOpen":         {PodUpdateOpen{}},
-		"PodUpdateEnded":        {PodUpdateEnded{}},
-		"RoundHoldReleased":     {RoundHoldReleased{}},
-		"RecordedDeath":         {RecordedDeath{}},
-		"ReportSettled":         {ReportSettled{}},
-		"PodUpdateSignalled":    {PodUpdateSignalled{}},
-		"RequestSpawn":          {RequestSpawn{}},
-		"RequestRegister":       {RequestRegister{}},
-		"RequestReady":          {RequestReady{}},
-		"RequestEnd":            {RequestEnd{}},
-		"RequestFreshSession":   {RequestFreshSession{}},
-		"RequestStop":           {RequestStop{}},
-		"RequestTreeClose":      {RequestTreeClose{}},
-		"RequestSpawnRetire":    {RequestSpawnRetire{}},
-		"RequestIssueClose":     {RequestIssueClose{}},
-		"RequestOperatorClose":  {RequestOperatorClose{}},
-		"RequestRetry":          {RequestRetry{}},
-		"RequestAskedRetry":     {RequestAskedRetry{}},
-		"RequestDeliver":        {},
-		"RequestExit":           {RequestExit{}},
-		"RequestTurnOutcome":    {},
-		"ResumePause":           {ResumePause{}},
-		"MessageMarked":         {MessageMarked{}},
-		"OverMoved":             {OverMoved{}},
-		"SignOffMarked":         {SignOffMarked{}},
-		"PodSessionTaken":       {PodSessionTaken{}},
-		"SessionConflict":       {SessionConflict{}},
-		"NewTriesSpent":         {NewTriesSpent{}},
+		"RuntimeObservation":   {RuntimeObservation{}},
+		"StreamHello":          {StreamHello{}},
+		"StreamTurnStart":      {StreamTurnStart{}},
+		"StreamTurnEnd":        {StreamTurnEnd{}},
+		"PodUpdateOpen":        {PodUpdateOpen{}},
+		"PodUpdateEnded":       {PodUpdateEnded{}},
+		"RoundHoldReleased":    {RoundHoldReleased{}},
+		"RecordedDeath":        {RecordedDeath{}},
+		"ReportSettled":        {ReportSettled{}},
+		"PodUpdateSignalled":   {PodUpdateSignalled{}},
+		"RequestSpawn":         {RequestSpawn{}},
+		"RequestRegister":      {RequestRegister{}},
+		"RequestReady":         {RequestReady{}},
+		"RequestEnd":           {RequestEnd{}},
+		"RequestFreshSession":  {RequestFreshSession{}},
+		"RequestStop":          {RequestStop{}},
+		"RequestTreeClose":     {RequestTreeClose{}},
+		"RequestSpawnRetire":   {RequestSpawnRetire{}},
+		"RequestIssueClose":    {RequestIssueClose{}},
+		"RequestOperatorClose": {RequestOperatorClose{}},
+		"RequestRetry":         {RequestRetry{}},
+		"RequestAskedRetry":    {RequestAskedRetry{}},
+		"RequestExit":          {RequestExit{}},
+		"ResumePause":          {ResumePause{}},
+		"MessageMarked":        {MessageMarked{}},
+		"OverMoved":            {OverMoved{}},
+		"SignOffMarked":        {SignOffMarked{}},
+		"PodSessionTaken":      {PodSessionTaken{}},
+		"SessionConflict":      {SessionConflict{}},
+		"NewTriesSpent":        {NewTriesSpent{}},
 	}
 	for _, kind := range tableTimers() {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
@@ -191,9 +181,66 @@ func fixture(state ClaimState) Claim {
 	case StateRegistered, StateReady, StateWorking, StateIdle, StateQueued, StateFailed:
 		c.Session, c.SessionFile = session, sessionFile
 	}
-	if state == StateWorking {
-	}
 	return c
+}
+
+func fenced(ev Event, c Claim) Event {
+	switch ev := ev.(type) {
+	case RuntimeObservation:
+		ev.Observation.Locator = runtime.Locator{Claim: c.Token, Incarnation: "1:1"}
+		if c.Locator != nil {
+			ev.Observation.Locator = *c.Locator
+		}
+		ev.Observation.Kind = runtime.Alive
+		return ev
+	case StreamHello:
+		return StreamHello{Claim: c.Token, Generation: c.Generation}
+	case StreamTurnStart:
+		return StreamTurnStart{Claim: c.Token}
+	case StreamTurnEnd:
+		return StreamTurnEnd{Claim: c.Token}
+	case Timer:
+		return Timer{Claim: c.Token, Kind: ev.Kind, Generation: c.Generation, Seq: 7777}
+	case RecordedDeath:
+		return RecordedDeath{Claim: c.Token, Generation: c.Generation}
+	case ReportSettled:
+		return ReportSettled{Claim: c.Token}
+	case PodUpdateSignalled:
+		return PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: session, Head: "deadbeef"}
+	case PodUpdateOpen:
+		return PodUpdateOpen{Claim: c.Token, Round: PodRound("a-pod-uid"), Reasons: "image"}
+	case PodUpdateEnded:
+		return PodUpdateEnded{Claim: c.Token}
+	case RoundHoldReleased:
+		return RoundHoldReleased{Claim: c.Token, Hold: PodReplacementHold{Incarnation: "an-incarnation", Operation: "an-operation", PodUID: "pod-uid"}}
+	case RequestSpawn:
+		return RequestSpawn{Claim: c.Token}
+	case RequestSpawnRetire:
+		return RequestSpawnRetire{Claim: c.Token}
+	case RequestRegister:
+		return RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session, SessionFile: sessionFile}
+	case RequestReady:
+		return RequestReady{Claim: c.Token, Generation: c.Generation, Session: session}
+	case RequestEnd:
+		return RequestEnd{Claim: c.Token}
+	case RequestFreshSession:
+		return RequestFreshSession{Claim: c.Token, By: AskedByOperator}
+	case RequestStop:
+		return RequestStop{Claim: c.Token, By: AskedByOperator}
+	case RequestRetry:
+		return RequestRetry{Claim: c.Token}
+	case RequestAskedRetry:
+		return RequestAskedRetry{Claim: c.Token, By: AskedByOperator}
+	case RequestExit:
+		return RequestExit{Claim: c.Token, Generation: c.Generation, Session: session, Reason: "done"}
+	case ResumePause:
+		return ResumePause{Claim: c.Token, Pause: 1}
+	case SessionConflict:
+		return SessionConflict{Claim: c.Token, Reason: "the session name is another claim's"}
+	case NewTriesSpent:
+		return NewTriesSpent{Claim: c.Token, Generation: c.Generation, Turn: "turn-1", Detail: "API Error: 529 Overloaded"}
+	}
+	panic("unhandled sample")
 }
 
 func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
@@ -214,18 +261,29 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 					}
 					h.conns.Register(testToken, h.conn)
 					h.start(c)
+					ev := fenced(sample, c)
+					if timer, ok := ev.(Timer); ok {
+						h.m.timers[timer.Kind] = armed{seq: timer.Seq}
+					}
 					before := h.claim()
 					puts := len(h.store.history())
 
+					err := h.handle(ev)
+
+					if wantsRefusal(ev) {
+						var refused *RefusedError
+						if !errors.As(err, &refused) || refused.State != state {
+							t.Errorf("refusal = %v, want a RefusedError naming %s", err, state)
+						}
+					} else if err != nil {
+						t.Errorf("ignored event returned %v", err)
+					}
 					after := h.claim()
 					if after.State != before.State || after.Budgets != before.Budgets || after.Generation != before.Generation {
 						t.Errorf("claim moved: %+v -> %+v", before, after)
 					}
 					if calls := h.rt.Methods(); len(calls) > 0 {
 						t.Errorf("asked the runtime %v", calls)
-					}
-					if prompts := h.conn.Prompts(); len(prompts) > 0 {
-						t.Errorf("prompted the agent %+v", prompts)
 					}
 					if got := len(h.store.history()); got != puts {
 						t.Errorf("wrote the claim %d times", got-puts)

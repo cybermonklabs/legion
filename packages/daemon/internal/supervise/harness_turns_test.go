@@ -20,14 +20,6 @@ func (s *cleanupReservedAfterFirstCheckStore) CheckLaunch(ctx context.Context, c
 	return s.memStore.CheckLaunch(ctx, c)
 }
 
-func (h *harness) turnEndsWithItsResultToCome(sent string) {
-	h.t.Helper()
-	h.must(StreamTurnStart{Claim: h.token})
-	h.wantState(StateWorking)
-	h.must(StreamTurnEnd{Claim: h.token})
-	h.wantState(StateIdle)
-}
-
 type pauseOnLaunchWriteStore struct {
 	*memStore
 	token   claim.Token

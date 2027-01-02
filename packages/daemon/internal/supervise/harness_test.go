@@ -1219,29 +1219,7 @@ func (g *gatedSpawn) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime
 	return g.Runtime.Spawn(ctx, spec)
 }
 
-func waitFor(t *testing.T, what string, ch <-chan string) string {
-	t.Helper()
-	select {
-	case v := <-ch:
-		return v
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for %s", what)
-		return ""
-	}
-}
-
 var errBoom = errors.New("boom")
-
-func promptRefusal(reason string) error {
-	return fmt.Errorf("worker-stream: %s refused prompt: %s: %w", testToken, reason, runtime.ErrPromptRefused)
-}
-
-func readyPhaseHarness(t *testing.T) *harness {
-	t.Helper()
-	h := newHarness(t)
-	h.reach(StateReady)
-	return h
-}
 
 type fakeEnroller struct {
 	mu          sync.Mutex

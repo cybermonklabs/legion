@@ -1038,16 +1038,6 @@ func TestASessionHoldTheStoreDidNotAnswerSaysWhy(t *testing.T) {
 		lines    storeFailureLines
 	}{
 		{
-			name: "a send's hold",
-			rig: func(t *testing.T, h *harness) {
-				h.reach(StateReady)
-				h.restart()
-				h.helloWithIdentity()
-			},
-			ask: func(t *testing.T, h *harness) {
-			},
-		},
-		{
 			name: "a hello's enrollment of a claim not enrolled",
 			rig: func(t *testing.T, h *harness) {
 				broker := h.withSecrets()

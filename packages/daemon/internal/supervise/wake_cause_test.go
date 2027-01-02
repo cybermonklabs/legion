@@ -451,9 +451,8 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	t.Parallel()
 	const (
-		taskedToken claim.Token = "legion-LEGION-209-tasked"
-		heldToken   claim.Token = "legion-LEGION-209-held-then-let-out"
-		gatedToken  claim.Token = "legion-LEGION-209-gated-then-paced"
+		heldToken  claim.Token = "legion-LEGION-209-held-then-let-out"
+		gatedToken claim.Token = "legion-LEGION-209-gated-then-paced"
 	)
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
@@ -467,13 +466,6 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 		}
 		wantTime(t, h.ranLineOf(token), "dueAtJoin", field(t, join, "due").Time())
 	}
-
-	tasked := h.machineFor(wakeClaim(taskedToken, StateQueued))
-	h.mustPostTo(tasked, RequestSpawn{Claim: taskedToken})
-	taskedJoin := h.wantJoinLine(tasked, "other", 0, 0, 0, 1)
-	h.clock.Advance(waitingAt(t, tasked).Sub(h.clock.Now()))
-	testwait.Returns(t, "the tasked machine's decisions in flight to end", tasked.Wait)
-	ranOnce(taskedToken, taskedJoin)
 
 	held := h.machineFor(wakeClaim(heldToken, StateQueued))
 	h.mustPostTo(held, RequestSpawn{Claim: heldToken})

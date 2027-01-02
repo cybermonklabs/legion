@@ -1,35 +1,13 @@
 package supervise
 
 import (
+	"context"
 	"errors"
-	"regexp"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
-
-type workingCopyAnswer struct {
-	mu    sync.Mutex
-	dir   string
-	err   error
-	asked []string
-}
-
-var directoryClause = regexp.MustCompile(`, directory [^ \n]+\.`)
-
-func (r *workingCopyAnswer) moves(dir string, err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.dir, r.err = dir, err
-}
-
-func (r *workingCopyAnswer) askedAbout() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]string(nil), r.asked...)
-}
 
 func workingCopyTask(dir string) string {
 	return "Working copy: branch legion/LEGION-209, directory " + dir +
@@ -41,63 +19,51 @@ const (
 	movedDirectory = "/workspace/zeta/tools/LEGION-209"
 )
 
-func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *testing.T) {
+func TestTheTextOfAStartNamesTheWorkingCopyAsItIsNow(t *testing.T) {
 	t.Parallel()
-	ready := func(t *testing.T, answer *workingCopyAnswer) *harness {
-		h := newBareHarness(t)
-		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-			t.Fatal(err)
-		}
-		h.start(queuedClaim())
-		h.reach(StateReady)
-		return h
+	ordered := workingCopyTask(leftDirectory)
+	step := StartTask{Task: ordered, Phase: phase.Implementing, Generation: 1}
+	for name, tc := range map[string]struct {
+		task  StartTask
+		fails bool
+		asked int
+		want  string
+	}{
+		"the task of a phase": {task: step, asked: 1, want: workingCopyTask(movedDirectory)},
+		"the task of a retro after a close, which names no phase": {
+			task: StartTask{Task: ordered, Generation: 1, RetroRun: 1}, asked: 1, want: workingCopyTask(movedDirectory)},
+		"a task of no phase":                 {task: StartTask{Task: ordered}, want: ordered},
+		"news alone":                         {task: StartTask{Task: ordered, Phase: phase.Implementing, Generation: 1, NewsOnly: true}, want: ordered},
+		"a working copy that cannot be read": {task: step, fails: true, asked: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			var asked []string
+			h.deps.WorkingCopy = func(_ context.Context, _ Claim, text string) (string, error) {
+				asked = append(asked, text)
+				if tc.fails {
+					return "", errBoom
+				}
+				return workingCopyTask(movedDirectory), nil
+			}
+			c := queuedClaim()
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+
+			task, why, err := h.m.StartTaskHolds(h.ctx, tc.task, true)
+
+			if len(asked) != tc.asked || (tc.asked == 1 && asked[0] != ordered) {
+				t.Fatalf("the working copy was asked for with %q, want %d times with the ordered text", asked, tc.asked)
+			}
+			if (err != nil) != tc.fails || why != "" || task.Task != tc.want {
+				t.Fatalf("the start answered %q, %q, %v; want %q and an error: %t", task.Task, why, err, tc.want, tc.fails)
+			}
+		})
 	}
-	_ = func(t *testing.T, h *harness, sent string) {
-		t.Helper()
-		if want := workingCopyTask(movedDirectory); sent != want {
-			t.Fatalf("the worker was sent %q, naming the directory the task was composed for; want %q", sent, want)
-		}
-	}
-
-	t.Run("a task composed for another directory is sent naming the directory the answer names at its send", func(t *testing.T) {
-		answer := &workingCopyAnswer{dir: movedDirectory}
-		_ = ready(t, answer)
-	})
-
-	t.Run("a task sent before the answer moved is sent again naming the directory it names then", func(t *testing.T) {
-		answer := &workingCopyAnswer{dir: leftDirectory}
-		h := ready(t, answer)
-		h.conn.FailPrompt(errors.New("the stream to the shim closed"))
-		h.wantBudgets(Budgets{})
-
-		answer.moves(movedDirectory, nil)
-		h.conn.FailPrompt(nil)
-		h.observe(runtime.Alive)
-	})
-
-	t.Run("an answer that fails sends nothing and drops nothing", func(t *testing.T) {
-		answer := &workingCopyAnswer{err: errors.New("the news the task held does not decode")}
-		h := ready(t, answer)
-		h.wantBudgets(Budgets{})
-
-		answer.moves(movedDirectory, nil)
-		h.observe(runtime.Alive)
-	})
-
-	t.Run("the task of a retro after a close, which names no phase, is sent naming the directory the answer names at its send", func(t *testing.T) {
-		answer := &workingCopyAnswer{dir: movedDirectory}
-		_ = ready(t, answer)
-	})
-
-	t.Run("a task of no phase is sent as it was queued", func(t *testing.T) {
-		answer := &workingCopyAnswer{dir: movedDirectory}
-		_ = ready(t, answer)
-		if asked := answer.askedAbout(); len(asked) != 0 {
-			t.Fatalf("the send asked about %v, want nothing asked of a task of no phase", asked)
-		}
-	})
 }
-
 func repositoryText(repository *ghrepo.Repository) string {
 	switch {
 	case repository == nil:

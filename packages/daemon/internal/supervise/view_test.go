@@ -146,7 +146,7 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 	}
 }
 
-func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
+func TestATurnsStartIsPublishedAsItIsWritten(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	reached := make(chan string, 2)
@@ -208,7 +208,7 @@ func (s *stepHeldStore) PutClaimStep(ctx context.Context, token claim.Token, ste
 	return s.memStore.PutClaimStep(ctx, token, step)
 }
 
-func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testing.T) {
+func TestTheWriteOfAClaimPublishesTheClaimTheStoreTakes(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
@@ -219,8 +219,12 @@ func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testin
 
 	h.m.mu.Lock()
 	h.m.claim.Locator, h.m.claim.DeathCharged = nil, true
+	err := h.m.persist(h.ctx)
 	published := h.m.Published()
 	h.m.mu.Unlock()
+	if err != nil {
+		t.Fatalf("the write of the claim: %v", err)
+	}
 	stored := h.store.load(h.token)
 	for _, held := range []struct {
 		what             string

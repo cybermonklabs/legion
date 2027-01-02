@@ -21,9 +21,6 @@ func (r mintedRefusal) RefusalOutcome() runtime.Outcome { return r.outcome }
 func busyRefusal() mintedRefusal {
 	return mintedRefusal{outcome: runtime.OutcomeAgentBusy, reason: busyWords}
 }
-func outcomeRefusal(o runtime.Outcome) mintedRefusal {
-	return mintedRefusal{outcome: o, reason: "refused as " + string(o)}
-}
 
 const unknownOutcome runtime.Outcome = "a word no release of the daemon has minted"
 

@@ -1,141 +1,70 @@
 package supervise
 
 import (
+	"context"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-const (
-	textOneTask = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: a.\n```\nText one\n```\n"
-	textTwoTask = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: a.\n```\nText two\n```\n"
-)
-
-type taskTextAnswer struct {
-	task string
-}
-
-func taskTextHarness(t *testing.T, answer *taskTextAnswer) *harness {
-	t.Helper()
-	h := newBareHarness(t)
-	c := queuedClaim()
-	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
+func TestTheTextOfAStartIsTheTextOfItsTaskNow(t *testing.T) {
+	t.Parallel()
+	const ordered, now = "implement the plan as it was ordered", "implement the plan as it is now"
+	step := StartTask{Task: ordered, Phase: phase.Implementing, Generation: 1, PlanTask: "a"}
+	with := func(change func(*StartTask)) StartTask {
+		task := step
+		change(&task)
+		return task
 	}
-	h.start(c)
-	return h
-}
-
-func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
-	t.Parallel()
-	answer := &taskTextAnswer{task: textTwoTask}
-	h := taskTextHarness(t, answer)
-	h.reach(StateReady)
-
-}
-
-func TestATaskTakenBackFromATurnIsSentAgainWithTheTextOfItsTaskThen(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, answers, want, not string
+	for name, tc := range map[string]struct {
+		task    StartTask
+		left    bool
+		check   bool
+		fails   bool
+		asked   int
+		want    string
+		refused bool
 	}{
-		{"a later text", textTwoTask, "Text two", "Text one"},
-		{"control: the text it was queued with", textOneTask, "Text one", "Text two"},
+		"the task of a step": {task: step, asked: 1, want: now},
+		"the retro of a run that is closed, which names no phase": {
+			task: with(func(s *StartTask) { s.Phase, s.RetroRun = "", 1 }), asked: 1, want: now},
+		"a start of no phase":                  {task: with(func(s *StartTask) { s.Phase = "" }), want: ordered},
+		"a start of no run":                    {task: with(func(s *StartTask) { s.Generation = 0 }), want: ordered},
+		"a check alone composes no text":       {task: step, check: true, want: ordered},
+		"a text that cannot be read":           {task: step, fails: true, asked: 1, refused: true},
+		"a step that its issue has left since": {task: step, left: true, refused: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			answer := &taskTextAnswer{task: textOneTask}
-			h := taskTextHarness(t, answer)
-			h.reach(StateReady)
-			h.must(StreamTurnStart{Claim: testToken})
-			h.wantState(StateWorking)
-
-			answer.task = tc.answers
-			h.observe(runtime.Gone)
-			h.relaunched()
-
-		})
-	}
-}
-
-const (
-	removedTask   = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: t-pr-b.\n```\nOpen pull request B.\n```\n"
-	replacingTask = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: t-mechanism. " +
-		"Reason: the owner gave version 2 of the plan while task t-pr-b was stopped.\n```\nBuild the mechanism.\n```\n"
-)
-
-func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		hold      func(h *harness)
-		bringUpOf func(h *harness)
-	}{
-		{"the relaunch of the process that died in the task's turn", func(h *harness) {
-			h.reach(StateReady)
-			h.must(StreamTurnStart{Claim: testToken})
-			h.observe(runtime.Gone)
-		}, func(h *harness) { h.relaunched() }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			h := newBareHarness(t)
+			var asked []StartTask
+			h.deps.StepStands = func(context.Context, Claim, StartTask) (bool, error) { return !tc.left, nil }
+			h.deps.TaskText = func(_ context.Context, _ Claim, task StartTask) (string, error) {
+				asked = append(asked, task)
+				if tc.fails {
+					return "", errBoom
+				}
+				return now, nil
+			}
 			c := queuedClaim()
 			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
-			tc.hold(h)
-			h.must(RequestEnd{Claim: testToken, Reason: "task t-pr-b of LEGION-209 was stopped by its owner"})
-			h.wantState(StateQueued)
 
-			h.must(RequestSpawn{Claim: testToken})
-			tc.bringUpOf(h)
+			task, why, err := h.m.StartTaskHolds(h.ctx, tc.task, !tc.check)
 
-		})
-	}
-}
-
-func TestAReplacingPlanTaskStartIsDurableBeforeAFastReady(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.launch()
-
-	h.relaunched()
-
-}
-
-func TestAReplacingPlanTaskStartWaitsForAnOutstandingPrompt(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-}
-
-func TestTheDeliveryOfARelaunchsRecordIsNeverPutToTaskText(t *testing.T) {
-	t.Parallel()
-	answer := &taskTextAnswer{task: textTwoTask}
-	h := taskTextHarness(t, answer)
-	h.reach(StateIdle)
-	h.observe(runtime.Gone)
-	h.relaunched()
-}
-
-func TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender(t *testing.T) {
-	t.Parallel()
-	const later = `{"task":"the start's own text with a later task text"}`
-	for _, tc := range []struct {
-		name  string
-		fails bool
-	}{{"the render answers", false}, {"the render fails", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newBareHarness(t)
-			c := queuedClaim()
-			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
-				t.Fatal(err)
+			if len(asked) != tc.asked {
+				t.Fatalf("the text was asked for %d times, want %d", len(asked), tc.asked)
 			}
-			h.start(c)
-			h.reach(StateReady)
-
-			if tc.fails {
+			if tc.refused {
+				if (err != nil) != tc.fails || (why != "") != tc.left || task.Task != "" {
+					t.Fatalf("the start answered %q, %q, %v; want no text, and why there is none", task.Task, why, err)
+				}
 				return
+			}
+			if err != nil || why != "" || task.Task != tc.want {
+				t.Fatalf("the start answered %q, %q, %v; want %q", task.Task, why, err, tc.want)
 			}
 		})
 	}

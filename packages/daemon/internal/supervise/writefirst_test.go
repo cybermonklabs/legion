@@ -194,14 +194,6 @@ func daemonDecisions() []daemonDecision {
 			to: StateExhausted, first: died, acts: stoppedAndToldAfter,
 		},
 		{
-			name: "an exhaustion at the last prompt retirement", claim: withBudgets(Budgets{}),
-			before: func(r *recordFirst) {
-				r.reachEnrolled(StateReady)
-			},
-			record: writesState(StateExhausted),
-			to:     StateExhausted, acts: stoppedAfter,
-		},
-		{
 			name: "an exhaustion at the registration deadline with the launch budget spent", claim: func() Claim {
 				c := recordsSession()
 				c.Budgets.LaunchFailures = 2
@@ -298,16 +290,6 @@ func daemonDecisions() []daemonDecision {
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestOperatorClose{Claim: r.token}) },
 			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
-		},
-		{
-			name: "a relaunch: a prompt retirement that is not the last", claim: withBudgets(Budgets{}),
-			before: func(r *recordFirst) {
-				r.reachEnrolled(StateReady)
-			},
-			record: writesState(StateLaunching),
-			to:     StateLaunching, first: suspendedFirst, acts: relaunchOwed, landed: stoppedAfter,
-			refuse:         refuseSuspend,
-			runtimeRefused: StateReady,
 		},
 		{
 			name: "a relaunch: a registration deadline whose count does not spend the launch budget", claim: recordsSession,
@@ -529,30 +511,87 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 
 func TestAStopWhoseWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 	t.Parallel()
+	stopped := func(t *testing.T, fail error) (*harness, *fakeEnroller, error) {
+		t.Helper()
+		h := newHarness(t)
+		broker := h.withSecrets()
+		h.launch()
+		h.helloWithIdentity()
+		h.reach(StateIdle)
+		if h.claim().Enrollment == nil {
+			t.Fatal("control: the idle claim holds no enrollment")
+		}
+		h.reportActivity()
+		h.store.fail("PutClaim", fail)
+		err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator})
+		return h, broker, err
+	}
 	t.Run("owed", func(t *testing.T) {
-		_ = brokenConnection()
+		owed := brokenConnection()
+		h, _, err := stopped(t, owed)
+		if !errors.Is(err, owed) {
+			t.Fatalf("the stop answered %v, want the store's failure", err)
+		}
+		h.wantState(StateQueued)
+		if releases := h.rt.CallsOf("Release"); len(releases) != 1 {
+			t.Fatalf("the runtime released %+v, want the process released once", releases)
+		}
+		h.m.mu.Lock()
+		owing := h.m.owedWrite != nil
+		h.m.mu.Unlock()
+		if !owing {
+			t.Fatal("the stop's write is not owed")
+		}
+		if row := h.store.load(h.token); row.State != StateIdle {
+			t.Fatalf("control: the failed write left the row %s, want idle", row.State)
+		}
 
+		h.store.fail("PutClaim", nil)
+		if err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator}); err != nil {
+			t.Fatalf("the claim's next decision answered %v", err)
+		}
+		if row := h.store.load(h.token); row.State != StateQueued {
+			t.Fatalf("after the claim's next decision the row reads %s, want queued", row.State)
+		}
+		if releases := h.rt.CallsOf("Release"); len(releases) != 2 {
+			t.Fatalf("the runtime released %+v, want the first stop's release and the second's", releases)
+		}
 	})
 	t.Run("refused", func(t *testing.T) {
-		_ = checkRefusal()
+		refused := checkRefusal()
+		h, broker, err := stopped(t, refused)
+		if !errors.Is(err, refused) {
+			t.Fatalf("the stop answered %v, want the server's refusal", err)
+		}
 		for _, c := range []struct {
 			what  string
 			claim Claim
-		}{{"memory"}, {"the row"}} {
+		}{{"memory", h.claim()}, {"the row", h.store.load(h.token)}} {
 			if c.claim.State != StateIdle {
-				t.Fatalf("%s reads %s holding, want idle holding the round's task", c.what, c.claim.State)
+				t.Fatalf("%s reads %s, want idle", c.what, c.claim.State)
 			}
 		}
+		if revoked := broker.revocations(); len(revoked) != 0 {
+			t.Fatalf("the broker revoked %v, want the agent's capability standing", revoked)
+		}
+		fresh, quiet := h.rowMachine()
+		defer quiet()
+		if got := fresh.Claim(); got.State != StateIdle {
+			t.Fatalf("a machine built from the store reads %s, want idle", got.State)
+		}
+		h.wantMemoryIsTheRow()
 	})
 }
-
 func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *testing.T) {
 	t.Parallel()
 	inTheWindow := func(t *testing.T) *recordFirst {
 		t.Helper()
 		r := recordFirstHarness(t, queuedClaim())
 		r.reachEnrolled(StateIdle)
-		r.s.refuseCalls("PutClaimAndDelivery")
+		r.s.refuseCalls("PutClaim")
+		if err := r.handle(StreamTurnStart{Claim: r.token}); !errors.Is(err, r.s.err) {
+			t.Fatalf("control: the refused turn start answered %v, want the store's refusal", err)
+		}
 		r.s.refuseWhere(nil)
 		return r
 	}
@@ -577,7 +616,11 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 		},
 		{
 			name: "a failure from a provider error that cannot clear",
-			to:   StateFailed, acts: acted{suspends: 1, revocations: 1, registrationStops: 1}, reports: []ClaimState{StateFailed},
+			decide: func(r *recordFirst) error {
+				return r.handle(NewTriesSpent{Claim: r.token, Generation: r.generation(), Turn: "turn-1",
+					Detail: "API Error: 400 the provider refused the turn", CannotClear: true})
+			},
+			to: StateFailed, acts: acted{suspends: 1, revocations: 1, registrationStops: 1}, reports: []ClaimState{StateFailed},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -651,7 +694,7 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 	})
 }
 
-func TestAWriteTheWindowHeldWithNothingToActOnOwesNothing(t *testing.T) {
+func TestARefusedWriteOwesNothingAfterTheWindow(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
 	h.reach(StateReady)
@@ -664,7 +707,7 @@ func TestAWriteTheWindowHeldWithNothingToActOnOwesNothing(t *testing.T) {
 	owed := h.m.owedWrite
 	h.m.mu.Unlock()
 	if owed != nil {
-		t.Fatalf("the queue in the window left the owed mark %+v, want none: its decision changed nothing of memory", *owed)
+		t.Fatalf("the refused write left the owed mark %+v, want none: memory is the row again", *owed)
 	}
 
 	mark := s.mark()

@@ -812,9 +812,8 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 	h.wantStarts(thirdToken, 1)
 }
 
-func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStarts(t *testing.T) {
+func TestALaunchThatWaitsItsTurnKeepsTheProcessItReplacesUntilThen(t *testing.T) {
 	t.Parallel()
-	const next = "review the pull request"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateIdle)
 
@@ -842,9 +841,8 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 	}
 }
 
-func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.T) {
+func TestATurnOfTheReplacedProcessIsRecordedAsCutAtTheLaunchsTurn(t *testing.T) {
 	t.Parallel()
-	const task = "implement the plan"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 
@@ -852,33 +850,14 @@ func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.
 	h.must(StreamTurnStart{Claim: h.token})
 
 	if got := h.claim(); got.State != StateWorking {
-		t.Fatalf("the claim whose process took the task is %s, want %s while its launch waits", got.State, StateWorking)
+		t.Fatalf("the claim whose process is in a turn is %s, want %s while its launch waits", got.State, StateWorking)
 	}
 
 	h.advance(wakeInterval + wakePart)
 
 	h.wantState(StateLaunching)
-}
-
-func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
-	t.Parallel()
-	const task = "implement the plan"
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-
-	h.observe(runtime.StaleAddress)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	h.must(StreamTurnStart{Claim: h.token})
-	h.must(StreamTurnEnd{Claim: h.token})
-
-	h.wantState(StateIdle)
-
-	h.store.fail("PutDelivery", errBoom)
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantStarts(h.token, 1)
-	if run := h.claim().ServingRun(); run != 7 {
-		t.Fatalf("the claim serves run %d, want the task's 7", run)
+	if ended := h.claim().EndedWork; ended.Cause != endRepointed || !ended.Turn || !ended.Tells() {
+		t.Fatalf("the launch's turn recorded %+v, want an untold end that cut a turn off", ended)
 	}
 }
 
@@ -912,7 +891,7 @@ func TestASecondReportOfTheOneDeathOverAWaitingRelaunchChargesNothing(t *testing
 	h.wantWakeLine(secondToken, "waitedFor="+(2*(wakeInterval+wakePart)).String())
 }
 
-func TestAClosedConnectionAfterTheSweepsDeathChargesNothingMore(t *testing.T) {
+func TestADeathReportedAgainWhileItsRelaunchWaitsChargesNothingMore(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	behind := h.machineFor(wakeClaim(secondToken, StateQueued))
@@ -922,6 +901,7 @@ func TestAClosedConnectionAfterTheSweepsDeathChargesNothingMore(t *testing.T) {
 	h.observe(runtime.Gone)
 	waiting := h.wantWaitingWake(WakeLaunch)
 	h.mustPostTo(behind, RequestSpawn{Claim: secondToken})
+	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
 
 	h.wantCalls("Probe", 0)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
@@ -1048,7 +1028,7 @@ func TestARestartChargesADeathWhoseRelaunchWaitedNoSecondLaunchFailure(t *testin
 			h.wantWaitingWake(WakeLaunch)
 			charged := h.claim().Budgets
 			if stored := h.store.load(h.token).Budgets; stored != charged {
-				t.Fatalf("the claim is stored with budgets %+v while its relaunch waits, want %+v: the task's write stores the claim as the machine holds it",
+				t.Fatalf("the claim is stored with budgets %+v while its relaunch waits, want %+v: the wait stores the claim as the machine holds it",
 					stored, charged)
 			}
 
@@ -1236,7 +1216,7 @@ func TestTheProcessAWaitingLaunchReplacesIsNotProbedInsideTheWait(t *testing.T) 
 
 	h.wantCalls("Probe", 0)
 	if _, armed := h.m.timers[TimerProbe]; armed {
-		t.Fatal("the closed connection armed the probe interval inside the wait, want nothing of the process the launch replaces")
+		t.Fatal("the probe interval is armed inside the wait, want nothing of the process the launch replaces")
 	}
 
 	h.advance(testProbe)
@@ -1361,7 +1341,7 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 	h.wantStarts(h.token, 2)
 }
 
-func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testing.T) {
+func TestALaunchRefusedAtItsTurnKeepsTheProcessItWouldReplace(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
@@ -1369,6 +1349,7 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	h.m.deps.Store = store
 
 	h.observe(runtime.StaleAddress)
+	kept := h.locator()
 	waiting := h.wantWaitingWake(WakeLaunch)
 
 	store.failing = true
@@ -1377,8 +1358,14 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	h.wantState(StateReady)
 	h.wantStarts(h.token, 1)
 
-	h.advance(testRPC)
-
+	if got := h.claim(); got.Locator == nil || *got.Locator != kept {
+		t.Fatalf("the claim whose launch was refused records %+v, want the process that still runs, %+v", got.Locator, kept)
+	}
+	if held := h.m.View().WakeWaiting; held != nil {
+		t.Fatalf("the claim names wake %+v after the refusal, want none", held)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
 	h.wantBudgets(Budgets{})
 }
 
@@ -1528,143 +1515,8 @@ func TestARefusalOutsideAWakeArmsNoTimerTheFenceHasFired(t *testing.T) {
 	}
 }
 
-func TestAnOperatorsDeliveryToAClaimWithNoProcessStartsNothingOfItsOwn(t *testing.T) {
+func TestAReportOfTheDeadProcessAfterItsRelaunchRanChargesNothing(t *testing.T) {
 	t.Parallel()
-	const task = "look at the production check"
-	h := pacedHarness(t, wakeRate)
-	ended := h.machineFor(endedClaim(secondToken))
-	parked := h.machineFor(wakeClaim(thirdToken, StateQueued))
-
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(parked, RequestSpawn{Claim: thirdToken})
-	waiting := parked.View().WakeWaiting
-	if waiting == nil {
-		t.Fatal("the parked claim names no wake, want its launch waiting its turn")
-	}
-
-	h.wantStarts(secondToken, 0)
-	h.wantStarts(thirdToken, 0)
-	if got := ended.Claim(); got.State != StateQueued {
-		t.Fatalf("the ended claim the operator's task reached is %s holding, want %s holding that task for its next start",
-			got.State, StateQueued)
-	}
-	if got := parked.Claim(); got.State != StateLaunching {
-		t.Fatalf("the parked claim the operator's task reached is %s holding, want %s holding that task",
-			got.State, StateLaunching)
-	}
-	if held := parked.View().WakeWaiting; held == nil || *held != *waiting {
-		t.Fatalf("the parked claim names wake %+v, want its wake %+v kept at its place", held, waiting)
-	}
-
-	h.clock.Advance(waiting.At.Sub(h.clock.Now()))
-	testwait.Returns(t, "the parked machine's decisions in flight to end", parked.Wait)
-
-	h.wantStarts(thirdToken, 1)
-	h.wantWakeLine(thirdToken, "kind=launch", "laterThanDue=0s")
-	h.wantStarts(secondToken, 0)
-}
-
-func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
-	t.Parallel()
-	const task = "look at the production check"
-	h := pacedHarness(t, wakeRate)
-	behind := h.machineFor(wakeClaim(waveToken(0), StateQueued))
-	h.reach(StateReady)
-	replaced := h.locator()
-
-	h.observe(runtime.StaleAddress)
-	h.wantWaitingWake(WakeLaunch)
-	h.mustPostTo(behind, RequestSpawn{Claim: waveToken(0)})
-	if got := h.claim(); got.State != StateReady || got.Locator == nil {
-		t.Fatalf("the claim whose relaunch waits is %s recording %+v, want %s recording the process it still runs",
-			got.State, got.Locator, StateReady)
-	}
-
-	h.advance(wakePart)
-
-	h.wantState(StateLaunching)
-	h.wantStarts(h.token, 2)
-	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != replaced {
-		t.Fatalf("the launch the operator's task ran replaced %+v, want the process the gate left running, %+v",
-			resume.Previous, replaced)
-	}
-	if held := h.m.View().WakeWaiting; held != nil {
-		t.Fatalf("the claim names wake %+v, want none: an operator's task waits for no turn", held)
-	}
-	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
-
-	h.relaunched()
-
-	h.clock.Advance(2 * (wakeInterval + wakePart))
-	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
-
-	h.wantStarts(waveToken(0), 1)
-	h.wantWakeLine(waveToken(0), "kind=launch", "waitedFor="+(wakeInterval+wakePart).String())
-}
-
-func TestAnOperatorsDeliveryTheClaimRefusesRunsNoParkedRelaunch(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateWorking)
-	dead := h.locator()
-
-	h.observe(runtime.Gone)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
-
-	h.wantState(StateWorking)
-	h.wantStarts(h.token, 1)
-	h.wantWakeDueAt(waiting)
-	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
-	if got := h.claim(); got.Locator == nil || *got.Locator != dead {
-		t.Fatalf("the claim records %+v, want the process it found dead, %+v: a refused task replaces nothing", got.Locator, dead)
-	}
-
-	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
-
-	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
-	h.wantStarts(h.token, 1)
-	h.wantWakeDueAt(waiting)
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantState(StateLaunching)
-	h.wantStarts(h.token, 2)
-	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
-}
-
-func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *testing.T) {
-	t.Parallel()
-	const task = "look at the production check"
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateWorking)
-	replaced := h.locator()
-
-	h.reportActivity()
-
-	h.observe(runtime.StaleAddress)
-	h.wantWaitingWake(WakeLaunch)
-
-	h.advance(wakePart)
-
-	h.wantState(StateLaunching)
-	h.wantStarts(h.token, 2)
-	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != replaced {
-		t.Fatalf("the launch the operator's task ran replaced %+v, want the process the gate left running, %+v",
-			resume.Previous, replaced)
-	}
-	if held := h.m.View().WakeWaiting; held != nil {
-		t.Fatalf("the claim names wake %+v, want none: an operator's task waits for no turn", held)
-	}
-	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
-
-	h.relaunched()
-
-}
-
-func TestAnOperatorsDeliveryOverAParkedRelaunchNeverReachesTheDeadProcess(t *testing.T) {
-	t.Parallel()
-	const task = "look at the production check"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	dead := h.locator()
@@ -1672,6 +1524,8 @@ func TestAnOperatorsDeliveryOverAParkedRelaunchNeverReachesTheDeadProcess(t *tes
 	h.observe(runtime.Gone)
 	h.wantWaitingWake(WakeLaunch)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
+
+	h.advance(wakeInterval + wakePart)
 
 	h.wantState(StateLaunching)
 	h.wantStarts(h.token, 2)
@@ -1681,12 +1535,11 @@ func TestAnOperatorsDeliveryOverAParkedRelaunchNeverReachesTheDeadProcess(t *tes
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 
 	h.relaunched()
-
+	h.wantState(StateReady)
 }
 
-func TestAnOperatorsDeliveryOverAParkedLaunchArmsTheNextProcessesTimers(t *testing.T) {
+func TestALaunchThatRunsAtItsTurnArmsTheTimersOfItsProcess(t *testing.T) {
 	t.Parallel()
-	const task = "look at the production check"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateShimConnected)
 	booting := h.locator()
@@ -1698,6 +1551,8 @@ func TestAnOperatorsDeliveryOverAParkedLaunchArmsTheNextProcessesTimers(t *testi
 			t.Fatalf("the park left the %s timer of the process the launch replaces armed, want it disarmed", kind)
 		}
 	}
+
+	h.advance(wakeInterval + wakePart)
 
 	h.wantState(StateLaunching)
 	h.wantStarts(h.token, 2)
@@ -1715,22 +1570,4 @@ func TestAnOperatorsDeliveryOverAParkedLaunchArmsTheNextProcessesTimers(t *testi
 	h.advance(deadline)
 
 	h.wantBudgets(Budgets{LaunchFailures: 1})
-	h.wantStarts(h.token, 3)
-}
-
-func TestADeliveryTheTableIgnoresRunsNoParkedLaunch(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-
-	h.observe(runtime.StaleAddress)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	h.m.claim.State = StateFailed
-
-	var refusal *RefusedError
-	if refusal.State != StateFailed {
-		t.Fatalf("the delivery the table ignores =, want the refusal of %s", StateFailed)
-	}
-	h.wantStarts(h.token, 1)
-	h.wantWakeDueAt(waiting)
 }

@@ -2,15 +2,12 @@ package supervise
 
 import (
 	"log/slog"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
-
-const controllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 func controllerUp(t *testing.T) *harness {
 	t.Helper()
@@ -94,7 +91,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		}
 	})
 
-	t.Run("b: a resumed session says ready and dies with its start message waiting, twice", func(t *testing.T) {
+	t.Run("b: a resumed session says ready and dies before a turn, twice", func(t *testing.T) {
 		h := controllerUp(t)
 		h.dies()
 		h.wantEnds(1)
@@ -131,25 +128,15 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantEnds(1)
 	})
 
-	t.Run("e: the stale-plugin relaunch and the daemon's end of the session are not counted", func(t *testing.T) {
+	t.Run("e: the daemon's end of the session is not counted", func(t *testing.T) {
 		h := controllerUp(t)
-		h.restart()
 		h.dies()
-		h.wantEnds(1)
-
-		resumes, spawns := h.startsSoFar()
-		h.connect()
-		if err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-			CapabilityHash: []byte("capability")}); err == nil {
-			t.Fatal("the stale registration was accepted, want it refused and relaunched")
-		}
-		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)
 
 		h.relaunched()
 		h.must(RequestEnd{Claim: h.token})
 		h.wantState(StateQueued)
-		resumes, spawns = h.startsSoFar()
+		resumes, spawns := h.startsSoFar()
 		h.must(RequestSpawn{Claim: h.token, Exempt: true})
 
 		h.wantResumedSince(resumes, spawns, session)
@@ -246,7 +233,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 	})
 }
 
-func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
+func TestAControllerSessionReplacementIsLogged(t *testing.T) {
 	t.Parallel()
 	h := controllerUp(t)
 	h.dies()
@@ -280,12 +267,6 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 		if got, ok := ready[0].attr(key); !ok || got.String() != want {
 			t.Errorf("the ready line's %s is %q, want %q", key, got, want)
 		}
-	}
-
-	for _, want := range []string{
-		strconv.Quote(session), "was replaced", "ended before it finished a turn", "died before the controller was ready",
-		"Envoy messages sent to that session may be lost",
-	} {
 	}
 
 	h.dies()
