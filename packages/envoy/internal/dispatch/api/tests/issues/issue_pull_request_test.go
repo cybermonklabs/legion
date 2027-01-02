@@ -327,7 +327,7 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 
 	t.Run("the answer's other fields are unchanged", func(t *testing.T) {
 		fixture := testserver.BuildFullIssueRead(t, handler)
-		const included = "?include=approval_gate,blocks,children,comment_count,conversation_nodes,design_gates,open_asks,plan_needs,progress,pull_request,reach,referenced_by_count"
+		const included = "?include=" + batchedIssueParts + ",open_asks,reach"
 		read := func() map[string]any {
 			t.Helper()
 			return apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, "read "+fixture.Key+included,

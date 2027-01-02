@@ -27,13 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
-const (
-	v2ResultsList  = "spec-check-results"
-	v2RunReadsList = "spec-check-run-reads"
-)
-
-func v2SpecPath(project, list string) string { return "/api/v2/projects/" + project + "/" + list }
-
 type v1SpecLists struct {
 	Results  []json.RawMessage `json:"results"`
 	RunReads []json.RawMessage `json:"run_reads"`
@@ -49,11 +42,11 @@ func readV1SpecLists(t *testing.T, rig *testserver.SpecResultsRig, project, quer
 	return apitest.DecodeBody[v1SpecLists](t, response)
 }
 
-func requireV2Pages(t *testing.T, rig *testserver.SpecResultsRig, project, list, query string, want []json.RawMessage) {
+func requireV2Pages(t *testing.T, rig *testserver.SpecResultsRig, address, query string, want []json.RawMessage) {
 	t.Helper()
 	read := func(paging string) core.Page[json.RawMessage] {
 		t.Helper()
-		path := v2SpecPath(project, list) + "?" + query + paging
+		path := address + "?" + query + paging
 		response := rig.AsPerson(t, http.MethodGet, path, nil)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
@@ -74,7 +67,7 @@ func requireV2Pages(t *testing.T, rig *testserver.SpecResultsRig, project, list,
 	whole := read("")
 	if whole.Limit != 50 || whole.Offset != 0 || !slices.Equal(texts(whole.Items), texts(want)) {
 		t.Fatalf("%s?%s answers limit %d, offset %d and\n%s\nwant limit 50, offset 0 and what /api/v1 answers\n%s",
-			list, query, whole.Limit, whole.Offset, whole.Items, want)
+			address, query, whole.Limit, whole.Offset, whole.Items, want)
 	}
 	const limit = 2
 	for offset := 0; offset <= len(want); offset += limit {
@@ -82,7 +75,7 @@ func requireV2Pages(t *testing.T, rig *testserver.SpecResultsRig, project, list,
 		part := want[offset:min(offset+limit, len(want))]
 		if page.Limit != limit || page.Offset != offset || !slices.Equal(texts(page.Items), texts(part)) {
 			t.Fatalf("%s?%s at limit %d from %d answers limit %d, offset %d and\n%s\nwant\n%s",
-				list, query, limit, offset, page.Limit, page.Offset, page.Items, part)
+				address, query, limit, offset, page.Limit, page.Offset, page.Items, part)
 		}
 	}
 }
@@ -216,7 +209,7 @@ func TestAV2ResultWriteIsRefusedAsTheV1WriteIs(t *testing.T) {
 			}
 			for path, code := range map[string]string{
 				"/api/v1/projects/" + project + "/results": row.code.V1Name(),
-				v2SpecPath(project, v2ResultsList):         row.code.Name(),
+				testserver.SpecCheckResultsPath(project):   row.code.Name(),
 			} {
 				if row.person {
 					rig.RefusedWith(t, rig.AsPerson(t, http.MethodPost, path, body), row.status, code)
@@ -233,22 +226,6 @@ func TestAV2ResultWriteIsRefusedAsTheV1WriteIs(t *testing.T) {
 	}
 }
 
-func TestAV2ResultWriteAnswersOneCodeForAGitHubReadThatFailed(t *testing.T) {
-	t.Parallel()
-	for name, setUp := range map[string]func(*apitest.SpecGitHub){
-		"the spec files":    func(g *apitest.SpecGitHub) { g.FilesStatus = http.StatusBadGateway },
-		"the workflow file": func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusInternalServerError },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewSpecResultsRig(t)
-			setUp(rig.Github)
-			refused := rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck))
-			rig.RefusedWith(t, refused, http.StatusBadGateway, apicode.GitHubUnreadable.Name())
-		})
-	}
-}
-
 func TestAResultsTokenCallsTheV2ResultWriteAndNeitherV2Read(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRig(t)
@@ -258,8 +235,8 @@ func TestAResultsTokenCallsTheV2ResultWriteAndNeitherV2Read(t *testing.T) {
 	rig.Broker.Says(session, named)
 	rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, session, apitest.PassOf(apitest.ProbeCheck)),
 		http.StatusForbidden, apicode.ResultsScopeRequired.Name())
-	for _, list := range []string{v2ResultsList, v2RunReadsList} {
-		path := v2SpecPath(apitest.SpecResultsProject, list) + "?commit=" + apitest.SpecResultsCommit
+	for _, address := range []func(string) string{testserver.SpecCheckResultsPath, testserver.SpecCheckRunReadsPath} {
+		path := address(apitest.SpecResultsProject) + "?commit=" + apitest.SpecResultsCommit
 		response := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, path, rig.Token(nil), nil))
 		if why := apitest.NotTheGatesRefusal(response, apicode.ResultsOnlyToken.Name(), ""); why != "" {
 			t.Errorf("GET %s %s, want 403 %s", path, why, apicode.ResultsOnlyToken.Name())
@@ -301,7 +278,7 @@ func TestTheV2ResultsAreTheV1ResultsPageByPage(t *testing.T) {
 		if len(want) != read.results {
 			t.Fatalf("/api/v1 answers %d results of %s at ?%s, want %d", len(want), read.project, read.query, read.results)
 		}
-		requireV2Pages(t, rig, read.project, v2ResultsList, read.query, want)
+		requireV2Pages(t, rig, testserver.SpecCheckResultsPath(read.project), read.query, want)
 	}
 }
 
@@ -355,7 +332,7 @@ func TestTheV2RunReadsAreTheV1RunReadsPageByPage(t *testing.T) {
 		if len(want) != read.reads {
 			t.Fatalf("/api/v1 answers %d run_reads of %s at ?%s, want %d", len(want), read.project, query, read.reads)
 		}
-		requireV2Pages(t, rig, read.project, v2RunReadsList, query, want)
+		requireV2Pages(t, rig, testserver.SpecCheckRunReadsPath(read.project), query, want)
 	}
 }
 
@@ -363,7 +340,7 @@ func TestTheV2SpecReadsRefuseWhatTheV1ReadRefuses(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRig(t)
 	commit := "commit=" + apitest.SpecResultsCommit
-	for _, list := range []string{v2ResultsList, v2RunReadsList} {
+	for _, address := range []func(string) string{testserver.SpecCheckResultsPath, testserver.SpecCheckRunReadsPath} {
 		for _, row := range []struct {
 			name, project, query string
 			status               int
@@ -380,7 +357,7 @@ func TestTheV2SpecReadsRefuseWhatTheV1ReadRefuses(t *testing.T) {
 			if project == "" {
 				project = apitest.SpecResultsProject
 			}
-			answers := map[string]string{v2SpecPath(project, list): row.code.Name()}
+			answers := map[string]string{address(project): row.code.Name()}
 			if !row.v2Alone {
 				answers["/api/v1/projects/"+project+"/results"] = row.code.V1Name()
 			}

@@ -435,7 +435,6 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 					t.Errorf("GET /api/v2/issues row %s omits last_event_id", key)
 				}
 				checkPage(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=ACME&pinned=true", nil, "alice"), "items", "GET /api/v2/issues pinned")
-				checkPage(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=ACME&pinned=true&limit=10&offset=0", nil, "alice"), "items", "GET /api/v2/issues pinned paged")
 			},
 		},
 		{

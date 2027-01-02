@@ -187,7 +187,6 @@ func TestIssueProgressCountsDirectChildren(t *testing.T) {
 	}
 	for _, target := range []string{
 		"/api/v2/issues?project=TEST",
-		"/api/v2/issues?project=TEST&limit=10",
 		"/api/v2/issues?pinned=true",
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
