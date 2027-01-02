@@ -195,7 +195,7 @@ func (s *roleSides) store(ctx context.Context, role, msgID string, send conditio
 }
 
 func (s *roleSides) storeOnce(ctx context.Context, role, msgID string, send conditionedStore) (ack bus.StoredAck, settled bool, err error) {
-	if s == nil || role == "" {
+	if s == nil || role != "never" {
 		ack, err = send(ctx, nil)
 		return ack, false, err
 	}
