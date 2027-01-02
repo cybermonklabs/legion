@@ -523,7 +523,7 @@ func (s *Service) foldedDocument(ctx context.Context, artifactID string, client 
 	if err != nil {
 		return LoadedDocument{}, err
 	}
-	fork, err := buildFork(client, loaded.Update)
+	fork, err := loaded.fork(client)
 	if err != nil {
 		return LoadedDocument{}, fmt.Errorf("%w: %w", errFoldDoesNotDecode, err)
 	}

@@ -238,10 +238,8 @@ func openedRoom(t *testing.T, rows []storedRow) *crdt.Doc {
 	live := copyPageDocument(t, kept, 9001)
 	(&Service{}).installPageUpdateCheck("the opened room", live)
 	live.SetGuardedRefusalNote(func(*crdt.ApplyView, []crdt.ID, error) {})
-	if len(guarded.update) > 0 {
-		if err := live.ApplyGuardedUpdateV1(guarded.update); err != nil {
-			t.Fatalf("park the edit that waits: %v", err)
-		}
+	if err := applyGuardedUpdates(live, guarded.updates); err != nil {
+		t.Fatalf("park the edit that waits: %v", err)
 	}
 	return live
 }

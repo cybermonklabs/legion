@@ -99,7 +99,7 @@ func TestAHistoryWhoseHeldBackPartDoesNotJoinIsUnloadable(t *testing.T) {
 	if _, _, err := service.loadTree(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Errorf("the tree of a document whose held-back part does not decode answered %v, want %v", err, ErrDocumentUnloadable)
 	}
-	unmerged := &guardedCuts{parts: map[int64]guardedPart{1: {update: []byte{0xff}}, 2: {update: []byte{0xff}}}}
+	unmerged := &guardedCuts{parts: map[int64]guardedPart{1: {updates: [][]byte{{0xff}}}, 2: {updates: [][]byte{{0xff}}}}}
 	if _, err := unmerged.guarded(context.Background()); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Errorf("the merge of held-back parts that do not decode answered %v, want %v", err, ErrDocumentUnloadable)
 	}
@@ -110,7 +110,7 @@ type brokenHeldBackPart struct{ VersionedStore }
 func (s brokenHeldBackPart) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
 	if part, asked := ctx.Value(guardedLoadKey{}).(*guardedPart); asked {
-		*part = guardedPart{update: []byte{0xff}}
+		*part = guardedPart{updates: [][]byte{{0xff}}}
 	}
 	return loaded, err
 }
@@ -155,7 +155,7 @@ func TestAnAppendGateDoesNotTrustHistoryWithAGuardedGap(t *testing.T) {
 	_, p, room, f := storeGuardedHistory(t, false, false)
 	ctx := context.Background()
 	scratch := copyPageDocument(t, f.base, 73)
-	if err := restoreGuardedScratch(scratch, guardedPart{update: f.update}); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{updates: [][]byte{f.update}}); err != nil {
 		t.Fatal(err)
 	}
 	if scratch.PendingStats().Guarded == 0 {
@@ -874,7 +874,7 @@ func requireAFoldKeepsTheRepeat(t *testing.T, folded, behind int, size *messageS
 	}
 	requireGuardedClient(t, loaded.Update, f.client, held[0].clock, true)
 	requireGuardedClient(t, loaded.Update, f.client, later[0].clock, false)
-	requireGuardedClient(t, loaded.guarded.update, f.client, later[0].clock, true)
+	requireGuardedClient(t, waitingUpdate(t, loaded.guarded), f.client, later[0].clock, true)
 	wantWaiting := []guardedRange{{client: f.client, clock: marksStart, length: later[0].clock + later[0].length - marksStart}}
 	if messages := loaded.guarded.messages; len(messages) != folded+behind || slices.ContainsFunc(messages, func(message waitingMessage) bool {
 		return !slices.Equal(message.ranges, wantWaiting) || !sameSize(message.size, size)
@@ -950,15 +950,52 @@ func TestACompactionOfEitherBuildKeepsTheMarkersTrue(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
-			requireGuardedClient(t, loaded.guarded.update, f.client, f.clock, true)
+			requireGuardedClient(t, waitingUpdate(t, loaded.guarded), f.client, f.clock, true)
 			requireGuardedRead(t, mustGuardedState(t, loaded.Update, loaded.guarded), true)
 		})
 	}
 }
 
+func TestSmallWaitingPartsAreJoinedInTheOrderOfTheirRows(t *testing.T) {
+	t.Parallel()
+	typed := func(client crdt.ClientID, letters int) []byte {
+		doc := crdt.New(crdt.WithClientID(client))
+		text := doc.GetText("text")
+		doc.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, strings.Repeat("x", letters), nil) })
+		return crdt.EncodeStateAsUpdateV1(doc, nil)
+	}
+	joined, err := joinSmallUpdates([][]byte{typed(1, 1), typed(2, 1), typed(3, maxJoinedBytes), typed(4, 1), typed(5, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([][]crdt.ClientID, len(joined))
+	for part, update := range joined {
+		ranges, err := insertedRanges(update)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, inserted := range ranges {
+			got[part] = append(got[part], inserted.client)
+		}
+		slices.Sort(got[part])
+	}
+	if want := [][]crdt.ClientID{{1, 2}, {3}, {4, 5}}; !slices.EqualFunc(got, want, slices.Equal[[]crdt.ClientID]) {
+		t.Errorf("the joined parts hold the rows of %v, want %v", got, want)
+	}
+}
+
+func waitingUpdate(t *testing.T, guarded guardedPart) []byte {
+	t.Helper()
+	update, err := mergeUpdates(guarded.updates)
+	if err != nil {
+		t.Fatalf("merge the edits that wait: %v", err)
+	}
+	return update
+}
+
 func mustGuardedState(t *testing.T, kept []byte, guarded guardedPart) []byte {
 	t.Helper()
-	state, err := stateWithGuarded(context.Background(), kept, guarded, maxUpdateItems)
+	state, err := wholeState(stateWithGuarded(context.Background(), kept, guarded, maxUpdateItems))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1062,7 +1099,7 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(guarded.update) == 0 {
+			if len(guarded.updates) == 0 {
 				t.Fatal("compaction reader discarded guarded bytes")
 			}
 			return mustGuardedState(t, kept, guarded)
@@ -1119,10 +1156,10 @@ func TestAReaderCutsOnlyTheRowsItsMarkersName(t *testing.T) {
 			t.Fatal(err)
 		}
 		if row.version == 2 {
-			if len(cut.update) == 0 {
+			if len(cut.updates) == 0 {
 				t.Fatal("marked row was not cut")
 			}
-		} else if !bytes.Equal(kept, row.update) || len(cut.update) != 0 {
+		} else if !bytes.Equal(kept, row.update) || len(cut.updates) != 0 {
 			t.Fatalf("unmarked row %d was cut", row.version)
 		}
 	}
@@ -1170,7 +1207,7 @@ func TestAReadWithNoMarkersCutsNothing(t *testing.T) {
 	var cuts *guardedCuts
 	f := makeGuardedHistory(t, false)
 	kept, cut, err := cuts.split(1, f.update)
-	if err != nil || len(cut.update) != 0 || !bytes.Equal(kept, f.update) {
+	if err != nil || len(cut.updates) != 0 || !bytes.Equal(kept, f.update) {
 		t.Fatalf("unmarked split changed bytes: %v", err)
 	}
 	db, p, room, _ := storeGuardedHistory(t, false, true)

@@ -82,7 +82,13 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	case err != nil:
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: load document before rebuild: %v", ErrServiceUnavailable, err)
 	default:
-		validationErr = validateUpdate(loaded.Update, s.maxPendingItems)
+		stored := newCappedDocumentCopy(s.maxPendingItems)
+		if len(loaded.Update) > 0 {
+			validationErr = decodeStoredState(stored, loaded.Update)
+		}
+		if validationErr == nil {
+			validationErr = loaded.addApart(stored)
+		}
 		judged = historyHead{head: int64(loaded.Version), generation: loaded.Generation}
 	}
 	if validationErr == nil {

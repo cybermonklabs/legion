@@ -384,7 +384,7 @@ func (s *Service) storedFork(ctx context.Context, write *liveWrite) (*crdt.Doc, 
 		}
 		return nil, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	fork, err := buildFork(write.clientID, loaded.Update)
+	fork, err := loaded.fork(write.clientID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("fork live document: %w", err)
 	}
@@ -542,6 +542,26 @@ func (s *Service) loadForWrite(ctx context.Context, artifactID string) (loaded S
 		return err
 	})
 	return loaded, err
+}
+
+func (loaded StoredLoad) fork(client crdt.ClientID) (*crdt.Doc, error) {
+	fork, err := buildFork(client, loaded.Update)
+	if err != nil {
+		return nil, err
+	}
+	if err := loaded.addApart(fork); err != nil {
+		return nil, err
+	}
+	return fork, nil
+}
+
+func (loaded StoredLoad) addApart(doc *crdt.Doc) error {
+	for _, update := range loaded.apart {
+		if err := decodeStoredState(doc, update); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func clientEndedLoad(ctx context.Context, err error) error {

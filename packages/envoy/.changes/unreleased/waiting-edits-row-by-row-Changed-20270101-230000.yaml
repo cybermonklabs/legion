@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch restores the edits of a document that wait for an earlier one in the order of their rows, one after the other.
+time: 2027-01-01T23:00:00Z
+custom:
+  Issue: waiting-edits-row-by-row

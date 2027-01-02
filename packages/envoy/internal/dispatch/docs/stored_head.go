@@ -94,7 +94,7 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.SeparatePool
 			return write.loss.lost(written)
 		}
 	}
-	loaded, err := s.persistence.Load(ctx, room)
+	loaded, err := s.persistence.LoadRoom(ctx, room)
 	if err != nil {
 		return nil, fmt.Errorf("load the stored document: %w", err)
 	}
@@ -103,6 +103,9 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.SeparatePool
 		if err := decodeStoredState(doc, loaded.Update); err != nil {
 			return nil, fmt.Errorf("decode the stored document: %w", err)
 		}
+	}
+	if err := loaded.addApart(doc); err != nil {
+		return nil, fmt.Errorf("decode the stored document: %w", err)
 	}
 	return write.loss.lost(doc)
 }

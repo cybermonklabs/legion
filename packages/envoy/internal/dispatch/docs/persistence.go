@@ -95,6 +95,7 @@ type StoredLoad struct {
 	Update     []byte
 	Version    persistence.Version
 	Generation int64
+	apart      [][]byte
 	log        storedLog
 }
 
@@ -111,6 +112,7 @@ func (loaded StoredLoad) loadResult() persistence.LoadResult {
 // returns once more, in the room's load hook (onLoadDocument).
 func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	var update []byte
+	var apart [][]byte
 	stored, err := p.loadStored(ctx, room, nil, false, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		update, err = stateThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil {
@@ -124,7 +126,7 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 			*sink = guarded
 			return nil
 		}
-		update, err = stateWithGuarded(ctx, update, guarded, p.maxPendingItems)
+		update, apart, err = stateWithGuarded(ctx, update, guarded, p.maxPendingItems)
 		return err
 	})
 	if err != nil {
@@ -134,6 +136,7 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 		Update:     update,
 		Version:    persistence.Version(stored.stamp.Version),
 		Generation: stored.generation,
+		apart:      apart,
 		log:        stored,
 	}, nil
 }
@@ -146,7 +149,7 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 // the preload carries are still the stored ones (takePreload).
 func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
 	loaded, err := p.LoadRoom(ctx, room)
-	if err != nil {
+	if _, err := wholeState(loaded.Update, loaded.apart, err); err != nil {
 		return persistence.LoadResult{}, err
 	}
 	return loaded.loadResult(), nil
@@ -434,7 +437,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	update, err = stateWithGuarded(ctx, update, guarded, p.maxPendingItems)
+	update, err = wholeState(stateWithGuarded(ctx, update, guarded, p.maxPendingItems))
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +496,7 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	}
 	kept, guarded, err := splitGuardedBlob(state, markers)
 	if err == nil {
-		state, err = stateWithGuarded(ctx, kept, guarded, p.maxPendingItems)
+		state, err = wholeState(stateWithGuarded(ctx, kept, guarded, p.maxPendingItems))
 	}
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("read a guarded document snapshot: %w", err)
