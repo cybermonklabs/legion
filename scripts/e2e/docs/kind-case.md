@@ -30,6 +30,14 @@ It is for the cases that need real pods: a sandbox that is frozen as a whole, a 
 The newest commits have no worker image, so the script takes the image of the newest ancestor that has one.
 It adds one layer with every program of this checkout at `/opt/legion` ([`lib/kind-layer.sh`](../lib/kind-layer.sh)) and gives that layer to the node.
 
+## gVisor or a microVM
+
+With `--runtime gvisor` the pods of the controller and of the issues run in gVisor.
+With `--runtime microvm` they run in microVMs of Kata Containers with Cloud Hypervisor ([`lib/kind-microvm.sh`](./lib/kind-microvm.md)), and the machine needs KVM.
+Without the option, the runs `microvm-*` get microVMs and every other run gets gVisor.
+The daemon then has `runtime.kubernetes.sandbox` with the type `microvm`, a compute class, a runtime class and a storage class.
+It has no `metadata`, because only Google's token service can answer that.
+
 ## Which case
 
 The script finds the case, its run and its text in `agent-*.runs`, where the first word `alone` or `kind` says that the case must have the system for itself.
