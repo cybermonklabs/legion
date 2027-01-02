@@ -8,12 +8,16 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 func (p *Provider) machine(ctx context.Context, token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	identity := ReadIdentity(token)
 	if identity.Account == "" {
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token carries no email claim, so it names no account (ask for it with format=full)", exchange.ErrClaimMissing)
+	}
+	if err := refuseWorkloadCredential(p.config.RoleFront, identity.Account); err != nil {
+		return exchange.Claims{}, err
 	}
 	entry, listed := p.machines[identity.Account]
 	if !listed {
@@ -73,6 +77,12 @@ func machineHeldToRoles(ctx context.Context, account string, entry GoogleEntry) 
 		return fmt.Errorf("%w: the entry of %s gives its token a person or a job's projects, and under an enforcing role front a VM's token is its service's alone", identity.ErrRoleRefused, account)
 	}
 	return nil
+}
+
+// refuseWorkloadCredential is identity.RefuseWorkloadCredential of account, the account of a
+// Google-issued credential this provider verified, under front (Config.RoleFront).
+func refuseWorkloadCredential(front rolefront.Front, account string) error {
+	return identity.RefuseWorkloadCredential(front, account)
 }
 
 func allowedMachine(entry GoogleEntry, identity Identity) error {

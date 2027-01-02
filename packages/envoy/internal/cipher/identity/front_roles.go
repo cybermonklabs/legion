@@ -5,11 +5,101 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/rolefront"
 )
+
+// RoleFamily is one family of the broker's decisions that an enforcing role front takes from the
+// lists (BROKER_ROLE_FRONT_FAMILIES): RolePowers, the powers of the named-caller routes
+// (BROKER_API_ACCOUNTS); RoleRegistrars, which pod's session a registrar registers
+// (BROKER_POD_REGISTRARS); RoleServices, a service's token login, its service routes and a pod's
+// enrollment (BROKER_SERVICE_LOGINS, BROKER_SERVICES); RoleExchange, a pod's token exchange
+// (BROKER_EXCHANGE_ACCOUNTS and its siblings); and RoleVMs, a VM's token exchange
+// (BROKER_VM_SERVICES).
+type RoleFamily string
+
+const (
+	RolePowers     RoleFamily = "powers"
+	RoleRegistrars RoleFamily = "registrars"
+	RoleServices   RoleFamily = "services"
+	RoleExchange   RoleFamily = "exchange"
+	RoleVMs        RoleFamily = "vm"
+)
+
+// RoleFamilies is every RoleFamily, in the order BROKER_ROLE_FRONT_FAMILIES documents them.
+var RoleFamilies = []RoleFamily{RolePowers, RoleRegistrars, RoleServices, RoleExchange, RoleVMs}
+
+// RoleFront is the broker's role front (BROKER_ROLE_FRONT, BROKER_ROLE_GROUP,
+// BROKER_ROLE_PRINCIPAL_PREFIX) with the families whose decisions it takes
+// (BROKER_ROLE_FRONT_FAMILIES). The zero RoleFront is off.
+type RoleFront struct {
+	rolefront.Front
+	families []RoleFamily
+}
+
+// NewRoleFront is front deciding families, or every family for none.
+func NewRoleFront(front rolefront.Front, families ...RoleFamily) RoleFront {
+	return RoleFront{Front: front, families: slices.Clone(families)}
+}
+
+// Decides reports whether family's decisions come from the front's roles: the front enforces, and
+// BROKER_ROLE_FRONT_FAMILIES is unset or names family. A family it leaves out keeps its list's
+// decision and reads no header.
+func (f RoleFront) Decides(family RoleFamily) bool {
+	return f.Enforced() && (len(f.families) == 0 || slices.Contains(f.families, family))
+}
+
+// ParseRoleFamilies reads text, setting's comma-separated family names, each once: an empty text
+// is every family (nil), and an unknown or repeated name is refused, naming setting and the name.
+func ParseRoleFamilies(setting, text string) ([]RoleFamily, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, nil
+	}
+	var families []RoleFamily
+	for _, name := range strings.Split(text, ",") {
+		family := RoleFamily(strings.TrimSpace(name))
+		switch {
+		case !slices.Contains(RoleFamilies, family):
+			return nil, fmt.Errorf("%s names %q, which is no family of the role front; the families are %s", setting, family, joinFamilies(RoleFamilies))
+		case slices.Contains(families, family):
+			return nil, fmt.Errorf("%s names %q twice", setting, family)
+		}
+		families = append(families, family)
+	}
+	return families, nil
+}
+
+// joinFamilies is families comma-separated.
+func joinFamilies(families []RoleFamily) string {
+	names := make([]string, len(families))
+	for i, family := range families {
+		names[i] = string(family)
+	}
+	return strings.Join(names, ",")
+}
+
+// ErrWorkloadPrincipal is a Google-issued credential (an access token, an identity token or a
+// signed JWT) that a broker whose role front enforces verified itself and whose account is a
+// workload principal (rolefront.Front.WorkloadPrincipal): such a principal acts only through the
+// front's mapping of its projected Kubernetes token, so nobody may sign in as it.
+var ErrWorkloadPrincipal = fmt.Errorf("%w: a workload principal acts only through the role front's mapping of its projected Kubernetes token, never with a Google-issued credential", ErrRoleRefused)
+
+// RefuseWorkloadCredential is ErrWorkloadPrincipal naming address, the account of a
+// Google-issued credential the broker verified, when front enforces and address is one of its
+// workload principals, and nil otherwise. It reads no header and holds under every family.
+func RefuseWorkloadCredential(front rolefront.Front, address string) error {
+	if !front.Enforced() {
+		return nil
+	}
+	if _, workload := front.WorkloadPrincipal(address); workload {
+		return fmt.Errorf("%w: %s", ErrWorkloadPrincipal, address)
+	}
+	return nil
+}
 
 // FrontRoles is what the role front's headers said of one token of a request, under a broker whose
 // BROKER_ROLE_FRONT is enforce: the roles its roles header names, or Err, that header's refusal

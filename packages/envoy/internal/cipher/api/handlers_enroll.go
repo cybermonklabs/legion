@@ -128,7 +128,7 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	}
 	kind := body.Kind
 
-	result, err := s.deps.Enroll.Create(s.withSubjectRoles(r).Context(), cred, enroll.Enrollment{
+	result, err := s.deps.Enroll.Create(s.withSubjectRoles(r, identity.RoleServices).Context(), cred, enroll.Enrollment{
 		Kind:       kind,
 		RuntimeID:  body.RuntimeID,
 		Slot:       body.Slot,

@@ -57,14 +57,17 @@ type Deps struct {
 	// all; everything else about such a caller — its name, its powers and every refusal — is the
 	// Kubernetes caller's.
 	APIAccounts map[identity.Account]Account
-	// RoleFront is BROKER_ROLE_FRONT and BROKER_ROLE_GROUP: the Envoy and Open Policy Agent front
-	// before the broker, which sets rolefront.Header to the groups that hold each request's caller.
-	// The zero front is off, and then nothing reads the header: APIAccounts gives each listed
-	// caller its powers, and BROKER_POD_REGISTRARS' pairs its registrars. Under enforce the header
-	// decides those instead (rolePowers, roleAccount, the pod-register role), and a request to such
-	// a route without the header, with it twice or with an entry that is no group address is 403
-	// ROLE_HEADER_REFUSED: the broker never falls back to the lists.
-	RoleFront rolefront.Front
+	// RoleFront is BROKER_ROLE_FRONT, BROKER_ROLE_GROUP, BROKER_ROLE_PRINCIPAL_PREFIX and the
+	// families of BROKER_ROLE_FRONT_FAMILIES: the Envoy and Open Policy Agent front before the
+	// broker, which sets rolefront.Header to the groups that hold each request's caller. The zero
+	// front is off, and then nothing reads the header: APIAccounts gives each listed caller its
+	// powers, and BROKER_POD_REGISTRARS' pairs its registrars. Where the front decides the powers
+	// family the header decides a caller's powers instead (rolePowers, roleAccount), and where it
+	// decides the registrars family it decides who registers a pod's session (the pod-register
+	// role); a request to such a route without the header, with it twice or with an entry that is
+	// no group address is 403 ROLE_HEADER_REFUSED: the broker never falls back to the lists. A
+	// family the setting leaves out keeps its list and reads no header.
+	RoleFront identity.RoleFront
 	// Callers verifies those callers' identity tokens: the identity registry's API verifiers
 	// (identity.UseAPI), in its order, each against its issuer and the audiences the broker sets
 	// for its kind's API callers — every audience BROKER_K8S_OIDC_AUDIENCE lists for a Kubernetes
@@ -574,7 +577,7 @@ func (s *server) refuseWithoutPower(w http.ResponseWriter, who Account, needs po
 	if who.may(needs) {
 		return false
 	}
-	if front := s.deps.RoleFront; front.Enforced() {
+	if front := s.deps.RoleFront; front.Decides(identity.RolePowers) {
 		var groups []string
 		for _, role := range rolesGiving(needs) {
 			groups = append(groups, front.Group(role))
@@ -734,7 +737,7 @@ func (s *server) recheckHold(ctx context.Context, person string) error {
 // the credential. Under an enforcing role front the caller's roles decide in the list's place
 // (roleCaller).
 func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	if s.deps.RoleFront.Enforced() {
+	if s.deps.RoleFront.Decides(identity.RolePowers) {
 		return s.roleCaller(w, r)
 	}
 	verified, ok := s.identityAccount(w, r)
@@ -793,18 +796,21 @@ func (s *server) roles(w http.ResponseWriter, r *http.Request) (rolefront.Roles,
 // other: a decision made past the API, such as a pod's token exchange or a service's token login,
 // then takes from the roles what a list decides under a front that does not enforce, and refuses
 // a header the front refused, where the API does not know yet whether a role decides the request.
-// withCallerRoles and withSubjectRoles name the headers.
-func (s *server) withFrontRoles(r *http.Request, rolesHeader, principalHeader string) *http.Request {
-	if !s.deps.RoleFront.Enforced() {
+// withCallerRoles and withSubjectRoles name the headers. It reads them only where the front
+// decides one of families (identity.RoleFront.Decides), the families the decisions past it belong
+// to, so a family BROKER_ROLE_FRONT_FAMILIES leaves out reads no header.
+func (s *server) withFrontRoles(r *http.Request, rolesHeader, principalHeader string, families ...identity.RoleFamily) *http.Request {
+	if !slices.ContainsFunc(families, s.deps.RoleFront.Decides) {
 		return r
 	}
-	return r.WithContext(identity.WithFrontRoles(r.Context(), identity.ReadFrontRoles(s.deps.RoleFront, r.Header, rolesHeader, principalHeader)))
+	return r.WithContext(identity.WithFrontRoles(r.Context(), identity.ReadFrontRoles(s.deps.RoleFront.Front, r.Header, rolesHeader, principalHeader)))
 }
 
 // withCallerRoles is withFrontRoles of the headers the front sets for the caller's own bearer
-// token (rolefront.Header, rolefront.PrincipalHeader): a service route's caller.
+// token (rolefront.Header, rolefront.PrincipalHeader): a service route's caller, whose service
+// the services family decides.
 func (s *server) withCallerRoles(r *http.Request) *http.Request {
-	return s.withFrontRoles(r, rolefront.Header, rolefront.PrincipalHeader)
+	return s.withFrontRoles(r, rolefront.Header, rolefront.PrincipalHeader, identity.RoleServices)
 }
 
 // withSubjectRoles is withFrontRoles of the headers the front sets for the token a request's body
@@ -812,8 +818,9 @@ func (s *server) withCallerRoles(r *http.Request) *http.Request {
 // POST /v1/oauth/token, the token of a service's token login (POST /v1/launcher-credentials/token), the
 // pod token of POST /v1/enrollments and of POST /v1/oauth/exchange/pod-sessions. The front reads
 // that token from the body, verifies it and strips any copy of those headers a client sent.
-func (s *server) withSubjectRoles(r *http.Request) *http.Request {
-	return s.withFrontRoles(r, rolefront.SubjectRolesHeader, rolefront.SubjectPrincipalHeader)
+// families are the families whose decisions the route makes.
+func (s *server) withSubjectRoles(r *http.Request, families ...identity.RoleFamily) *http.Request {
+	return s.withFrontRoles(r, rolefront.SubjectRolesHeader, rolefront.SubjectPrincipalHeader, families...)
 }
 
 // writeRoleRefusal answers err, a refusal the role front's roles made past the API

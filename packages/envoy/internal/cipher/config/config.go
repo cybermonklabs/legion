@@ -226,9 +226,9 @@ type Config struct {
 	// account, each answering its caller, that caller's powers and, for a Kubernetes caller, the
 	// names of its issuers. Unset, no caller reaches those routes.
 	APIAccounts map[identity.Account]api.Account
-	// BROKER_ROLE_FRONT, BROKER_ROLE_GROUP, BROKER_ROLE_PRINCIPAL_PREFIX: the Envoy and Open Policy
-	// Agent front before the
-	// broker. The front verifies each caller's identity token, removes every copy of the
+	// BROKER_ROLE_FRONT, BROKER_ROLE_GROUP, BROKER_ROLE_PRINCIPAL_PREFIX,
+	// BROKER_ROLE_FRONT_FAMILIES: the Envoy and Open Policy Agent front before the broker. The
+	// front verifies each caller's identity token, removes every copy of the
 	// X-Theorem-Roles, X-Theorem-Principal, X-Theorem-Subject-Roles and X-Theorem-Subject-Principal
 	// headers the client sent, and sets X-Theorem-Roles to the addresses of the front's groups that
 	// hold the caller, separated by commas, and X-Theorem-Principal to the caller's principal, one
@@ -244,7 +244,15 @@ type Config struct {
 	// principal outside the prefix keeps its whole local part. Off, the broker reads none of those
 	// headers, and a copy a client sends changes nothing.
 	//
-	// Under enforce the headers decide what the account lists decide while it is off:
+	// Under enforce the headers decide what the account lists decide while it is off, one family
+	// of decisions at a time: BROKER_ROLE_FRONT_FAMILIES names the families the headers decide,
+	// separated by commas, of powers, registrars, services, exchange and vm, the five items below
+	// in order (services covers a service's token login, its service routes and a pod's
+	// enrollment). Unset, it is every family. A family it leaves out keeps its list's decision and
+	// reads no header, as while BROKER_ROLE_FRONT is off. An unknown or repeated name refuses the
+	// boot naming the setting, so a misspelt family never stays on its list unseen. It is read only
+	// under enforce, and it is temporary: the change that removes the last family's list removes it
+	// and every list decision with it.
 	//
 	//   - The powers of a caller of the routes BROKER_API_ACCOUNTS gives powers, from its own
 	//     X-Theorem-Roles: introspect (reading a token back), session-serve (the listener's word
@@ -290,14 +298,21 @@ type Config struct {
 	//     BROKER_VM_SERVICES entry, which must name the same service, and a VM entry that gives a
 	//     person or a job's projects is refused.
 	//
+	// Under enforce, whatever the families, a Google-issued credential the broker verifies itself
+	// (a VM's or a signing-in machine's token at the exchange, a person's sign-in token there, and
+	// an API or NATS caller's Google identity token) whose account is a workload principal, a
+	// service account whose name begins with BROKER_ROLE_PRINCIPAL_PREFIX, is refused: such a
+	// principal acts only through the front's mapping of its projected Kubernetes token.
+	//
 	// The broker never falls back to a list. BROKER_API_ACCOUNTS, BROKER_POD_REGISTRARS,
 	// BROKER_SERVICE_LOGINS and the exchange lists are still read under enforce and refuse the boot
 	// as they do while it is off; BROKER_GITHUB_APP_REPOSITORIES still narrows the App operations
 	// of an account it names. The routes a person's sign-in, a session's or a machine credential's
 	// proof or the NATS settings authenticate read no header. A value of BROKER_ROLE_FRONT other
-	// than off or enforce, and a BROKER_ROLE_GROUP of another form, refuse the boot naming the
-	// setting. Group addresses are the deployment's, so the broker holds none of its own.
-	RoleFront rolefront.Front
+	// than off or enforce, a BROKER_ROLE_GROUP or BROKER_ROLE_PRINCIPAL_PREFIX of another form,
+	// and either unset under enforce, refuse the boot naming the setting. Group addresses and the
+	// principal prefix are the deployment's, so the broker holds none of its own.
+	RoleFront identity.RoleFront
 	// BROKER_EXCHANGE_INTROSPECTORS: the listed callers (BROKER_API_ACCOUNTS) that alone read back
 	// the tokens an exchange entry mints, as whitespace-separated
 	// <account>=<API account>[,<API account>…] entries, each account written as
@@ -3618,9 +3633,17 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.RoleFront, err = rolefront.Load(getenv, "BROKER_ROLE_FRONT", "BROKER_ROLE_GROUP", "BROKER_ROLE_PRINCIPAL_PREFIX"); err != nil {
+	front, err := rolefront.Load(getenv, "BROKER_ROLE_FRONT", "BROKER_ROLE_GROUP", "BROKER_ROLE_PRINCIPAL_PREFIX")
+	if err != nil {
 		return Config{}, err
 	}
+	var families []identity.RoleFamily
+	if front.Enforced() {
+		if families, err = identity.ParseRoleFamilies("BROKER_ROLE_FRONT_FAMILIES", getenv("BROKER_ROLE_FRONT_FAMILIES")); err != nil {
+			return Config{}, err
+		}
+	}
+	cfg.RoleFront = identity.NewRoleFront(front, families...)
 	callers, err := parseAPIAccounts("BROKER_API_ACCOUNTS", getenv("BROKER_API_ACCOUNTS"), cfg.Identity)
 	if err != nil {
 		return Config{}, err
@@ -3701,7 +3724,7 @@ func Load(getenv func(string) string) (Config, error) {
 			natsServices = append(natsServices, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
 		}
 	}
-	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile, RolesDecide: cfg.RoleFront.Enforced()}
+	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile, RoleFront: cfg.RoleFront}
 	if err := cfg.Identity.WithShared(shared).Check(); err != nil {
 		return Config{}, err
 	}
