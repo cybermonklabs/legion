@@ -120,6 +120,8 @@ var writtenAgainBy = map[string]string{
 	"20270102010006_joined_row_security_functions.up.sql":   "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
 	"20270102010007_joined_row_security.up.sql":             "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
 	"20270102010013_agent_reply_waits_for_dismissal.up.sql": "the first form waits for a dismissal by the root's row alone, which a server of this release does not take for update, and no row keeps more than a mark that the next reply clears",
+	"20270102030002_event_keys_source_rule.up.sql":          "the first form reads a copy of a repository's row by its project and its targets alone, and no row keeps what the function answered",
+	"20270102030003_events_source_rule.up.sql":              "the first form reads a copy of a repository's row by its project and its targets alone, and no row keeps what a policy answered",
 	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
 }
 

@@ -118,7 +118,7 @@ func (l RowSecurityList) hasNoPolicy(name string) bool {
 	if l[name].Class == RowSecurityBeside {
 		name = l[name].Beside.Table
 	}
-	return l[name].TargetOnly
+	return l[name].TargetOnly && !l[name].sourceRuled()
 }
 
 func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) {

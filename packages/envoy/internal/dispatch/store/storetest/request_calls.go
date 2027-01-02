@@ -217,7 +217,9 @@ var (
 	nameLiteral = regexp.MustCompile(`'[a-z_][a-z0-9_]*(?:\([a-z0-9_, \[\]]*\))?'`)
 )
 
-var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
+var viewerFunctions = []string{
+	"dispatch_privacy_active", "dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories", "dispatch_viewer_projects",
+}
 
 // viewerProjectsAsInstalled takes the place of dispatch_viewer_projects while another function is proved. The real one reads
 // every project to say whether the viewer sees them all, and a counter does not tell that read from one of the function that
@@ -484,7 +486,7 @@ const (
 
 var (
 	catalogueSearched = []string{
-		catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch,
+		catalogueProject, catalogueSession, catalogueIssues, catalogueIssueNode, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch,
 		catalogueFile, catalogueFileText, catalogueAsk,
 		catalogueComments, catalogueMessages, catalogueSearchItems, catalogueSearchItemTerms,
 	}
@@ -495,7 +497,8 @@ var (
 
 const catalogueRepositoryNames = `insert into public.github_repository_observations
 	(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at)
-	values ('github_delivery', 'catalogue-renamed', 1, 'acme/catalogue', 'acme/catalogue-before', 'renamed', now(), now())`
+	values ('github_delivery', 'catalogue-renamed', 1, 'acme/catalogue', 'acme/catalogue-before', 'renamed', now(), now()),
+		('github_delivery', 'catalogue-unseen-renamed', 2, 'acme/unseen', 'acme/unseen-before', 'renamed', now(), now())`
 
 // cataloguePullRequests gives the pull request 2 of acme/catalogue a stored item with a mark, a head, a delivery, a link and
 // a task, and the pull request 1 an item alone. The hidden project names acme/unseen in each other table, and
@@ -914,6 +917,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_title_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, null, null, false, null, null, 'credential')`,
 		),
 	},
+	"dispatch_viewer_closed_repositories": {
+		Rows:  cataloguePullRequests,
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueAllButUnseen}, SQL: `select public.dispatch_viewer_closed_repositories()`}},
+	},
+	"dispatch_viewer_hidden_named_repositories": {
+		Rows:  cataloguePullRequests,
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueAllButUnseen}, SQL: `select public.dispatch_viewer_hidden_named_repositories()`}},
+	},
 	"dispatch_viewer_projects": {
 		Rows: []string{catalogueProject},
 		Calls: []OwnerFunctionCall{
@@ -949,11 +960,12 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		),
 	},
 	"issue_resolved_recompute": {
-		Rows:  []string{catalogueIssues, catalogueIssueComponents},
-		Calls: ownerCalls(`select public.issue_resolved_recompute(array['CAT-1'], true)`),
+		Rows:   []string{catalogueIssues, catalogueIssueComponents},
+		Calls:  ownerCalls(`select public.issue_resolved_recompute(array['CAT-1'], true)`),
+		Unread: map[string]string{"priority_members": "only a comment of the function names it"},
 	},
 	"priority_members_recompute": {
-		Rows:  []string{catalogueIssues},
+		Rows:  []string{catalogueIssues, cataloguePriority},
 		Calls: ownerCalls(`select public.priority_members_recompute(array['CAT-1'], null, true)`),
 	},
 	"pull_request_item_admission": {

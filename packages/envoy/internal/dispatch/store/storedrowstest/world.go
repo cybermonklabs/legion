@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/attributiontext"
 )
 
 const (
@@ -347,12 +349,8 @@ func (w *World) As(kinds map[int]Kind, standings map[string]Standing) *World {
 }
 
 // SettleClaims gives the pull requests that a statement marked their claims, as the end of a request does.
-var SettleClaims = settleClaims("")
-
-func settleClaims(where string) string {
-	return `with marked as materialized (select distinct repo, number from public.pull_request_item_claim_marks ` + where + ` order by repo, number)
-		select public.settle_pull_request_item_claim_marks(repo, number) from marked`
-}
+const SettleClaims = `with marked as materialized (select distinct repo, number from public.pull_request_item_claim_marks order by repo, number)
+	select public.settle_pull_request_item_claim_marks(repo, number) from marked`
 
 const projectsSQL = `
 	insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
@@ -383,6 +381,13 @@ const linkRowsSQL = `
 			'pass', '{"kind":"user","id":"carol"}', 'acme/named-by-result');
 	insert into pull_request_closes (repo, number, issue_key, rule, status, idle_since, entered_at)
 		select repo, number, '` + hiddenLink + `', 'idle', 'todo', now(), now() from pull_request_heads where repo = 'acme/named-by-close'`
+
+const readWordsSQL = `insert into pull_request_items (repo, number, own_inputs)
+	select s.repo, s.n, jsonb_build_object('version', $2::integer, 'url', s.url, 'head_sha', h.head_sha, 'base_ref', h.base_ref, 'head_ref', h.head_ref,
+		'title', h.title, 'read_inputs_digest', h.read_inputs_digest, 'inputs', jsonb_build_object('TitleKeys', s.title_keys || s.body_keys,
+			'TitleOnlyKeys', s.title_keys, 'BranchKeys', s.branch_keys, 'CitedIssues', s.cites, 'CommitKeys', '{}'::text[], 'CommitTrailerKeys', '{}'::text[],
+			'BodyTrailerKeys', '{}'::text[], 'HeadRepo', s.repo))
+	from s join pull_request_heads h on h.repo = s.repo and h.number = s.n where not s.unread`
 
 const shippedSQL = `
 	update delivery_pull_requests set deploy_id = (select id from deploys where repo = '` + SharedRepo + `' and commit_sha = $2)
@@ -436,11 +441,11 @@ func Seed(ctx context.Context, db DB, shares ...Share) (*World, error) {
 	if err := run("the links of other rows", linkRowsSQL); err != nil {
 		return nil, err
 	}
-	if err := atOnce(ctx, storedAtOnce, func(ctx context.Context, share int) error {
-		_, err := db.Exec(ctx, settleClaims("where number % $1 = $2"), storedAtOnce, share)
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("store the claims: %w", err)
+	if err := run("the words that were read", subjectsSQL+readWordsSQL, encode(w.Subjects), attributiontext.Version); err != nil {
+		return nil, err
+	}
+	if err := run("the claims", SettleClaims); err != nil {
+		return nil, err
 	}
 	for _, names := range storedAfterClaims {
 		if err := atOnce(ctx, len(names), func(ctx context.Context, place int) error { return w.store(ctx, db, names[place]) }); err != nil {

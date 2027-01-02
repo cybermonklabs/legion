@@ -554,7 +554,7 @@ func TestTheFunctionsWithATimeBoundFindNothingAfterIt(t *testing.T) {
 }
 
 func TestEventKeyMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityEventKeySQL(beforeDirectPosts(RowSecurityClasses))
+	up, err := RowSecurityEventKeySQL(beforeDirectPosts(releasedRegistry))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,14 +23,70 @@ var relationshipRelations = []string{
 
 const policyLater = "their rows store whose they are, and no policy asks for it yet"
 
+// policyLaterRelations are the tables that policyLater keeps open. The migration that gives one its policy takes its line out.
+var policyLaterRelations = []string{
+	"ask_block_refs",
+	"block_refs",
+	"branch_commits",
+	"ci_check_map_heads",
+	"ci_check_maps",
+	"ci_check_runs",
+	"ci_check_suites",
+	"ci_commit_statuses",
+	"ci_merged_head_runs",
+	"ci_workflow_jobs",
+	"ci_workflow_runs",
+	"comment_block_refs",
+	"commit_holds",
+	"commit_pull_reads",
+	"delivery_changes",
+	"delivery_pull_requests",
+	"delivery_run_jobs",
+	"delivery_run_warnings",
+	"delivery_runs",
+	"deploys",
+	"issue_resolved",
+	"merge_bot_merges",
+	"merge_bot_outcomes",
+	"merge_bot_pull_request_claims",
+	"merge_bot_run_causes",
+	"merge_bot_staging_cancels",
+	"merge_bot_staging_left",
+	"merge_bot_staging_pushes",
+	"merge_bot_stagings",
+	"merge_bot_tells",
+	"merge_bot_tree_checks",
+	"merge_window_code_owners",
+	"merge_window_events",
+	"merge_window_label_writes",
+	"merge_window_merge_groups",
+	"merge_window_repositories",
+	"priority_nodes",
+	"priority_tuples",
+	"pull_request_event_window_checks",
+	"pull_request_former_heads",
+	"pull_request_link_reads",
+	"pull_request_reviews",
+	"pull_request_window_check_first_reads",
+	"pull_request_window_checks",
+	"pull_request_window_facts",
+	"pull_request_window_files",
+	"refs",
+	"repo_projects",
+	"workflow_nodes",
+	"workflow_tuples",
+}
+
 func init() {
 	for _, name := range relationshipRelations {
 		if table, found := RowSecurityClasses[name]; found {
 			table.Surface = "relationships"
-			if table.Class != RowSecurityServer && !table.View {
-				table.ClosedLater = policyLater
-			}
 			RowSecurityClasses[name] = table
 		}
+	}
+	for _, name := range policyLaterRelations {
+		table := RowSecurityClasses[name]
+		table.ClosedLater = policyLater
+		RowSecurityClasses[name] = table
 	}
 }

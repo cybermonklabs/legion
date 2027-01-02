@@ -20,7 +20,11 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, migration := range policies {
+	relationships, err := RowSecurityRelationshipPolicyMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range slices.Concat(policies, relationships) {
 		path := "migrations/" + migration.Name + ".up.sql"
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
@@ -33,6 +37,12 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 		"20261229080519_content_key_lookups.down":            func() (string, error) { return RowSecurityKeyLookupDownSQL(), nil },
 		"20261231190002_missing_issue_names.up":              func() (string, error) { return RowSecurityIssueNamesSQL(releasedRegistry) },
 		"20261231190002_missing_issue_names.down":            func() (string, error) { return RowSecurityIssueNamesDownSQL(releasedRegistry) },
+		"20270102030001_repository_lists.up":                 func() (string, error) { return repositoryListsSQL(), nil },
+		"20270102030001_repository_lists.down":               func() (string, error) { return repositoryListsDownSQL(), nil },
+		"20270102030002_event_keys_source_rule.up":           eventKeysSourceRuleSQL,
+		"20270102030002_event_keys_source_rule.down":         eventKeysSourceRuleDownSQL,
+		"20270102030003_events_source_rule.up":               eventsSourceRuleSQL,
+		"20270102030003_events_source_rule.down":             eventsSourceRuleDownSQL,
 	} {
 		sql, err := render()
 		if err != nil {

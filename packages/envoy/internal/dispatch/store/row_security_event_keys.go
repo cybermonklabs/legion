@@ -111,14 +111,18 @@ const eventKeyHeader = `-- The operators that read inside an event's payload, it
 // It renders the file that made them, so it also writes dispatch_person_words_form_event_keys, which
 // 20270101185000_event_delivery_state_only drops.
 func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
+	functions, err := eventKeyFunctionsSQL(classes, eventKeyReadsAsMade)
+	return eventKeyHeader + functions, err
+}
+
+func eventKeyFunctionsSQL(classes RowSecurityList, reads []eventKeyRead) (string, error) {
 	predicate, err := RowSecurityPredicate(classes, "events", "t", requestRowViewer.forFewRows())
 	if err != nil {
 		return "", err
 	}
 	readable := "not (select public.dispatch_request_role()) or (" + predicate + ")"
 	var sql strings.Builder
-	sql.WriteString(eventKeyHeader)
-	for _, read := range eventKeyReadsAsMade {
+	for _, read := range reads {
 		plan := ""
 		if strings.HasPrefix(read.arguments, "text[]") {
 			plan = "\nset plan_cache_mode = force_generic_plan"
