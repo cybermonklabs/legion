@@ -31,6 +31,7 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
+import { sql } from "./psql";
 import { navigateInApp } from "./sends";
 import { pickIssueFlag } from "./table-controls";
 import { expect, type Locator, test } from "./test";
@@ -562,6 +563,53 @@ test("on a phone an issue and its question that wait on a long address keep to t
   }));
   expect(whole, "nothing makes the page scroll sideways").toBe(screen);
   expect(drawn, "the turn line keeps inside the screen").toBeLessThan(screen);
+});
+
+test("a limited member's sidebar and settings draw their project, its lists of issues are read, and /api/v1 is asked for no list", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await createProject({ key: "OPS", name: "Operations" });
+  const open = await createIssue({ project: "CORE", title: "Open work" });
+  const done = await createIssue({ project: "CORE", title: "Finished work" });
+  await createIssue({ project: "OPS", title: "Other work" });
+  await patchIssue(done.key, { status: "done" });
+  await putProjectDefaultRepository("CORE", "example-org/widgets");
+  await putProjectAccessPerson("CORE", "bob@example.com");
+  await putIssueState(open.key, { pinned: true }, { login: "bob@example.com" });
+  const context = await asUser(browser, "bob@example.com");
+  try {
+    await sql("update people set member_kind = 'restricted' where email = 'bob@example.com'");
+    const page = await context.newPage();
+    const lists = logReads(page, ({ pathname }) =>
+      /^\/api\/v[12]\/(?:issues|projects)$/u.test(pathname)
+    );
+    const keysOf = async (path: string, param: string, value: string) => {
+      const answer = page.waitForResponse((response) => {
+        const { pathname, searchParams } = new URL(response.url());
+        const whole = searchParams.get("limit") === "250";
+        return pathname === "/api/v2/issues" && whole && searchParams.get(param) === value;
+      });
+      await page.goto(path);
+      const { items } = (await (await answer).json()) as { items: readonly { key: string }[] };
+      return items.map(({ key }) => key);
+    };
+    const sidebar = page.getByRole("complementary", { name: "Navigation" });
+    expect(await keysOf("/projects/CORE/issues", "open", "true")).toEqual([open.key]);
+    await expect(sidebar.getByText("Open work")).toBeVisible();
+    await expect(sidebar.getByText("Core", { exact: true })).toBeVisible();
+    await expect(sidebar.getByText("Operations")).toHaveCount(0);
+    const finished = await keysOf("/projects/CORE/issues?view=done&sort=key", "status", "done");
+    expect(finished).toEqual([done.key]);
+    await page.goto("/settings");
+    await expect(
+      page.getByRole("textbox", { exact: true, name: "Default repository of CORE" })
+    ).toHaveValue("example-org/widgets");
+    await expect(page.getByRole("textbox", { name: "Default repository of OPS" })).toHaveCount(0);
+    expect(lists.filter(({ url }) => url.startsWith("/api/v1/"))).toEqual([]);
+  } finally {
+    await context.close();
+  }
 });
 
 // SLOW(>=2s): one project's view Done at three layouts, each over two gaps with the list of projects held.

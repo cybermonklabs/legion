@@ -241,7 +241,7 @@ func rawWhoamiAt(t *testing.T, handler http.Handler, host, login string) (int, s
 
 //nolint:paralleltest // as the full suite's first storetest.Open caller, this test migrates the template (storetest.OpenFrom) before parallel tests resume.
 func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
-	const answer = `{"event_head":"0","kind":"user","login":"alice@example.com"`
+	const answer = `{"event_head":"0","kind":"user","login":"alice@example.com","member_kind":"full"`
 	lists := whoamiRouter(t, func(options *AppContextOptions) {
 		options.ServerURL, options.ServedOrigins, options.FormerOrigins = tableCanonical, []string{tableServed}, []string{tableFormer}
 	})
@@ -249,7 +249,7 @@ func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	for _, host := range []string{"a.example.test", "b.example.test", "old.example.test", "other.example.test"} {
 		want := answer + origins
 		if host == "old.example.test" {
-			want = `{"event_head":"0","former":true,"kind":"user","login":"alice@example.com"` + origins
+			want = `{"event_head":"0","former":true,"kind":"user","login":"alice@example.com","member_kind":"full"` + origins
 		}
 		if status, body := rawWhoamiAt(t, lists, host, "alice@example.com"); status != http.StatusOK || body != want {
 			t.Errorf("whoami at Host %s = %d %s, want %s", host, status, body, want)
@@ -264,7 +264,7 @@ func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	one := whoamiRouter(t, func(options *AppContextOptions) { options.ServerURL = tableCanonical })
 	for _, host := range []string{"a.example.test", "b.example.test"} {
 		if status, body := rawWhoamiAt(t, one, host, "alice@example.com"); status != http.StatusOK || body != answer+"}" {
-			t.Errorf("whoami at Host %s with neither list = %d %s, want today's three keys and no origins", host, status, body)
+			t.Errorf("whoami at Host %s with neither list = %d %s, want the person and the member's kind alone, and no origins", host, status, body)
 		}
 	}
 }
