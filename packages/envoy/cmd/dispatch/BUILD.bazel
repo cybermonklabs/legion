@@ -776,6 +776,7 @@ _DISPATCH_TEST_PARTS = [
     ),
     dict(
         cases = [
+            "TestAnEndedRouteAnswersAProgramAsADeletedOne",
             "TestTheProductionBinaryHoldsNoHookPath",
             "TestTheProductionBuildRefusesTheTestReranker",
             "TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy",

@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -244,7 +245,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 				if err != nil {
 					t.Error(err)
 				}
-				request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, bytes.NewReader(data))
+				request, err := testcall.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, bytes.NewReader(data))
 				if err != nil {
 					t.Error(err)
 				}
@@ -376,7 +377,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx, abort := context.WithCancel(context.Background())
-			request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path(issue, document), bytes.NewReader(data))
+			request, err := testcall.NewRequestWithContext(ctx, http.MethodPost, server.URL+path(issue, document), bytes.NewReader(data))
 			if err != nil {
 				t.Fatal(err)
 			}

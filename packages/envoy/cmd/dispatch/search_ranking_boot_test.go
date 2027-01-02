@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,7 +39,7 @@ func (p *dispatchProcess) asAgentAtLoopback(t *testing.T, method, path string, b
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), method, p.url(path), bytes.NewReader(sent))
+	request, err := testcall.NewRequestWithContext(testwait.Context(t), method, p.url(path), bytes.NewReader(sent))
 	if err != nil {
 		t.Fatal(err)
 	}

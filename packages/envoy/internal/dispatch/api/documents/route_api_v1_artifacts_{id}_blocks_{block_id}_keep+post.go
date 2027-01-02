@@ -19,7 +19,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).keepDecision(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/decisions/{block_id}/state"),
+	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks"),
 	WriteClass:  routing.ScopeProject,
 	ID:          &routing.IDRoute{Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound},
 	ApproveOnly: true,

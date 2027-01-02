@@ -510,7 +510,7 @@ func convertLockedPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broke
 		lens := "dispatch://" + moved[0].ToKind + "/" + moved[0].ToID
 		report.AlreadyConverted, report.Lens.Address, report.Document.MovedTo = true, &lens, &lens
 		report.Summary = fmt.Sprintf("%s is already converted into the pre-mortem lens %s, so nothing was written; "+
-			"GET /api/v1/lenses?on=%s reads that lens with its risks.", source.address, lens, lens)
+			"GET /api/v2/lenses?on=%s reads that lens with its risks.", source.address, lens, lens)
 		return report, nil, nil
 	}
 	if source.retired {

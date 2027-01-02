@@ -1,5 +1,3 @@
-//go:build testhooks
-
 // Package testcall marks the requests that a test writes itself. Only the testhooks build reads the
 // mark: there it gives a marked request to the handler of a route that has ended, which answers every
 // other request as production does.

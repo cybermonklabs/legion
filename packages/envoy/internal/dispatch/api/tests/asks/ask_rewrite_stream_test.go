@@ -23,6 +23,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -187,7 +188,7 @@ func TestARewriteStreamReadsOnlyTheRequestedRun(t *testing.T) {
 			{"?at=", "end {}"},
 			{"", `draft {"body":"The second run"}`},
 		} {
-			request, err := http.NewRequest(http.MethodGet, served.URL+address+trial.query, nil)
+			request, err := testcall.NewRequest(http.MethodGet, served.URL+address+trial.query, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -385,7 +386,7 @@ func TestTheStreamEndsWhenTheRunStops(t *testing.T) {
 	}
 	served := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, served.Close)
-	request, err := http.NewRequest(http.MethodGet, served.URL+rewriteOfAsk(id), nil)
+	request, err := testcall.NewRequest(http.MethodGet, served.URL+rewriteOfAsk(id), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -75,6 +75,7 @@ const NOT_COPIED = new Set([
   "dpop",
   "accept-encoding",
   "content-length",
+  "x-dispatch-test-call",
 ]);
 
 const COMMENT_PATH = /^\/api\/v[12]\/issues\/[^/]+\/comments$/;

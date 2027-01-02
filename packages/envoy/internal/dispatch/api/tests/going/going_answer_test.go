@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -65,7 +66,7 @@ type liveGoingRead struct {
 func openLiveGoingStream(t *testing.T, server *httptest.Server, id, login string) *liveGoingStream {
 	t.Helper()
 	ctx := t.Context()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v2/going-requests/"+id+"/stream", nil)
+	request, err := testcall.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v2/going-requests/"+id+"/stream", nil)
 	if err != nil {
 		t.Fatalf("build the stream request: %v", err)
 	}

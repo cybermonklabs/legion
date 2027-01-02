@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -352,7 +353,7 @@ func TestABrokenProjectArtifactStreamCutsItsHTTPBodyAndReleasesItsConnection(t *
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	const target = "/api/v1/projects/ACUT/artifacts"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+target, nil)
+	req, err := testcall.NewRequestWithContext(ctx, http.MethodGet, ts.URL+target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

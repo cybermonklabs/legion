@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -409,7 +410,7 @@ func TestAnUploadLeavesNoSpooledFileBehind(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request, err := http.NewRequest(http.MethodPost, server.URL+"/api/v2/issues/"+issue.Key+"/artifacts", body)
+			request, err := testcall.NewRequest(http.MethodPost, server.URL+"/api/v2/issues/"+issue.Key+"/artifacts", body)
 			if err != nil {
 				t.Fatal(err)
 			}

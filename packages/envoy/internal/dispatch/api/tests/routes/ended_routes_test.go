@@ -58,13 +58,23 @@ func sent(t *testing.T, server *httptest.Server, request *http.Request) (int, []
 	return response.StatusCode, body
 }
 
+func withInternalAddress(build func(*core.Server) core.RouteRow) func(*core.Server) core.RouteRow {
+	return func(s *core.Server) core.RouteRow {
+		row := build(s)
+		row.Internal = core.InternalAddress{Programs: []core.Program{core.SecretsBroker}}
+		return row
+	}
+}
+
 // TestOnlyARequestThatATestWroteReachesAnEndedRoute serves made-up rows, each with another side ended,
-// and sends each address what a test sends and what a program does.
+// and sends each address what a test sends and what a program does. An end of version 2 leaves the
+// address of the row under /api/internal, and the link of its /api/v1 answers names no ended route.
 func TestOnlyARequestThatATestWroteReachesAnEndedRoute(t *testing.T) {
 	t.Parallel()
 	register, _ := apptest.WithRows(
 		probeRow("/_test/probes-served", 0), probeRow("/_test/probes-ended-v1", routing.EndedV1),
 		probeRow("/_test/probes-ended-v2", routing.EndedV2), probeRow("/_test/probes-ended-both", routing.EndedBoth),
+		withInternalAddress(probeRow("/_test/probes-internal", routing.EndedV2)),
 	)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: register, TestHooks: true})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
@@ -83,12 +93,23 @@ func TestOnlyARequestThatATestWroteReachesAnEndedRoute(t *testing.T) {
 	}
 	for path, ended := range map[string][]string{
 		"/_test/probes-served": nil, "/_test/probes-ended-v1": {"/api/v1"}, "/_test/probes-ended-v2": {"/api/v2"}, "/_test/probes-ended-both": {"/api/v1", "/api/v2"},
+		"/_test/probes-internal": {"/api/v2"},
 	} {
-		for root, code := range map[string]string{"/api/v1": "API_V1_ENDED", "/api/v2": "API_ROUTE_ENDED"} {
+		for root, code := range map[string]string{"/api/v1": "API_V1_ENDED", "/api/v2": "API_ROUTE_ENDED", "/api/internal": ""} {
 			address := root + path
+			if root == "/api/internal" && path != "/_test/probes-internal" {
+				continue
+			}
 			inProcess := rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, address, nil), apitest.BrokerTestPerson))
 			if inProcess.Code != http.StatusOK || !strings.Contains(inProcess.Body.String(), "the old handler") {
 				t.Errorf("a test's request in the process for %s answered %d %s, want the old handler's answer", address, inProcess.Code, inProcess.Body.String())
+			}
+			successor := "/api/v2" + path
+			if slices.Contains(ended, "/api/v2") {
+				successor = "/api/v2"
+			}
+			if link := inProcess.Header().Get("Link"); root == "/api/v1" && link != apitest.SuccessorLinkOf(successor) {
+				t.Errorf("the answer of %s has the link %q, want %q", address, link, apitest.SuccessorLinkOf(successor))
 			}
 			if status, body := overTheNetwork(http.MethodGet, address, testcall.Value); status != http.StatusOK || !strings.Contains(body, "the old handler") {
 				t.Errorf("a marked request for %s answered %d %s, want the old handler's answer", address, status, body)
@@ -141,7 +162,7 @@ func ending(names ...string) core.RouteRegistriesForTest {
 
 // TestTheAPINamesNoEndedRoute holds each list that the API gives of its own routes to the routes that
 // have not ended. It reads each list two times: as it is today, where it names routes of the package, and
-// with every route of the package ended, where it names none of them.
+// with every route of the package ended, where it names none of them. The document of /api/internal stays.
 func TestTheAPINamesNoEndedRoute(t *testing.T) {
 	t.Parallel()
 	ended := map[string]bool{}
@@ -150,20 +171,22 @@ func TestTheAPINamesNoEndedRoute(t *testing.T) {
 			ended[route.Key()] = true
 		}
 	}
-	named := func(t *testing.T, registries core.RouteRegistriesForTest) map[string][]string {
-		t.Helper()
-		lists := map[string][]string{}
-		for list, names := range routesNamed(t, registries) {
-			lists[list] = slices.DeleteFunc(names, func(name string) bool { return !ended[name] })
+	left := func(name string) bool { return !ended[name] }
+	today := routesNamed(t, core.PackageRegistriesForTest())
+	for list, names := range routesNamed(t, ending()) {
+		before := today[list]
+		if list == api.OpenAPIInternalDocumentPath {
+			slices.Sort(before)
+			slices.Sort(names)
+			if len(before) == 0 || !slices.Equal(names, before) {
+				t.Errorf("%s names %d routes once each route of the two versions has ended, want the %d that it names today", list, len(names), len(before))
+			}
+			continue
 		}
-		return lists
-	}
-	today := named(t, core.PackageRegistriesForTest())
-	for list, names := range named(t, ending()) {
-		if len(names) > 0 {
+		if names = slices.DeleteFunc(names, left); len(names) > 0 {
 			t.Errorf("%s names %d ended routes, %q among them", list, len(names), names[0])
 		}
-		if len(today[list]) == 0 {
+		if len(slices.DeleteFunc(before, left)) == 0 {
 			t.Errorf("%s names no route of the package today, so it cannot show that an ended one leaves it", list)
 		}
 	}
@@ -180,7 +203,7 @@ func routesNamed(t *testing.T, registries core.RouteRegistriesForTest) map[strin
 		t.Fatal(err)
 	}
 	for _, document := range documents {
-		if document.Path != api.OpenAPITestHooksDocumentPath && !strings.Contains(document.Path, "internal") {
+		if document.Path != api.OpenAPITestHooksDocumentPath {
 			lists[document.Path] = documentedRoutes(t, document.Bytes)
 		}
 	}

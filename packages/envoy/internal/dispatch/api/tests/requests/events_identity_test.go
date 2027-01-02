@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -154,7 +155,7 @@ func TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSessi
 
 	whoami := func() (int, string) {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodGet, rig.Server.URL+"/api/v2/me", nil)
+		request, err := testcall.NewRequest(http.MethodGet, rig.Server.URL+"/api/v2/me", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
