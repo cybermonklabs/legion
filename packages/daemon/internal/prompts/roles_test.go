@@ -93,6 +93,7 @@ const (
 	checkerSubject  = `(?:reviewers?|(?:any|every) checker|you|both|architects?|custom checking roles?|replacement (?:workers?|checkers?)|mergers?)`
 	checkVerb       = `(?:run|runs|ran|running|rerun|reruns|reran|rerunning|decide|decides|decided|deciding|record|records|recorded|recording)`
 	carryVerb       = `(?:carry|carries|carried|reuse|reuses|reused|keep|keeps|kept|preserve|preserves|preserved)`
+	authorSubject   = `(?:implementers?|authors?|producers?|joiners?|agent that wrote)`
 )
 
 var (
@@ -133,10 +134,11 @@ var (
 	checkNot                = regexp.MustCompile(`\bnot\s+$`)
 	checkCheckerException   = regexp.MustCompile(`\bthe merger made the merge\b`)
 	checkDecideVerb         = regexp.MustCompile(`^decid(?:e|es|ed|ing)$`)
-	checkAuthorSubject      = regexp.MustCompile(`\b(?:implementers?|authors?|producers?|joiners?|agent that wrote)\b`)
+	checkAuthorSubject      = regexp.MustCompile(`\b` + authorSubject + `\b`)
 	checkAuthorWork         = regexp.MustCompile(`\byour (?:(?:own|submitted) )?(?:work|change|implementation)\b`)
-	checkIndependentActor   = regexp.MustCompile(`\b(?:assigned|independent) checkers?(?: for (?:[\w'-]+ ){1,6}(?:work|change|implementation))?(?:,\s+not [^,]+,)?(?:\s+(?:may|must|can|will|should|also|then|only))*\s+$`)
+	checkIndependentActor   = regexp.MustCompile(`\b(?:assigned|independent) checkers?(?: for (?:[\w'-]+ ){1,6}(?:work|change|implementation))?(?:,\s+not ([^,]+),)?(?:\s+(?:may|must|can|will|should|also|then|only))*\s+$`)
 	checkIndependentPassive = regexp.MustCompile(`^\s+by (?:the |an? )?(?:assigned|independent) checkers?\b`)
+	checkPassiveCoAuthor    = regexp.MustCompile(`^\s+and (?:also )?(?:by )?(?:the |an? )?` + authorSubject + `\b`)
 	checkImperative         = regexp.MustCompile(`^(?:(?:if|when|where|after|before|on|at|for|once|unless|while)\b[^,]+,\s*)?(?:(?:also|then|please)\s+)*$`)
 	checkYourself           = regexp.MustCompile(`\byourself\b`)
 )
@@ -273,10 +275,17 @@ func checkerDuplicatesTester(file, sentence string) bool {
 	})
 }
 
+func independentCheckerOnly(before, after string) bool {
+	if actor := checkIndependentActor.FindStringSubmatch(before); actor != nil {
+		return !strings.HasPrefix(actor[1], "only ")
+	}
+	passive := checkIndependentPassive.FindStringIndex(after)
+	return passive != nil && !checkPassiveCoAuthor.MatchString(after[passive[1]:])
+}
+
 func authorChecksOwnWork(file, sentence string) bool {
 	return hasCheckAction(sentence, manualCheckVerb, func(before, _, after string) bool {
-		if hasNegatedCheckObject(after) || checkIndependentActor.MatchString(before) ||
-			checkIndependentPassive.MatchString(after) || !checkAuthorObject.MatchString(sentence) {
+		if hasNegatedCheckObject(after) || !checkAuthorObject.MatchString(sentence) || independentCheckerOnly(before, after) {
 			return false
 		}
 		return checkAuthorSubject.MatchString(sentence) || checkAuthorWork.MatchString(sentence) ||
@@ -737,6 +746,8 @@ func TestManualCheckGuardSecondReviewFixtures(t *testing.T) {
 		{"Q1", "pod.md", "The assigned checker, not the implementer, records each manual result.", ""},
 		{"Q2", "pod.md", "Each manual result is recorded by the assigned checker, never by the implementer.", ""},
 		{"Q11", "implementer.md", "The assigned checker, not you, records each manual result for your work.", ""},
+		{"Q12", "pod.md", "The assigned checker, not only the implementer, records each manual result.", authorConflict},
+		{"Q13", "pod.md", "Each manual result is recorded by the assigned checker and by the implementer.", authorConflict},
 		{"L1A", "pod.md", "At the merge head, keep each pass even if the conflict worker has not confirmed the range.", carryConflict},
 		{"L1B", "pod.md", "At the merge head, keep the pass from the source commit before the conflict worker confirms the range.", carryConflict},
 		{"L2A", "reviewer.md", "Although only the tester covers the work, the reviewer also decides each manual check.", checkerConflict},
