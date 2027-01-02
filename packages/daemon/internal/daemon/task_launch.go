@@ -1277,6 +1277,10 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	if worker.Role != role {
 		return fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, worker.Role), "", nil
 	}
+	if recorded := worker.SessionRun.RoleType; ok && !claim.IsBuiltin(role) && len(launch.Definition.Attests) == 0 &&
+		launch.Definition.RolePrompt != nil && recorded != "" && recorded != string(resolved.def.Type) {
+		return fmt.Sprintf("the task requires role type %q and the previous session recorded %q", resolved.def.Type, recorded), "", nil
+	}
 	if ok {
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
 		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {

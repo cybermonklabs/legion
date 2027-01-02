@@ -253,3 +253,24 @@ func launchImportedAttempt(t *testing.T, pool *store.Pool, read dispatch.Workflo
 	}
 	return started
 }
+
+func TestARestoredPlanRoleKeepsOnlyASessionOfItsType(t *testing.T) {
+	t.Parallel()
+	const role claim.Role = "prober"
+	prompt := importedRolePrompt
+	builder := specs{models: []string{importedRoleModel}}
+	launch := taskLaunchSpec{Definition: dispatch.WorkflowTask{ID: "check", Role: string(role), Type: "testing",
+		Model: importedRoleModel, RolePrompt: &prompt}}
+	for recorded, want := range map[string]string{
+		"testing": "",
+		"":        "",
+		"review":  `the task requires role type "testing" and the previous session recorded "review"`,
+	} {
+		worker := supervise.Claim{Issue: custodyTestIssue, Role: role,
+			SessionRun: supervise.SessionRun{Role: role, RoleType: recorded, WorkerModel: importedRoleModel}}
+		reason, _, err := taskSessionMismatch(t.Context(), builder, worker, role, launch, importedRoleModel)
+		if err != nil || reason != want {
+			t.Errorf("a session that recorded role type %q: mismatch %q, error %v; want %q", recorded, reason, err, want)
+		}
+	}
+}
