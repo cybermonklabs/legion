@@ -1,0 +1,5 @@
+kind: Fixed
+body: An answer is marked read only while its browser tab is shown, and an answer taller than its pane is marked read wherever a scroll leaves it at least three-quarters of the pane for a second.
+time: 2027-01-01T06:40:46Z
+custom:
+  Issue: INFRA-8370

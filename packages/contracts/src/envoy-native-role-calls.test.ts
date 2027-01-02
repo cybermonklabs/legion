@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import deadLetters from "../fixtures/envoy-native/dead-letter.json";
 import * as calls from "./envoy-native-role-calls";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
@@ -68,6 +69,30 @@ for (const [table, [decode, encode]] of Object.entries(codecs)) {
   });
 }
 
+describe("the reason of a refusal", () => {
+  const held = { role: "architect", project: "INFRA", holder_epoch: 1n };
+  const receipt = { ...held, copy: "a".repeat(64), seq: 1n };
+  for (const row of deadLetters.reasons as {
+    name: string;
+    reason: calls.RoleRefuseRequest["reason"];
+    refused?: string;
+  }[]) {
+    test(`${row.name} is ${row.refused === undefined ? "kept" : "refused"}`, () => {
+      const body = calls
+        .encodeRoleRefuseRequest({ ...receipt, reason: { kind: "unreadable" } })
+        .replace('{"kind":"unreadable"}', JSON.stringify(row.reason));
+      const written = () => calls.encodeRoleRefuseRequest({ ...receipt, reason: row.reason });
+      if (row.refused === undefined) {
+        expect(calls.decodeRoleRefuseRequest(body).reason).toEqual(row.reason);
+        expect(written()).toBe(body);
+        return;
+      }
+      expect(refusalOf(() => calls.decodeRoleRefuseRequest(body))).toEndWith(row.refused);
+      expect(refusalOf(written)).toEndWith(row.refused);
+    });
+  }
+});
+
 describe("page_fits", () => {
   for (const vector of pageFits) {
     test(vector.name, () => {
@@ -105,6 +130,25 @@ test("a page holds as many copies as fit, and never more than 100", () => {
   expect(taken).toBeLessThan(100);
   const text = calls.encodeRoleCatchupAnswer(page(copies.slice(0, taken)));
   expect(text.length).toBeLessThanOrEqual(full.length);
+});
+
+test("a page of holders names at most 100 unreadable roles", () => {
+  const roles = Array.from({ length: 101 }, (_, i) => ({
+    project: "ACME",
+    role: `role-${String(i).padStart(3, "0")}`,
+  }));
+  const group = { side: "service", number: 9 } as const;
+  const text = (unreadable: readonly calls.RoleName[]): string =>
+    calls.encodeRoleHoldersAnswer({
+      result: "page",
+      next: null,
+      listener_serves_all: false,
+      groups: { small: group, rest: group },
+      holders: [],
+      unreadable,
+    });
+  expect(text(roles.slice(1))).toContain('"role":"role-100"');
+  expect(() => text(roles)).toThrow("101 unreadable roles, more than 100");
 });
 
 test("a body of more than 10,000 brackets is text", () => {

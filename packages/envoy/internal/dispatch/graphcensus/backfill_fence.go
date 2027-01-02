@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -47,9 +48,7 @@ func lockDocumentOwners(ctx context.Context, tx pgx.Tx, where string, documents 
 }
 
 func lockBlockIndexRow(ctx context.Context, tx pgx.Tx, document string) error {
-	if err := store.ExecLockWait(ctx, tx, `
-		select 1 from document_block_versions where artifact_id = $1 for no key update
-	`, document); err != nil {
+	if err := store.ExecLockWait(ctx, tx, refs.RevisionFenceLock, document); err != nil {
 		return fmt.Errorf("lock the block index row of document %s: %w", document, err)
 	}
 	return nil

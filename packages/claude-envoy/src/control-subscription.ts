@@ -26,6 +26,7 @@ export interface ControlSubscriptionOptions {
     replying: boolean,
     forSession: string,
   ) => string | undefined | Promise<string | undefined>
+  readonly answered?: (forSession: string) => void
   readonly history?: (
     request: AgentStreamHistoryRequest,
     forSession: string,
@@ -62,9 +63,10 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
   ): Promise<void> => {
     const current = (): boolean =>
       !stopped && subscription === taken && connection === on && options.session() === forSession
-    const send = (reply: string, answer: string | undefined): void => {
+    const send = (reply: string, answer: string | undefined, answered?: () => void): void => {
       if (answer !== undefined && current() && !on.isClosed()) {
         on.publish(reply, encoder.encode(answer))
+        answered?.()
       }
     }
     try {
@@ -76,14 +78,16 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
           const request = parsed as AgentStreamControlMessage | AgentStreamInterrupt
           const reply = message.reply
           if (request.type === "interrupt") {
-            if (options.interrupt === undefined || reply === undefined || reply === "") continue
+            const isAnswered = reply !== undefined && reply !== ""
+            if (options.interrupt === undefined) continue
+            if (!isAnswered && on.carriesUnanswered !== true) continue
             const interrupt = parseAgentStreamInterrupt(parsed)
             if (interrupt === null) continue
             const epoch = sessionEpoch
             void options
               .interrupt(interrupt)
               .then((answer) => {
-                if (sessionEpoch === epoch) publish(reply, JSON.stringify(answer))
+                if (isAnswered && sessionEpoch === epoch) publish(reply, JSON.stringify(answer))
               })
               .catch(warnControl)
             continue
@@ -101,8 +105,9 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
           if (request.type !== "replay" && request.type !== "watch") continue
           const answer = options.answer(request, reply !== undefined, forSession)
           if (reply === undefined || answer === undefined) continue
-          if (typeof answer === "string") send(reply, answer)
-          else void answer.then((value) => send(reply, value)).catch(warnControl)
+          const answered = (): void => options.answered?.(forSession)
+          if (typeof answer === "string") send(reply, answer, answered)
+          else void answer.then((value) => send(reply, value, answered)).catch(warnControl)
         } catch (error) {
           warnControl(error)
         }

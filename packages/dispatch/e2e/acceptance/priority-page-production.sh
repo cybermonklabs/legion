@@ -52,7 +52,6 @@ read_page_request() {
 
 work_dir
 trap 'rm -rf "$work"' EXIT
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 if ((before_deploy)); then wanted=no; else wanted=yes; fi
 readonly wanted
@@ -84,7 +83,7 @@ else
   stopped=none slow=0 client_reads=0
   : >"$work/client"
   for ((i = 1; i <= reads_per_form; i++)); do
-    fetch "$work/body" "$base$path" -H "@$work/auth" "${page_headers[@]}" -A "$agent_prefix/$probe_id"
+    fetch "$work/body" "$base$path" -H @- "${page_headers[@]}" -A "$agent_prefix/$probe_id" < <(bearer)
     client_reads=$i
     if ((i == 1)); then
       [[ "$code" == 200 ]] ||

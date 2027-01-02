@@ -18,7 +18,6 @@ import {
   UNREPRESENTED_PHASES,
   UNSEEDED_PHASES,
 } from "./rebuild-case";
-import { registerGateForm } from "./register-gate-forms";
 import { WorldGate, type WorldIssue } from "./scored-runs-contracts";
 import { contentText, entriesUpTo, TextContent } from "./transcript";
 
@@ -234,8 +233,6 @@ export function readCatchUpCard(card: string): {
 
 type EntryTime = { at: string; instant: bigint };
 
-type ToolCall = EntryTime & { name: string | undefined; args: unknown };
-
 const RESTING_ROOT_NOTICE = "resting-root on ";
 
 const DAEMON_SENDER = "agent";
@@ -246,13 +243,11 @@ async function sessionMarks(
   at: string
 ): Promise<{
   catchUp: (EntryTime & { card: string }) | undefined;
-  calls: ToolCall[];
   resting: (EntryTime & { summary: string })[];
 }> {
   const cut = instantOf(at, "the case's time");
   const summary = `catch-up on ${owner}`;
   let catchUp: (EntryTime & { card: string }) | undefined;
-  let calls: ToolCall[] = [];
   const resting: (EntryTime & { summary: string })[] = [];
   for await (const { entry, ...time } of entriesUpTo(session, cut, (entryTime) =>
     instantOf(entryTime, "a session entry's time")
@@ -262,19 +257,13 @@ async function sessionMarks(
       const card = content.success ? contentText(content.data) : undefined;
       const read = card === undefined ? undefined : readInboundCard(card);
       if (card === undefined || read?.from !== DAEMON_SENDER) continue;
-      if (read.summary === summary && (catchUp === undefined || time.instant >= catchUp.instant)) {
+      if (read.summary === summary && (catchUp === undefined || time.instant >= catchUp.instant))
         catchUp = { ...time, card };
-        calls = calls.filter((call) => call.instant > time.instant);
-      } else if (read.summary?.startsWith(RESTING_ROOT_NOTICE))
+      else if (read.summary?.startsWith(RESTING_ROOT_NOTICE))
         resting.push({ ...time, summary: read.summary });
-    } else if (entry.type === "message" && entry.message?.role === "assistant") {
-      for (const part of entry.message.content ?? []) {
-        if (part.type !== "toolCall") continue;
-        calls.push({ ...time, name: part.name, args: part.arguments });
-      }
     }
   }
-  return { catchUp, calls, resting };
+  return { catchUp, resting };
 }
 
 const LAUNCH_STATES: ReadonlySet<string> = new Set<LegionClaimState>([
@@ -536,14 +525,6 @@ export async function catchUpRecord(
     throw new CatchUpRefusal(
       `a new launch of the owner between its last catch-up and the moment: the daemon recorded ${owner}'s claim.architect ${String(launch.value)} at ${launch.observed_at}, after the catch-up of ${last.at}`
     );
-  for (const call of marks.calls) {
-    if (call.instant <= last.instant) continue;
-    const form = registerGateForm(call.name, call.args);
-    if (form !== undefined)
-      throw new CatchUpRefusal(
-        `the owner's own register_gate call between its last catch-up and the moment: the session called it at ${call.at} ${form}, after the catch-up of ${last.at} and by the moment ${at}`
-      );
-  }
   const resting = marks.resting.find((notice) => notice.instant > last.instant);
   if (resting !== undefined)
     throw new CatchUpRefusal(

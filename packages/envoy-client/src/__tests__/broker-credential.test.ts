@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity";
 import {
@@ -78,6 +78,39 @@ test("told to hold its credential at the broker, a session reads no bearer varia
   });
   if (!resolution.enabled) throw new Error(`Dispatch is off: ${resolution.error}`);
   expect(resolution.credential.scheme).toBe("DPoP");
+});
+
+test("asked for its own token first, a session trades at the broker past a written token", async () => {
+  const broker = stubBroker(600);
+  const env = podEnvironment(broker.url, "http://dispatch.test");
+  const config = await personalFile(env, "http://dispatch.test", PERSON_TOKEN);
+
+  const own = await dispatchSettings(env, config, { session: "session-one", brokerFirst: true });
+  if (!own.enabled) throw new Error(`Dispatch is off: ${own.error}`);
+  expect(own.credential.scheme).toBe("DPoP");
+  expect(own.url).toBe("http://dispatch.test");
+
+  for (const untraded of [
+    { ...env, AGENT_SECRETS_URL: "" },
+    { ...env, AGENT_SECRETS_MACHINE_IDENTITY: "pool" },
+  ]) {
+    const written = await dispatchSettings(untraded, config, { brokerFirst: true });
+    if (!written.enabled) throw new Error(`Dispatch is off: ${written.error}`);
+    expect(written.credential.secret()).toBe(PERSON_TOKEN);
+  }
+
+  const cwd = tempDir();
+  mkdirSync(path.join(cwd, ".envoy"), { recursive: true });
+  writeFileSync(
+    path.join(cwd, ".envoy", "envoy.json"),
+    JSON.stringify({ dispatch: { serverUrl: "http://checkout.test", token: "checkout-token" } })
+  );
+  const { DISPATCH_URL: _url, ...unaddressed } = env;
+  const checkout = await readEnvoyConfig(config.path, unaddressed, { cwd });
+  const paired = await dispatchSettings(unaddressed, checkout, { brokerFirst: true });
+  if (!paired.enabled) throw new Error(`Dispatch is off: ${paired.error}`);
+  expect(paired.credential.secret()).toBe("checkout-token");
+  expect(paired.url).toBe("http://checkout.test");
 });
 
 // If this test fails because it is brittle, delete it.
@@ -306,7 +339,7 @@ test("the Envoy listener's and NATS's trades ask for no scope under the read set
     ["session-one", SCOPE_READ, cut],
     ["session-one", null, null],
   ]);
-  expect(listener?.Authorization).toBe(`DPoP ${broker.trades[1]?.token}`);
+  expect(listener?.["Authorization"]).toBe(`DPoP ${broker.trades[1]?.token}`);
   expect(nats.token.accessToken).toBe(broker.trades[1]?.token);
   expect(dispatch.asked.map((one) => one.authorization)).toEqual([
     `DPoP ${broker.trades[0]?.token}`,
@@ -585,6 +618,7 @@ test("a role handed back for the session this process left presents that session
     title: "",
     driving: false,
     plugin: { name: "@sjawhar/pi-envoy", version: "0.0.0" },
+    transcriptSources: { kind: "none" },
     delivery: { consumer: true, epoch: "epoch-1" },
   });
 
@@ -623,6 +657,7 @@ test("a session the host has left keeps no key and no renewing token", async () 
       title: "",
       driving: false,
       plugin: { name: "@sjawhar/pi-envoy", version: "0.0.0" },
+      transcriptSources: { kind: "none" },
       delivery: { consumer: true, epoch: "epoch-1" },
     });
 
@@ -678,16 +713,16 @@ test("stale() has the session's client drop its token, so its next headers() tra
   await credential.headers("GET", url);
   expect(broker.trades).toHaveLength(1);
   credential.stale?.();
-  expect((await credential.headers("GET", url)).Authorization).toBe(
+  expect((await credential.headers("GET", url))["Authorization"]).toBe(
     `DPoP ${broker.trades[1]?.token}`
   );
 
   await credential.headers("POST", url, "session-two");
   credential.stale?.("session-two");
-  expect((await credential.headers("POST", url, "session-two")).Authorization).toBe(
+  expect((await credential.headers("POST", url, "session-two"))["Authorization"]).toBe(
     `DPoP ${broker.trades[3]?.token}`
   );
-  expect((await credential.headers("GET", url)).Authorization).toBe(
+  expect((await credential.headers("GET", url))["Authorization"]).toBe(
     `DPoP ${broker.trades[1]?.token}`
   );
   expect(broker.trades.map((trade) => trade.form.get("session"))).toEqual([
@@ -711,16 +746,16 @@ test("stale() for a presentation drops that presentation's token alone, never th
   expect(broker.trades).toHaveLength(2);
 
   credential.stale?.(undefined, deadOne);
-  expect((await credential.headers("GET", url)).Authorization).toBe(two.Authorization);
+  expect((await credential.headers("GET", url))["Authorization"]).toBe(two["Authorization"]);
   expect(broker.trades).toHaveLength(2);
   session = "session-one";
-  expect((await credential.headers("GET", url)).Authorization).toBe(
+  expect((await credential.headers("GET", url))["Authorization"]).toBe(
     `DPoP ${broker.trades[2]?.token}`
   );
   expect(broker.trades).toHaveLength(3);
 
   const fresher = await credential.headers("GET", url);
   credential.stale?.(undefined, deadOne);
-  expect((await credential.headers("GET", url)).Authorization).toBe(fresher.Authorization);
+  expect((await credential.headers("GET", url))["Authorization"]).toBe(fresher["Authorization"]);
   expect(broker.trades).toHaveLength(3);
 });

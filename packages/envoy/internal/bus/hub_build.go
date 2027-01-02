@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -25,8 +24,8 @@ import (
 //
 // It reads the build from the INFO the server sent first when the bus dialled it, which the bus's
 // dialer keeps for each socket it hands nats.go (severableConn), since nats.go keeps no git_commit
-// of the INFO it reads. Every connection of Connect, ConnectOwningStream and Dial is dialled so,
-// and its INFO comes before any TLS, since the bus never sets nats.go's TLSHandshakeFirst. A
+// of the INFO it reads. Every connection of Connect, ConnectOwningStream, Dial and DialOnce is dialled
+// so, and its INFO comes before any TLS, since the bus never sets nats.go's TLSHandshakeFirst. A
 // connection the bus did not dial has no such INFO, and is refused once the rule checks the
 // service.
 type HubGate struct {
@@ -50,22 +49,12 @@ type gateLink struct {
 var errNoConnection = fmt.Errorf("%w: the gate has no connection to the hub to check", natsversion.ErrHubUnread)
 
 // NewHubGate is the gate of service, whose connections to the hub connections answer, each a
-// Client's Connection, which the client replaces after a close, or a connection Dial returned. A
-// service with more than one connection to the hub passes each one, and serves only while the
+// Client's Connection, which the client replaces after a close, or a connection Dial or DialOnce
+// returned. A service with more than one connection to the hub passes each one, and serves only while the
 // server every one of them is on passes.
 func NewHubGate(service natsversion.Service, connections ...func() *nats.Conn) *HubGate {
 	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
 		return natsversion.HubRefusal(ctx, service, read)
-	}, connections)
-}
-
-// NewHubGateForTest is NewHubGate checking rule in place of the hub's own rule, which is unset
-// until a release hold or the first fixed build, for a test of a service on the hub. t keeps it
-// out of a service's own code.
-func NewHubGateForTest(t testing.TB, service natsversion.Service, rule natsversion.HubRule, connections ...func() *nats.Conn) *HubGate {
-	t.Helper()
-	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
-		return rule.Refusal(ctx, service, read)
 	}, connections)
 }
 
@@ -210,4 +199,11 @@ func (f *firstLine) add(read []byte) *serverINFO {
 		return nil
 	}
 	return &info
+}
+
+// HubBuildOf is the build that the server of conn named in its INFO, for a service that needs a member
+// of it beside what its HubGate checks. The bus must have dialled conn.
+func HubBuildOf(ctx context.Context, conn *nats.Conn) (natsversion.HubBuild, error) {
+	build, _, err := connectedHubBuild(ctx, conn)
+	return build, err
 }

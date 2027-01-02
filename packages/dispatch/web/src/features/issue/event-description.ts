@@ -2,12 +2,14 @@ import type {
   BlockInvalidEventPayload,
   CheckStateChangedEventPayload,
   CommentDeliveryEventPayload,
+  DispatchEvent,
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
+  NodeChangedEventPayload,
+  NodeChangedPageEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
-import type { DispatchEvent } from "../../api/types";
 import {
   askQuestionProse,
   askResolvedParts,
@@ -15,8 +17,9 @@ import {
   type SentencePart,
 } from "../activity/SentenceParts";
 import { capabilityLabel } from "../conversation/delivery";
-import type { AgentPart } from "../refs/AgentName";
+import { type AgentPart, sessionPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
+import { parseDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
@@ -87,6 +90,79 @@ const CHECK_CI_CASE_WORDS: Readonly<
     "the CI runs of its name ended and give no one outcome: runs of two or more workflow files, runs one suite's recorded attempts cannot tell apart, or two suites of one workflow file that give two outcomes",
 };
 
+const NODE_ACT_VERBS: Readonly<Record<NodeChangedEventPayload["nodes"][number]["act"], string>> = {
+  proposed: "proposed",
+  accepted: "accepted",
+  edited: "edited",
+  rejected: "rejected",
+  withdrawn: "withdrew",
+  restored: "restored",
+  moved: "moved",
+};
+
+const NODE_FIRST_WORDS = 8;
+
+type ChangedNodeLine = {
+  readonly act: string;
+  readonly address: string;
+  readonly kind?: string;
+  readonly text?: string;
+};
+
+const NODE_KIND_WORDS: Readonly<Record<string, string | undefined>> = {
+  ask: "question",
+  check: "check",
+  comment: "post",
+  requirement: "requirement",
+};
+
+function nodeKind(node: ChangedNodeLine): string {
+  if (node.kind !== undefined) return NODE_KIND_WORDS[node.kind] ?? node.kind;
+  return NODE_KIND_WORDS[parseDispatchReference(node.address)?.kind ?? ""] ?? "node";
+}
+
+function nodeVerb(act: string): string {
+  return (NODE_ACT_VERBS as Readonly<Record<string, string | undefined>>)[act] ?? "changed";
+}
+
+function firstWords(text: string): string {
+  const words = text.trim().split(/\s+/u);
+  return words.length > NODE_FIRST_WORDS
+    ? `${words.slice(0, NODE_FIRST_WORDS).join(" ")}…`
+    : words.join(" ");
+}
+
+function countedKinds(kinds: readonly string[]): string {
+  const counted = [...new Set(kinds)].map((kind) => {
+    const count = kinds.filter((each) => each === kind).length;
+    return count === 1 ? `a ${kind}` : `${count} ${kind}s`;
+  });
+  return counted.length === 1
+    ? counted.join("")
+    : `${counted.slice(0, -1).join(", ")} and ${counted.at(-1)}`;
+}
+
+export function nodeChangeSentence(
+  payload: NodeChangedEventPayload | NodeChangedPageEventPayload
+): string {
+  const nodes: readonly ChangedNodeLine[] = payload.nodes;
+  const [only] = nodes;
+  if (only === undefined) return "changed no requirement or check";
+  if (nodes.length === 1) {
+    const words =
+      only.text === undefined || only.text.trim() === "" ? "" : `: "${firstWords(only.text)}"`;
+    return `${nodeVerb(only.act)} a ${nodeKind(only)}${words}`;
+  }
+  const verbs = [...new Set(nodes.map((node) => nodeVerb(node.act)))];
+  const parts = verbs.map(
+    (verb) =>
+      `${verb} ${countedKinds(nodes.filter((node) => nodeVerb(node.act) === verb).map(nodeKind))}`
+  );
+  return parts.length === 1
+    ? parts.join("")
+    : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+}
+
 export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
   const head =
     payload.pull_requests.length === 0
@@ -126,6 +202,16 @@ export function pullRequestCloseLine(
   ];
 }
 
+export function closedAs(
+  close:
+    | { readonly disposition: string; readonly folded_into?: string; readonly reason?: string }
+    | undefined
+): string {
+  if (close?.disposition !== "cancelled") return "";
+  const carrier = close.folded_into === undefined ? "" : `, folded into ${close.folded_into}`;
+  return ` as cancelled${carrier}${close.reason === undefined ? "" : `: ${close.reason}`}`;
+}
+
 export function noRoleRecorder(actorKind: string, issue: string | undefined): string {
   const recorder = actorKind === "user" ? "a person" : "a session";
   return `${recorder} with no role${issue ? ` of ${issue}` : ""}`;
@@ -137,7 +223,7 @@ function deliveryReceipt(
 ): string {
   const mode = capabilityLabel(receipt.delivery);
   if (receipt.state !== "queued" && receipt.duplicate === true) {
-    return `${kind} already delivered: ${mode}`;
+    return `${kind} already sent: ${mode}`;
   }
   if (receipt.state === "failed" && receipt.error === DELETED_POST_DELIVERY_ERROR) {
     return `${kind} send ended by the post's delete: ${mode}`;
@@ -244,7 +330,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("message", event.payload.id, event.issue_key, event.question_document)
+            textSourceOf(
+              "message",
+              event.payload.id,
+              event.issue_key,
+              event.question_document,
+              event.actor.kind
+            )
           ),
         ]
       );
@@ -254,6 +346,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Message taken as the session's own turn";
     case "message.withdrawn":
       return "Message withdrawn from the session's queue";
+    case "comment.accepted":
+      return "Post taken as the session's own turn";
+    case "comment.withdrawn":
+      return "Post withdrawn from the session's queue";
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":
@@ -268,7 +364,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("comment", event.payload.id, event.issue_key, event.question_document)
+            textSourceOf(
+              "comment",
+              event.payload.id,
+              event.issue_key,
+              event.question_document,
+              event.actor.kind
+            )
           ),
         ]
       );
@@ -283,7 +385,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.updated":
       return inheritedPriorityLine(event.payload) ?? "Issue updated";
     case "issue.closed":
-      return "Issue closed";
+      return `Issue closed${closedAs(event.payload.close)}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "Issue claimed"
@@ -293,7 +395,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.deployed":
       return `Deployed by run ${event.payload.run_id}`;
     case "issue.stopped": {
-      const { by, cause } = event.payload;
+      const { by = "an issue", cause } = event.payload;
       const write =
         cause === "backlog"
           ? `${by} moved to backlog, icebox or triage`
@@ -305,7 +407,14 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "Role holders cleared"
-        : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+        : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
+    case "issue.role_failed": {
+      const { cause, kind, launch, role, task } = event.payload;
+      const of = task === undefined ? role : `${role} of task ${task}`;
+      return kind === "start_failed"
+        ? `Agent failed to start: ${of}, launch ${launch} (${cause})`
+        : `Agent process lost: ${of}, launch ${launch} (${cause})`;
+    }
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "Ready to start: every blocker is met"
@@ -352,34 +461,41 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "subscription.removed":
       return unsubscribeEventLine(event);
     case "ask.follower_added":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows an ask"];
+      return [sessionPart(event.payload.session_id), " follows an ask"];
     case "ask.follower_removed":
-      return [
-        { sessionId: event.payload.session_id, storedTitle: undefined },
-        " unfollowed an ask",
-      ];
+      return [sessionPart(event.payload.session_id), " unfollowed an ask"];
     case "thread.follower_added":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows a thread"];
+      return [sessionPart(event.payload.session_id), " follows a thread"];
     case "thread.follower_removed":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " left a thread"];
+      return [sessionPart(event.payload.session_id), " left a thread"];
     case "block.repaired":
       return `Repaired block ${event.payload.block_id}`;
     case "block.invalid":
       return blockInvalidDescription(event.payload);
     case "result.recorded": {
       const { issue, role } = event.payload;
+      if (event.payload.verdict === undefined) {
+        return `A result was recorded for check ${event.payload.check_block_id}`;
+      }
       const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
-      if (role !== "") {
+      if (role) {
         return `${outcome}, recorded by ${role}${issue && issue !== event.payload.check_issue ? ` on ${issue}` : ""}`;
       }
       return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
     }
     case "result.retracted":
+      if (event.payload.reason === undefined) {
+        return `A result of check ${event.payload.check_block_id} was retracted`;
+      }
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "result.superseded":
-      return `The result for check ${event.payload.check_block_id} at ${event.payload.commit_sha} was replaced.`;
+      return `The result for check ${event.payload.check_block_id}${event.payload.commit_sha === undefined ? "" : ` at ${event.payload.commit_sha}`} was replaced.`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
+      return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
+    }
+    case "node.changed": {
+      const sentence = nodeChangeSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
     }
     case "issue.pull_request_attribution_changed": {
@@ -408,8 +524,11 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Workflow wait acknowledged.";
     case "workflow.wait.declared":
       return "Workflow wait declared.";
+    case "check_in.changed":
+    case "check_in.reminded":
     case "step.recorded":
     case "plan.recorded":
+    case "milestone.recorded":
       return `Event recorded: ${event.type}`;
   }
   return event satisfies never;

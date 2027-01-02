@@ -1,7 +1,8 @@
 package apicode
 
 var (
-	AskMissing = Condition{"ask missing"}
+	AskMissing    = shared("ask missing", AskNotFound)
+	AnswerMissing = shared("answer missing", AnswerNotFound)
 )
 
 var (
@@ -9,6 +10,17 @@ var (
 	AskKindRefused = Condition{"ask kind refused"}
 	// AskInvalid is an ask's question, options or urgency the write refuses.
 	AskInvalid = Condition{"ask input invalid"}
+	// ComparisonStopped is the comparison of a question that the server's own stop ended.
+	ComparisonStopped = Condition{"ask comparison stopped by the server's shutdown"}
+	// UnderNamesNoNode is an ask's or a comment's under that names no node of its issue's
+	// conversation tree the writer may write under, and a comment's under that names a message.
+	UnderNamesNoNode = Condition{"under names no node"}
+	// AfterNamesNoSibling is an after that names neither the node the write's under names nor a
+	// node that stands right under it that the writer can read.
+	AfterNamesNoSibling = Condition{"after names no node under under"}
+	// RespondsToNamesNoSibling is an ask's or a comment's responds_to that names no comment or ask of
+	// its issue the writer can read, or one that stands under another node than the write's under.
+	RespondsToNamesNoSibling = Condition{"responds_to names no sibling"}
 )
 
 var (
@@ -17,7 +29,8 @@ var (
 )
 
 var (
-	// QuestionSourceWithoutDocument is an ask list's source whose text belongs to no document.
+	// QuestionSourceWithoutDocument is an ask list's source (a document, an ask, a comment or a
+	// message) whose text belongs to no document that the caller may see.
 	QuestionSourceWithoutDocument = Condition{"question source on no document"}
 )
 
@@ -58,12 +71,13 @@ var (
 	ApprovalAnsweredBefore  = Condition{"answer change of an approval"}
 	QuestionEditedSinceRead = Condition{"question edited since it was read"}
 	ApprovalDeclined        = Condition{"decline of an approval request"}
-	RevisionMissing         = Condition{"answer naming no revision"}
 	AnswerInvalid           = Condition{"answer invalid"}
 	ResolutionInvalid       = Condition{"resolution invalid"}
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
 	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
+	FollowerSessionTooLong  = Condition{"new follower's session ID over the longest one the server stores"}
+	FollowerUnreached       = Condition{"new follower that what its limited writer says does not reach"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 

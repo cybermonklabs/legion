@@ -12,7 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,14 +43,15 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	if err != nil {
 		t.Fatalf("reserve the delivery reconcile pass's lease connection: %v", err)
 	}
-	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher, RawStream: bus.Stream}, slog.Default())
+	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher},
+		cievents.DefaultWaits, slog.Default(), metrics.New())
 	stream, err := publisher.NotificationStreamInfo(t.Context())
 	if err != nil || stream.Epoch == 0 || stream.Now.IsZero() {
 		t.Fatalf("read the notification stream for the loss fixture: %+v (%v)", stream, err)
 	}
 	stream.FirstSeq, stream.LastSeq = 3, 3
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := cievents.CaptureCILoss(t.Context(), tx, bus.DispatchCIDurable, stream.Epoch, 1, stream.Now.Add(-time.Minute), stream)
+		_, err := cievents.CaptureCILoss(t.Context(), tx, envoybustest.DispatchCIDurable, stream.Epoch, 1, stream.Now.Add(-time.Minute), stream)
 		return err
 	}); err != nil {
 		t.Fatalf("record the lost CI prefix: %v", err)
@@ -69,14 +72,14 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		})
 	}()
 	pass := testwait.Receive(t, "the delivery reconcile pass to start under its lease", passes)
-	trace := testwait.UntilPolling(t, 100*time.Millisecond, "the repair step to wait in its stream info read behind the stalled publisher", func() (string, bool) {
+	trace := testwait.UntilPolling(t, 100*time.Millisecond, "the repair step to wait in its first read of NATS behind the stalled publisher", func() (string, bool) {
 		select {
 		case <-passed:
 			t.Fatal("the delivery reconcile pass returned with the publisher's write still stalled")
 		default:
 		}
 		waiting := traceOf(goroutinetest.Traces(), pass)
-		return waiting, strings.Contains(waiting, "bus.(*Client).CIStreamInfo")
+		return waiting, strings.Contains(waiting, "bus.(*Client).CIConsumerInfoOn")
 	})
 	testnats.RequireLockHeld(t, publisher.Connection())
 	if held, err := duty.LeaseHeld(t.Context(), database.Pool, deliveryReconcileLeaseName); err != nil || !held {
@@ -100,8 +103,11 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	signal()
 	go func() {
 		ids <- goroutinetest.ID()
-		deadline, err := serveUntilStopped(ctx, signal, server, startServing(t.Context(), signal, server, listener), service, database.Pool,
-			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+		deadline, err := serveUntilStopped(ctx, signal, startServing(t.Context(), signal, server, listener), nil, func(time.Time) {}, shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server, documents: service, pool: database.Pool, stopAdmission: func() {},
+			running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		})
 		returned <- stopped{deadline, err, time.Now()}
 	}()
 	shutdown := testwait.Receive(t, "the shutdown to start", ids)

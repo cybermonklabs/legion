@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -45,22 +48,6 @@ type gatePublishDispatch struct {
 	puts    []gatePublished
 	answers []error
 	t       testing.TB
-}
-
-func (d *gatePublishDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-
-func (d *gatePublishDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-
-func (d *gatePublishDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-
-func (d *gatePublishDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
 }
 
 func (d *gatePublishDispatch) PutDesignGates(_ context.Context, key string, gates []dispatch.DesignGateDocument, open *bool) error {
@@ -114,14 +101,11 @@ func (d *gatePublishDispatch) ProjectEvent(_ context.Context, project string, id
 func (d *gatePublishDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *gatePublishDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *gatePublishDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (d *gatePublishDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *gatePublishDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *gatePublishDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
@@ -306,7 +290,11 @@ func TestApprovalPublishesGateOpening(t *testing.T) {
 		gatePublished{Issue: child, Gates: wire(), Open: new(true)})
 	r.apply("new-version", intake.DispatchArtifact{Key: root, ArtifactID: spec,
 		Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 9}})
-	r.wantPublished("new version", r.published(),
+	r.wantPublished("new version", r.published())
+	r.apply("withdraw-approval", intake.DispatchArtifact{Key: root, ArtifactID: spec,
+		Kind: intake.DispatchArtifactChangesRequested, Version: 1, Mark: record.EventMark{Seq: 10},
+		Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
+	r.wantPublished("withdrawn approval", r.published(),
 		gatePublished{Issue: root, Gates: wire(record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: spec, Holds: new(true)}), Open: new(false)},
 		gatePublished{Issue: child, Gates: wire(), Open: new(false)})
 }
@@ -340,8 +328,8 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	t.Parallel()
 	const root, spec = "LEGION-730", "artifact-spec"
 	type publication struct {
-		Gates []dispatch.DesignGateDocument `json:"gates"`
-		Open  *bool                         `json:"open"`
+		Gates []dispatch.DesignGateDocument `json:"design_gates"`
+		Open  *bool                         `json:"design_gates_open"`
 		Actor dispatch.Actor                `json:"actor"`
 	}
 	received := make(chan publication, 2)
@@ -356,7 +344,7 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method != http.MethodPut || request.URL.Path != "/api/v1/issues/"+root+"/design-gates" {
+		if request.Method != http.MethodPatch || request.URL.Path != "/api/v2/issues/"+root {
 			t.Errorf("publication reached %s %s", request.Method, request.URL.Path)
 		}
 		var body publication
@@ -450,7 +438,7 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	r.wantPublished("the seeded records of the finished tree", r.published())
 
 	r.apply("child-handed-over", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-		Type: "issue.updated", Status: "todo", Title: child, Parent: old, Rank: "C", HandedOver: true})
+		Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child, Parent: old, Rank: "C", HandedOver: true})
 	admitted := readIssue(t, r.pool, child)
 	if admitted == nil || admitted.Tree != child {
 		t.Fatalf("%s = %+v after its hand-over, want a root of its own: the carry this row is about never happened", child, admitted)
@@ -560,7 +548,7 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 
 		confirmOutboxNeverMerged(t, r.pool, root)
 		r.apply("root-todo", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 4,
-			Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: true})
+			Type: "issue.updated", Status: "todo", StatusChanged: true, Title: root, Rank: "A", HandedOver: true})
 		if got := readIssue(t, r.pool, root); got == nil || got.Generation != 2 {
 			t.Fatalf("%s = %+v after its todo, want generation 2: the re-admission this row is about never happened", root, got)
 		}
@@ -580,7 +568,7 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		r.wantPublished("the seeded records", r.published())
 
 		r.apply("child-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-			Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true})
+			Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child, Parent: root, Rank: "B", HandedOver: true})
 		got := readIssue(t, r.pool, child)
 		if got == nil || got.Generation != 2 || got.Tree != root {
 			t.Fatalf("%s = %+v after its todo, want generation 2 in the tree of %s: the re-entry this row is about never happened", child, got, root)
@@ -605,7 +593,7 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 	}
 	r.client.answers = []error{
 		fmt.Errorf("publish the design gates of %s: %w", issue, errors.New("Dispatch is down")),
-		&dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for PUT /api/v1/issues/" + issue + "/design-gates"},
+		&dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for PATCH /api/v2/issues/" + issue},
 		&dispatch.Error{Status: http.StatusNotFound, Message: "<html>404 Not Found</html>"},
 		&dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_ISSUE", Message: `"spec" names no document: artifact_id is the document that step's gate recorded`},
 		&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "issue not found"},
@@ -621,7 +609,7 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 		after time.Duration
 	}{
 		{what: "a Dispatch that is down", rows: 1},
-		{what: "the router's 404 NOT_FOUND of a Dispatch with no such route", rows: 1, after: time.Minute},
+		{what: "the router's 404 NO_ROUTE of a Dispatch with no such route", rows: 1, after: time.Minute},
 		{what: "a 404 with no code at all, from whatever stands in front of Dispatch", rows: 1, after: time.Minute},
 		{what: "the route's own 400 INVALID_ISSUE, which an operator repairs by changing the gate", rows: 1, after: time.Minute},
 		{what: "the 404 that names the issue as unknown", rows: 0, after: time.Minute},
@@ -643,4 +631,41 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 	if rows := outboxRows(t, r.pool); rows != 0 {
 		t.Fatalf("the outbox holds %d rows after the publication Dispatch took, want none", rows)
 	}
+}
+
+func TestTheGateADaemonPublishesIsTheOneTheMergeBotReads(t *testing.T) {
+	t.Parallel()
+	d := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, d.base)
+	db, err := pgxpool.New(t.Context(), d.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	clock := func() time.Time { return now }
+	runner := &outbox{dispatchProject: gatePublishProject, pool: pool, records: records, now: clock,
+		dispatch:      dispatch.New(d.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, gatePublishProject, nil)),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
+	for _, open := range []*bool{new(true), new(false), nil} {
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.DesignGatesPublish{Issue: issue, Gates: []record.DesignGateDocument{}, Open: open}, now))
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if rows := outboxRows(t, pool); rows != 0 {
+			t.Fatalf("the outbox holds %d rows after Dispatch took the gate, want none", rows)
+		}
+		var read *bool
+		var present bool
+		err := db.QueryRow(t.Context(), `select open, open_present from design_gate_publications where issue=$1`, issue).Scan(&read, &present)
+		if err != nil || !present || !reflect.DeepEqual(read, open) {
+			t.Fatalf("the merge bot reads open=%s, present=%t, error %v after the daemon published open=%s", openWord(read), present, err, openWord(open))
+		}
+	}
+}
+
+func openWord(open *bool) string {
+	word, _ := json.Marshal(open)
+	return string(word)
 }

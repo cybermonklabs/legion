@@ -1,0 +1,15 @@
+# nats-private-projects-foreign-deletion-stands: a deletion by hand that the leader gives stays, so a reader that takes only Dispatch's own deletions refuses the whole list without an end.
+# package: ./envoybus/
+# must fail: TestADeletionThatDispatchDidNotWriteIsAnsweredByTheDatabase/by_hand/a_public_project
+# must fail: TestADeletionThatDispatchDidNotWriteIsAnsweredByTheDatabase/by_hand/no_project_of_the_database
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -503,7 +503,7 @@
+ func unprovenDeletions(listed Held) []string {
+ 	var unproven []string
+ 	for _, project := range slices.Sorted(maps.Keys(listed.deletionBlocks)) {
+-		if projectKeyPattern.MatchString(project) && CheckPrivateProjectsDeletion(listed.deletionBlocks[project]) != nil {
++		if false && projectKeyPattern.MatchString(project) && CheckPrivateProjectsDeletion(listed.deletionBlocks[project]) != nil {
+ 			unproven = append(unproven, project)
+ 		}
+ 	}

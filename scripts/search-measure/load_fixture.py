@@ -5,15 +5,15 @@ usage: load_fixture.py --corpus $TMPDIR/<dir> --database searchfix \\
          --dsn "$LEGION_TEST_PG_DSN" --server ./envoy-dispatch
 
 It creates the database, brings it to this tree's schema with the server's own migration runner -
-`envoy-dispatch backfill-block-ids`, which calls store.Migrate before it does anything else, the
+`envoy-dispatch rebuild-refs`, which calls store.Migrate before it does anything else, the
 same call the server makes at boot - and copies the corpus into `issues`, `artifacts`, `artifact_versions`,
-`comments`, `asks` and `messages`. Every `search` vector is filled by the schema's own triggers;
+`comments` and `asks`. Every `search` vector is filled by the schema's own triggers;
 nothing here writes a vector, an embedding, or anything an embedder would have written.
 
 Only the columns search reads, and the columns the schema requires, are written. A row's author
 is a constant actor (the API's list routes do not carry one for every kind, and no search leg
 reads it beyond the author filter this measurement does not use); thread links (`reply_to`,
-`in_reply_to`, `ask_id`), deliveries, events and block indexes are not written at all. An ask is
+`ask_id`), deliveries, events and block indexes are not written at all. An ask is
 loaded as a question whatever kind it has in production, since `asks.approval` carries a
 schema-checked shape the read API does not return whole, and neither `kind` nor `approval` is
 read by `asks_search` or by any search leg.
@@ -22,6 +22,7 @@ read by `asks_search` or by any search leg.
 import argparse
 import json
 import os
+import re
 import subprocess
 import urllib.parse
 
@@ -37,7 +38,6 @@ DEFAULT_ASSIGNEE = "search-measure-fixture@example.invalid"
 
 
 QUEUE_TABLES = (
-    "embeddings_pending",
     "document_block_versions_owed",
     "item_blocks_owed",
     "block_grammar_owed",
@@ -68,8 +68,8 @@ def main():
 
     say(f"migrating {arguments.database} with {arguments.server}")
     migrate = subprocess.run(
-        [os.path.abspath(arguments.server), "backfill-block-ids"],
-        env={**os.environ, "DATABASE_URL": target},
+        [os.path.abspath(arguments.server), "rebuild-refs"],
+        env={**os.environ, "DATABASE_URL": target, "DISPATCH_SERVER_URL": "https://dispatch.example.invalid"},
         capture_output=True,
         text=True,
     )
@@ -87,7 +87,6 @@ def main():
     documents = JsonlRows(corpus, "documents.jsonl")
     comments = JsonlRows(corpus, "comments.jsonl")
     asks = JsonlRows(corpus, "asks.jsonl")
-    messages = JsonlRows(corpus, "messages.jsonl")
 
     copy(target, "projects", ("key", "name", "next_number", "default_assignee"),
          ([project["key"], project["name"], 1, DEFAULT_ASSIGNEE] for project in projects))
@@ -140,11 +139,6 @@ def main():
          ([comment["id"], comment["issue_key"], comment["artifact_id"], ACTOR, comment["body"],
            comment["resolved"], comment["created_at"]]
           for comment in comments))
-
-    messages = (message for message in messages if message["issue_key"] in loaded_issues)
-    copy(target, "messages", ("id", "issue_key", "author", "body", "target", "created_at"),
-         ([message["id"], message["issue_key"], ACTOR, message["body"], message["target"], message["created_at"]]
-          for message in messages))
 
     for table in QUEUE_TABLES:
         psql(target, f"delete from {table}", tolerate=True)
@@ -214,14 +208,24 @@ union all select 'document', count(*), count(search) from document_search
 union all select 'document_version', count(*), count(search) from artifact_versions
 union all select 'comment', count(*), count(search) from comments
 union all select 'ask', count(*), count(search) from asks
-union all select 'message', count(*), count(search) from messages
 order by 1
 """
 
 
 def replace_database(dsn, database):
-    parts = urllib.parse.urlsplit(dsn)
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/" + database, parts.query, parts.fragment))
+    """The postgres:// URL dsn with database in place of the one it names, every other byte kept.
+
+    A dbname= in the query string overrides the path, and so does a database= in pgx, which
+    envoy-dispatch reads the URL with, so neither is kept. It refuses what pg.split_dsn refuses:
+    a key=value string names its database in no path."""
+    pg.split_dsn(dsn)
+    scheme, _, rest = dsn.partition("://")
+    at = rest.partition("/")[0].find("@") + 1
+    hosts = re.split(r"[/?]", rest[at:], maxsplit=1)[0]
+    query = "&".join(param for param in rest[at + len(hosts):].partition("?")[2].split("&")
+                     if urllib.parse.unquote(param.partition("=")[0].strip(" ")) not in ("dbname", "database"))
+    location = f"{scheme}://{rest[:at]}{hosts}/{urllib.parse.quote(database, safe='')}"
+    return f"{location}?{query}" if query else location
 
 
 if __name__ == "__main__":

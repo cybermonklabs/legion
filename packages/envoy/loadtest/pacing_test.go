@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func pacedGenerator(rngSeed uint64, rate float64, stream uint64, sched schedule, start, winStart, winEnd time.Time, send func(at time.Time) time.Time) *pacer {
@@ -356,10 +358,6 @@ func TestPacingRefusesToJudgeAKindItRecordedNothingOf(t *testing.T) {
 	}
 }
 
-type pacingTestTransport func(*http.Request) (*http.Response, error)
-
-func (f pacingTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func pacingFixtureSeed(size int) seedFile {
 	seed := seedFile{Projects: []string{"LGA"}}
 	for i := 1; i <= size; i++ {
@@ -376,7 +374,7 @@ func TestPacingCountsWhatTheGeneratorsSent(t *testing.T) {
 
 func checkPacingGeneratorRecords(t *testing.T) {
 	var gets, posts atomic.Int64
-	client := &api{base: "http://dispatch.example", token: "fixture", client: &http.Client{Transport: pacingTestTransport(func(r *http.Request) (*http.Response, error) {
+	client := &api{base: "http://dispatch.example", token: "fixture", client: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		status := http.StatusOK
 		switch r.Method {
 		case http.MethodGet:

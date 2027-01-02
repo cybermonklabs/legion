@@ -86,3 +86,19 @@ func renderedBy(t *testing.T, doc *crdt.Doc) string {
 	}
 	return rendered
 }
+
+func documentOf(t *testing.T, markdown string) *crdt.Doc {
+	t.Helper()
+	tree, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatalf("parse the document: %v", err)
+	}
+	doc := newDocumentCopy()
+	fragment := doc.GetXmlFragment(fragmentName)
+	doc.Transact(func(txn *crdt.Transaction) {
+		if err := pmdoc.Update(txn, fragment, tree); err != nil {
+			t.Errorf("write the document: %v", err)
+		}
+	})
+	return doc
+}

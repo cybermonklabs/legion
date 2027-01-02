@@ -54,8 +54,10 @@ cleanup() {
   stop_pid "$nats_pid"
   release_nats_host
   if [ -n "$database_created" ]; then
-    psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" >/dev/null ||
+    psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" >/dev/null || {
       echo "could not drop database $database; drop it by hand" >&2
+      [ "$status" -ne 0 ] || { status=1 check=cleanup; }
+    }
   fi
   rm -rf "$work"
   run_verdict "$status" \
@@ -77,6 +79,7 @@ for input in LISTENER_BIN:"$listener_bin" DISPATCH_BIN:"$dispatch_bin"; do
 done
 database=legion_e2e_subscriber_reads_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 database_url=''
+require_loopback_env db_host LEGION_TEST_PG_DSN "the run creates and drops a database there" --reject-sslpassword || fail "$db_host"
 run_database_url_env database_url LEGION_TEST_PG_DSN "$database" "the run creates and drops a database there" || fail "$database_url"
 require_nats_server
 note "LEGION_TEST_PG_DSN set (not printed)"
@@ -99,7 +102,7 @@ if [ -z "$dispatch_bin" ]; then
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
-go -C "$root/packages/envoy" build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets >>"$evidence/logs/build-go.log" 2>&1 ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets >>"$evidence/logs/build-go.log" 2>&1 ||
   fail "./internal/testnats/cmd/fixturebuckets did not build; see $evidence/logs/build-go.log"
 
 check=services
@@ -148,7 +151,7 @@ dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   DISPATCH_LISTEN_HOST=127.0.0.1
   DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
   DISPATCH_WEB_DIST="$work/web-dist" ENVOY_URL="$proxy_url"
-  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url")
+  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local)
 setting_flags "${dispatch_settings[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
@@ -167,9 +170,9 @@ dispatch() {
 
 check=records
 echo "== $check"
-dispatch POST /api/v1/projects '{"key":"SUBS","name":"Subscriber reads"}'
+dispatch POST /api/v2/projects '{"key":"SUBS","name":"Subscriber reads"}'
 [ "$status" = 201 ] || fail "creating project SUBS answered $status: $(head -c 300 "$work/answer.json")"
-dispatch POST /api/v1/issues '{"project":"SUBS","title":"An issue a session follows"}'
+dispatch POST /api/v2/issues '{"project":"SUBS","title":"An issue a session follows"}'
 [ "$status" = 201 ] || fail "creating an issue answered $status: $(head -c 300 "$work/answer.json")"
 issue=$(jq -r .key "$work/answer.json")
 dispatch POST /api/v1/projects/SUBS/artifacts '{"name":"notes.md","content":"# Notes a session follows\n"}'
@@ -204,12 +207,12 @@ for target in "/api/v1/issues/$issue/subscribers" "/api/v2/issues/$issue/subscri
     "$work/answer.json" >/dev/null || fail "GET $target does not list $follower: $(head -c 300 "$work/answer.json")"
   note "GET $target lists $follower"
 done
-dispatch DELETE "/api/v1/issues/$issue/subscribers/$follower"
-[ "$status" = 202 ] || fail "DELETE /api/v1/issues/$issue/subscribers/$follower answered $status: $(head -c 300 "$work/answer.json")"
-note "DELETE /api/v1/issues/$issue/subscribers/$follower answered 202"
+dispatch DELETE "/api/v2/issues/$issue/subscribers/$follower"
+removal=$status
+note "DELETE /api/v2/issues/$issue/subscribers/$follower answered $removal"
 recording -X POST "$proxy_url/__record/off" >/dev/null || fail "the proxy did not turn its recording off"
 
-has_parameter() { [[ "&$2" == *"&$1="* ]]; }
+has_parameter() { [[ "&$2" =~ "&$1="[^\&] ]]; }
 refused=()
 ids_reads=0
 while IFS= read -r line; do
@@ -223,11 +226,11 @@ while IFS= read -r line; do
       if has_parameter ids "$query"; then
         ids_reads=$((ids_reads + 1))
       else
-        refused+=("$line, a read of the whole session list with no ids=")
+        refused+=("$line, a session read with no ids= or an empty one")
       fi
       ;;
     /v1/interests/*)
-      has_parameter subject "$query" || refused+=("$line, an interest read with no subject=")
+      has_parameter subject "$query" || refused+=("$line, an interest read with no subject= or an empty one")
       ;;
   esac
 done <"$recorded"
@@ -236,6 +239,7 @@ for refusal in ${refused[@]+"${refused[@]}"}; do
 done
 [ "${#refused[@]}" -eq 0 ] || fail "Dispatch sent the listener ${refused[0]}"
 [ "$ids_reads" -gt 0 ] || fail "the recording holds no GET /v1/sessions?ids= read (see $recorded)"
+[ "$removal" = 202 ] || fail "DELETE /api/v2/issues/$issue/subscribers/$follower answered $removal: $(head -c 300 "$work/answer.json")"
 note "every recorded GET /v1/sessions carries ids= ($ids_reads reads) and every recorded GET /v1/interests/ carries subject="
 echo "ok $check"
 run_end

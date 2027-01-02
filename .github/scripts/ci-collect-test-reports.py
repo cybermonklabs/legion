@@ -1,0 +1,140 @@
+import hashlib
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from stat import S_ISREG
+from tempfile import TemporaryDirectory
+from urllib.parse import unquote, urlsplit
+
+dest = Path(os.environ['BEP_DIR'])
+outputs = Path(os.environ['TESTLOGS']).resolve().parents[1]
+reports = {'test.log', 'test.xml'}
+go_clock = re.compile(r'test[.]outputs/(?:[^/]+[.][^/]+/)?casecap/go-(?:cases|[0-9]+)[.]jsonl')
+parity_proof_files = {'test.outputs/record.json', 'test.outputs/logs/dispatch.log'}
+
+
+def report_key(identity):
+    return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))
+
+
+failed = set()
+attempts = []
+report_keys = set()
+repeated_keys = set()
+with (dest / 'bep.json').open() as events:
+    for line in events:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            if line.endswith('\n'):
+                raise
+            print('::warning::Bazel stopped before it wrote the last build event.')
+            break
+        summary = event.get('testSummary')
+        if summary and summary.get('overallStatus') != 'PASSED':
+            failed.add(event['id']['testSummary']['label'])
+        result = event.get('testResult')
+        if result:
+            identity = event['id']['testResult']
+            key = report_key(identity)
+            if key in report_keys:
+                repeated_keys.add(key)
+            report_keys.add(key)
+            attempts.append((identity, result))
+
+retried = {key[:3] for key in report_keys if key[3] != 1}
+
+
+def copy_parity_proof(uri, report, logs, name):
+    if not isinstance(uri, str):
+        return False
+    try:
+        parsed = urlsplit(uri)
+        if parsed.scheme != 'file' or parsed.netloc:
+            return False
+        source = Path(unquote(parsed.path))
+        parts = (*logs, *Path(name).parts)
+        relative = source.parts[-(len(parts) + 1):]
+        if (not source.is_absolute() or len(source.parents) <= len(parts)
+            or relative[0] == '..' or relative[1:] != parts
+            or source.parents[len(parts)].resolve() != outputs):
+            return False
+        with ExitStack() as opened:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            directory = os.open(outputs, flags)
+            opened.callback(os.close, directory)
+            for part in relative[:-1]:
+                directory = os.open(part, flags, dir_fd=directory)
+                opened.callback(os.close, directory)
+            descriptor = os.open(relative[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            opened.callback(os.close, descriptor)
+            if not S_ISREG(os.fstat(descriptor).st_mode):
+                return False
+            with os.fdopen(descriptor, 'rb', closefd=False) as proof, TemporaryDirectory(dir=dest.parent) as scratch:
+                staged = Path(scratch) / report.name
+                with staged.open('wb') as sink:
+                    shutil.copyfileobj(proof, sink)
+                report.parent.mkdir(parents=True, exist_ok=True)
+                staged.replace(report)
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def collect(entry):
+    identity, result = entry
+    label = identity['label']
+    package, sep, target = label.removeprefix('//').partition(':')
+    relative = Path(package) / target
+    if (not label.startswith('//') or not sep or not target
+        or relative.is_absolute() or '..' in relative.parts):
+        return
+    logs = ('testlogs', *relative.parts)
+    failed_attempt = label in failed or result.get('status') != 'PASSED'
+    root = dest / ('failed-tests' if failed_attempt else 'test-reports')
+    key = report_key(identity)
+    run, shard, attempt = key[1:]
+    if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
+        return
+    suffix = Path()
+    if key[:3] in retried or (run, shard, attempt) != (1, 1, 1):
+        suffix /= f'run-{run}-shard-{shard}-attempt-{attempt}'
+    if key in repeated_keys:
+        suffix /= hashlib.sha256(identity.get('configuration', {}).get('id', '').encode()).hexdigest()
+    xml = None
+    for output in result.get('testActionOutput', []):
+        name = output.get('name')
+        if name == 'test.log' and not failed_attempt:
+            continue
+        parity_proof = label == '//scripts:typed_block_parity_test' and name in parity_proof_files
+        if name not in reports and not parity_proof and not go_clock.fullmatch(name or ''):
+            continue
+        uri = output.get('uri', '')
+        report = root / relative / suffix / name
+        if parity_proof:
+            copied = copy_parity_proof(uri, report, logs, name)
+        else:
+            parsed = urlsplit(uri)
+            copied = False
+            if parsed.scheme == 'file' and not parsed.netloc:
+                source = Path(unquote(parsed.path)).resolve()
+                # A test that sets its own build options has its logs in another configuration's folder.
+                if source.is_relative_to(outputs) and source.relative_to(outputs).parts[1:len(logs) + 1] == logs and source.is_file():
+                    report.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, report)
+                    copied = True
+        if not copied:
+            print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
+            continue
+        if name == 'test.xml':
+            xml = (uri, report.relative_to(dest).as_posix())
+    return xml
+
+
+with ThreadPoolExecutor(max_workers=12) as workers:
+    xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
+(dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')

@@ -1,0 +1,14 @@
+# nats-duties-wanted-list-waits-for-the-pass: the replica that asked for a whole list leaves the older one to the next pass.
+# package: ./internal/catchup/duties/
+# must fail: TestAWantedListIsRenewedAfterAMinute/by_the_replica_that_asked
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -197,7 +197,7 @@
+ // Ask begins the minute of session, once the mark that the whole list is wanted stands in its copy. It never waits.
+ func (w *Wanted) Ask(session string) {
+ 	select {
+-	case w.asked <- asked{session, w.clock.Now().Add(wholeListFor)}:
++	case w.asked <- asked{session, w.clock.Now().Add(passEvery)}:
+ 	default:
+ 	}
+ }

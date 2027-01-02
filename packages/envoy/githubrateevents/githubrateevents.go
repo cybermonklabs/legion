@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -143,6 +144,7 @@ var ErrNotRead = errors.New("ClickHouse's durable does not read " + contracts.Gi
 func DurableReads(js jetstream.JetStream) Ready {
 	return func(ctx context.Context) error {
 		consumer, err := js.Consumer(ctx, Stream, ClickHouseDurable)
+		eventline.APIError("DurableReads", "CONSUMER.INFO", err)
 		if errors.Is(err, jetstream.ErrConsumerNotFound) {
 			return ErrNotRead
 		}
@@ -313,8 +315,8 @@ func (p *Pass) Run(ctx context.Context) {
 
 // RunEvery publishes on each boundary of a positive period, then flushes on shutdown.
 func (p *Pass) RunEvery(ctx context.Context, period time.Duration) {
+	next := p.cfg.Clock.Now().Truncate(period).Add(period)
 	for {
-		next := p.cfg.Clock.Now().Truncate(period).Add(period)
 		timer := p.cfg.Clock.NewTimerAt(next)
 		select {
 		case <-ctx.Done():
@@ -332,6 +334,7 @@ func (p *Pass) RunEvery(ctx context.Context, period time.Duration) {
 		case <-timer.C():
 		}
 		p.Once(ctx, next)
+		next = p.cfg.Clock.Now().Truncate(period).Add(period)
 	}
 }
 
@@ -857,6 +860,7 @@ func clipCallers(callers []githubrate.CallerCalls) []githubrate.CallerCalls {
 		calls := make([]githubrate.CallCount, len(caller.Calls))
 		for j, call := range caller.Calls {
 			call.Resource, call.StatusClass = clip(call.Resource), clip(call.StatusClass)
+			call.Method = clip(call.Method)
 			calls[j] = call
 		}
 		out[i] = githubrate.CallerCalls{Caller: clip(caller.Caller), Calls: calls}
@@ -866,7 +870,7 @@ func clipCallers(callers []githubrate.CallerCalls) []githubrate.CallerCalls {
 
 func overLimit(caller githubrate.CallerCalls) bool {
 	return len(caller.Caller) > githubrate.ErrorLimit || slices.ContainsFunc(caller.Calls, func(call githubrate.CallCount) bool {
-		return len(call.Resource) > githubrate.ErrorLimit || len(call.StatusClass) > githubrate.ErrorLimit
+		return len(call.Resource) > githubrate.ErrorLimit || len(call.StatusClass) > githubrate.ErrorLimit || len(call.Method) > githubrate.ErrorLimit
 	})
 }
 

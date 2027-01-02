@@ -79,7 +79,10 @@ test("a missing day document is created once, and a second writer's create is re
   expect(made.startsWith(`# Owner proxy record ${DAY}\n\n## graph_items\n\n**graph_items**`)).toBe(
     true
   );
-  expect(readRecordEntries(made)).toEqual({ entries: [LISTED, CLOSED], bad: [] });
+  expect(readRecordEntries(made)).toEqual({
+    entries: [LISTED, { ...CLOSED, evidence: [] }],
+    bad: [],
+  });
 
   const raced = new DispatchDocuments();
   const deps = depsOf(raced);
@@ -92,6 +95,30 @@ test("a missing day document is created once, and a second writer's create is re
   expect(kept.endsWith(OTHERS.slice(OTHERS.indexOf("## code_owner_reviews")))).toBe(true);
   expect(readRecordEntries(kept).entries).toEqual([LISTED]);
   expect(raced.version("REC", SLUG)).toBe(2);
+});
+
+test("the record keeps a close act's one source, and none of the judge's evidence list", async () => {
+  const docs = new DispatchDocuments();
+  const earlier = "https://dispatch.example/issues/ACME-1/asks/an-earlier-answer";
+  const judged = { ...CLOSED, evidence: ["slack:C1/1", earlier] };
+  expect(await appendRecordEntry(depsOf(docs), "REC", judged)).toEqual({ ok: true, sends: 1 });
+  const made = docs.markdown("REC", SLUG) ?? "";
+  expect(made).not.toContain(earlier);
+  expect(made).toContain("slack:C1/1");
+  expect(readRecordEntries(made).entries).toEqual([{ ...judged, evidence: [] }]);
+  expect(await appendRecordEntry(depsOf(docs), "REC", judged)).toEqual({ ok: true, sends: 0 });
+});
+
+test("an entry recorded with its evidence list, as an older writer left it, is held: a retry sends nothing", async () => {
+  const docs = new DispatchDocuments();
+  docs.put(
+    "REC",
+    NAME,
+    `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(CLOSED)}`
+  );
+  expect(readRecordEntries(docs.markdown("REC", SLUG) ?? "").entries).toEqual([CLOSED]);
+  expect(await appendRecordEntry(depsOf(docs), "REC", CLOSED)).toEqual({ ok: true, sends: 0 });
+  expect(edits(docs)).toEqual([]);
 });
 
 test("another writer's version in between reads again and appends once", async () => {
@@ -167,13 +194,12 @@ test("an accepted send whose entry does not read back is reported, never counted
 test("a read Dispatch answers with no route is unreadable, never a document to make", async () => {
   const docs = new DispatchDocuments();
   const deps = depsOf(docs);
-  const route =
-    "NOT_FOUND: no route for GET /api/v1/projects/REC/artifacts/x; GET /api/v1 lists every route";
+  const route = "NO_ROUTE: no route for GET /api/v2/projects/REC/artifacts";
   deps.dispatchGet = async () => ({ status: 404, body: { error: route } });
   const read = await readDayRecord(deps.dispatchGet, "REC", DAY).catch((e: unknown) => e);
   expect(read).toBeInstanceOf(Unreadable);
   const why = (read as Unreadable).message;
-  const path = `/api/v1/projects/REC/artifacts/${SLUG}`;
+  const path = `/api/v2/projects/REC/artifacts?issue=none&slug=${SLUG}&limit=2`;
   expect(why).toContain(NAME);
   expect(why.replace(path, "").replace(route, "")).toContain("REC");
   expect(why).toContain(path);
@@ -197,7 +223,7 @@ test("a document with no section of the kind gets its heading with the first ent
   const markdown = docs.markdown("REC", SLUG) ?? "";
   expect(markdown.startsWith(theirs.trimEnd())).toBe(true);
   expect(markdown.match(/^## graph_items$/gm)).toHaveLength(1);
-  expect(readRecordEntries(markdown).entries).toEqual([LISTED, CLOSED]);
+  expect(readRecordEntries(markdown).entries).toEqual([LISTED, { ...CLOSED, evidence: [] }]);
 });
 
 function listedBlocks(markdown: string, blocks: readonly (readonly [string, string])[]) {
@@ -247,11 +273,22 @@ test.each([
     const sent: string[] = [];
     const deps: RecordDeps = {
       dispatchGet: async (path) => {
-        if (path === `/api/v1/projects/REC/artifacts/${SLUG}`) {
-          return { status: 200, body: { id: "doc-1", kind: "doc" } };
+        if (path === `/api/v2/projects/REC/artifacts?issue=none&slug=${SLUG}&limit=2`) {
+          return {
+            status: 200,
+            body: {
+              items: [{ id: "doc-1", kind: "doc", slug: SLUG }],
+              total: 1,
+              offset: 0,
+              limit: 2,
+            },
+          };
         }
-        if (path === "/api/v1/artifacts/doc-1/text?blocks=true") {
-          return { status: 200, body: { markdown, token: "sha256:t", blocks } };
+        if (path === "/api/v2/artifacts/doc-1?include=text,blocks") {
+          return {
+            status: 200,
+            body: { id: "doc-1", kind: "doc", markdown, token: "sha256:t", blocks },
+          };
         }
         return { status: 404, body: { error: "NOT_FOUND: not found" } };
       },
@@ -350,14 +387,15 @@ test("an artifact under the day's slug whose kind is not doc is not read as the 
     NAME,
     `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(LISTED)}`
   );
-  const metaPath = `/api/v1/projects/REC/artifacts/${SLUG}`;
+  const metaPath = `/api/v2/projects/REC/artifacts?issue=none&slug=${SLUG}&limit=2`;
   const kinded = (kind: string): RecordDeps => {
     const deps = depsOf(docs);
     const get = deps.dispatchGet;
     deps.dispatchGet = async (path) => {
       const answer = await get(path);
       if (path !== metaPath) return answer;
-      return { ...answer, body: { ...(answer.body as Record<string, unknown>), kind } };
+      const body = answer.body as { items: Record<string, unknown>[] };
+      return { ...answer, body: { ...body, items: body.items.map((item) => ({ ...item, kind })) } };
     };
     return deps;
   };
@@ -378,4 +416,43 @@ test("an artifact under the day's slug whose kind is not doc is not read as the 
     entries: [LISTED],
     bad: [],
   });
+});
+
+test.each([
+  ["retired record", [{ id: "record", slug: SLUG, kind: "doc", retired: true }], true],
+  [
+    "file-name twin before the exact slug",
+    [
+      { id: "twin", slug: `${SLUG}-2`, name: SLUG, kind: "doc" },
+      { id: "record", slug: SLUG, kind: "doc" },
+    ],
+    true,
+  ],
+  ["file-name twin alone", [{ id: "twin", slug: `${SLUG}-2`, name: SLUG, kind: "doc" }], false],
+] as const)("the record lookup reads only the exact slug with a %s", async (_, items, found) => {
+  const paths: string[] = [];
+  const record = await readDayRecord(
+    async (path) => {
+      paths.push(path);
+      if (path === `/api/v2/projects/REC/artifacts?issue=none&slug=${SLUG}&limit=2`) {
+        return { status: 200, body: { items, total: items.length, limit: 2, offset: 0 } };
+      }
+      expect(path).toBe("/api/v2/artifacts/record?include=text,blocks");
+      return {
+        status: 200,
+        body: {
+          id: "record",
+          kind: "doc",
+          retired: items.some((item) => "retired" in item && item.retired),
+          markdown: `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(LISTED)}`,
+          token: "sha256:fixture",
+          blocks: [],
+        },
+      };
+    },
+    "REC",
+    DAY
+  );
+  expect(record).toEqual(found ? { entries: [LISTED], bad: [] } : null);
+  expect(paths).toHaveLength(found ? 2 : 1);
 });

@@ -80,7 +80,7 @@ func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Per
 // measuring job's and the edge listener's user, which the component cannot tell from a writer of
 // no stop path, among them. A listener's, a host's and Dispatch's users, which have a stop path,
 // and the auth service's, which overlaps neither, keep the release render's grants. Row
-// wildcard-allow: the user publishing > with the four protected denies is selected by overlap and
+// wildcard-allow: the user publishing > with the protected denies is selected by overlap and
 // gets HeldAPI. Row ack-writer: the user whose allow reaches the acknowledgements and no JetStream
 // API request is selected too, and its held grant publishes HeldNoPublish alone and denies both. Row
 // unknown-kind: a user with no kind is refused as an InputError naming heldRender and the user,
@@ -207,8 +207,8 @@ func TestWithoutHeldTheRenderIsUnchanged(t *testing.T) {
 			t.Parallel()
 			plain, kinded := defaultRenderInput(t), kindedRenderInput(t)
 			if step != natslayout.StepNone {
-				plain.Layout, plain.EdgeMachines = step, []string{stepEdgeMachine}
-				kinded.Layout, kinded.EdgeMachines = step, []string{stepEdgeMachine}
+				plain.Layout, plain.EdgeMachines, plain.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
+				kinded.Layout, kinded.EdgeMachines, kinded.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
 			}
 			require.False(t, kinded.Held)
 			text, err := kinded.Render(hubHeader)
@@ -251,7 +251,7 @@ func TestTheHeldRenderRollsThePods(t *testing.T) {
 	rows := map[string]row{"default": {heldRenderInput(t), true}, "marker-alone": {markerAlone(t), false}, "ack-writer": {ackWriter, true}}
 	for _, step := range layoutSteps {
 		a := markerAlone(t)
-		a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
+		a.Layout, a.EdgeMachines, a.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
 		rows[string(step)] = row{a, false}
 	}
 	denies := func(t *testing.T, text string) map[string][2][]string {
@@ -315,7 +315,7 @@ func TestStaticPublishDenyReachesEveryUserOfEachRender(t *testing.T) {
 					a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
 				}
 				a.Held = held
-				a.StaticPublishDeny = []string{deny}
+				a.StaticPublishDeny = append([]string{deny}, fanoutDenies...)
 				text, err := a.Render(hubHeader)
 				require.NoError(t, err)
 				users, err := core.ConfUsers([]byte(text))

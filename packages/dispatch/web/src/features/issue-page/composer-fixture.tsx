@@ -1,4 +1,6 @@
 import { spyOn } from "bun:test";
+import type { Actor, CommentWithTrees, IssueAskRow } from "@legion/contracts";
+import { Button } from "@legion/design/ui";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -15,11 +17,10 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useKeymapScope } from "../../hooks/keymap";
 import { MarginProvider } from "../margin/margin-context";
 import { namesValues } from "../refs/agent-registry";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
 import { useCurrentPoint } from "./current-point";
 import { IssueComposer } from "./IssueComposer";
@@ -235,12 +236,8 @@ function ViewRows(): ReactNode {
   return (
     <div aria-label="Spec" role="tree">
       <div aria-selected="true" role="treeitem" tabIndex={0}>
-        <button onClick={() => writer?.replyTo(BOBS_COMMENT)} type="button">
-          Reply
-        </button>
-        <button onClick={() => writer?.answerNode(askNode("ask-1", "open"))} type="button">
-          Answer
-        </button>
+        <Button onClick={() => writer?.replyTo(BOBS_COMMENT)}>Reply</Button>
+        <Button onClick={() => writer?.answerNode(askNode("ask-1", "open"))}>Answer</Button>
       </div>
     </div>
   );
@@ -310,7 +307,6 @@ export function drawBoxPage(
 ): BoxPage {
   client.setQueryData(["asks", KEY], reads.asks);
   client.setQueryData(["comments", KEY], reads.comments);
-  client.setQueryData(["issue-messages", KEY], []);
   seedChunk(client, namesValues({ sessions: [plannerAgent().session_id] }), [plannerAgent()]);
   const held: { writer?: OutlineWriter } = {};
   let writerMount = 0;
@@ -357,7 +353,6 @@ export function answerBoxReads(reads: BoxReads) {
   const registry = answerRegistry([plannerAgent()]);
   const others = [
     spyOn(api, "listIssueAsks").mockImplementation(async () => reads.asks),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     registry.listAgents,
     registry.listAgentStates,
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),
@@ -419,7 +414,7 @@ export function goneDrafts(): { draft: string; lead: string; presses: string[] }
   return within(composerBox())
     .queryAllByRole("button", { name: "Discard my draft" })
     .map((discard) => {
-      const offer = discard.parentElement?.parentElement;
+      const offer = discard.parentElement?.parentElement?.parentElement;
       return {
         draft: offer?.querySelector("blockquote")?.textContent ?? "",
         lead: offer?.querySelector("p")?.textContent ?? "",

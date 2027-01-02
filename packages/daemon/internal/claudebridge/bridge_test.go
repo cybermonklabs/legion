@@ -84,6 +84,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
 	}
+	if os.Getenv(e6ScriptEnv) == "" {
+		testwait.SkipChildTests("TestE6ScratchClaudeCode")
+	}
 	os.Exit(testwait.Run(m))
 }
 
@@ -113,6 +116,7 @@ func fakeClaude() int {
 	fmt.Fprintf(record, "argv %s\n", strings.Join(os.Args[1:], " "))
 	fmt.Fprintf(record, "inbox %s\n", os.Getenv(InboxVariable))
 	fmt.Fprintf(record, "inbox-stop %s\n", os.Getenv("LEGION_CLAUDE_INBOX_STOP"))
+	fmt.Fprintf(record, "bridge-session %s\n", os.Getenv("LEGION_CLAUDE_BRIDGE_SESSION"))
 	fmt.Fprintf(record, "pid %d\n", os.Getpid())
 	out := json.NewEncoder(os.Stdout)
 	emit := func(v any) { _ = out.Encode(v) }

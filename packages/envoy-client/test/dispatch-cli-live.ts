@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { dispatchCliEnvironment } from "./dispatch-child-environment";
+import { type DispatchIdentity, dispatchCliEnvironment } from "./dispatch-child-environment";
 import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack";
 
 const { PATH: SHELL_PATH, DISPATCH_CLI_ENTRY } = process.env;
@@ -36,6 +36,8 @@ export interface DispatchCliLiveOptions {
   readonly stack: () => DispatchStack | undefined;
   readonly session: string;
   readonly person: string;
+  readonly identity?: DispatchIdentity;
+  readonly cliUrl?: () => string;
   readonly spec: string;
   readonly directories: DispatchCliDirectories;
 }
@@ -54,7 +56,13 @@ export interface DispatchCliLive {
   docEdit(issue: string, artifact: string, sentence: string): Promise<string>;
   docEditOps(issue: string, artifact: string, ops: readonly unknown[]): Promise<string>;
   read(issue: string, artifact: string): Promise<string>;
-  runAs(session: string, command: string, args: readonly string[]): Promise<DispatchRun>;
+  runAs(
+    session: string,
+    command: string,
+    args: readonly string[],
+    onFirstLine?: () => void,
+    token?: string
+  ): Promise<DispatchRun>;
   holdRoles(issue: string, holders: Readonly<Record<string, string>>): Promise<void>;
 }
 
@@ -80,11 +88,38 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     });
     const text = await response.text();
     if (!response.ok) throw new Error(`${method} ${route}: ${response.status} ${text}`);
-    return JSON.parse(text) as T;
+    return (text === "" ? undefined : JSON.parse(text)) as T;
   }
 
-  const asPerson = <T>(method: string, route: string, body?: unknown): Promise<T> =>
-    request<T>(method, route, body, { "X-Dispatch-User": person });
+  let personCookie: Promise<string> | undefined;
+  async function signIn(): Promise<string> {
+    const signedIn = await fetch(
+      `${server().url}/auth/_dev/signin?login=${encodeURIComponent(person)}`,
+      { redirect: "manual" }
+    );
+    const cookie = signedIn.headers
+      .getSetCookie()
+      .find((header) => header.startsWith("dsession="))
+      ?.split(";")[0];
+    if (signedIn.status !== 302 || cookie === undefined) {
+      throw new Error(`dev sign-in as ${person}: ${signedIn.status} ${await signedIn.text()}`);
+    }
+    return cookie;
+  }
+
+  const asPerson = async <T>(method: string, route: string, body?: unknown): Promise<T> => {
+    if (options.identity !== "cookie-dev-signin") {
+      return request<T>(method, route, body, { "X-Dispatch-User": person });
+    }
+    personCookie ??= signIn();
+    personCookie.catch(() => {
+      personCookie = undefined;
+    });
+    return request<T>(method, route, body, {
+      Cookie: await personCookie,
+      Origin: server().url,
+    });
+  };
 
   const asMachine = <T>(method: string, route: string, body?: unknown): Promise<T> =>
     request<T>(method, route, body, { Authorization: `Bearer ${server().token}` });
@@ -94,14 +129,14 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     title: string,
     parent?: string
   ): Promise<CreatedIssue> => {
-    const issue = await asPerson<CreatedIssue>("POST", "/api/v1/issues", {
+    const issue = await asPerson<CreatedIssue>("POST", "/api/v2/issues", {
       project,
       title,
       force: true,
       spec: options.spec,
       ...(parent === undefined ? {} : { parent }),
     });
-    await asPerson("PATCH", `/api/v1/issues/${issue.key}`, { status: "in_progress" });
+    await asPerson("PATCH", `/api/v2/issues/${issue.key}`, { status: "in_progress" });
     return issue;
   };
 
@@ -111,21 +146,37 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
   const runAs = async (
     actingSession: string,
     command: string,
-    args: readonly string[]
+    args: readonly string[],
+    onFirstLine?: () => void,
+    token?: string
   ): Promise<DispatchRun> => {
     const child = Bun.spawn([...COMMAND, command, ...args], {
       env: dispatchCliEnvironment({
         path: SHELL_PATH,
         state: directories.state,
         session: actingSession,
-        url: server().url,
-        token: server().token,
+        url: options.cliUrl?.() ?? server().url,
+        token: token ?? server().token,
       }),
       stdout: "pipe",
       stderr: "pipe",
     });
+    let first = onFirstLine;
+    const output = first
+      ? child.stdout.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              if (first && chunk.includes(10)) {
+                first();
+                first = undefined;
+              }
+              controller.enqueue(chunk);
+            },
+          })
+        )
+      : child.stdout;
     const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
+      new Response(output).text(),
       new Response(child.stderr).text(),
       child.exited,
     ]);
@@ -154,7 +205,7 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     holders: Readonly<Record<string, string>>
   ): Promise<void> => {
     const project = issue.split("-", 1)[0];
-    await asMachine("PUT", `/api/v1/issues/${issue}/role-holders`, {
+    await asMachine("PUT", `/api/v2/issues/${issue}/role-holder-set`, {
       holders: Object.entries(holders).map(([role, holder]) => ({ role, session: holder })),
       actor: { kind: "session", id: `legion-daemon:${project}` },
     });

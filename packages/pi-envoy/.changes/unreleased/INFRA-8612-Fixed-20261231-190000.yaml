@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A side question (BTW) that was asked just before Oh My Pi ended says at the next start that it may
+  be a repeat.
+  After a Stop of a shell command that was still starting, the next command runs. Before, it could be
+  refused as "busy" while the first refusal was being sent.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: INFRA-8612

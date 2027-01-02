@@ -1,6 +1,8 @@
 package natscallout
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 )
 
 const logInterval = time.Minute
@@ -117,6 +120,7 @@ func (s *Service) reportWhileRunning() {
 }
 
 func (s *Service) report(final bool) {
+	s.reportLogin()
 	if counts, first, ok := s.answer.dropped.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: dropped authorization requests unanswered; the hub refuses each client at its authorization timeout",
 			append(countFields(counts, first), "waiting_bound", s.settings.maxWaiting, "refusing_bound", s.settings.maxRefusing)...)
@@ -133,9 +137,31 @@ func (s *Service) report(final bool) {
 	for _, refused := range s.answer.sessions.take() {
 		s.answer.logAt(slog.LevelWarn, "natscallout: refused a session for its mail path", "session", refused.id, "reason", refused.label)
 	}
+	if counts, first, ok := s.answer.shortTokens.take(final); ok {
+		s.answer.logAt(slog.LevelWarn, "natscallout: admitted a service token with less than two minutes left; check that its source renews it", countFields(counts, first)...)
+	}
 	if counts, first, ok := s.answer.failures.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: answers that could not be sent", countFields(counts, first)...)
 	}
+	if counts, first, ok := s.answer.unread.take(final); ok {
+		s.answer.logAt(slog.LevelWarn, "natscallout: admitted sessions that cannot send to a role, because the authority in the broker's answer cannot be read", countFields(counts, first)...)
+	}
+	s.answer.reportDecisions()
+}
+
+func (r *Refusal) detail(kind, host string, arrived, answered time.Time) string {
+	detail := fmt.Sprintf("%s (%s from %s at %s)", r.Reason, kind, host, answered.UTC().Format("2006-01-02T15:04:05.000Z"))
+	if r.Cause != nil {
+		detail += ": " + r.Cause.Error()
+	}
+	var unread *sessionpath.Unread
+	if errors.As(r.Cause, &unread) {
+		detail += ";"
+		for number := range slices.Chunk(unread.Fields(arrived), 2) {
+			detail += fmt.Sprintf(" %v=%v", number...)
+		}
+	}
+	return detail
 }
 
 func countFields(counts map[string]int64, first map[string]string) []any {

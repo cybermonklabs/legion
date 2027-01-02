@@ -31,6 +31,8 @@ type Issue struct {
 	DispatchStatus        string
 	Priority              Priority
 	Resolved              Resolved
+	PrioritySeq           int64
+	RowVersion            int64
 	Repo                  string
 	DefaultBranch         string
 	GitHubRepo            string
@@ -54,6 +56,7 @@ type Issue struct {
 	ReadmittedGeneration  uint64
 	ReadmittedSeq         int64
 	TodoMoveSeq           int64
+	ResumedGoalSpec       string `json:"-"`
 	Merge                 Merge
 	CloseWaitSince        *time.Time
 	CloseWait             json.RawMessage
@@ -235,6 +238,9 @@ func (i Issue) TaskRootNeedsHistory(revision int64) bool {
 	return i.HandedOver && i.Parent == nil && claim.IsTreeRoot(i.Key, i.Tree) && i.Status != DoneStatus &&
 		i.LastDispatchSeq > 0 && i.Behind(revision) && began
 }
+
+// Closed says that the daemon's own record holds the issue as done.
+func (i Issue) Closed() bool { return i.Phase == phase.Done && i.Status == DoneStatus }
 
 // VerifiedClosedRoot reports whether the root still stands at its verified close.
 func (i Issue) VerifiedClosedRoot() bool {

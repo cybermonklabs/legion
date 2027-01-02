@@ -19,7 +19,7 @@ type CopiesOwed struct {
 
 const copiesOwedBeforeIntentsQuery = `
 	select (select count(*) from comment_fallback_copies where settled_at is null),
-	       (select count(*) from events e
+	       (select count(*) from event_delivery_outstanding q join event_delivery e on e.id = q.id
 	        where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
 	          and e.type = 'comment.created'
 	          and exists (

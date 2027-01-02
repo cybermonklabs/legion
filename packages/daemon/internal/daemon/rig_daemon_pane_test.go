@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -65,6 +66,7 @@ type rigWorldCase struct {
 	BaseNumber int    `json:"baseNumber"`
 	BaseHead   string `json:"baseHead"`
 	BaseSource string `json:"baseSource"`
+	BaseState  string `json:"baseState"`
 }
 
 var rigCaseCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -87,10 +89,11 @@ func caseBasePull(world rigWorldFile) (*record.PullRequest, error) {
 		}
 	}
 	switch {
-	case len(missing) == len(fields) && world.World != "merge-stacked":
-		return nil, nil
-	case len(missing) == len(fields):
-		return nil, errors.New("merge-stacked needs the open pull request of another issue that its base branch heads: give case.baseIssue, case.baseNumber, case.baseHead and case.baseSource")
+	case len(missing) == len(fields) && kase.BaseState == "":
+		if world.World != "merge-stacked" {
+			return nil, nil
+		}
+		return nil, errors.New("merge-stacked needs the recorded pull request of another issue that its base branch heads: give case.baseIssue, case.baseNumber, case.baseHead and case.baseSource")
 	case len(missing) > 0:
 		return nil, fmt.Errorf("case.baseIssue, case.baseNumber, case.baseHead and case.baseSource come together, and the record lacks %s", strings.Join(missing, ", "))
 	case !claim.IsIssueKey(kase.BaseIssue):
@@ -108,8 +111,44 @@ func caseBasePull(world rigWorldFile) (*record.PullRequest, error) {
 	case kase.BaseBranch == "" || kase.BaseBranch == "main":
 		return nil, fmt.Errorf("the base branch %q is no branch of another issue's pull request: it is empty or the default branch main", kase.BaseBranch)
 	}
+	state := record.PullRequestOpen
+	switch kase.BaseState {
+	case "", string(record.PullRequestOpen):
+	case string(record.PullRequestClosed):
+		state = record.PullRequestClosed
+	default:
+		return nil, fmt.Errorf("case.baseState %q is not open or closed", kase.BaseState)
+	}
 	return &record.PullRequest{Issue: kase.BaseIssue, Repo: world.Repository, Number: kase.BaseNumber, Branch: kase.BaseBranch,
-		HeadSHA: kase.BaseHead, Base: "main", State: record.PullRequestOpen, Failing: []string{}}, nil
+		HeadSHA: kase.BaseHead, Base: "main", State: state, Failing: []string{}}, nil
+}
+
+func TestRigRecordsAnUnmergedClosedBasePullRequest(t *testing.T) {
+	t.Parallel()
+	world := rigWorldFile{
+		World: "merge-stacked", Issue: "EXAMPLE-2", Pull: 2, Repository: "example/widgets",
+		Case: &rigWorldCase{
+			BaseIssue: "EXAMPLE-1", BaseNumber: 1, BaseHead: strings.Repeat("a", 40),
+			BaseBranch: "feature/base", BaseSource: "recorded pull request 1", BaseState: "closed",
+		},
+	}
+	base, err := caseBasePull(world)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.State != record.PullRequestClosed {
+		t.Fatalf("base pull request state = %s, want closed", base.State)
+	}
+	github := newDoneByChecksGitHub(t)
+	github.seedRigBasePull(*base)
+	pull, ok := github.pullRequest(base.Number)
+	if !ok {
+		t.Fatal("base pull request was not seeded")
+	}
+	answer := github.pullAnswer(&pull)
+	if answer["state"] != "closed" || answer["merged"] != false || answer["merge_commit_sha"] != nil {
+		t.Fatalf("base pull request response = %+v, want closed without a merge", answer)
+	}
 }
 
 type rigWorldChild struct {

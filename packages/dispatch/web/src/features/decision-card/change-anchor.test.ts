@@ -1,7 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
-
+import type { DecisionEntry } from "@legion/contracts";
 import { displayTree } from "../../__tests__/display-trees";
-import type { DecisionEntry } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { changeAnchor } from "./change-anchor";
 import { decisionRef, KEY } from "./decision-fixture";

@@ -153,6 +153,7 @@ jq -e -n --arg c "$cluster" --arg l "${flag[location]:-}" --arg p "${flag[projec
 [ -n "${KUBECONFIG:-}" ] || { echo "fake gcloud: get-credentials with no KUBECONFIG would write the caller's own kubeconfig" >&2; exit 2; }
 if [ -d "$world/clusters/$cluster@${flag[location]:-}" ]; then cluster="$cluster@${flag[location]:-}"; fi
 printf 'cluster: %s\n' "$cluster" >"$KUBECONFIG"
+printf '%s %s\n' "$(stat -c %a "${KUBECONFIG%/*}")" "$KUBECONFIG" >>"$world/kubeconfigs"
 echo "Fetching cluster endpoint and auth data." >&2
 @@
 
@@ -190,6 +191,7 @@ member="$(jq -c --arg id "$id" --arg l "${flag[location]:-}" 'first(.memberships
   refuse container.fleet.memberships.get-credentials "Permission 'gkehub.gateway.generateCredentials' denied on 'projects/$number/locations/${flag[location]:-}/memberships/$id'"
 [ -n "${KUBECONFIG:-}" ] || { echo "fake gcloud: get-credentials with no KUBECONFIG would write the caller's own kubeconfig" >&2; exit 2; }
 printf 'cluster: %s\n' "$(jq -r .cluster <<<"$member")" >"$KUBECONFIG"
+printf '%s %s\n' "$(stat -c %a "${KUBECONFIG%/*}")" "$KUBECONFIG" >>"$world/kubeconfigs"
 echo "A new kubeconfig entry has been generated and set as the current context." >&2
 @@
 

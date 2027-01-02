@@ -6,6 +6,7 @@ import {
   dropAppliedCopies,
   everyMemoryRow,
   memoryDocumentRows,
+  onlyInTab,
   withMemoryRows,
 } from "./pending-memory";
 import { announce, type Follower, listen } from "./pending-notices";
@@ -385,28 +386,27 @@ export async function openPendingEdits(
   };
 }
 
-export async function listKeptDocuments(
-  login: string | undefined
-): Promise<{ artifactId: string; rows: KeptRow[] }[]> {
-  const stored = await withDatabase<PendingRow[]>(
-    [],
-    async (database) =>
-      (await settled(
-        database.transaction(STORE, "readonly").objectStore(STORE).getAll()
-      )) as PendingRow[]
-  );
-  const inMemory = everyMemoryRow();
-  const byDocument = new Map<string, KeptRow[]>();
-  for (const row of withMemoryRows(stored, inMemory, login)) {
+function listed(row: PendingRow): KeptRow {
+  return keptRow(row, onlyInTab(editText([row.artifactId, row.clientId, row.seq])));
+}
+
+export interface KeptDocumentRows {
+  artifactId: string;
+  rows: KeptRow[];
+}
+
+function byDocument(rows: readonly PendingRow[]): KeptDocumentRows[] {
+  const documents = new Map<string, KeptRow[]>();
+  for (const row of rows) {
     const artifactId = documentOf(row.artifactId);
-    const listed = byDocument.get(artifactId);
-    if (listed === undefined) {
-      byDocument.set(artifactId, [keptRow(row)]);
+    const kept = documents.get(artifactId);
+    if (kept === undefined) {
+      documents.set(artifactId, [listed(row)]);
     } else {
-      listed.push(keptRow(row));
+      kept.push(listed(row));
     }
   }
-  return [...byDocument].map(([artifactId, kept]) => ({ artifactId, rows: kept }));
+  return [...documents].map(([artifactId, kept]) => ({ artifactId, rows: kept }));
 }
 
 export async function readKeptRows(
@@ -416,7 +416,42 @@ export async function readKeptRows(
   const stored = await withDatabase<PendingRow[]>([], (database) =>
     readDocumentRows(database, artifactId)
   );
-  return withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(keptRow);
+  return withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(listed);
+}
+
+async function rowsInStorage(
+  read: (database: IDBDatabase) => Promise<PendingRow[]>
+): Promise<{ stored: PendingRow[]; storageFailed: boolean }> {
+  let stored: PendingRow[] | undefined;
+  try {
+    stored = await withDatabase<PendingRow[] | undefined>(undefined, read);
+  } catch (error) {
+    console.error("Could not read the browser's stored document edits", error);
+  }
+  return { stored: stored ?? [], storageFailed: stored === undefined };
+}
+
+export async function listKeptRows(
+  artifactId: string,
+  login: string | undefined
+): Promise<{ rows: KeptRow[]; storageFailed: boolean }> {
+  const { stored, storageFailed } = await rowsInStorage((database) =>
+    readDocumentRows(database, artifactId)
+  );
+  const rows = withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(listed);
+  return { rows, storageFailed };
+}
+
+export async function listKeptForInbox(
+  login: string | undefined
+): Promise<{ documents: KeptDocumentRows[]; storageFailed: boolean }> {
+  const { stored, storageFailed } = await rowsInStorage(
+    async (database) =>
+      (await settled(
+        database.transaction(STORE, "readonly").objectStore(STORE).getAll()
+      )) as PendingRow[]
+  );
+  return { documents: byDocument(withMemoryRows(stored, everyMemoryRow(), login)), storageFailed };
 }
 
 export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> {
@@ -439,7 +474,13 @@ export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> 
     }
     await committed(transaction);
     return true;
-  }).then((deleted) => discardInMemory(documents, named, deleted));
+  })
+    .catch((error: unknown) => {
+      if (![...named].every(onlyInTab)) throw error;
+      console.error("Could not reach the browser's stored document edits for a Discard", error);
+      return false;
+    })
+    .then((deleted) => discardInMemory(documents, named, deleted));
   for (const artifactId of documents) {
     announce(artifactId, undefined, done);
   }

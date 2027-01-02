@@ -1,0 +1,15 @@
+# nats-session-list-answered-as-the-token-was-told: an introspection that asks is answered the problem that the token was told, also once the other list is free.
+# package: ./internal/cipher/oauth/
+# must fail: TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow/after_it
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -163,7 +163,8 @@
+ 	if stored.Path != string(sessionpath.Native) || stored.Problem != "" || stored.Refused {
+ 		return stored, nil
+ 	}
+-	stored.Problem, differs, err = p.listProblem(read, answer.Session, sessionlist.Of(answer))
++	_, differs, err = p.listProblem(read, answer.Session, sessionlist.Of(answer))
++	stored.Problem = sessionpath.Problem(answer.Path.Problem)
+ 	if err != nil && ctx.Err() == nil {
+ 		slog.Error("broker: an introspection could not read the list of projects that its session holds", append([]any{"session", answer.Session, "error", err}, unreadFields(ctx, err)...)...)
+ 	}

@@ -205,6 +205,7 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 		{name: "RateLimited", status: http.StatusForbidden, header: http.Header{"X-Ratelimit-Remaining": {"0"}}, body: `{"message":"API rate limit exceeded"}`},
 		{name: "NoCommitFound", status: http.StatusUnprocessableEntity, body: `{"message":"No commit found for SHA: ` + mainCommit + `"}`, notFound: true},
 		{name: "NotAvailable", status: http.StatusUnprocessableEntity, body: string(notAvailable), answered: true},
+		{name: "UnrelatedHistories", status: http.StatusNotFound, body: `{"message":"No common ancestor between main and ` + mainCommit + `."}`, answered: true},
 		{name: "Unprocessable", status: http.StatusUnprocessableEntity, body: `{"message":"Validation Failed"}`},
 		{name: "Spammed", status: http.StatusUnprocessableEntity, body: `{"message":"Validation failed, or the endpoint has been spammed."}`},
 	} {
@@ -219,7 +220,7 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 			held, err := client.CommitOnBranch(t.Context(), "ghs_installation", "legion", "arch", "main", mainCommit)
 			if tc.answered {
 				if held || err != nil {
-					t.Fatalf("CommitOnBranch answered %d = %v, %v; want false and no error: GitHub cannot build the diff only where the branch does not hold the commit", tc.status, held, err)
+					t.Fatalf("CommitOnBranch answered %d = %v, %v; want false and no error: GitHub answers this only where the branch does not hold the commit", tc.status, held, err)
 				}
 				return
 			}
@@ -288,6 +289,42 @@ func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
 				t.Fatalf("GitHub was asked %v, want one request for page 2 of one commit", asked)
 			}
 		})
+	}
+}
+
+// BranchComparison answers GitHub's own status of the compare, and "diverged" for the two failures that
+// CommitOnBranch reads as a branch that does not hold the commit: a merge window tells a base that
+// GitHub has not moved yet, "ahead", from one rewritten under it.
+func TestBranchComparisonNamesGitHubsStatus(t *testing.T) {
+	notAvailable := githubtest.ReadFixture(t, "compare-not-available.json")
+	for _, tc := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{name: "Behind", status: http.StatusOK, body: `{"status":"behind"}`, want: "behind"},
+		{name: "Identical", status: http.StatusOK, body: `{"status":"identical"}`, want: "identical"},
+		{name: "Ahead", status: http.StatusOK, body: `{"status":"ahead"}`, want: "ahead"},
+		{name: "Diverged", status: http.StatusOK, body: `{"status":"diverged"}`, want: "diverged"},
+		{name: "NotAvailable", status: http.StatusUnprocessableEntity, body: string(notAvailable), want: "diverged"},
+		{name: "UnrelatedHistories", status: http.StatusNotFound, body: `{"message":"No common ancestor between main and ` + mainCommit + `."}`, want: "diverged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, tc.body)
+			})
+			got, err := client.BranchComparison(t.Context(), "ghs_installation", "legion", "arch", "main", mainCommit)
+			if err != nil || got != tc.want {
+				t.Errorf("BranchComparison over a %d answer %s = %q, %v; want %q", tc.status, tc.body, got, err, tc.want)
+			}
+		})
+	}
+	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	if got, err := client.BranchComparison(t.Context(), "ghs_installation", "legion", "arch", "main", mainCommit); got != "" || !errors.Is(err, ErrCompareNotFound) {
+		t.Errorf("BranchComparison over a 404 = %q, %v; want no status and ErrCompareNotFound", got, err)
 	}
 }
 

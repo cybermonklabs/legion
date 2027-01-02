@@ -93,8 +93,11 @@ func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
 	tx, execute := evalPlanTables(t, database)
 	handoff := taskByID(t, tasks, "handoff-02")
 	message := uuid.NewString()
-	execute(`insert into messages (id, issue_key, author, body, target, created_at) values ('` + message +
-		`', 'DEMO-3', '{"kind": "user", "id": "` + evalPerson + `"}', 'Please review the spec of DEMO-3.', 'session:session-architect-01', now())`)
+	execute(
+		`insert into comments (id, issue_key, author, body, created_at) values ('`+message+
+			`', 'DEMO-3', '{"kind": "user", "id": "`+evalPerson+`"}', 'Please review the spec of DEMO-3.', now())`,
+		`insert into comment_mentions (comment_id, target, delivery) values ('`+message+`', 'session:session-architect-01', 'btw')`,
+	)
 	after, err := ReadStore(ctx, tx)
 	if err != nil {
 		t.Fatal(err)
@@ -523,23 +526,26 @@ func TestAVersionDeclaringANewerSchemaVersionIsRefusedBeforeItsBlocksAreParsed(t
 	fresh := map[string]bool{"a": true}
 	suggestion := StoredComment{ID: "a", Artifact: spec.ID, Quote: "issue", Block: blocks[0], Suggestion: &Suggested{ReplaceWith: "ticket"}}
 	want := Want{Item: "DEMO-3/spec", Field: FieldSuggestion, Holds: []string{"ticket"}}
+	const unknownAttribute = "\n:::plan_task{#later nosuch=\"x\"}\nLater.\n:::\n"
+	newer := pmdoc.SchemaVersion() + 1
 	for _, row := range []struct {
-		name     string
-		declared int
-		refused  bool
+		name, text string
+		declared   int
+		named      string
 	}{
-		{"as stored", spec.SchemaVersion, false},
-		{"declaring a newer schema version", pmdoc.SchemaVersion() + 1, true},
+		{"as stored", spec.Text, spec.SchemaVersion, ""},
+		{"declaring a newer schema version", spec.Text, newer, fmt.Sprintf("declares schema version %d", newer)},
+		{"declaring a newer schema version and holding an attribute this build does not declare", spec.Text + unknownAttribute, newer,
+			fmt.Sprintf(`typed block "plan_task" does not declare attribute "nosuch"; the version declares schema version %d`, newer)},
 	} {
 		document := spec
-		document.SchemaVersion = row.declared
+		document.Text, document.SchemaVersion = row.text, row.declared
 		after := &Store{Documents: map[string]StoredDocument{spec.ID: document}, Comments: map[string]StoredComment{"a": suggestion}}
 		got := seededRow(seed, after, want, nil, fresh)
-		named := fmt.Sprintf("declares schema version %d", row.declared)
-		if row.refused && !strings.Contains(got, named) {
-			t.Errorf("the suggestion row on DEMO-3's spec %s reads %q; want a refusal that names %q", row.name, got, named)
+		if row.named != "" && !strings.Contains(got, row.named) {
+			t.Errorf("the suggestion row on DEMO-3's spec %s reads %q; want a refusal that names %q", row.name, got, row.named)
 		}
-		if !row.refused && got != "" {
+		if row.named == "" && got != "" {
 			t.Errorf("the suggestion row on DEMO-3's spec %s reads %q; want it met", row.name, got)
 		}
 	}

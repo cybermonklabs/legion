@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/pass.go b/packages/envoy/internal/fanout/oldlog/pass.go
+--- a/packages/envoy/internal/fanout/oldlog/pass.go
++++ b/packages/envoy/internal/fanout/oldlog/pass.go
+@@ -77,6 +77,9 @@
+ 	var from uint64
+ 	for _, s := range p.waiting() {
+ 		if from != 0 && (s.from < from || s.from > from+p.cfg.JoinDistance) {
++			p.mu.Lock()
++			s.on = true
++			p.mu.Unlock()
+ 			continue
+ 		}
+ 		if p.board(ctx, routes, s) && from == 0 {

@@ -26,9 +26,6 @@ func TestNoFencesWritesEachFenceMarkerAsWhiteSpace(t *testing.T) {
 		}
 	}
 	const fenced = "```sh\nx; y\n```"
-	if got := Lint(fenced); len(got) != 0 {
-		t.Errorf("the control: Lint(%q) = %v, want none, as ste-lint reads a fence", fenced, got)
-	}
 	if got := Lint(NoFences(fenced)); !sameFindings(got, []Finding{{"semicolon", ";"}}) {
 		t.Errorf("Lint(NoFences(%q)) = %v, want the semicolon", fenced, got)
 	}

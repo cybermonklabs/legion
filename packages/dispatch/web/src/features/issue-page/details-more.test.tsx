@@ -8,33 +8,6 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { nextFrame } from "../../__tests__/frames";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
-import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import {
-  type FakeLiveSocket,
-  installFakeLiveSockets,
-  snapshotFrame,
-} from "../../__tests__/live-socket-harness";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
-import { liveSocketFor } from "../../api/live-socket";
-import {
-  issueCoverageQuery,
-  issueResultsQuery,
-  issueStepsQuery,
-  userStateQuery,
-} from "../../api/queries";
-import { refreshQueries } from "../../api/query-refresh";
 import type {
   AskRead,
   AskThread,
@@ -47,21 +20,53 @@ import type {
   IssueDetails,
   IssueSteps,
   LegionIssueResponse,
-  MessageDelivery,
   MessageRead,
   StepRecord,
   Subscriber,
   UserState,
-} from "../../api/types";
-import { abortOnReaderAct } from "../../components/reader-acts";
-import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
+} from "@legion/contracts";
+import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
+import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { nextFrame } from "../../__tests__/frames";
+import { enterPresses, ONCE } from "../../__tests__/held-enter";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import {
-  answeredWithErrorGuidance,
-  keptForRoleWait,
-  queuedWait,
-  safeRetryGuidance,
-} from "../conversation/delivery";
+  type FakeLiveSocket,
+  installFakeLiveSockets,
+  snapshotFrame,
+} from "../../__tests__/live-socket-harness";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
+import {
+  issueCoverageQuery,
+  issueResultsQuery,
+  issueStepsQuery,
+  userStateQuery,
+} from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { abortOnReaderAct } from "../../components/reader-acts";
+import { useKeymapScope } from "../../hooks/keymap";
+import { dialogOpen } from "../../hooks/useDialog";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { focusPageMain } from "../../lib/roving";
+import { momentOnPage } from "../agents/delivery-fixture";
+import { keptForRoleWait, queuedWait, retryGuidance } from "../conversation/delivery";
+import { runningAgent } from "../credentials/agent-fixture";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
+import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
   DESKTOP_WIDTH,
   issue as drawerIssue,
@@ -70,14 +75,9 @@ import {
 } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
-import { focusPageMain } from "../shell/roving";
-import { dialogOpen } from "../shell/useDialog";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stepRecord } from "../steps/step-record-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
@@ -133,6 +133,7 @@ beforeEach(() => {
   timelineReads = [
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
+    stubKnownSessions(() => new Promise(() => undefined)),
   ];
 });
 afterEach(() => {
@@ -166,7 +167,6 @@ function readsHeld(): QueryClient {
   client.setQueryData(["agents"], []);
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], [OWN_COMMENT]);
-  client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
   client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
   return client;
@@ -363,7 +363,8 @@ function renderPeople() {
       <QueryClientProvider client={client}>
         <DetailsPeople issue={issue} state={undefined} />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   return { client, unmount: view.unmount };
 }
@@ -395,7 +396,7 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
     .mockRejectedValueOnce(
       new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" })
     )
-    .mockResolvedValue([SUBSCRIBER]);
+    .mockResolvedValue({ rows: [SUBSCRIBER] });
   const view = renderPeople();
   try {
     expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
@@ -410,6 +411,7 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(document.activeElement, "the focus fell to the page with Retry").toBe(subscribers);
 
+    expect(enterPresses(subscribers), "Enter held on Subscribers").toEqual(ONCE);
     await userEvent.click(subscribers);
     await screen.findByRole("button", { name: "Unsubscribe" });
     getIssueSubscribers.mockRejectedValueOnce(
@@ -444,9 +446,9 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
 test("a failed Unsubscribe says so, with Retry", async () => {
   let subscribed = [SUBSCRIBER];
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession")
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not yours to remove" }))
     .mockImplementation(async () => {
@@ -501,9 +503,9 @@ test("a failed Unsubscribe says so, with Retry", async () => {
 test("Unsubscribe's Retry takes no press while the write it sent again is out", async () => {
   let subscribed = [SUBSCRIBER];
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession")
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not yours to remove" }))
     .mockImplementation(async () => {
@@ -536,6 +538,10 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
       retry,
       "Unsubscribe's Retry reads busy while its write is out, as a read's Retry does"
     ).not.toHaveAttribute("aria-busy");
+    expect(
+      retry,
+      "Unsubscribe's Retry does not say why it takes no press"
+    ).toHaveAccessibleDescription(UNSUBSCRIBE_SENDING);
     await userEvent.click(retry);
     expect(
       unsubscribeIssueSession,
@@ -555,7 +561,9 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
 test("a refresh that fails over the subscribed agents held draws no line, and their Retry pressed by keyboard keeps the focus when its read fails again", async () => {
   const refusal = () =>
     new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" });
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [SUBSCRIBER],
+  });
   const restoreFocus = emulateChromiumFocusFixup();
   const view = renderPeople();
   const key = ["subscribers", KEY];
@@ -568,7 +576,7 @@ test("a refresh that fails over the subscribed agents held draws no line, and th
       expect(screen.queryByRole("button", { name: "Unsubscribe" })).not.toBeNull()
     );
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    const again = Promise.withResolvers<Subscriber[]>();
+    const again = Promise.withResolvers<SubscriberList>();
     getIssueSubscribers.mockImplementationOnce(() => again.promise);
 
     retry.focus();
@@ -595,7 +603,9 @@ test("a refresh that fails over the subscribed agents held draws no line, and th
 });
 
 test("two presses of the subscribers' Retry before a render send one read", async () => {
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [SUBSCRIBER],
+  });
   const view = renderPeople();
   try {
     const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
@@ -604,7 +614,7 @@ test("two presses of the subscribers' Retry before a render send one read", asyn
       expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`)
     );
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    const again = Promise.withResolvers<Subscriber[]>();
+    const again = Promise.withResolvers<SubscriberList>();
     getIssueSubscribers.mockImplementation(() => again.promise);
 
     act(() => {
@@ -617,7 +627,7 @@ test("two presses of the subscribers' Retry before a render send one read", asyn
     ).toHaveBeenCalledTimes(4);
     await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
 
-    await act(async () => again.resolve([SUBSCRIBER]));
+    await act(async () => again.resolve({ rows: [SUBSCRIBER] }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(getIssueSubscribers).toHaveBeenCalledTimes(4);
   } finally {
@@ -631,7 +641,7 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
     new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" });
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
     .mockRejectedValueOnce(refusal())
-    .mockResolvedValue([SUBSCRIBER]);
+    .mockResolvedValue({ rows: [SUBSCRIBER] });
   const restoreFocus = emulateChromiumFocusFixup();
   const view = renderPeople();
   try {
@@ -639,7 +649,7 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
     expect(failed.textContent).toBe(STATE_LINES.subscribers_unreadable);
     const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-    const again = Promise.withResolvers<Subscriber[]>();
+    const again = Promise.withResolvers<SubscriberList>();
     getIssueSubscribers.mockImplementationOnce(() => again.promise);
 
     act(() => retry.focus());
@@ -656,6 +666,10 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
       );
     });
     expect(retry, "Retry turned disabled while the read it sent again is out").toBeEnabled();
+    expect(
+      retry,
+      "Retry does not say that it takes no press while the read it sent again is out"
+    ).toHaveAttribute("aria-disabled", "true");
     expect(document.activeElement, "Retry lost the focus while the read it sent again is out").toBe(
       retry
     );
@@ -696,9 +710,9 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
   const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
   let subscribed = [SUBSCRIBER, tester, reviewer];
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
     async (_key, session) => {
       subscribed = subscribed.filter((one) => one.session_id !== session);
@@ -744,9 +758,9 @@ test("an Unsubscribe of an agent that Dispatch no longer finds hands the focus t
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
   const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
   let subscribed = [SUBSCRIBER, tester, reviewer];
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
     async (_key, session) => {
       subscribed = subscribed.filter((one) => one.session_id !== session);
@@ -778,9 +792,9 @@ test("an Unsubscribe that turns into its request's mark hands the focus to the n
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
   const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
   let subscribed: Subscriber[] = [{ ...SUBSCRIBER, unsubscribe_requested: true }, tester, reviewer];
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
     async (_key, session) => {
       subscribed = subscribed.map((one) =>
@@ -834,11 +848,11 @@ test.each([
     const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
     const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
     let subscribed = [SUBSCRIBER, tester, reviewer];
-    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-      async () => subscribed
-    );
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+      rows: subscribed,
+    }));
     const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-      new NetworkError(`/api/v1/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
+      new NetworkError(`/api/v2/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
     );
     const view = renderPeople();
     try {
@@ -891,9 +905,9 @@ test("an Unsubscribe whose write lands after a live update took away the control
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
   const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
   let subscribed = [SUBSCRIBER, tester, reviewer];
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const written = Promise.withResolvers<void>();
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
     async (_key, session) => {
@@ -962,9 +976,9 @@ function subscribedAgents(count: number, from = 0): Subscriber[] {
 
 test("the subscribed agents draw 20 at a time under Show more, and an agent read after them joins its pages and its count", async () => {
   let subscribed = subscribedAgents(45);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const view = renderPeople();
   const agents = () =>
     within(screen.getByRole("region", { name: "Subscribed agents" })).getAllByRole("listitem");
@@ -1005,9 +1019,9 @@ test("the subscribed agents draw 20 at a time under Show more, and an agent read
 
 test("Unsubscribe of the last agent drawn gives the focus to the Unsubscribe of the agent drawn in its place", async () => {
   let subscribed = subscribedAgents(PAGE_SIZE + 5);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
     async (_key, session) => {
       subscribed = subscribed.filter((one) => one.session_id !== session);
@@ -1056,7 +1070,7 @@ test("the subscribers' Retry taken away by a read the reader did not press for l
     .mockRejectedValueOnce(
       new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" })
     )
-    .mockResolvedValue([SUBSCRIBER]);
+    .mockResolvedValue({ rows: [SUBSCRIBER] });
   const view = renderPeople();
   try {
     expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
@@ -1077,7 +1091,7 @@ test("the subscribers' Retry taken away by a read the reader did not press for l
 });
 
 test("each following of the collaborators' address opens their list, though the reader closed it", async () => {
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
     agents: [],
     issue_key: KEY,
@@ -1101,6 +1115,7 @@ test("each following of the collaborators' address opens their list, though the 
   try {
     const collaborators = screen.getByRole("button", { name: PROPERTY_LABELS.collaborators });
     expect(collaborators.getAttribute("aria-expanded")).toBe("true");
+    expect(enterPresses(collaborators), "Enter held on Collaborators").toEqual(ONCE);
     await userEvent.click(collaborators);
     expect(collaborators.getAttribute("aria-expanded")).toBe("false");
 
@@ -1117,7 +1132,9 @@ test("each following of the collaborators' address opens their list, though the 
 });
 
 test("a preset switch draws the People rows no more", async () => {
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [SUBSCRIBER],
+  });
   const draws = spyOn(issueSubscribers, "useIssueSubscribers");
   const client = readsHeld();
   const view = renderAtBrowserEntry(
@@ -1258,10 +1275,10 @@ test("a focused question's facts keep its recipients while an unsubscribe of its
     .mockReturnValueOnce(refused.promise)
     .mockReturnValueOnce(retried.promise);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
-    .mockResolvedValueOnce([
-      { ...SUBSCRIBER, session_id: PLANNERS_QUESTION.author.id, title: "Planner" },
-    ])
-    .mockResolvedValue([]);
+    .mockResolvedValueOnce({
+      rows: [{ ...SUBSCRIBER, session_id: PLANNERS_QUESTION.author.id, title: "Planner" }],
+    })
+    .mockResolvedValue({ rows: [] });
   const unclaimed = {
     ...PLANNERS_QUESTION,
     thread: { ...PLANNERS_THREAD, claimant: null, followers: [] },
@@ -1352,9 +1369,26 @@ test("a focused question's facts draw its edit history, its recipients and its c
     expect(drawnHandles(), "the handles were open before the asker's name was pressed").toEqual([]);
     const asker = within(facts).getByRole("button", { name: "Planner" });
     expect(asker.getAttribute("aria-expanded")).toBe("false");
+    expect(enterPresses(asker), "Enter held on the asker's name").toEqual(ONCE);
     await userEvent.click(asker);
     expect(asker.getAttribute("aria-expanded")).toBe("true");
     expect(drawnHandles()).toEqual(handles);
+    expect(
+      handles.map((name) => {
+        const copy = within(facts).getByRole("button", { name });
+        const words = copy.querySelector("span");
+        return {
+          author: words?.matches("[data-author-text]"),
+          chrome: words?.matches("[data-page-chrome]"),
+          palette: copy.getAttribute("data-palette"),
+          text: copy.textContent,
+        };
+      })
+    ).toEqual([
+      { author: false, chrome: true, palette: "page", text: "Session ID" },
+      { author: false, chrome: true, palette: "page", text: "Session title" },
+      { author: true, chrome: false, palette: "page", text: "legion:4" },
+    ]);
 
     expect(
       getAsk,
@@ -1387,7 +1421,8 @@ test("a failed read of the focused question says so in its facts, with Retry", a
           <DetailsFocusedNode issue={issue} state={undefined} />
         </FocusedNodeProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   try {
     const facts = await screen.findByTestId("focused-node-facts");
@@ -1516,7 +1551,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
         keyedAttempt
       )
     );
-    expect(control(CONTROL_LABELS.unpin)?.getAttribute("aria-pressed")).toBe("true");
+    expect(control(CONTROL_LABELS.unpin)?.hasAttribute("aria-pressed")).toBe(false);
 
     await userEvent.click(within(controls).getByRole("button", { name: CONTROL_LABELS.resolve }));
     await waitFor(() => expect(resolveComment).toHaveBeenCalledWith("comment-3", keyedAttempt));
@@ -1529,6 +1564,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     const resolve = control(CONTROL_LABELS.resolve);
     expect(resolve).toHaveProperty("disabled", false);
     expect(resolve?.getAttribute("aria-busy")).toBe("true");
+    expect(resolve?.getAttribute("aria-disabled")).toBe("true");
     expect(document.activeElement, "the focus fell to the page with the facts' Retry").toBe(
       resolve
     );
@@ -1681,6 +1717,7 @@ function drawCommentFacts(comment: Comment) {
   );
   const view = render(drawn(issue));
   return {
+    client,
     closeIssue: () =>
       view.rerender(drawn({ ...issue, closed_at: "2026-11-18T10:00:00Z", status: "done" })),
     control: (name: string) =>
@@ -1691,9 +1728,9 @@ function drawCommentFacts(comment: Comment) {
           comment.id
         )
       ),
-    read: (next: Comment) =>
+    read: (...next: Comment[]) =>
       act(() => {
-        client.setQueryData(["comments", KEY], [next]);
+        client.setQueryData(["comments", KEY], next);
       }),
     unmount: view.unmount,
   };
@@ -1731,6 +1768,74 @@ test("on a closed issue a comment's facts draw no Resolve, Reopen, Accept, Rejec
     expect(facts.control(CONTROL_LABELS.pin)).not.toBeNull();
   } finally {
     facts.unmount();
+  }
+});
+
+const REPLACED = { accepted: null, replace_with: "the drafts store" };
+
+test("an Accept refused because the suggestion was already decided takes Accept, Reject and Resolve away until a new read shows the decision", async () => {
+  const suggestion = bobsComment("comment-7", {
+    anchor: HELD_ANCHOR,
+    suggestion: REPLACED,
+  });
+  const reread = Promise.withResolvers<Comment[]>();
+  const listComments = spyOn(api, "listComments").mockReturnValue(reread.promise);
+  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  const facts = drawCommentFacts(suggestion);
+  try {
+    await facts.landed();
+    await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.accept }));
+    await screen.findByText("This suggestion was already decided.");
+    expect(facts.control(CONTROL_LABELS.accept)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.reject)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.resolve)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.pin)).toHaveFocus();
+
+    const rejected = { ...suggestion, suggestion: { ...REPLACED, accepted: false } };
+    await act(async () => reread.resolve([{ ...rejected, resolved: true }]));
+    await waitFor(() => expect(facts.control(CONTROL_LABELS.reopen_thread)).not.toBeNull());
+    facts.read({ ...rejected, resolved: false });
+    expect(facts.control(CONTROL_LABELS.resolve)).not.toBeNull();
+    expect(listComments).toHaveBeenCalledTimes(1);
+    expect(acceptComment).toHaveBeenCalledTimes(1);
+  } finally {
+    facts.unmount();
+    listComments.mockRestore();
+    acceptComment.mockRestore();
+  }
+});
+
+test("an Accept the reader stopped says nothing more once a new read shows the suggestion decided", async () => {
+  const suggestion = bobsComment("comment-8", {
+    anchor: HELD_ANCHOR,
+    suggestion: REPLACED,
+  });
+  const listComments = spyOn(api, "listComments").mockResolvedValue([suggestion]);
+  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/comment-8/accept", new TypeError("Failed to fetch"))
+  );
+  const facts = drawCommentFacts(suggestion);
+  try {
+    await facts.landed();
+    await onFakeClock(async () => {
+      await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.accept }));
+      await stopTheLateWrite(facts.client);
+    });
+    expect(screen.getByText(/may have been saved/)).toBeDefined();
+    expect(facts.control(CONTROL_LABELS.retry)).not.toBeNull();
+    act(() => facts.control(CONTROL_LABELS.retry)?.focus());
+
+    facts.read({ ...suggestion, resolved: true, suggestion: { ...REPLACED, accepted: false } });
+    await waitFor(() => expect(facts.control(CONTROL_LABELS.reopen_thread)).toHaveFocus());
+    expect(screen.queryByText(/may have been saved/)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
+  } finally {
+    facts.unmount();
+    listComments.mockRestore();
+    acceptComment.mockRestore();
   }
 });
 
@@ -1854,23 +1959,7 @@ function attempt(target: string, over: Partial<CommentDelivery>): CommentDeliver
   };
 }
 
-function messageAttempt(over: Partial<MessageDelivery>): MessageDelivery {
-  return {
-    ...messageDeliveryFields(),
-    attempt: 1,
-    created_at: new Date().toISOString(),
-    delivery: "btw",
-    envelope_id: null,
-    error: null,
-    message_id: "message-1",
-    reply_id: null,
-    session_id: "",
-    state: "sent",
-    ...over,
-  };
-}
-
-test("a delivery that could not reach its agent reads Not delivered with Retry, and a queued one names its wait", async () => {
+test("a delivery that could not reach its agent reads Not delivered with Retry, however old, and a queued one names its wait", async () => {
   const mentioned = bobsComment("comment-2", {
     deliveries: [
       attempt("session:planner", {
@@ -1890,46 +1979,13 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     ],
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([mentioned]);
-  const thread: MessageRead = {
-    message: {
-      author: { id: "bob", kind: "user" },
-      body: "Bob's message.",
-      broadcast_id: null,
-      created_at: "2026-11-15T10:00:00Z",
-      deliveries: [
-        messageAttempt({
-          envelope_id: "envelope-1",
-          error: "the side turn failed",
-          state: "failed",
-        }),
-        messageAttempt({
-          attempt: 2,
-          error: "no live session reviewer-3",
-          session_id: "reviewer-3",
-          state: "failed",
-          stopped_at: "2026-12-28T10:02:42Z",
-        }),
-      ],
-      ...messageCorrectionFields(),
-      id: "message-1",
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: "role:legion-p-core-1-reviewer",
-    },
-    replies: [],
-  };
-  const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([thread]);
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockImplementation(
     async (_id, target, delivery) => attempt(target ?? "", { attempt: 2, delivery })
   );
-  const createMessageDelivery = spyOn(api, "createMessageDelivery").mockImplementation(
-    async (_id, delivery) => messageAttempt({ attempt: 3, delivery })
-  );
+  const known = stubKnownSessions();
   const client = readsHeld();
   client.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } });
   client.setQueryData(["comments", KEY], [mentioned], { updatedAt: Date.now() - 60_000 });
-  client.setQueryData(["issue-messages", KEY], [thread]);
   const drawn = (focused: FocusedNode) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -1961,12 +2017,12 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
       within(row).queryByRole("button", { name: CONTROL_LABELS.retry });
     expect(failed.textContent).toContain(DELIVERY_STATE_WORDS.failed);
     expect(failed.textContent).toContain(
-      `no live session planner. First tried at ${momentOnPage("2026-12-27T10:02:30Z")}. Dispatch gave up after 24 hours, at ${momentOnPage("2026-12-28T10:02:42Z")}. ${safeRetryGuidance("mention")}`
+      `no live session planner. First tried at ${momentOnPage("2026-12-27T10:02:30Z")}. Dispatch gave up after 24 hours, at ${momentOnPage("2026-12-28T10:02:42Z")}. ${retryGuidance}`
     );
     expect(failed.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
     expect(retryOf(failed)).not.toBeNull();
     expect(old.textContent).toContain(DELIVERY_STATE_WORDS.failed);
-    expect(retryOf(old)).toBeNull();
+    expect(retryOf(old)).not.toBeNull();
     expect(overtaken.textContent).toEndWith("no live session merger");
     const reviewer = queued.querySelector('[data-agent-name="reviewer"]')?.textContent;
     expect(queued.textContent).toContain(`Queued: ${reviewer} ${queuedWait}`);
@@ -2012,48 +2068,156 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     expect(document.activeElement, "the focus fell to the page with the delivery's Retry").toBe(
       screen.getByRole("button", { name: CONTROL_LABELS.resolve })
     );
-
-    view.rerender(
-      drawn({
-        author: thread.message.author,
-        id: "message-1",
-        item: { id: "message-1", kind: "message" },
-        text: thread.message.body,
-        type: "message",
-      })
-    );
-    await waitFor(() =>
-      expect(
-        document.querySelector('[data-deliveries] [data-agent-name="reviewer-3"]')
-      ).not.toBeNull()
-    );
-    const [answered, refused] = [
-      ...document.querySelectorAll<HTMLElement>("[data-deliveries] > li"),
-    ];
-    if (answered === undefined || refused === undefined) {
-      throw new Error("the message's facts draw fewer than two deliveries");
-    }
-    expect(answered.textContent).toStartWith(`${CONTROL_LABELS.unnamed_recipient} · `);
-    expect(answered.textContent).not.toContain("role:");
-    expect(retryOf(answered)).toBeNull();
-    expect(answered.textContent).toContain(answeredWithErrorGuidance("card"));
-    expect(refused.textContent).toContain(
-      `no live session reviewer-3. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
-    );
-    expect(refused.textContent).not.toContain(safeRetryGuidance("card"));
-
-    await userEvent.click(within(refused).getByRole("button", { name: CONTROL_LABELS.retry }));
-
-    await waitFor(() =>
-      expect(createMessageDelivery).toHaveBeenCalledWith("message-1", "btw", keyedAttempt)
-    );
-    expect(createMessageDelivery).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     listComments.mockRestore();
-    listIssueMessages.mockRestore();
     createCommentDelivery.mockRestore();
-    createMessageDelivery.mockRestore();
+    known.mockRestore();
+  }
+});
+
+test("the facts of a comment say what each mention's Retry is and offer its other modes, until its agent has the post", async () => {
+  const deliveries = [
+    attempt("session:planner", { error: "no live session planner", state: "failed" }),
+    attempt("session:planner", { attempt: 2, error: RECEIPT_TIMEOUT_CAUSE, state: "failed" }),
+    attempt("role:reviewer", { delivery: "steer", state: "queued" }),
+    attempt("session:tester", {}),
+  ];
+  const mentioning = bobsComment("comment-2", { deliveries });
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockImplementation(
+    async (_id, target, delivery) => attempt(target ?? "", { attempt: 3, delivery })
+  );
+  const listComments = spyOn(api, "listComments").mockResolvedValue([mentioning]);
+  const facts = drawCommentFacts(mentioning);
+  const rows = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")].map((row) => ({
+      buttons: within(row)
+        .queryAllByRole("button")
+        .map((button) => button.textContent),
+      text: row.textContent ?? "",
+    }));
+  const buttons = () => rows().map((row) => row.buttons);
+  try {
+    await facts.landed();
+    expect(buttons()).toEqual([
+      [],
+      [CONTROL_LABELS.retry, "Use Aside instead", "Use Send instead"],
+      ["Use Aside instead", "Use BTW instead"],
+      ["Send again", "Send again as Aside", "Send again as Send"],
+    ]);
+    expect(rows()[1]?.text).toContain(`${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
+
+    facts.read(
+      mentioning,
+      bobsComment("comment-3", { author: { id: "tester", kind: "session" }, reply_to: "comment-2" })
+    );
+    expect(buttons().at(-1), "an answered mention offers a mode").toEqual([]);
+
+    facts.read(mentioning);
+    await userEvent.click(screen.getByRole("button", { name: "Use BTW instead" }));
+    await waitFor(() =>
+      expect(createCommentDelivery).toHaveBeenCalledWith(
+        "comment-2",
+        "role:reviewer",
+        "btw",
+        keyedAttempt
+      )
+    );
+    await waitFor(() => expect(listComments).toHaveBeenCalled());
+  } finally {
+    facts.unmount();
+    createCommentDelivery.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+test("the facts of a comment hold each mode its agent does not take, and say so", async () => {
+  const mentioning = bobsComment("comment-2", {
+    deliveries: [
+      attempt("session:planner", { error: "no live session planner", state: "failed" }),
+      attempt("session:tester", { delivery: "steer" }),
+      attempt("role:reviewer", { withdrawn_at: new Date().toISOString() }),
+    ],
+  });
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      runningAgent({ capabilities: ["steer"], session_id: "planner", title: "Planner" }),
+      runningAgent({ capabilities: ["steer"], session_id: "tester", title: "Tester" }),
+    ])
+  );
+  const facts = drawCommentFacts(mentioning);
+  try {
+    await facts.landed();
+    await waitFor(() =>
+      expect(
+        [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")].map((row) =>
+          within(row)
+            .queryAllByRole("button")
+            .map((button) => [button.textContent, button.getAttribute("aria-disabled")])
+        )
+      ).toEqual([
+        [
+          ["Use Aside instead", "true"],
+          ["Use Send instead", null],
+        ],
+        [
+          ["Send again", null],
+          ["Send again as Aside", "true"],
+          ["Send again as BTW", "true"],
+        ],
+        [
+          ["Retry", null],
+          ["Use Aside instead", null],
+          ["Use Send instead", null],
+        ],
+      ])
+    );
+    const [failed, sent] = document.querySelectorAll<HTMLElement>("[data-deliveries] > li");
+    expect(failed).toHaveTextContent("Planner no longer supports BTW.");
+    expect(sent).toHaveTextContent("Tester does not support Aside.");
+  } finally {
+    facts.unmount();
+    agents.mockRestore();
+  }
+});
+
+test("a delivery fact links its session only once the delivery found it or Dispatch has a record of it", async () => {
+  const known = stubKnownSessions(async (sessions) =>
+    sessions
+      .filter((session) => session === "recorded")
+      .map((session) => ({ session_id: session, title: null }))
+  );
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const facts = drawCommentFacts(
+    bobsComment("comment-2", {
+      deliveries: [
+        attempt("session:waiting", { state: "pending" }),
+        attempt("session:nobody", { error: "no live session nobody", state: "failed" }),
+        attempt("session:recorded", { error: "no live session recorded", state: "failed" }),
+        attempt("session:found", { session_id: "found", state: "queued" }),
+      ],
+    })
+  );
+  try {
+    await facts.landed();
+    const names = () =>
+      [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")].map((row) => {
+        const name = row.querySelector<HTMLElement>("[data-agent-name]");
+        const link = name?.querySelector("a")?.getAttribute("href");
+        return [name?.dataset.agentName, name?.querySelector('[role="img"]') !== null, link];
+      });
+    await waitFor(() =>
+      expect(names()).toEqual([
+        ["waiting", true, undefined],
+        ["nobody", true, undefined],
+        ["recorded", true, "/agents/recorded/live"],
+        ["found", true, "/agents/found/live"],
+      ])
+    );
+  } finally {
+    facts.unmount();
+    states.mockRestore();
+    known.mockRestore();
   }
 });
 
@@ -2079,6 +2243,28 @@ test("a queued mention kept for a role reads as kept for the role's next session
     expect(stored?.textContent).toContain(`Queued: `);
     expect(stored?.textContent).toContain(queuedWait);
     expect(stored?.textContent).not.toContain(keptForRoleWait);
+  } finally {
+    facts.unmount();
+  }
+});
+
+test("a withdrawn attempt reads withdrawn in the focused comment's facts", async () => {
+  const facts = drawCommentFacts(
+    bobsComment("comment-2", {
+      deliveries: [
+        attempt("session:planner", { state: "sent", withdrawn_at: "2026-11-18T10:00:00Z" }),
+      ],
+    })
+  );
+  try {
+    await facts.landed();
+    const [row] = await waitFor(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")];
+      expect(rows).toHaveLength(1);
+      return rows;
+    });
+    expect(row?.textContent).toContain("A stop withdrew this message before it ran.");
+    expect(row?.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
   } finally {
     facts.unmount();
   }
@@ -2135,7 +2321,6 @@ test("the line that says what is new holds across a close and an open of Details
   const hold: DrawerHold = {};
   const outlineReads = [
     spyOn(api, "listComments").mockResolvedValue([OWN_COMMENT]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   const client = readsHeld();
@@ -2143,7 +2328,6 @@ test("the line that says what is new holds across a close and an open of Details
   const minuteAgo = { updatedAt: Date.now() - 60_000 };
   client.setQueryData(["asks", KEY], [], minuteAgo);
   client.setQueryData(["comments", KEY], [OWN_COMMENT], minuteAgo);
-  client.setQueryData(["issue-messages", KEY], [], minuteAgo);
   const drawn = () =>
     [...document.querySelectorAll(HISTORY_UNITS)].map(
       (entry) => entry.getAttribute("data-event-seq") ?? entry.textContent
@@ -2164,8 +2348,8 @@ test("the line that says what is new holds across a close and an open of Details
     await waitFor(() => expect(drawn()).toEqual(atTheMark));
     expect(
       outlineReads.map((read) => read.mock.calls.length),
-      "the history read the outline's comments, messages or asks again"
-    ).toEqual([0, 0, 0]);
+      "the history read the outline's comments or asks again"
+    ).toEqual([0, 0]);
 
     act(() => hold.open?.(false));
     expect(screen.queryByTestId("issue-history")).toBeNull();
@@ -2174,7 +2358,7 @@ test("the line that says what is new holds across a close and an open of Details
 
     await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(4));
     expect(drawn()).toEqual(atTheMark);
-    expect(outlineReads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(outlineReads.map((read) => read.mock.calls.length)).toEqual([0, 0]);
   } finally {
     view.unmount();
     getIssueEvents.mockRestore();
@@ -2259,7 +2443,6 @@ describe("the runs are read as their table says", () => {
       const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
       const outlineReads = [
         spyOn(api, "listComments").mockResolvedValue([OWN_COMMENT]),
-        spyOn(api, "listIssueMessages").mockResolvedValue([]),
         spyOn(api, "listIssueAsks").mockResolvedValue([]),
       ];
       const readsAt: number[] = [];
@@ -2502,7 +2685,6 @@ describe("a fold lasts while the reader stays on the issue", () => {
         left: [],
       })),
       spyOn(api, "listComments").mockResolvedValue([]),
-      spyOn(api, "listIssueMessages").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
     ];
     handoffsReads().mockResolvedValue([...handoffs]);
@@ -2676,7 +2858,7 @@ function agentsThreadClient() {
   } as never);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const client = readsHeld();
-  client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD]);
+  client.setQueryData(["comments", KEY], [OWN_COMMENT, ...movedThreads([AGENTS_THREAD])]);
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
   client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
   return { client, getIssueCoverage, names };
@@ -2774,7 +2956,7 @@ test("an agents' turn's address draws the history down to it, and each following
   }
 });
 
-test("the address of an agent's note opens no Details, and that of the daemon's thread beside it does", async () => {
+test("the address of an agent's note opens Details at its turn, as that of the daemon's thread beside it does", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const { client, getIssueCoverage, names } = agentsThreadClient();
   const note: MessageRead = {
@@ -2786,7 +2968,7 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
     },
     replies: [],
   };
-  client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD, note]);
+  client.setQueryData(["comments", KEY], [OWN_COMMENT, ...movedThreads([AGENTS_THREAD, note])]);
   const hold: DrawerHold = {};
   const view = render(
     <MemoryRouter
@@ -2798,10 +2980,10 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
     </MemoryRouter>
   );
   try {
-    await act(async () => {});
-    await nextFrames(2);
-    expect(hold.isOpen, "the address of an agent's note opened Details").toBe(false);
-    expect(screen.queryByTestId("issue-history")).toBeNull();
+    await waitFor(() => {
+      expect(hold.isOpen, "the address of an agent's note left Details shut").toBe(true);
+      expect(turnMarked(note.message.id)).toBe(true);
+    });
 
     const id = AGENTS_THREAD.message.id;
     act(() => hold.navigate?.(buildIssuePath({ id, key: KEY, kind: "message" })));
@@ -2827,22 +3009,22 @@ function readAgainFromNothing(client: QueryClient, queryKey: readonly unknown[])
   });
 }
 
-async function readMessagesAgainFromNothing(
+async function readCommentsAgainFromNothing(
   client: QueryClient,
-  answer: (messages: MessageRead[]) => void
+  answer: (comments: Comment[]) => void
 ): Promise<void> {
-  readAgainFromNothing(client, ["issue-messages", KEY]);
+  readAgainFromNothing(client, ["comments", KEY]);
   await waitFor(() =>
     expect(
       screen.queryByTestId("issue-history"),
-      "the outline's messages read out again with nothing held left the agents' turn told"
+      "the outline's comments read out again with nothing held left the agents' turn told"
     ).toBeNull()
   );
-  await act(async () => answer([AGENTS_THREAD]));
+  await act(async () => answer([OWN_COMMENT, ...movedThreads([AGENTS_THREAD])]));
   await waitFor(() =>
     expect(
       turnMarked(AGENTS_THREAD.message.id),
-      "the messages read answered again, and the history marked no turn"
+      "the comments read answered again, and the history marked no turn"
     ).toBe(true)
   );
   await nextFrames(2);
@@ -2879,10 +3061,8 @@ test("a fragment typed at the history's address opens Details again, though the 
 
 test("a closed Details stays closed when the outline's reads answer again for the same following of an agents' turn's address, and after a fragment typed there while a read the outline lands by is out, opens once at the turn and stays closed at a later answer of the reads", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
-  let messages = Promise.withResolvers<MessageRead[]>();
-  const listIssueMessages = spyOn(api, "listIssueMessages").mockImplementation(
-    () => messages.promise
-  );
+  let comments = Promise.withResolvers<Comment[]>();
+  const listComments = spyOn(api, "listComments").mockImplementation(() => comments.promise);
   const { client, getIssueCoverage, names } = agentsThreadClient();
   const hold: DrawerHold = {};
   const id = AGENTS_THREAD.message.id;
@@ -2900,7 +3080,7 @@ test("a closed Details stays closed when the outline's reads answer again for th
     });
     act(() => hold.open?.(false));
 
-    await readMessagesAgainFromNothing(client, messages.resolve);
+    await readCommentsAgainFromNothing(client, comments.resolve);
     expect(
       hold.isOpen,
       "the outline's reads answered again for the same following of the agents' turn's address, and Details opened again after the reader closed it"
@@ -2933,15 +3113,15 @@ test("a closed Details stays closed when the outline's reads answer again for th
       "Details opened again at the turn the fragment's following told, after the reader closed it"
     ).toBe(false);
 
-    messages = Promise.withResolvers<MessageRead[]>();
-    await readMessagesAgainFromNothing(client, messages.resolve);
+    comments = Promise.withResolvers<Comment[]>();
+    await readCommentsAgainFromNothing(client, comments.resolve);
     expect(
       hold.isOpen,
       "a later answer of the outline's reads in the fragment's following opened Details again after the reader closed it"
     ).toBe(false);
   } finally {
     view.unmount();
-    for (const spy of [getIssueCoverage, getIssueEvents, listIssueMessages, names]) {
+    for (const spy of [getIssueCoverage, getIssueEvents, listComments, names]) {
       spy.mockRestore();
     }
   }
@@ -3268,7 +3448,7 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     return null;
   };
   const reads = [
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],
       issue_key: KEY,
@@ -3888,7 +4068,11 @@ function fullPageOfFewEntries(entries: number): DispatchEvent[] {
   const left = Array.from(
     { length: 199 - entries },
     (_, index) =>
-      ({ ...claimMade(1000 + index, 1), payload: {}, type: "child.status" }) as DispatchEvent
+      ({
+        ...claimMade(1000 + index, 1),
+        payload: { id: "c" },
+        type: "comment.edited",
+      }) as DispatchEvent
   );
   return [...left, ...claimsNewestFirst(entries), claimMade(0, (entries + 1) * 9)];
 }
@@ -4281,7 +4465,6 @@ test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
     act(() => source.focus());
     const client = detailsDrawerClient();
     client.setQueryData(["agents"], []);
-    client.setQueryData(["issue-messages", KEY], []);
     const events = spyOn(api, "getIssueEvents").mockResolvedValue([]);
     const viewport = stubViewport(DESKTOP_WIDTH);
     const hold: { draw?: () => void } = {};
@@ -4344,11 +4527,10 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
   const frames = framesByHand();
   const client = detailsDrawerClient();
   client.setQueryData(["agents"], []);
-  client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
   ];
   const viewport = stubViewport(DESKTOP_WIDTH);
   const hold: { navigate?: NavigateFunction } = {};
@@ -4358,7 +4540,15 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
       <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
     ) : (
       <>
-        <IssueIdentityRow actions={[]} issueKey={KEY} parent={null} project={drawerIssue.project} />
+        <IssueIdentityRow
+          actions={[]}
+          ancestors={[]}
+          issueKey={KEY}
+          note={null}
+          project={drawerIssue.project}
+          title={drawerIssue.title}
+          titleGone={false}
+        />
         <DetailsDrawerPane>
           <PeopleSection of={issue} />
           <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
@@ -4440,11 +4630,10 @@ function drawPhoneDetails(path: string) {
   act(() => source.focus());
   const client = detailsDrawerClient();
   client.setQueryData(["agents"], []);
-  client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],
       issue_key: KEY,
@@ -4748,7 +4937,9 @@ test.each(
       title: session_id,
       ...(session_id === "wide" ? { removable: false, via: "notifications.dispatch.>" } : {}),
     }));
-    const list = spyOn(api, "getIssueSubscribers").mockImplementation(async () => [...subscribed]);
+    const list = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+      rows: [...subscribed],
+    }));
     const write = spyOn(api, "unsubscribeIssueSession").mockImplementation(
       async (_key, session) => {
         subscribed =

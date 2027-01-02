@@ -1,9 +1,8 @@
-import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts";
+import type { ClaimHolderLiveness, ClaimHolding, IssueClaim } from "@legion/contracts";
 import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
 import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { IssueClaim } from "../../api/types";
 import { AgentName, useAgentText } from "../../features/refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../../features/refs/agent-registry";
 import { pageInkText } from "../../theme/shell-classes";
@@ -148,8 +147,7 @@ export function ClaimChip({
     <span
       className={
         inDetails
-          ? // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
+          ? `block min-w-0 max-w-full py-1 text-sm [overflow-wrap:anywhere] xl:py-0 ${pageInkText}`
           : `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
       }
       data-list-part="holder"

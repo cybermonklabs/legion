@@ -5,6 +5,8 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":agentsession_targets.bzl", "AGENTSESSION_PART_IDS", "agentsession_targets")
+load(":publish_order_selection.bzl", "publish_order_selection")
+load(":way_a_legs.bzl", "WAY_A_LEGS", "WAY_A_TLC_LEGS")
 
 ci_tools_excerpt(
     name = "quint_pin_row",
@@ -17,6 +19,7 @@ _CATALOG_READS = [
     "//:bazel_pins",
     "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
     "//packages/envoy/internal/ciphertoken:all_files",
+    "//packages/envoy/internal/dispatch/outbox:publish_order_model",
     "//packages/envoy/internal/fold:go_files",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
@@ -24,54 +27,38 @@ _CATALOG_READS = [
 ]
 
 _CATALOG_VALIDATION_READS = _CATALOG_READS + [
+    ":dispatch_fence_manifest_paths",
     "//:go_work",
     "//packages/envoy/internal/mergestate:go_files",
     "//packages/envoy/internal/store:go_files",
     "//packages/envoy/listenerwire/native:go_files",
-    "//packages/envoy/marks:go_files",
-    "//packages/envoy/marks/markstore:go_files",
-    "//packages/envoy/modelreplay/deliverypromise:manifest_directory",
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
+    "//packages/envoy/rolelease:go_files",
 ]
 
-_SUSPENDED_MARKS_LEGS = {
-    "suspended-marks/checks": ["cpu:2"],
-    "suspended-marks/answer-faults": ["cpu:4"],
-    "suspended-marks/compare-faults": ["cpu:4"],
-    "suspended-marks/list-faults": ["cpu:4"],
-    "suspended-marks/own-end-faults": ["cpu:4"],
-    "suspended-marks/wake-faults": ["cpu:4"],
-    "suspended-marks-small/checks": ["cpu:2"],
-    "suspended-marks-small/mark-faults": ["cpu:4"],
-    "suspended-marks-small/end-faults": ["cpu:4"],
-    "suspended-marks-small/loss-faults": ["cpu:4"],
-    "suspended-marks-small/order-faults": ["cpu:4"],
-}
-
-# keep
-filegroup(
-    name = "delivery_promise_model_reads",
-    testonly = True,
-    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
-    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
-)
+# Their targets are in //packages/envoy/modelreplay/roleservice.
+_ROLE_SERVICE_LEGS = [
+    "role-service/searches",
+    "role-service/tests",
+]
 
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
+    "//bazel/go:nats_server_stamp.bzl",
     "//packages/envoy/internal/mergestate:all_files",
+    ":dispatch_fence_manifest_paths",
     "//packages/envoy/internal/store:all_files",
     "//packages/envoy/listenerwire/native:all_files",
-    "//packages/envoy/marks:all_files",
-    "//packages/envoy/marks/markstore:all_files",
-    "//packages/envoy/modelreplay/deliverypromise:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
+    "//packages/envoy/rolelease:all_files",
+    "//packages/envoy/scripts:nats-server-stamp.sh",
 ]
 
 # keep
 filegroup(
-    name = "model_reads",
+    name = "model_leg_catalog_reads",
     testonly = True,
-    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
@@ -80,10 +67,40 @@ filegroup(
 
 # keep
 filegroup(
+    name = "dispatch_fence_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "role_epoch_model_reads",
     testonly = True,
     srcs = _MANIFEST_READS + ["matrix-leg.sh"],
     visibility = ["//packages/envoy/modelreplay/roleepoch:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "role_service_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/roleservice:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "publish_order_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + [
+        "matrix-leg.sh",
+        "publish-order-ci-targets.txt",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+    ],
 )
 
 # keep
@@ -107,7 +124,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS),
+    ] + AGENTSESSION_PART_IDS + _ROLE_SERVICE_LEGS + list(WAY_A_LEGS) + list(WAY_A_TLC_LEGS),
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -139,6 +156,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
         ],
         data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
         deadline = 59,
+        env = {"MODELS_JOB_LIMIT": tags[0].removeprefix("cpu:")},
         tags = [
             "block-network",
             "exclusive-if-local",
@@ -152,7 +170,102 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
             "source_tree",
         ],
     )
-    for leg, tags in _SUSPENDED_MARKS_LEGS.items()
+    for leg, tags in WAY_A_LEGS.items()
+]
+
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + model.replace("-", "_"),
+        size = "small",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            model,
+        ],
+        data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+        deadline = 59,
+        env = {"MODELS_JOB_LIMIT": tags[0].removeprefix("cpu:")},
+        tags = [
+            "block-network",
+            "exclusive-if-local",
+        ] + tags,
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+        visibility = ["//packages/envoy/modelreplay/waya:__pkg__"],
+    )
+    for model, tags in WAY_A_TLC_LEGS.items()
+]
+
+# keep
+[
+    with_tools_test(
+        name = "way_a_tlc_mains_compile_" + part,
+        size = size,
+        args = [
+            "--",
+            "bash",
+            "tests/models/compile-tlc-mains.sh",
+            "tests/models/way-a",
+        ] + which + simulated,
+        data = [
+            "compile-tlc-mains.sh",
+            "//:bazel_pins",
+        ] + glob(["way-a/*.qnt"]),
+        deadline = deadline,
+        tags = [
+            "block-network",
+            "cpu:4",
+            "exclusive-if-local",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["model_tools"],
+    )
+    for part, size, deadline, which, simulated in [
+        (
+            "core",
+            "small",
+            59,
+            [
+                "only",
+                "way_a_searches.qnt",
+            ],
+            ["wayASim"],
+        ),
+        (
+            "open_both",
+            "medium",
+            180,
+            [
+                "only",
+                "way_a_open_both.qnt",
+            ],
+            [],
+        ),
+        (
+            "others",
+            "small",
+            59,
+            [
+                "but",
+                "way_a_searches.qnt,way_a_open_both.qnt",
+            ],
+            [
+                "wayALossSim",
+                "wayAPathsSim",
+                "wayAWrittenSim",
+            ],
+        ),
+    ]
 ]
 
 # keep
@@ -264,12 +377,49 @@ with_tools_test(
 )
 
 # keep
+with_tools_test(
+    name = "formal_model_lock_order",
+    size = "small",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "lock-order",
+    ],
+    data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    deadline = 59,
+    env = {"MODELS_JOB_LIMIT": "4"},
+    tags = [
+        "block-network",
+        "cpu:4",
+        "exclusive-if-local",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
+# keep
+exports_files(
+    ["lock-order/lock_order.qnt"],
+    visibility = ["//packages/daemon/internal/platform/pg/lockorder:__pkg__"],
+)
+
+# keep
 exports_files(
     [
-        "delivery-promise/delivery_promise.qnt",
+        "role-service/role_service.qnt",
+        "role-service/role_service_checks.qnt",
     ],
     visibility = [
-        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
+        "//packages/envoy/modelreplay/roleservice:__pkg__",
     ],
 )
 
@@ -289,6 +439,21 @@ exports_files(
 
 # keep
 filegroup(
+    name = "way_a",
+    srcs = [
+        "way-a/way_a.qnt",
+        "way-a/way_a_fault.qnt",
+        "way-a/way_a_recovery.qnt",
+        "way-a/way_a_stays.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/internal/catchup/calls:__pkg__",
+        "//packages/envoy/modelreplay/waya:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
     name = "stall_notice_envoy",
     srcs = [
         "stall-notice-envoy/namespace_replay.qnt",
@@ -303,13 +468,26 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/ciphertoken:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
-        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
 )
 
 all_files()
+
+# keep
+filegroup(
+    name = "dispatch_fence_manifest_paths",
+    srcs = [
+        "//packages/envoy/internal/dispatch/legion:fence.go",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:all_files",
+    ],
+    visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
+)
 
 workspace_sources(name = "tree")
 
@@ -318,12 +496,14 @@ filegroup(
     name = "nested_manifest_paths",
     srcs = ["manifest.json"] + glob([
         "agentsession/**",
-        "delivery-promise/**",
+        "agentsession-liveness/**",
         "dispatch-intake/**",
+        "lock-order/**",
         "notice-delivery/**",
         "role-epoch/**",
+        "role-service/**",
         "stall-notice-envoy/**",
-        "suspended-marks/**",
+        "way-a/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
@@ -341,3 +521,6 @@ filegroup(
         "//tools/models/internal/runner:__pkg__",
     ],
 )
+
+# keep
+publish_order_selection()

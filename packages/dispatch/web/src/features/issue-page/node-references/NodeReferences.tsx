@@ -1,22 +1,25 @@
+import type { GraphReferences, ReferenceTarget } from "@legion/contracts";
+import { shortDay, Time } from "@legion/design/forms";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
-import type { GraphReferences, ReferenceTarget } from "../../../api/types";
-import { pageHeaderControl } from "../../../theme/classes";
-import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
+import { ListMoreControl } from "../../../components/ShowMore";
+import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
+import { pageInkText, pageQuietText, pressClearanceAbove } from "../../../theme/shell-classes";
+import { useReadAgainFocus } from "../../doc/read-again-focus";
 import { markdownClassName } from "../../refs/markdown-engine";
-import { drawsEdge } from "../../refs/ReferencedBy";
-import { EVENT_FRESH, referencesQuery, standsFailed } from "../../refs/reference-target";
+import { EVENT_FRESH, referencesQuery } from "../../refs/reference-queries";
+import { standsFailed } from "../../refs/reference-target";
+import { drawsEdge } from "../../refs/referenced-by-kinds";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
+import { DetailsErrorLine, retryRead } from "../details-error";
 import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
 import { useMarginDrawer } from "../margin-slot";
-import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
+import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
@@ -51,17 +54,9 @@ function useIssueItemWords(
     queryFn: issueKey === undefined ? skipToken : () => api.listComments(issueKey),
     queryKey: ["comments", issueKey],
   });
-  const messages = useQuery({
-    enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
-  });
   return useMemo(
-    () =>
-      open
-        ? issueItemWords({ asks: asks.data, comments: comments.data, messages: messages.data })
-        : NO_ITEM_WORDS,
-    [asks.data, comments.data, messages.data, open]
+    () => (open ? issueItemWords({ asks: asks.data, comments: comments.data }) : NO_ITEM_WORDS),
+    [asks.data, comments.data, open]
   );
 }
 
@@ -110,22 +105,19 @@ export function NodeReferences({
   return (
     <section
       aria-label={NODE_REFERENCES_WORDS.what_references}
-      className="mt-2"
+      className={`mt-2 ${pressClearanceAbove}`}
       data-node-references={node.id}
     >
-      <button
+      <PageButton
         aria-controls={panelId}
         aria-expanded={open}
-        className={pageHeaderControl}
         onClick={() => setOpenedOn(open ? undefined : node.id)}
         ref={toggle}
-        type="button"
-        {...pageChrome}
       >
         {NODE_REFERENCES_WORDS.what_references}
-      </button>
+      </PageButton>
       {open ? (
-        <div id={panelId}>
+        <ReferenceList id={panelId} issueKey={issueKey} readingAgain={query.isPending} rows={rows}>
           {reading && query.isPending && !failed ? (
             <p className={`mt-1 text-xs ${pageQuietText}`} {...pageChrome}>
               {ANSWER_LINES.references_loading}
@@ -148,82 +140,108 @@ export function NodeReferences({
               {CONTROL_LABELS.none}
             </p>
           ) : null}
-          {rows.length === 0 ? null : <ReferenceList issueKey={issueKey} rows={rows} />}
-        </div>
+        </ReferenceList>
       ) : null}
     </section>
   );
 }
 
 function ReferenceList({
+  children,
+  id,
   issueKey,
+  readingAgain,
   rows,
 }: {
+  children: ReactNode;
+  id: string;
   issueKey: string | undefined;
+  readingAgain: boolean;
   rows: readonly ReferenceRow[];
 }): ReactNode {
   const pages = useListPages<HTMLUListElement>();
+  const panel = useRef<HTMLDivElement>(null);
+  const focus = useReadAgainFocus({
+    attribute: "data-reference-row",
+    holder: panel,
+    readingAgain,
+  });
   return (
-    <>
-      <ul className="mt-1 flex min-w-0 flex-col gap-0.5" ref={pages.list}>
-        {rows.slice(0, pages.drawn).map((row) => {
-          const route = row.ref === undefined ? undefined : parseNodeReference(row.ref);
-          const href = route === undefined ? undefined : referenceHref(route);
-          const word = EDGE_WORDS[row.kind] ?? KIND_WORDS[row.nodeKind];
-          const named = row.words !== "";
-          const elsewhere = row.source !== undefined && row.source !== issueKey;
-          const text = named ? row.words : (word ?? "");
-          const drawn = row.code ? (
-            <span className={markdownClassName}>
-              <code>{text}</code>
-            </span>
-          ) : (
-            text
-          );
-          return (
-            <li className="flex min-w-0 items-baseline gap-2 text-sm" key={row.key}>
-              {word === undefined || !named ? null : (
-                <span className={`shrink-0 text-xs ${pageQuietText}`} {...pageChrome}>
-                  {word}
-                </span>
-              )}
-              {text === "" ? null : href === undefined ? (
-                <span
-                  className="min-w-0 [overflow-wrap:anywhere]"
-                  {...(named ? authorText : pageChrome)}
-                >
-                  {drawn}
-                </span>
-              ) : (
-                <Link
-                  className={`dispatch-inline-link min-w-0 flex-1 [overflow-wrap:anywhere] ${ROW_LINK} ${pageInkText}`}
-                  to={href}
-                  {...(named ? authorText : pageChrome)}
-                >
-                  {drawn}
-                </Link>
-              )}
-              <span
-                className={`shrink-0 text-xs whitespace-nowrap ${pageQuietText}`}
-                data-reference-facts=""
-              >
-                {elsewhere ? (
-                  <>
-                    <span data-reference-source="" {...authorText}>
-                      {row.source}
-                    </span>
-                    <span {...pageChrome}> · </span>
-                  </>
-                ) : null}
-                <span data-reference-time="" {...authorText}>
-                  {shortDay(row.at)}
-                </span>
+    <div
+      {...focus}
+      className={`outline-none ${pressClearanceAbove}`}
+      id={id}
+      ref={panel}
+      tabIndex={-1}
+    >
+      {children}
+      {rows.length === 0 ? null : (
+        <ul className="mt-1 flex min-w-0 flex-col gap-1" ref={pages.list}>
+          {rows.slice(0, pages.drawn).map((row) => {
+            const route = row.ref === undefined ? undefined : parseNodeReference(row.ref);
+            const href = route === undefined ? undefined : referenceHref(route);
+            const word = EDGE_WORDS[row.kind] ?? KIND_WORDS[row.nodeKind];
+            const named = row.words !== "";
+            const elsewhere = row.source !== undefined && row.source !== issueKey;
+            const text = named ? row.words : (word ?? "");
+            const drawn = row.code ? (
+              <span className={markdownClassName}>
+                <code>{text}</code>
               </span>
-            </li>
-          );
-        })}
-      </ul>
-      {pages.more(rows.length, undefined, "mt-1")}
-    </>
+            ) : (
+              text
+            );
+            return (
+              <li
+                className="flex min-w-0 items-baseline gap-2 text-sm"
+                data-reference-row={row.key}
+                key={row.key}
+              >
+                {word === undefined || !named ? null : (
+                  <span className={`shrink-0 text-xs ${pageQuietText}`} {...pageChrome}>
+                    {word}
+                  </span>
+                )}
+                {text === "" ? null : href === undefined ? (
+                  <span
+                    className="min-w-0 [overflow-wrap:anywhere]"
+                    {...(named ? authorText : pageChrome)}
+                  >
+                    {drawn}
+                  </span>
+                ) : (
+                  <Link
+                    className={`dispatch-inline-link min-w-0 flex-1 [overflow-wrap:anywhere] ${ROW_LINK} ${pageInkText}`}
+                    to={href}
+                    {...(named ? authorText : pageChrome)}
+                  >
+                    {drawn}
+                  </Link>
+                )}
+                <span
+                  className={`shrink-0 text-xs whitespace-nowrap ${pageQuietText}`}
+                  data-reference-facts=""
+                >
+                  {elsewhere ? (
+                    <>
+                      <span data-reference-source="" {...authorText}>
+                        {row.source}
+                      </span>
+                      <span {...pageChrome}> · </span>
+                    </>
+                  ) : null}
+                  <Time
+                    {...authorText}
+                    data-reference-time=""
+                    value={{ dateTime: row.at, relative: shortDay(row.at) }}
+                  />
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <ListMoreControl className="mt-1" more={pages.more(rows.length)} />
+    </div>
   );
 }

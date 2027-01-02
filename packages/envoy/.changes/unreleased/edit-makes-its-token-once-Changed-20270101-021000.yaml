@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  An agent's edit and the version it stores share one token of the edited document, where each made
+  its own. An edit under a guard that names blocks makes the tokens of those blocks, and of a block
+  that it rewrites or removes without naming it. A preview, and a call with no operations, under such
+  a guard still make one of each block. The edited document's token is made in pieces, so that a long
+  document needs no copy of itself as JSON. Tokens, guards and answers stay the same.
+time: 2027-01-01T02:10:00Z
+custom:
+    Issue: edit-makes-its-token-once

@@ -19,14 +19,14 @@ import {
   dashboardOrigin,
   endPriority,
   getIssue,
-  getPriorityHistory,
   listPriorities,
+  listPriorityActs,
   patchIssue,
   patchPriority,
 } from "./api";
 import { actionBar, expectParagraphReadings, placeCaretAtEnd, placeCaretIn } from "./editor";
 import { barAction, controlRow } from "./filters";
-import { expectStillOnBody, scrollOffsets } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { onBody } from "./keyboard-issue";
 import { pendingWrites } from "./keyed-writes";
@@ -64,7 +64,6 @@ const BACKLOG_COLUMNS = ["Advances", "Moved there"] as const;
 const HIDDEN_COLUMNS = [
   "Priority",
   "Queue",
-  "Epic",
   "Assignee",
   "Created by",
   "Labels",
@@ -430,7 +429,7 @@ test("the priorities page opens on the order, and each fault list is a tab of it
     await expect(
       page
         .getByRole("dialog", { name: "View" })
-        .getByRole("group", { exact: true, name: "Group by" })
+        .getByRole("radiogroup", { exact: true, name: "Group by" })
     ).toBeVisible();
     await page.keyboard.press("Escape");
 
@@ -757,7 +756,7 @@ test("with no priority the page reads the server's sentence, and writes the firs
     await expect(page.getByText(NONE_LIVE, { exact: true })).toHaveCount(0);
 
     await expect
-      .poll(async () => (await listPriorities()).priorities?.map((row) => row.title))
+      .poll(async () => (await listPriorities()).map((row) => row.title))
       .toEqual([added]);
     await page.reload();
     await expectRowOrder(section(page, "Priorities"), [`#1 ${added}`]);
@@ -790,7 +789,7 @@ test("a long title through the New priority form lands under its cut id", async 
       `/priorities/${LONG_CASE.id}`
     );
 
-    const refused = await page.request.post("/api/v1/priorities", {
+    const refused = await page.request.post("/api/v2/priorities", {
       data: { id: "n".repeat(PRIORITY_ID_MAX + 1), title: "Name the id by hand" },
       headers: { Origin: dashboardOrigin },
     });
@@ -798,7 +797,7 @@ test("a long title through the New priority form lands under its cut id", async 
     const body = await refused.json();
     expect(body.code).toBe("PRIORITY_INPUT");
     expect(body.error).toContain(String(PRIORITY_ID_MAX));
-    expect((await listPriorities()).priorities?.map((stored) => stored.id)).toEqual([LONG_CASE.id]);
+    expect((await listPriorities()).map((stored) => stored.id)).toEqual([LONG_CASE.id]);
   } finally {
     await context.close();
   }
@@ -887,8 +886,7 @@ test("a priority row opens its description, its title its page, and what is writ
     await editor.blur();
     await expect(editor).toHaveText(described);
 
-    const stored = async (id: string) =>
-      (await listPriorities()).priorities?.find((row) => row.id === id);
+    const stored = async (id: string) => (await listPriorities()).find((row) => row.id === id);
     await expect
       .poll(async () => {
         const second = await stored(seed.ids[1]);
@@ -962,7 +960,7 @@ test("a priority added through the form and a row dragged write the order, which
     await expect(page.getByRole("row", { name: `#2 ${seed.titles[2]}` })).toBeVisible();
 
     await expect
-      .poll(async () => (await listPriorities()).priorities?.map((row) => row.title))
+      .poll(async () => (await listPriorities()).map((row) => row.title))
       .toEqual([seed.titles[0], seed.titles[2], seed.titles[1], added]);
     await page.reload();
     await expectRowOrder(priorities, [
@@ -1156,8 +1154,7 @@ test("a priority's own page writes its title and description and lists only its 
     const described =
       "# Why\n\n* Every machine runs the daemon\n* Nothing waits on the old build\n" +
       "* The **roll-back** is written down\n";
-    const stored = async () =>
-      (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0]);
+    const stored = async () => (await listPriorities()).find((one) => one.id === seed.ids[0]);
     await expect.poll(async () => (await stored())?.description ?? "").toContain("written down");
     await page.reload();
     await expect(titleHeading(page)).toHaveText(retitled);
@@ -1410,7 +1407,7 @@ test("a priority row shows its owner and description and omits visibility from i
     await soft(opened).toContainText("Start with");
     await soft(opened).toContainText(rest);
 
-    const acts = await getPriorityHistory(long.id);
+    const acts = await listPriorityActs(long.id);
     expect(acts.some((act) => act.field === "visibility")).toBe(true);
     const fields = acts.map((act) => act.field);
     expect(new Set(fields).size).toBe(fields.length);
@@ -2107,6 +2104,55 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
   }
 });
 
+test("a table drawn before the page's font arrives takes the widths of that font once it does", async ({
+  browser,
+}) => {
+  await createProject({ key: "OPS", name: "Operations" });
+  await createPriority({ owner: "alice", title: "Ship the daemon everywhere" });
+  const issue = await createIssue({ project: "OPS", title: "Write the weekly report" });
+  await patchIssue(issue.key, { status: "in_progress" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const release = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(/\/InterVariable-subset[^/]*\.woff2$/, async (route) => {
+      held++;
+      await release.promise;
+      await route.continue();
+    });
+    await page.setViewportSize(DESKTOP);
+    await page.goto(PRIORITIES_PATH);
+    await chooseTab(page, "none");
+    const table = page.getByRole("table", { exact: true, name: NO_PRIORITY_TABLE });
+    await expect(table.locator(`tr[data-issue-row][aria-label^="${issue.key} "]`)).toBeVisible();
+    const widths = (when: string) =>
+      settledValue(`the column widths ${when}`, () =>
+        table
+          .locator("thead th[data-column]")
+          .evaluateAll((headers) =>
+            headers.map((header) => [
+              header.getAttribute("data-column"),
+              header.getBoundingClientRect().width,
+            ])
+          )
+      );
+    const early = await widths("before the font");
+    expect(held, "UNKNOWN: the page asked for no font").toBeGreaterThan(0);
+    release.resolve();
+    await page.evaluate(() => document.fonts.ready);
+    const late = await widths("after the font");
+    await page.setViewportSize({ ...DESKTOP, width: DESKTOP.width + 1 });
+    await widths("in a window 1 px wider");
+    await page.setViewportSize(DESKTOP);
+    const measured = await widths("measured again in the font");
+    expect(measured, "UNKNOWN: both fonts give the same widths").not.toEqual(early);
+    expect(late).toEqual(measured);
+  } finally {
+    await context.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("on a phone 360 px wide the status strip under a priority's work draws every status's name whole in its legend", async ({
   browser,
@@ -2187,6 +2233,73 @@ test("on a phone 360 px wide the status strip under a priority's work draws ever
   }
 });
 
+const WORK_WINDOWS = Array.from({ length: 76 }, (_, at) => 680 - at * 4);
+
+// SLOW(>=2s): four page loads, each taken through 76 window widths.
+test("a priority's page answers in every window from 680 to 380 px, and the table of its work takes the form for a phone once", async ({
+  browser,
+}) => {
+  test.slow();
+  await createProject({ key: "CORE", name: "Core" });
+  const idle = await createPriority({ owner: "alice", title: "No work yet" });
+  const worked = await createPriority({ owner: "alice", title: "Work in three statuses" });
+  const statuses = ["todo", "in_progress", "needs_review"] as const;
+  for (const status of statuses) {
+    const issue = await createIssue({ project: "CORE", title: `Work that stands in ${status}` });
+    await patchIssue(issue.key, { advances: [worked.id], status });
+  }
+  for (const hasTouch of [true, false]) {
+    const context = await asUser(browser, "alice", { hasTouch });
+    try {
+      const page = await context.newPage();
+      for (const { id, rows } of [
+        { id: idle.id, rows: 0 },
+        { id: worked.id, rows: statuses.length },
+      ]) {
+        const read = `${hasTouch ? "by touch" : "with a mouse"}, over ${rows} issues`;
+        await page.setViewportSize({ height: PHONE.height, width: WORK_WINDOWS[0] ?? 0 });
+        await page.goto(`/priorities/${id}`);
+        const work = page.getByRole("region", { name: "Work advancing this priority" });
+        await expect(
+          rows === 0
+            ? work.getByText("No open issue advances this priority.")
+            : work.locator("tr[data-issue-row]")
+        ).toHaveCount(Math.max(1, rows));
+        const forms = await work
+          .locator('th[data-column="key"] > span')
+          .first()
+          .evaluateHandle((heading) => {
+            const seen = { changes: 0 };
+            new MutationObserver((drawn) => {
+              seen.changes += drawn.length;
+            }).observe(heading, { attributeFilter: ["class"] });
+            return seen;
+          });
+        let changes = 0;
+        for (const width of WORK_WINDOWS) {
+          await page.setViewportSize({ height: PHONE.height, width });
+          const before = changes;
+          await expect
+            .poll(
+              async () => {
+                await nextFrames(page);
+                changes = await forms.evaluate((seen) => seen.changes);
+                return changes - before;
+              },
+              {
+                message: `${read}, in a window of ${width} px: how often the table changed its form`,
+              }
+            )
+            .toBeLessThanOrEqual(1);
+        }
+        expect(changes, `${read}: how often the table changed its form on the whole way`).toBe(1);
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 // SLOW(>=2s): the seed, two reloads, and two writes read back from the server.
 // If this test fails because it is brittle, delete it.
 test("what a reader types into a priority survives a reload made before the typing rests", async ({
@@ -2199,8 +2312,7 @@ test("what a reader types into a priority survives a reload made before the typi
     await priorityPage(page);
     await page.clock.install();
     await page.goto(`/priorities/${seed.ids[0]}`);
-    const stored = async () =>
-      (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0]);
+    const stored = async () => (await listPriorities()).find((one) => one.id === seed.ids[0]);
 
     const title = titleHeading(page);
     await expect(title).toHaveText(seed.titles[0]);
@@ -2278,7 +2390,7 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
   const held = await createPriority({ description: withHtml, owner: "alice", title: "Holds HTML" });
   const kept = await createPriority({ description: plain, owner: "alice", title: "Plain plan" });
   const stored = async (id: string) =>
-    (await listPriorities()).priorities?.find((row) => row.id === id)?.description;
+    (await listPriorities()).find((row) => row.id === id)?.description;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -2321,7 +2433,7 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
     const writesOut = new Set<Request>();
     page.on("request", (request) => {
       const { pathname } = new URL(request.url());
-      if (request.method() !== "GET" && pathname.startsWith("/api/v1/priorities/")) {
+      if (request.method() !== "GET" && pathname.startsWith("/api/v2/priorities/")) {
         writesOut.add(request);
       }
     });
@@ -2364,7 +2476,7 @@ test("a person's edit of a description keeps a hard break before inline HTML, st
     title: "Hard break before HTML",
   });
   const stored = async () =>
-    (await listPriorities()).priorities?.find((one) => one.id === priority.id)?.description ?? "";
+    (await listPriorities()).find((one) => one.id === priority.id)?.description ?? "";
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -2409,7 +2521,7 @@ test("another person's description the editor cannot keep whole, landing while t
   const withHtml = "## Plan\n\n<div>held as HTML</div>\n\n- first host\n- second host";
   const raced = await createPriority({ description: plain, owner: "alice", title: "Raced plan" });
   const stored = async () =>
-    (await listPriorities()).priorities?.find((row) => row.id === raced.id)?.description;
+    (await listPriorities()).find((row) => row.id === raced.id)?.description;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -2455,8 +2567,7 @@ test("what a reader types into a priority's description is written as the tab cl
     await expect
       .poll(
         async () =>
-          (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0])?.description ??
-          ""
+          (await listPriorities()).find((one) => one.id === seed.ids[0])?.description ?? ""
       )
       .toContain("Typed before the tab closed.");
   } finally {
@@ -2477,7 +2588,7 @@ test("a priority write another person's change refused leaves no 'Not saved' lin
     const refused: string[] = [];
     page.on("response", (answer) => {
       const sent = answer.request();
-      if (sent.method() === "PATCH" && sent.url().endsWith(`/api/v1/priorities/${seed.ids[0]}`)) {
+      if (sent.method() === "PATCH" && sent.url().endsWith(`/api/v2/priorities/${seed.ids[0]}`)) {
         if (answer.status() === 409) refused.push(sent.postData() ?? "");
       }
     });
@@ -2486,7 +2597,7 @@ test("a priority write another person's change refused leaves no 'Not saved' lin
     const notice = page.getByRole("alert", { name: "Title, changed by another person" });
 
     let first = true;
-    await page.route(`**/api/v1/priorities/${seed.ids[0]}`, async (route) => {
+    await page.route(`**/api/v2/priorities/${seed.ids[0]}`, async (route) => {
       if (route.request().method() === "PATCH" && first) {
         first = false;
         await patchPriority(seed.ids[0], { title: "Bob's rename" }, { login: "bob" });
@@ -2504,23 +2615,20 @@ test("a priority write another person's change refused leaves no 'Not saved' lin
     const used = page.waitForResponse(
       (answer) =>
         answer.request().method() === "PATCH" &&
-        answer.url().endsWith(`/api/v1/priorities/${seed.ids[0]}`)
+        answer.url().endsWith(`/api/v2/priorities/${seed.ids[0]}`)
     );
     await notice.getByRole("button", { name: "Use my text" }).click();
     await used;
     await expect
-      .poll(
-        async () =>
-          (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0])?.title
-      )
+      .poll(async () => (await listPriorities()).find((one) => one.id === seed.ids[0])?.title)
       .toBe(`${seed.titles[0]} first`);
     await expect(page.getByTestId("pending-writes")).toHaveCount(0);
     await expect(page.getByText(/^Not saved/)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
-    await page.unroute(`**/api/v1/priorities/${seed.ids[0]}`);
+    await page.unroute(`**/api/v2/priorities/${seed.ids[0]}`);
 
     let hold = true;
-    await page.route(`**/api/v1/priorities/${seed.ids[0]}`, async (route) => {
+    await page.route(`**/api/v2/priorities/${seed.ids[0]}`, async (route) => {
       if (route.request().method() === "PATCH" && hold) {
         hold = false;
         return;
@@ -2593,10 +2701,13 @@ test("an issue's header names the priorities it advances and links to each", asy
         const gap = await line.evaluate((element) => {
           const chips = element.querySelectorAll('[data-layout-group="advances"] > a > span');
           const chip = chips.item(chips.length - 1)?.getBoundingClientRect();
-          const square = element
-            .querySelector('button[aria-label="Edit priorities"] > span')
-            ?.getBoundingClientRect();
-          return chip === undefined || square === undefined ? null : square.left - chip.right;
+          const edit = element.querySelector('button[aria-label="Edit priorities"]');
+          if (chip === undefined || edit === null) return null;
+          const words = document.createTreeWalker(edit, NodeFilter.SHOW_TEXT).nextNode();
+          if (words === null) return null;
+          const sign = document.createRange();
+          sign.selectNodeContents(words);
+          return sign.getBoundingClientRect().left - chip.right;
         });
         expect(gap).not.toBeNull();
         expect(Math.abs((gap ?? Number.NaN) - 8)).toBeLessThanOrEqual(1);
@@ -2672,7 +2783,7 @@ test("a priority's margin is its history alone, newest first, each act with who 
     await expect(margin.getByRole("link", { name: /pin|document/i })).toHaveCount(0);
     await expect(margin).not.toContainText(/document/i);
 
-    const acts = await getPriorityHistory(seed.ids[0]);
+    const acts = await listPriorityActs(seed.ids[0]);
     expect(acts.slice(0, 5).map((act) => act.field)).toEqual([
       "description",
       "description",
@@ -2889,6 +3000,9 @@ interface TableCell {
   using: boolean;
 }
 
+const isTableRead = ({ pathname, searchParams }: URL) =>
+  pathname === "/api/v2/priorities" && searchParams.get("limit") !== "0";
+
 async function tableCell(page: Page, field: TableField, title: string): Promise<TableCell> {
   const made = await createPriority({
     description: TABLE_START,
@@ -2908,14 +3022,13 @@ async function tableCell(page: Page, field: TableField, title: string): Promise<
   const sent = new Map<object, LoggedWrite>();
   const read = new Map<object, LoggedRead>();
   page.on("request", (request) => {
-    if (request.method() !== "GET" || new URL(request.url()).pathname !== "/api/v1/priorities")
-      return;
+    if (request.method() !== "GET" || !isTableRead(new URL(request.url()))) return;
     const one: LoggedRead = { sentAt: Date.now() };
     cell.reads.push(one);
     read.set(request, one);
   });
   page.on("request", (request) => {
-    if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v1/priorities/${made.id}`))
+    if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v2/priorities/${made.id}`))
       return;
     const body = request.postDataJSON() as Record<string, unknown>;
     const named = (body.expected as Record<string, string | string[]> | undefined)?.[field];
@@ -2977,7 +3090,7 @@ async function typeAndLeave(cell: TableCell, suffix: string, editor?: Locator): 
 }
 
 async function tableStored(cell: TableCell): Promise<string> {
-  const row = (await listPriorities()).priorities?.find((one) => one.id === cell.id);
+  const row = (await listPriorities()).find((one) => one.id === cell.id);
   return (cell.field === "title" ? row?.title : row?.description) ?? "";
 }
 
@@ -3127,7 +3240,7 @@ async function checkNotLost(cell: TableCell, suffix: string): Promise<void> {
 async function holdTableWrites(cell: TableCell) {
   const release = Promise.withResolvers<void>();
   let held = 0;
-  await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
+  await cell.page.route(`**/api/v2/priorities/${cell.id}`, async (route) => {
     if (route.request().method() !== "PATCH") return route.fallback();
     held += 1;
     await release.promise;
@@ -3139,7 +3252,7 @@ async function holdTableWrites(cell: TableCell) {
 async function refuseTableWrites(cell: TableCell, reaches: boolean) {
   let first = true;
   let tried = 0;
-  await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
+  await cell.page.route(`**/api/v2/priorities/${cell.id}`, async (route) => {
     if (route.request().method() !== "PATCH") return route.fallback();
     if (first && reaches) {
       first = false;
@@ -3155,7 +3268,7 @@ async function refuseTableWrites(cell: TableCell, reaches: boolean) {
   return {
     stop: async () => {
       await lateThenStop(cell, () => tried);
-      await cell.page.unroute(`**/api/v1/priorities/${cell.id}`);
+      await cell.page.unroute(`**/api/v2/priorities/${cell.id}`);
     },
   };
 }
@@ -3181,20 +3294,27 @@ async function spendFiveSecondsAfterLeave(cell: TableCell): Promise<void> {
 async function holdTableReads(cell: TableCell) {
   let armed = false;
   let stopped = false;
+  let held = 0;
   const release = Promise.withResolvers<void>();
-  await cell.page.route("**/api/v1/priorities", async (route) => {
-    if (armed && route.request().method() === "GET") await release.promise;
+  await cell.page.route(isTableRead, async (route) => {
+    if (armed && route.request().method() === "GET") {
+      held += 1;
+      await release.promise;
+    }
     return route.fallback();
   });
   cell.page.on("request", (request) => {
-    if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v1/priorities/${cell.id}`))
+    if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v2/priorities/${cell.id}`))
       return;
     if (stopped) release.resolve();
     else armed = true;
   });
   cell.page.once("close", () => release.resolve());
   return {
-    stopped: () => {
+    stopped: async () => {
+      await expect
+        .poll(() => held, { message: "a full read of the priorities is held" })
+        .toBeGreaterThan(0);
       stopped = true;
     },
   };
@@ -3202,7 +3322,7 @@ async function holdTableReads(cell: TableCell) {
 
 async function olderDispatch(cell: TableCell): Promise<void> {
   await cell.page.route(
-    (url) => url.pathname === `/api/v1/priorities/${cell.id}`,
+    (url) => url.pathname === `/api/v2/priorities/${cell.id}`,
     async (route) => {
       if (route.request().method() !== "PATCH") return route.fallback();
       const body = route.request().postDataJSON() as Record<string, unknown>;
@@ -3516,7 +3636,7 @@ const tableCells: {
       const reads = await holdTableReads(cell);
       await typeAndLeave(cell, " five-j");
       await busy.stop();
-      reads.stopped();
+      await reads.stopped();
       await typeAndLeave(cell, " five-k");
       await checkClean(cell, " five-j five-k");
     },
@@ -3624,9 +3744,7 @@ const tableCells: {
       );
       await expect
         .poll(
-          async () =>
-            (await listPriorities()).priorities?.find((one) => one.id === cell.id)?.description ??
-            "",
+          async () => (await listPriorities()).find((one) => one.id === cell.id)?.description ?? "",
           { message: "her description landed", timeout: 15_000 }
         )
         .toContain(" eight-y");
@@ -3642,7 +3760,7 @@ const tableCells: {
     slow: true,
     run: async (cell) => {
       await cell.page.goto(PRIORITIES_PATH);
-      const title = (await listPriorities()).priorities?.find((one) => one.id === cell.id)?.title;
+      const title = (await listPriorities()).find((one) => one.id === cell.id)?.title;
       const named = (verb: string) =>
         cell.page.getByRole("button", {
           name: new RegExp(`^${verb} #\\d+ ${escapedForRegExp(title ?? "")}$`),
@@ -3752,7 +3870,7 @@ const tableCells: {
     run: async (cell) => {
       const late = Promise.withResolvers<void>();
       let tried = 0;
-      await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
+      await cell.page.route(`**/api/v2/priorities/${cell.id}`, async (route) => {
         if (route.request().method() !== "PATCH") return route.fallback();
         tried += 1;
         await late.promise;
@@ -3763,7 +3881,7 @@ const tableCells: {
       await lateThenStop(cell, () => tried);
       late.resolve();
       await expect.poll(() => tableStored(cell), { timeout: 15_000 }).toContain(" five-g");
-      await cell.page.unroute(`**/api/v1/priorities/${cell.id}`);
+      await cell.page.unroute(`**/api/v2/priorities/${cell.id}`);
       await typeAndLeave(cell, " five-h");
       await checkClean(cell, " five-g five-h");
     },
@@ -3775,7 +3893,7 @@ const tableCells: {
     run: async (cell) => {
       const late = Promise.withResolvers<void>();
       let tried = 0;
-      await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
+      await cell.page.route(`**/api/v2/priorities/${cell.id}`, async (route) => {
         if (route.request().method() !== "PATCH") return route.fallback();
         tried += 1;
         await late.promise;
@@ -3787,8 +3905,8 @@ const tableCells: {
       await lateThenStop(cell, () => tried);
       late.resolve();
       await expect.poll(() => tableStored(cell), { timeout: 15_000 }).toContain(" five-l");
-      await cell.page.unroute(`**/api/v1/priorities/${cell.id}`);
-      reads.stopped();
+      await cell.page.unroute(`**/api/v2/priorities/${cell.id}`);
+      await reads.stopped();
       await typeAndLeave(cell, " five-m");
       await checkClean(cell, " five-l five-m");
     },

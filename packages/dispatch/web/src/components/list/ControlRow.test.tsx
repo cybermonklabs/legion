@@ -8,6 +8,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar, layOutBar, layOutLine, withCss, wordsOf } from "../../__tests__/chips-line";
 import { precedes } from "../../__tests__/document-order";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { watchMoves } from "../../__tests__/laid-out-rows";
 import { expectSameElements } from "../../__tests__/same-elements";
 import {
   installResizeObserver,
@@ -15,11 +16,14 @@ import {
   watchScrolls,
 } from "../../__tests__/scroll-box";
 import { tableFilterActive } from "../../theme/classes";
-import { primaryButtonBg } from "../../theme/shell-classes";
 import type { BarActionProps } from "../BarAction";
+import { ColumnsMenu } from "../ColumnsMenu";
 import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
 import type { FilterChip } from "../filter-chips";
+import { pressArmed } from "../focus-place";
+import { MultiSelect } from "../MultiSelect";
+import { armBarFor } from "../narrow-bar";
 import {
   ControlRow,
   type ControlRowProps,
@@ -44,6 +48,13 @@ function chip(name: string): HTMLElement {
 
 function queryChip(name: string): HTMLElement | null {
   return screen.queryByRole("button", { name: `Remove ${name} filter` });
+}
+
+function focusName(): string | null {
+  const focused = document.activeElement;
+  return focused === null || focused === document.body
+    ? "the page"
+    : focused.getAttribute("aria-label");
 }
 
 function lineChips(): string[] {
@@ -77,7 +88,7 @@ const SORT: DisplayMenuSection = {
   value: "newest",
 };
 
-const ICON = <svg aria-hidden="true" />;
+const ICON = "funnel";
 
 const PLACEHOLDER = "Issue, title, question or author";
 
@@ -124,7 +135,7 @@ function Bar({
           remove: () => setOn((left) => left.filter((other) => other !== label)),
         }))}
         clear={on.length === 0 ? undefined : () => setOn([])}
-        columns={{ columns: table.getAllLeafColumns() }}
+        columns={{ columns: table.getAllLeafColumns(), Menu: ColumnsMenu }}
         display={{
           label: "View",
           onOpenChange: setDisplayOpen,
@@ -295,6 +306,48 @@ test("with the narrow display rule, the display menu is an item of More at 639 p
   }
 });
 
+test("a bar with filters and no search box takes the narrow form at 733 px, and with one the wide form", async () => {
+  const restore = layOutBar({ width: 733 });
+  const bar = {
+    actions: [pressAction("Mark all read", { more: true })],
+    narrowDisplayInMore: true,
+  };
+  const view = render(<Bar {...bar} search={undefined} />);
+  try {
+    const inRow = within(row());
+    expect(lineChips()).toEqual([]);
+    expect(inRow.queryByRole("button", { name: /more filter/ })).toBeNull();
+    expect(inRow.queryByRole("button", { name: "View" })).toBeNull();
+    expect((await openMore(userEvent.setup())).items).toEqual(["View", "Mark all read"]);
+
+    view.rerender(<Bar {...bar} />);
+    expect(lineChips()).toEqual(["Type: Question"]);
+    expect(inRow.getByRole("button", { name: "View" })).toBeVisible();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a bar with no search box keeps the narrow form at 733 px while no filter is on", async () => {
+  const restore = layOutBar({ width: 733 });
+  const view = render(
+    <Bar
+      actions={[pressAction("Mark all read", { more: true })]}
+      narrowDisplayInMore
+      narrowings={[]}
+      search={undefined}
+    />
+  );
+  try {
+    expect(within(row()).queryByRole("button", { name: "View" })).toBeNull();
+    expect((await openMore(userEvent.setup())).items).toEqual(["View", "Mark all read"]);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("with the narrow display rule, an open display menu closes as the window narrows the bar and hands the focus to More", async () => {
   const user = userEvent.setup();
   const sizes = installResizeObserver();
@@ -322,6 +375,32 @@ test("with the narrow display rule, an open display menu closes as the window na
   } finally {
     view.unmount();
     restoreWindow();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("with the narrow display rule, a display menu open in More stays open as the bar widens, More closes, and Escape goes to the menu's own button", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const bar = { width: 639 };
+  const restore = layOutBar(bar);
+  const view = render(
+    <Bar actions={[pressAction("Mark all read", { more: true })]} narrowDisplayInMore />
+  );
+  try {
+    const { menu } = await openMore(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "View" }));
+    bar.width = 640;
+    sizes.resize();
+    expect(screen.queryByRole("menu", { name: "More" })).toBeNull();
+    const panel = screen.getByRole("dialog", { name: "View" });
+    expect(panel).toContainElement(document.activeElement as HTMLElement);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(within(row()).getByRole("button", { name: "View" })).toHaveFocus();
+  } finally {
+    view.unmount();
     restore();
     sizes.restore();
   }
@@ -778,6 +857,78 @@ test("an action that moves into More as the window narrows the bar hands the foc
   }
 });
 
+for (const { display, focus, name, resized } of [
+  { focus: "on More", name: "Save view", resized: true },
+  { focus: "in the open menu of More", name: "Save view", resized: true },
+  { display: true, focus: "in the open menu of More", name: "View", resized: true },
+  { focus: "on More", name: undefined, resized: false },
+]) {
+  test(`${resized ? "a window that widens the bar" : "a bar that widens alone"} takes More away and hands a focus ${focus} to ${name ?? "nothing"}`, async () => {
+    const user = userEvent.setup();
+    const sizes = installResizeObserver();
+    const bar = { width: 390 };
+    const restore = layOutBar(bar);
+    const view = render(
+      <Bar actions={[saveView(), pressAction("New document")]} narrowDisplayInMore={display} />
+    );
+    let restoreWindow = () => {};
+    try {
+      if (focus === "on More") {
+        act(() => within(row()).getByRole("button", { name: "More" }).focus());
+      } else {
+        const { menu } = await openMore(user);
+        await user.keyboard("{End}");
+        expect(within(menu).getByRole("menuitem", { name: "New document" })).toHaveFocus();
+      }
+      bar.width = 1280;
+      if (resized) restoreWindow = resizeWindow(window.innerWidth + 400);
+      sizes.resize();
+      expect(within(row()).queryByRole("button", { name: "More" })).toBeNull();
+      expect(document.activeElement).toBe(
+        name === undefined ? document.body : within(row()).getByRole("button", { name })
+      );
+    } finally {
+      view.unmount();
+      restoreWindow();
+      restore();
+      sizes.restore();
+    }
+  });
+}
+
+test("a window that widens the bar takes More away, and View, open in it, stays open with the focus, which goes nowhere on the way", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const bar = { width: 390 };
+  const restore = layOutBar(bar);
+  const view = render(<Bar actions={[]} narrowDisplayInMore />);
+  let restoreWindow = () => {};
+  const focused: EventTarget[] = [];
+  const note = ({ target }: Event) => {
+    if (target !== null) focused.push(target);
+  };
+  try {
+    const { menu } = await openMore(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "View" }));
+    document.addEventListener("focusin", note);
+    bar.width = 1280;
+    restoreWindow = resizeWindow(window.innerWidth + 400);
+    sizes.resize();
+    expect(within(row()).queryByRole("button", { name: "More" })).toBeNull();
+    const panel = screen.getByRole("dialog", { name: "View" });
+    expect(panel).toContainElement(document.activeElement as HTMLElement);
+    expect(focused).toEqual([document.activeElement as HTMLElement]);
+    await user.keyboard("{Escape}");
+    expect(within(row()).getByRole("button", { name: "View" })).toHaveFocus();
+  } finally {
+    document.removeEventListener("focusin", note);
+    view.unmount();
+    restoreWindow();
+    restore();
+    sizes.restore();
+  }
+});
+
 test("an action that moves into More at a viewport whose resize event is still to come hands the focus to More", () => {
   const sizes = installResizeObserver();
   const bar = { width: 1280 };
@@ -996,6 +1147,65 @@ test("a chip taken off in the trigger's panel hands the focus to the next chip, 
   }
 });
 
+const PLACES = ["Berth", "Crane", "Depot"];
+
+function PickedPlaces({ firstDrawn }: { readonly firstDrawn: boolean }): ReactNode {
+  const [picked, setPicked] = useState<readonly string[]>([]);
+  const [listed, setListed] = useState<string | null>(null);
+  return (
+    <Bar
+      narrowings={[]}
+      trigger={{
+        children: () => (
+          <div>
+            {firstDrawn ? <span>Pick a place</span> : null}
+            {PLACES.filter((place) => !picked.includes(place)).map((place) => (
+              <MultiSelect
+                emptyMessage="No side matches that."
+                key={place}
+                label={place}
+                mode="single"
+                onOpenChange={(open) => setListed(open ? place : null)}
+                onPick={() => setPicked((before) => [...before, place])}
+                open={listed === place}
+                options={["North", "South"]}
+                searchLabel="Search sides"
+              />
+            ))}
+          </div>
+        ),
+        onOpenChange: () => undefined,
+        open: true,
+        stacked: true,
+      }}
+    />
+  );
+}
+
+for (const firstDrawn of [false, true]) {
+  test(`a list in the trigger's panel that its own pick takes away hands the focus to the list now at its place, ${firstDrawn ? "with words" : "with nothing"} drawn before it`, async () => {
+    const user = userEvent.setup();
+    const view = render(<PickedPlaces firstDrawn={firstDrawn} />);
+    try {
+      const panel = screen.getByRole("dialog", { name: "Filter" });
+      const list = (name: string) => within(panel).getByRole("button", { name });
+      const pickIn = async (name: string) => {
+        const taken = list(name);
+        act(() => taken.focus());
+        await user.keyboard("{Enter}");
+        await user.keyboard("South{Enter}");
+        expect(taken.isConnected).toBe(false);
+      };
+      await pickIn("Berth");
+      expect(list("Crane")).toHaveFocus();
+      await pickIn("Crane");
+      expect(list("Depot")).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("the slots are drawn in the bar's own order, whatever order the page names them in", () => {
   const view = render(<Bar />);
   try {
@@ -1063,15 +1273,18 @@ function ChipsBar({
   names,
   query = "",
   searchGivesWay = false,
+  takesAlong = {},
 }: {
   held?: () => Promise<void>;
   names: readonly string[];
   query?: string;
   searchGivesWay?: boolean;
+  takesAlong?: Readonly<Record<string, string>>;
 }) {
   const [on, setOn] = useState(names);
   const [going, setGoing] = useState<string>();
-  const takeOff = (name: string) => setOn((chips) => chips.filter((each) => each !== name));
+  const takeOff = (name: string) =>
+    setOn((chips) => chips.filter((each) => each !== name && each !== takesAlong[name]));
   return (
     <>
       <ControlRow
@@ -1199,6 +1412,7 @@ test("Delete on a chip's link beside its remove control takes nothing off and fo
             remove,
           },
         ]}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
         trigger={{
           children: () => null,
           count: 1,
@@ -1354,6 +1568,36 @@ test("chips past the line's room are drawn behind one +N more, named for what it
   }
 });
 
+test("a focused chip taken off the line by a key hands the focus to a chip that stays there, where the next chip is too wide for the room", async () => {
+  const user = userEvent.setup();
+  const widths = { Alpha: 100, Beta: 100, Gamma: 140, Delta: 100, Epsilon: 100 };
+  for (const key of ["{Delete}", "{Enter}", " "]) {
+    const restore = layOutLine({ width: 300 }, widths);
+    const view = render(<ChipsBar names={Object.keys(widths)} />);
+    try {
+      expect(lineChips()).toEqual(["Alpha", "Beta"]);
+      act(() => chip("Beta").focus());
+      await user.keyboard(key);
+      expect([key, lineChips(), focusName()]).toEqual([key, ["Alpha"], "Remove Alpha filter"]);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+});
+
+test("a drawn bar whose other controls leave the chips no width at all draws +N more alone", () => {
+  const restore = layOutLine({ width: 0 }, FOUR, { width: 912 });
+  const view = render(<ChipsBar names={["Alpha", "Beta"]} />);
+  try {
+    expect(lineChips()).toEqual([]);
+    expect(screen.getByRole("button", { name: "2 more filters" })).toBeVisible();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("a typed Inbox query keeps its room as filter chips move into more", () => {
   const query = "a long search query";
   const restore = layOutLine(
@@ -1460,6 +1704,26 @@ test("the panel's last chip taken off closes the panel, and the focus goes to th
   }
 });
 
+test("a chip taken off at the end of the panel that takes the chip before it along leaves the focus on the panel's new last chip", async () => {
+  const user = userEvent.setup();
+  const restore = layOutLine({ width: 300 }, { ...FOUR, Epsilon: 100, Zeta: 100 });
+  const view = render(
+    <ChipsBar
+      names={["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"]}
+      takesAlong={{ Zeta: "Epsilon" }}
+    />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "4 more filters" }));
+    await user.click(chip("Zeta"));
+    expect(panelChips("2 more filters")).toEqual(["Gamma", "Delta"]);
+    expect(focusName()).toBe("Remove Delta filter");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("a line that widens takes back the chips that now fit, and one that narrows hands them to +N more again", () => {
   const sizes = installResizeObserver();
   const room = { width: 300 };
@@ -1475,6 +1739,164 @@ test("a line that widens takes back the chips that now fit, and one that narrows
     sizes.resize();
     expect(lineChips()).toEqual(["Alpha", "Beta"]);
     expect(screen.getByRole("button", { name: "2 more filters" })).toHaveTextContent("+2 more");
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("a focused chip that folds into +N more hands the focus to +N more when the reader's key or window narrows the line, and to nothing when the line narrows by itself", async () => {
+  for (const [by, focused, width, focus] of [
+    ["a key", "Delta", 300, "2 more filters"],
+    ["a key, in a frame drawn once its press is over", "Delta", 300, "2 more filters"],
+    ["the window", "Delta", 300, "2 more filters"],
+    ["the window, once +N more is measured", "Gamma", 360, "2 more filters"],
+    ["the line alone", "Delta", 300, "the page"],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 440 };
+    const restore = layOutLine(room, FOUR);
+    const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} />);
+    let restoreWindow = () => {};
+    try {
+      act(() => chip(focused).focus());
+      if (by.startsWith("a key")) act(() => armBarFor(document.activeElement));
+      if (by.endsWith("press is over")) {
+        await afterFrameAndTasks();
+        expect(pressArmed()).toBe(false);
+      }
+      room.width = width;
+      if (by.startsWith("the window")) restoreWindow = resizeWindow(window.innerWidth - 140);
+      sizes.resize();
+      expect(lineChips()).toEqual(["Alpha", "Beta"]);
+      await afterFrameAndTasks();
+      expect([by, focusName()]).toEqual([by, focus]);
+    } finally {
+      view.unmount();
+      restoreWindow();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("a focused chip that a change of the chips folds away hands the focus to nothing, also after a key of the reader's whose press is over", async () => {
+  const drawn = (names: readonly string[]) => (
+    <Bar chips={names.map((label) => ({ label, remove: () => undefined }))} />
+  );
+  const before = ["Alpha", "Beta", "Gamma", "Delta"];
+  for (const [change, width] of [
+    ["a chip joins and leaves the focused one no room", 430],
+    ["a chip joins, and +1 more, once measured, takes the focused one's room", 440],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 460 };
+    const restore = layOutLine(room, { ...FOUR, Epsilon: 100 });
+    const view = render(drawn(before));
+    try {
+      act(() => chip("Delta").focus());
+      act(() => armBarFor(document.activeElement));
+      room.width = width;
+      sizes.resize();
+      await afterFrameAndTasks();
+      expect([change, pressArmed(), focusName()]).toEqual([change, false, "Remove Delta filter"]);
+      view.rerender(drawn([...before, "Epsilon"]));
+      expect([change, lineChips()]).toEqual([change, ["Alpha", "Beta", "Gamma"]]);
+      await afterFrameAndTasks();
+      expect([change, focusName()]).toEqual([change, "the page"]);
+    } finally {
+      view.unmount();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("+N more that goes hands its focus to the last chip in the line when the reader widens the line, and to Filter when they narrow the bar below 640 px", async () => {
+  for (const [change, line, bar, focus] of [
+    ["the line widens", 440, 0, "Remove Delta filter"],
+    ["the bar narrows", 300, 390, "Filter · 4"],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 440 };
+    const row = { width: 0 };
+    const restore = layOutLine(room, FOUR, row);
+    const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} />);
+    const step = async (measure: () => void) => {
+      act(() => armBarFor(document.activeElement));
+      measure();
+      sizes.resize();
+      await afterFrameAndTasks();
+      return focusName();
+    };
+    try {
+      act(() => chip("Delta").focus());
+      expect([change, await step(() => (room.width = 300))]).toEqual([change, "2 more filters"]);
+      const after = await step(() => {
+        room.width = line;
+        row.width = bar;
+      });
+      expect([change, after]).toEqual([change, focus]);
+    } finally {
+      view.unmount();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("the focus that the bar hands to +N more, to Filter or to More asks for no scroll", () => {
+  for (const [from, bar, to] of [
+    ["Remove Delta filter", 0, "2 more filters"],
+    ["Remove Delta filter", 390, "Filter · 4"],
+    ["New document", 390, "More"],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 440 };
+    const row = { width: 0 };
+    const restore = layOutLine(room, FOUR, row);
+    const view = render(
+      <Bar
+        chips={Object.keys(FOUR).map((label) => ({ label, remove: () => undefined }))}
+        narrowings={Object.keys(FOUR)}
+      />
+    );
+    const button = (name: string) => screen.getByRole("button", { name });
+    act(() => button(from).focus());
+    const moves = watchMoves();
+    try {
+      act(() => armBarFor(document.activeElement));
+      room.width = 300;
+      row.width = bar;
+      sizes.resize();
+      expect(button(to)).toHaveFocus();
+      expect([to, moves.focused.map(({ options }) => options), moves.scrolled.length]).toEqual([
+        to,
+        [{ preventScroll: true }],
+        0,
+      ]);
+    } finally {
+      moves.restore();
+      view.unmount();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("a focused chip hands the focus to Filter when the reader's key narrows the bar below 640 px", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 1280 };
+  const restore = layOutBar(bar);
+  const view = render(<Bar />);
+  try {
+    act(() => chip("Type: Question").focus());
+    act(() => armBarFor(document.activeElement));
+    bar.width = 390;
+    sizes.resize();
+    expect(queryChip("Type: Question")).toBeNull();
+    expect(within(row()).getByRole("button", { name: "Filter · 1" })).toHaveFocus();
   } finally {
     view.unmount();
     restore();
@@ -1516,6 +1938,7 @@ test("a chip given a link is one chip of the line with its link, as the Inbox's 
           { label: "Type: Question", remove: () => undefined },
           { label: "Urgency: High", remove: () => undefined },
         ]}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
       />
     </MemoryRouter>
   );
@@ -1809,9 +2232,13 @@ test("on a phone the row draws the page's bar in its first line's place, and its
     const panel = screen.getByRole("dialog", { name: "Options" });
     expect(options).toHaveAttribute("aria-expanded", "true");
     expect(options).toHaveAttribute("aria-controls", panel.id);
-    expect(panel.parentElement).toBe(document.body);
-    expect(row().contains(panel)).toBe(false);
-    expectSameElements(Array.from(row().children), [bar]);
+    expect(view.container.contains(panel)).toBe(false);
+    expectSameElements(
+      Array.from(row().children).filter(
+        (each) => !each.matches("[data-base-ui-focus-guard], span[aria-owns]")
+      ),
+      [bar]
+    );
     const line = panel.lastElementChild;
     expect(line).not.toBeNull();
     expect(document.querySelectorAll('[data-control="control-row"]')).toHaveLength(1);
@@ -1896,7 +2323,7 @@ test("on a phone the main action follows Options in the bar, filled and drawn as
     const main = screen.getByRole("button", { name: "Create" });
     const options = screen.getByRole("button", { name: "Options" });
     expectSameElements(within(row()).getAllByRole("button"), [options, main]);
-    expect(main).toHaveClass(primaryButtonBg);
+    expect(main).toHaveClass("bg-primary");
     expect(main).toHaveTextContent(/^$/);
     await user.click(main);
     expect(onPress).toHaveBeenCalledTimes(1);

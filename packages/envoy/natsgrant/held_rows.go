@@ -6,16 +6,27 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func operatorHeldRows() []string {
-	return []string{
-		bus.NotificationsHoldBarrier,
-		bus.MailboxHoldBarrier,
-		native.AgentInputCutSubject,
-		jsAPI + "STREAM.MSG.GET." + bus.Stream,
-		bus.RoleLeaseAccountsMovedKey,
+	rows := append([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, RoleMailBarriers()...)
+	for n := range topology.RoleMailStreams {
+		rows = append(rows, jsAPI+"STREAM.PURGE."+n.Name())
 	}
+	return append(rows,
+		native.AgentInputCutSubject,
+		bus.RoleLeaseAccountsMovedKey,
+	)
+}
+
+// RoleMailBarriers is the barrier of each stream of role mail, which the held operator alone publishes.
+func RoleMailBarriers() []string {
+	var barriers []string
+	for n := range topology.RoleMailStreams {
+		barriers = append(barriers, n.HoldBarrier())
+	}
+	return barriers
 }
 
 func heldPublishStream(subject string) string {
@@ -24,6 +35,11 @@ func heldPublishStream(subject string) string {
 		return bus.Stream
 	case bus.MailboxHoldBarrier:
 		return native.MailboxStream
+	}
+	for n := range topology.RoleMailStreams {
+		if subject == n.HoldBarrier() {
+			return n.Name()
+		}
 	}
 	return ""
 }
@@ -53,7 +69,7 @@ func heldEntryStream(entry string) string {
 		return kvStream + tokens[1]
 	case strings.HasPrefix(entry, "$JS.SNAPSHOT."):
 		at = 3
-	case strings.HasPrefix(entry, jsAPI+"STREAM.MSG."), strings.HasPrefix(entry, jsAPI+"CONSUMER.MSG."):
+	case strings.HasPrefix(entry, jsAPI+"STREAM.MSG."), strings.HasPrefix(entry, jsAPI+"STREAM.LEADER."), strings.HasPrefix(entry, jsAPI+"CONSUMER.MSG."):
 		at = 5
 	case strings.HasPrefix(entry, jsAPI+"STREAM."), strings.HasPrefix(entry, jsAPI+"CONSUMER."), strings.HasPrefix(entry, jsAPI+"DIRECT."):
 		at = 4
@@ -71,7 +87,8 @@ func heldEntryStream(entry string) string {
 // OperatorHeldIn is the part of Operator(held) that an operator user of a store account holds, for
 // the streams the account stores: each entry that names one of streams (heldEntryStream), and each
 // entry that names no stream (operatorHeldShared), in Operator(held)'s order. Given every stream
-// Operator(held) names, it is Operator(held). An entry that names a stream of another account is
+// Operator(held) names, it is Operator(held) without CatchupOperatorCalls, which the read service
+// answers in none of these accounts. An entry that names a stream of another account is
 // never in it, so the barrier stream's create and delete sit only with the account that stores
 // that stream. It keeps Operator(held)'s denies and applies the role-lease rule with its held-row
 // exception for every key itself (withRoleLeaseKeyDeny), as operatorGrant does under a hold.
@@ -86,6 +103,20 @@ func OperatorHeldIn(streams []string) Permissions {
 		return stream == "" || !slices.Contains(streams, stream)
 	})
 	return withRoleLeaseKeyDeny(WithFlowControlDeny(held), RoleLeaseKeys())
+}
+
+// OperatorReleasedIn is the grant of an operator user of a store account on the servers of natslayout's
+// StepNative, which have no hold, for the streams the account stores: the state of each and of its consumers,
+// and the delete of each that is the role service's (RoleServiceStores). No call of it reads a message.
+func OperatorReleasedIn(streams []string) Permissions {
+	publish := []string{jsAPI + "INFO"}
+	for _, stream := range streams {
+		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"CONSUMER.LIST."+stream, jsAPI+"CONSUMER.INFO."+stream+".*")
+		if slices.Contains(RoleServiceStores(), stream) {
+			publish = append(publish, jsAPI+"STREAM.DELETE."+stream)
+		}
+	}
+	return operatorGrant(OperatorPhaseReleased, publish)
 }
 
 // MoveSourceRows are the rows the held operator's user needs in the account a layout step's move

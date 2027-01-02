@@ -130,14 +130,19 @@ export function installResizeObserver(): ResizeControl {
     }
 
     disconnect(): void {
+      this.targets.length = 0;
       live.delete(this);
     }
 
     observe(target: Element): void {
-      this.targets.push(target);
+      if (!this.targets.includes(target)) this.targets.push(target);
+      live.add(this);
     }
 
-    unobserve(): void {}
+    unobserve(target: Element): void {
+      const at = this.targets.indexOf(target);
+      if (at !== -1) this.targets.splice(at, 1);
+    }
   }
 
   globalThis.ResizeObserver = ObserverStub;

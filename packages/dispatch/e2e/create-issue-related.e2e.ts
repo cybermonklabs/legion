@@ -3,19 +3,23 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { RELATED_DEBOUNCE_MS } from "../web/src/features/issue/related-timing";
 import { createIssue, createProject } from "./api";
-import { expect, type Locator, type Page, test } from "./test";
+import { searchable } from "./search";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
-const relatedRoute = /\/api\/v1\/projects\/[^/]+\/related(\?|$)/u;
+const relatedRoute = /\/api\/v2\/projects\/[^/]+\/related-searches$/u;
 
 const astrolabeTitle = "Astrolabe drift spoils the mooring calibration";
 const zeppelinTitle = "Zeppelin ballast valve sticks in the cold";
 
+function checkedTitle(request: Request): string {
+  return (request.postDataJSON() as { title: string }).title;
+}
+
 function checkFor(page: Page, word: string): Promise<unknown> {
   return page.waitForResponse(
     (response) =>
-      relatedRoute.test(response.url()) &&
-      (new URL(response.url()).searchParams.get("title") ?? "").includes(word)
+      relatedRoute.test(response.url()) && checkedTitle(response.request()).includes(word)
   );
 }
 
@@ -35,6 +39,8 @@ async function seedProject(): Promise<{ astrolabe: string; zeppelin: string }> {
     spec: "The zeppelin's ballast valve sticks below freezing.",
     title: zeppelinTitle,
   });
+  await searchable(astrolabeTitle, "issue", astrolabe.key);
+  await searchable(zeppelinTitle, "issue", zeppelin.key);
   return { astrolabe: astrolabe.key, zeppelin: zeppelin.key };
 }
 
@@ -45,6 +51,7 @@ async function openCreateDialog(
   await page.keyboard.press("c");
   const dialog = page.getByRole("dialog", { name: "Create issue" });
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /^Project CORE\b/u })).toBeVisible();
   const title = dialog.getByRole("textbox", { name: "Title" });
   await expect(title).toBeFocused();
   return { dialog, related: dialog.getByRole("region", { name: "Related items" }), title };
@@ -75,6 +82,7 @@ test("a title checked before an issue was filed is checked again, not answered f
       spec: "The astrolabe drifts while the mooring mast is calibrated.",
       title: draft,
     });
+    await searchable(draft, "issue", filed.key);
 
     const second = await openCreateDialog(page);
     await second.title.fill(draft);
@@ -89,13 +97,18 @@ const phone = { height: 667, width: 375 };
 
 async function seedCrowdedProject(): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
+  const keys: string[] = [];
   for (let index = 0; index < 4; index += 1) {
-    await createIssue({
+    const issue = await createIssue({
       force: true,
       project: "CORE",
       spec: `Astrolabe drift ${index} spoils the mooring calibration of the quadrant bezel and the sextant mirror, read against the chronometer every watch.`,
       title: `Astrolabe drift ${index} spoils the mooring calibration of the quadrant bezel and the sextant mirror assembly`,
     });
+    keys.push(issue.key);
+  }
+  for (const key of keys) {
+    await searchable("Astrolabe drift", "issue", key);
   }
 }
 
@@ -217,7 +230,7 @@ test("an answer that arrives after the title changed is not shown for the new ti
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const { promise: firstAsked, resolve: asked } = Promise.withResolvers<string>();
     await page.route(relatedRoute, async (route) => {
-      const title = new URL(route.request().url()).searchParams.get("title") ?? "";
+      const title = checkedTitle(route.request());
       if (title.toLowerCase().includes("astrolabe")) {
         asked(title);
         await held;

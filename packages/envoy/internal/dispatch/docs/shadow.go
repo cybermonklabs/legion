@@ -8,20 +8,22 @@ import (
 )
 
 type roomShadow struct {
-	cursor     *roomCursor
-	load       *roomLoad
-	generation int64
-	from       uint64
-	until      uint64
-	repairs    []shadowRepair
-	logger     *slog.Logger
+	cursor         *roomCursor
+	load           *roomLoad
+	generation     int64
+	othersMeasured int64
+	from           uint64
+	until          uint64
+	repairs        []shadowRepair
+	logger         *slog.Logger
 
-	mu       sync.Mutex
-	doc      *crdt.Doc
-	markdown *string
-	rendered bool
-	repaired int
-	released bool
+	mu        sync.Mutex
+	doc       *crdt.Doc
+	markdown  *string
+	installed bool
+	rendered  bool
+	repaired  int
+	released  bool
 }
 
 type shadowRepair struct {
@@ -33,8 +35,17 @@ func (w *liveWrite) newShadow() *roomShadow {
 	if w.finished || len(w.updates) == 0 || w.fork == nil || (!w.cold && w.point.cursor == nil) {
 		return nil
 	}
-	w.shadow = &roomShadow{doc: w.fork, cursor: w.point.cursor, generation: w.generation, from: w.point.seq}
+	w.shadow = &roomShadow{doc: w.fork, cursor: w.point.cursor, generation: w.generation, othersMeasured: int64(w.versions[0]), from: w.point.seq}
 	return w.shadow
+}
+
+func (sh *roomShadow) unsharedFork() bool {
+	if sh == nil {
+		return true
+	}
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	return !sh.installed || (sh.released && !sh.rendered)
 }
 
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
@@ -49,7 +60,7 @@ func (s *Service) installShadowLocked(room string, state *roomState, shadow *roo
 				return
 			}
 			shadow.cursor = s.cursorOf(live)
-		} else if loading, ok := s.roomLoads.Load(room); ok {
+		} else if loading, ok := s.roomLoads.Load(room); ok && s.roomHeld(room) {
 			shadow.load = loading.(*roomLoad)
 		}
 		if shadow.cursor == nil && shadow.load == nil {
@@ -57,6 +68,9 @@ func (s *Service) installShadowLocked(room string, state *roomState, shadow *roo
 			return
 		}
 	}
+	shadow.mu.Lock()
+	shadow.installed = true
+	shadow.mu.Unlock()
 	shadow.logger = s.logger
 	state.shadow = shadow
 }
@@ -162,23 +176,25 @@ func (s *Service) closeShadow(write *liveWrite) {
 }
 
 type storedClass struct {
-	changed bool
-	credit  *UpdateCredit
+	changed        bool
+	credit         *UpdateCredit
+	othersMeasured int64
 }
 
 func storedClasses(room string, window shadowWindow, classes []*queuedClass) []storedClass {
 	stored := make([]storedClass, len(classes))
 	for index, class := range classes {
-		stored[index] = storedClass{changed: class.contentChanged, credit: class.credit}
+		stored[index] = storedClass{changed: class.contentChanged, credit: class.credit, othersMeasured: class.othersMeasured}
 		if window.shadow == nil || !window.provisional(class.cursor, class.seq) {
 			continue
 		}
 		changed := window.shadow.measure(room, class, window.repairs)
+		stored[index].othersMeasured = min(class.othersMeasured, window.shadow.othersMeasured)
 		switch {
 		case !changed:
-			stored[index] = storedClass{}
+			stored[index].changed, stored[index].credit = false, nil
 		case !class.contentChanged:
-			stored[index] = storedClass{changed: true, credit: class.roomCredit}
+			stored[index].changed, stored[index].credit = true, class.roomCredit
 		}
 	}
 	return stored

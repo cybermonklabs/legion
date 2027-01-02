@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -43,8 +44,12 @@ func (r *idleWakeRig) defineChecker(issue idleRigIssue) {
 func (r *idleWakeRig) defineCheckerOverAStoppedRole(issue idleRigIssue) {
 	r.t.Helper()
 	r.defineChecker(issue)
-	idleRigEventually(r.t, "the restarted daemon's boot to start the stopped role of "+issue.key+" again", func() bool {
-		return idleRigWorking(r.api.claim(r.token(issue)))
+	token := r.token(issue)
+	if status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true); status/100 != 2 {
+		r.t.Fatalf("the operator's retry of %s = %d %s", token, status, body)
+	}
+	idleRigEventually(r.t, "the retry of the stopped role of "+issue.key+" to start it again", func() bool {
+		return idleRigWorking(r.api.claim(token))
 	})
 	r.stopRole(issue)
 }

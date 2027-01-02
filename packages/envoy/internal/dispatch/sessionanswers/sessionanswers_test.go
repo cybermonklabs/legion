@@ -3,16 +3,18 @@ package sessionanswers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,20 +25,22 @@ import (
 
 const serverVisibility = `{"all":true}`
 
+var legacyReader, commandReader = readerFlags{}, readerFlags{commandOutcomes: true}
+
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.MainEager, which makes the answers fixture's template (answersTemplate) and the message
-// deliveries' template (messageDeliveriesTemplate) before the tests, so the tests that clone them
-// pay for none of their writes.
+// storetest.MainEager, which makes the answers fixture's template (answersTemplate) before the
+// tests, so the tests that clone it pay for none of its writes.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	storetest.SetDefaultDecorators(asof.Decorate)
-	os.Exit(storetest.MainEager(m, answersTemplate, messageDeliveriesTemplate))
+	os.Exit(storetest.MainEager(m, answersTemplate))
 }
 
-// A message the listener stored for a session that is not running (state 'queued') is a person's
+// A post the listener stored for a session that is not running (state 'queued') is a person's
 // words the session owes an answer for exactly as a sent one is: it reaches that session when it
-// runs again, so both delivery arms read the two states alike (INFRA-626). An attempt that
-// failed, and one still pending, reach nobody and are left out.
+// runs again, so the delivery arm reads the two states alike. An attempt that failed, and one
+// still pending, reach nobody and are left out. The base writes the message, which the bridge
+// carries to the comment of the same id, and the list reads that comment once.
 func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -57,84 +61,94 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			`, messageID, state); err != nil {
 				t.Fatalf("seed the %s delivery: %v", state, err)
 			}
-			items, err := List(ctx, database.Pool, *model.ServerViewer, "reader-"+state, time.Now().Add(-time.Hour), false)
+			items, err := List(ctx, database.Pool, *model.ServerViewer, "reader-"+state, time.Now().Add(-time.Hour), false, false)
 			if err != nil {
 				t.Fatalf("list what reached the session: %v", err)
 			}
 			if len(items) != want {
 				t.Fatalf("a %s delivery listed %d items, want %d: %#v", state, len(items), want, items)
 			}
-			if want == 1 && (items[0].Kind != "message" || items[0].ID != messageID) {
-				t.Fatalf("a %s delivery listed %#v, want message %s", state, items[0], messageID)
+			if want == 1 && (items[0].Kind != model.SessionAnswerKindComment || items[0].ID != messageID) {
+				t.Fatalf("a %s delivery listed %#v, want comment %s", state, items[0], messageID)
 			}
 		})
 	}
 }
 
+// A message sent again after this build took over has a receipt of each kind: message.delivery of its first attempt and
+// comment.delivery of its second. The list holds it once.
+func TestAMessageWithAReceiptOfEachKindIsListedOnce(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at, again := f.now.Add(-time.Hour), f.now.Add(-30*time.Minute)
+	target := "session:" + answersReader
+	sent := f.message(fixtureMessage{author: alice, body: "Look at the log.", target: &target, at: at})
+	f.messageCreated(sent)
+	f.messageDelivery(sent, answersReader, "steer", "sent", at)
+	f.exec(`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, created_at)
+		values ($1, $2, 2, 'steer', $3, 'sent', $4, $5)
+	`, sent.ID, target, answersReader, f.encode(alice), again)
+	f.event(sent.owner, "comment.delivery", relay, model.CommentDeliveryEventPayload{
+		CommentID: sent.ID, Target: target, Attempt: 2, Delivery: "steer", SessionID: new(answersReader), State: "sent",
+	}, again)
+	f.send()
+	for name, ctx := range map[string]context.Context{
+		"in the present": t.Context(), "at a cut after both attempts": asof.WithCut(t.Context(), asof.CutAt(f.now)),
+	} {
+		items, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-2*time.Hour), false, false)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(items) != 1 || items[0].ID != sent.ID || items[0].Kind != model.SessionAnswerKindComment {
+			t.Errorf("%s the list holds %+v, want comment %s once", name, items, sent.ID)
+		}
+	}
+}
+
 func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 	t.Parallel()
-	for _, topic := range []string{agentTopic(answersReader), "notifications.dispatch.agent.AN.session-reader"} {
-		t.Run(topic, func(t *testing.T) {
-			f := newCommandAnswersFixture(t)
-			f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
-			at := f.now.Add(-time.Hour)
-			f.issue("AN-1", 1, "An issue from a seed", nil, nil)
-			issue := f.ask(issueOwner("AN-1"), alice, "What did the issue import find?", at)
-			// The import keeps older post history; the document row itself has the import time.
-			document := f.document(nil, "imported", "Imported notes", answersReader)
-			doc := f.ask(document.owner(), alice, "What did the document import find?", at)
-			const fileID = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"
-			f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
+	f := newCommandAnswersFixture(t)
+	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
+	topic := agentTopic(answersReader)
+	at := f.now.Add(-time.Hour)
+	f.issue("AN-1", 1, "An issue from a seed", nil, nil)
+	issue := f.ask(issueOwner("AN-1"), alice, "What did the issue import find?", at)
+	// The import keeps older post history; the document row itself has the import time.
+	document := f.document(nil, "imported", "Imported notes", answersReader)
+	doc := f.ask(document.owner(), alice, "What did the document import find?", at)
+	const fileID = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"
+	f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
 		values ($1, $2, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
-				fileID, answersReader)
-			conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What did the conversation import find?", at)
-			f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
-			f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
-			f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
-			f.send()
+		fileID, answersReader)
+	conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What did the conversation import find?", at)
+	f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
+	f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
+	f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
+	f.send()
 
-			cut := asof.CutAt(at.Add(2 * time.Second))
-			for _, tc := range []struct {
-				name   string
-				viewer model.Viewer
-				want   map[string]string
-			}{
-				{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}},
-					map[string]string{issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report."}},
-				{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
-					map[string]string{conversation.ID: "A conversation report."}},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
-					if err != nil {
-						t.Fatal(err)
-					}
-					got := make(map[string]string, len(items))
-					for _, item := range items {
-						got[item.ID] = item.Text
-					}
-					if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
-						t.Fatalf("got answers %v, want %v", got, tc.want)
-					}
-				})
+	cut := asof.CutAt(at.Add(2 * time.Second))
+	for _, tc := range []struct {
+		name   string
+		viewer model.Viewer
+		want   map[string]string
+	}{
+		{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}},
+			map[string]string{issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report."}},
+		{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
+			map[string]string{conversation.ID: "A conversation report."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false, false)
+			if err != nil {
+				t.Fatal(err)
 			}
-			f.exec(`update events set published_at = $1 where type = 'ask.answered' and payload->>'id' in ($2, $3)`,
-				cut.Time().Add(time.Second), issue.ID, doc.ID)
-			f.send()
-			for _, viewer := range []struct {
-				person string
-				sees   []string
-				want   error
-			}{
-				{"alice", []string{"AN"}, ErrPublicationAtCutUnknown},
-				{"bob", nil, nil},
-			} {
-				_, err := List(asof.WithCut(t.Context(), cut), f.database.Pool,
-					model.Viewer{Person: viewer.person, Open: true, AnyPrivate: true, Sees: viewer.sees},
-					answersReader, at.Add(-time.Minute), false)
-				if !errors.Is(err, viewer.want) {
-					t.Errorf("%s's publication check answered %v, want %v", viewer.person, err, viewer.want)
-				}
+			got := make(map[string]string, len(items))
+			for _, item := range items {
+				got[item.ID] = item.Text
+			}
+			if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
+				t.Fatalf("got answers %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -182,7 +196,7 @@ func TestTheListShowsAViewerOnlyTheItemsItSeesOnDispatchsFormAsOnTheTopic(t *tes
 					map[string]string{conversation.ID: "A conversation report."}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					items, err := List(t.Context(), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+					items, err := List(t.Context(), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false, false)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -199,18 +213,16 @@ func TestTheListShowsAViewerOnlyTheItemsItSeesOnDispatchsFormAsOnTheTopic(t *tes
 	}
 }
 
-// Targeted (model.SessionAnswer.Targeted) marks every message the session's own delivery reached,
-// whatever its target names: a person's direct message the listener sent, a message on an issue
-// sent to the session that the listener stored while the session did not run (queued), the
-// session's broadcast copy, whose target is its recipient, a message sent to a role the session
-// holds (role:<name>), on an issue and on none, with a person's reply in each of those threads,
-// which takes its root's target, and a message whose target is another session that a delivery
-// to this one lists all the same. No route stores a message on no issue for a role, but the list
-// reads a delivery whatever its message's target, so the rows stand for one. A message on the
-// issue routed to the session that names no target, and a comment, reached it through the route
-// alone and carry no mark. Each session's list marks its own: the other recipient's copy is marked
-// in that recipient's list and is in none of the reader's. The read at a cut marks each item as
-// the read of the present does.
+// A reader that does not declare targetedComments is given each message the base delivered to the
+// session as the base gives it, a message marked targeted (model.SessionAnswer.Targeted), whatever
+// its target names: a person's direct message, the session's broadcast copy, a message to another
+// session that a delivery to this one lists all the same, and one on an issue; each sent to the
+// session or to a role the session holds, with a person's reply in the role's thread. A message
+// that reached the session through its issue's route alone, and a comment, come as comments with
+// no mark. The base writes each of these posts but the comment as a message, which the bridge
+// carries to the comment of the same id, and each delivery's receipt as a message.delivery. Each
+// session's list marks its own: the other recipient's copy is marked in that recipient's list and
+// is in none of the reader's. The read at a cut marks each item as the read of the present does.
 func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -219,13 +231,8 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 	f.issue("AN-1", 1, "Routed to the reader", &toReader, nil)
 	f.event(issueOwner("AN-1"), "issue.created", alice, map[string]any{"title": "Routed to the reader", "status": "backlog"}, at.Add(-time.Second))
-	// deliver writes the listener's attempt of m to session in state, with the receipt that dates
-	// that state for a read at a cut (asof's messageDeliveriesShadow).
 	deliver := func(m *writtenMessage, session, state string) {
-		f.messageDelivery(m, session, "btw", state, m.CreatedAt)
-		f.event(m.owner, "message.delivery", m.Author, model.MessageDeliveryEventPayload{
-			MessageID: m.ID, Attempt: 1, Delivery: "btw", SessionID: session, State: state,
-		}, m.CreatedAt)
+		f.baseDelivery(m, session, "btw", state, m.CreatedAt)
 	}
 	written := func(m fixtureMessage, topics ...string) *writtenMessage {
 		message := f.message(m)
@@ -236,14 +243,9 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	deliver(direct, answersReader, "sent")
 	onIssue := written(fixtureMessage{issue: "AN-1", author: alice, body: "Please resize the pool.", target: &toReader, at: at.Add(time.Second)})
 	deliver(onIssue, answersReader, "queued")
-	readerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toReader, at: at.Add(2 * time.Second)})
-	askerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toAsker, at: at.Add(2 * time.Second)})
-	f.exec(`
-		with sent as (
-			insert into broadcasts (author, body, delivery) values ($1, 'Stand down.', 'btw') returning id
-		)
-		update messages set broadcast_id = (select id from sent) where id in ($2::uuid, $3::uuid)
-	`, f.encode(alice), readerCopy.ID, askerCopy.ID)
+	broadcast := f.broadcast(alice, "Stand down.", "btw")
+	readerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toReader, at: at.Add(2 * time.Second), broadcast: broadcast})
+	askerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toAsker, at: at.Add(2 * time.Second), broadcast: broadcast, position: 1})
 	deliver(readerCopy, answersReader, "sent")
 	deliver(askerCopy, answersAsker, "sent")
 	routed := written(fixtureMessage{issue: "AN-1", author: alice, body: "Ship it today.", at: at.Add(3 * time.Second)}, agentTopic(answersReader))
@@ -255,16 +257,11 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	deliver(roleOnIssue, answersReader, "sent")
 	roleReplyOnIssue := written(fixtureMessage{issue: "AN-1", author: alice, body: "The diff is up.", target: &toRole, inReplyTo: roleOnIssue, at: at.Add(7 * time.Second)})
 	deliver(roleReplyOnIssue, answersReader, "sent")
-	roleDirect := written(fixtureMessage{author: alice, body: "Review the queue.", target: &toRole, at: at.Add(8 * time.Second)})
-	deliver(roleDirect, answersReader, "queued")
-	roleDirectReply := written(fixtureMessage{author: alice, body: "Any news on the queue?", target: &toRole, inReplyTo: roleDirect, at: at.Add(9 * time.Second)})
-	deliver(roleDirectReply, answersReader, "sent")
 	f.send()
 
 	readerMarks := map[string]bool{
-		direct.ID: true, onIssue.ID: true, readerCopy.ID: true, elsewhere.ID: true,
-		roleOnIssue.ID: true, roleReplyOnIssue.ID: true, roleDirect.ID: true, roleDirectReply.ID: true,
-		routed.ID: false, comment.ID: false,
+		direct.ID: true, readerCopy.ID: true, elsewhere.ID: true,
+		onIssue.ID: true, roleOnIssue.ID: true, roleReplyOnIssue.ID: true, routed.ID: false, comment.ID: false,
 	}
 	cut := asof.CutAt(at.Add(10 * time.Second))
 	for _, read := range []struct {
@@ -279,13 +276,16 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 		{"the other recipient's list", t.Context(), answersAsker, f.now.Add(-72 * time.Hour), map[string]bool{askerCopy.ID: true}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, read.session, read.since, false)
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, read.session, read.since, false, false)
 			if err != nil {
 				t.Fatal(err)
 			}
 			got := make(map[string]bool, len(items))
 			for _, item := range items {
 				got[item.ID] = item.Targeted
+				if (item.Kind == model.SessionAnswerKindMessage) != item.Targeted {
+					t.Errorf("%s comes as kind %s with targeted %t, want the mark on a message alone", item.ID, item.Kind, item.Targeted)
+				}
 				wire, err := json.Marshal(item)
 				if err != nil {
 					t.Fatal(err)
@@ -302,6 +302,111 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	}
 }
 
+// A post with no issue and no document reaches a session only through an attempt to it, as a direct
+// message did, and no project owns it. So the answers view lists it to that session, as it lists a
+// direct message, though the deployment holds a private project and the session reads no project.
+// Each post is a person's, and the session's own attempt of it is sent or queued: the direct post
+// and the broadcast copy that release 1 writes, and a direct message the base wrote, which the
+// bridge carried and whose attempt release 1's relay sent to the session. A second such message, to
+// another session, is in that session's list alone. A person's comment on the private project's
+// issue reached the session too, and is listed only while the session reads the project. Release 1's relay sent
+// each as a comment, so a reader that does not declare targetedComments is told of comments with no
+// mark, at the present and at a cut.
+func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at := f.now.Add(-time.Hour)
+	const other = "session-other"
+	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
+	f.issue("AN-1", 1, "The private plan", nil, nil)
+	f.event(issueOwner("AN-1"), "issue.created", alice, map[string]any{"title": "The private plan", "status": "backlog"}, at.Add(-time.Second))
+	private := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The plan is ready.", at: at})
+	f.commentCreated(private, agentTopic(answersReader))
+	receipt := func(id, target, session, state string, at time.Time) {
+		f.event(eventOwner{}, "comment.delivery", alice, model.CommentDeliveryEventPayload{
+			CommentID: id, Target: target, Attempt: 1, Delivery: "btw", SessionID: &session, State: state,
+			DirectSessionID: &session,
+		}, at)
+	}
+	direct := func(body string, broadcast *string, state string, at time.Time) string {
+		post := model.Comment{
+			ID: uuid.NewString(), DirectSessionID: new(answersReader), BroadcastID: broadcast, Author: alice, Body: body,
+			CreatedAt: at, Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
+		}
+		var position *int
+		if broadcast != nil {
+			position = new(0)
+		}
+		f.exec(`insert into comments (id, direct_session_id, broadcast_id, broadcast_position, author, body, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7)`, post.ID, answersReader, broadcast, position, f.encode(alice), body, at)
+		f.event(eventOwner{}, "comment.created", alice, model.CommentEventPayload{Comment: post}, at)
+		target := "session:" + answersReader
+		f.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+			values ($1, $2, 1, 'btw', $3, $4, $5)`, post.ID, target, answersReader, state, at)
+		receipt(post.ID, target, answersReader, state, at)
+		return post.ID
+	}
+	carried := func(body, session string, at time.Time) string {
+		target := "session:" + session
+		m := f.message(fixtureMessage{author: alice, body: body, target: &target, at: at})
+		f.messageCreated(m)
+		f.messageDelivery(m, session, "btw", "pending", at)
+		f.exec(`update comment_deliveries set state = 'sent' where comment_id = $1 and attempt = 1`, m.ID)
+		receipt(m.ID, target, session, "sent", at.Add(time.Second))
+		return m.ID
+	}
+	toReader := direct("Are you free?", nil, "sent", at)
+	broadcast := uuid.NewString()
+	f.exec(`insert into broadcasts (id, author, body, delivery, created_at) values ($1, $2, 'Stand down.', 'btw', $3)`,
+		broadcast, f.encode(alice), at.Add(time.Second))
+	readerCopy := direct("Stand down.", &broadcast, "queued", at.Add(time.Second))
+	carriedToReader := carried("Review the queue.", answersReader, at.Add(2*time.Second))
+	carriedToOther := carried("Review the pool.", other, at.Add(3*time.Second))
+	f.send()
+
+	noProject := func(session string) model.Viewer {
+		return model.Viewer{Person: "bob", Session: session, Open: true, AnyPrivate: true}
+	}
+	member := model.Viewer{Person: "alice", Session: answersReader, Open: true, AnyPrivate: true, Sees: []string{"AN"}}
+	cut := asof.CutAt(at.Add(10 * time.Second))
+	for _, when := range []struct {
+		name  string
+		ctx   context.Context
+		since time.Time
+	}{
+		{"at the present", t.Context(), f.now.Add(-72 * time.Hour)},
+		{"at a cut", asof.WithCut(t.Context(), cut), cut.Time().Add(-72 * time.Hour)},
+	} {
+		for _, read := range []struct {
+			name    string
+			viewer  model.Viewer
+			session string
+			want    map[string]bool
+		}{
+			{"the reader's list to the reader that reads no project", noProject(answersReader), answersReader,
+				map[string]bool{toReader: false, readerCopy: false, carriedToReader: false}},
+			{"the reader's list to the reader that reads the private project", member, answersReader,
+				map[string]bool{toReader: false, readerCopy: false, carriedToReader: false, private.ID: false}},
+			{"the other session's list to that session that reads no project", noProject(other), other,
+				map[string]bool{carriedToOther: false}},
+		} {
+			t.Run(read.name+" "+when.name, func(t *testing.T) {
+				items, err := List(when.ctx, f.database.Pool, read.viewer, read.session, when.since, false, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := make(map[string]bool, len(items))
+				for _, item := range items {
+					got[item.ID] = item.Targeted
+				}
+				if !maps.Equal(got, read.want) {
+					t.Errorf("the list marks %v targeted, want %v", got, read.want)
+				}
+			})
+		}
+	}
+}
+
 func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -309,13 +414,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 	target := "session:" + answersReader
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 	f.issue("AN-1", 1, "Not a direct Send", &target, nil)
-	broadcast := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at})
-	f.exec(`
-		with delivery_group as (
-			insert into broadcasts (author, body, delivery) values ($1, '/cost', 'steer') returning id
-		)
-		update messages set broadcast_id = (select id from delivery_group) where id = $2
-	`, f.encode(alice), broadcast.ID)
+	broadcast := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at, broadcast: f.broadcast(alice, "/cost", "steer")})
 	f.commandDelivery(broadcast, 1, commandAttempt{mode: "steer", state: "sent", receiptAt: at})
 	// These are literal examples of what the hosts store, not output produced by the reader.
 	const hardStop = "The message was not sent: this session closed before the command ran."
@@ -473,7 +572,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		}
 	}
 	f.send()
-	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +642,7 @@ func TestCommandReplyOutcomesMatchHostFixture(t *testing.T) {
 		})
 	}
 	f.send()
-	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +688,7 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 		{"once both outcomes are recorded", outcomeAt, [2]model.SessionAnswerCommandOutcome{"ran", "not_sent"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, *model.ServerViewer, answersReader, tc.at.Add(-72*time.Hour), true)
+			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, *model.ServerViewer, answersReader, tc.at.Add(-72*time.Hour), true, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -627,6 +726,10 @@ func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
 	f.commentReceipt(failedMention, answersReader, "failed", cut.Add(5*time.Minute))
 	early := mention(answersReader, "sent", since.Add(10*time.Minute), since.Add(-30*time.Minute))
 	mention(answersAsker, "sent", sent, sent)
+	writtenLater := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "@" + answersReader + ", look at this.", at: sent})
+	f.commentCreated(writtenLater)
+	f.commentDelivery(writtenLater, answersReader, "sent", cut.Add(30*time.Minute))
+	f.commentReceipt(writtenLater, answersReader, "sent", sent)
 	failedMessage := f.message(fixtureMessage{author: alice, body: "Are you free?", target: new("session:" + answersReader), at: sent})
 	f.messageCreated(failedMessage)
 	f.messageDelivery(failedMessage, answersReader, "steer", "failed", sent)
@@ -642,10 +745,10 @@ func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
 		ctx  context.Context
 		want []string
 	}{
-		{"at the cut", asof.WithCut(t.Context(), asof.CutAt(cut)), []string{failedMention.ID, failedMessage.ID, early.ID}},
-		{"at the present", t.Context(), []string{early.ID}},
+		{"at the cut", asof.WithCut(t.Context(), asof.CutAt(cut)), []string{failedMention.ID, failedMessage.ID, early.ID, writtenLater.ID}},
+		{"at the present", t.Context(), []string{early.ID, writtenLater.ID}},
 	} {
-		items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+		items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false, false)
 		if err != nil {
 			t.Fatalf("%s: %v", read.name, err)
 		}
@@ -656,201 +759,41 @@ func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
 		slices.Sort(listed)
 		slices.Sort(read.want)
 		if !slices.Equal(listed, read.want) {
-			t.Errorf("%s the answers list %v, want %v (the mention that failed later is %s, the message %s, the mention from before the window %s)",
-				read.name, listed, read.want, failedMention.ID, failedMessage.ID, early.ID)
+			t.Errorf("%s the answers list %v, want %v (the mention that failed later is %s, the message %s, the mention from before the window %s, the mention whose row was written after the cut %s)",
+				read.name, listed, read.want, failedMention.ID, failedMessage.ID, early.ID, writtenLater.ID)
 		}
 	}
 }
 
-// Each statement of the read at a cut can use the same destination index as the present read, but
-// with both bounds of the window: the read of the publication evidence (cutPublicationQuery) and
-// the read of the items (cutQuery). A server viewer can read all projects and sessions, so the
-// evidence needs no owner lookups for such a viewer.
-func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T) {
+// The read of a session's comment deliveries (mentioned, and failed_receipt_ids in a read that
+// marks commands) is a scan of comment_deliveries_session (0146) over the window's range, the
+// session's entries created since an hour before the window's start, never a read of every
+// delivery the session ever received: a long-lived session that receives every broadcast copy
+// holds tens of thousands. A command's attempts are probed by the post's id, never by a read of the
+// session's window for each command. It is explained twice for each read, as the current state
+// decides it (queries) and as of a position (asOfQueries): as the custom plan a statement's first
+// runs get, and as the generic plan Postgres caches for it afterwards, which knows neither the
+// session nor the window's start. The deliveries are 4,000 broadcast copies, each a direct post
+// with its one attempt, over 20 sessions, one an hour back from the database's now.
+func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx := t.Context()
-	const session = "session-reader"
-	topic := contracts.LegacyAgentSubject(session)
-	cut := asof.CutAt(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC))
-	since := cut.Time().Add(-72 * time.Hour)
-	// The target topic has rows just outside both bounds. The window itself contains many
-	// other sessions' events. Only one unconfirmed event matches both index keys, and every other
-	// event is published, as in a deployment's log: with none published, an index on published_at
-	// would be empty, and the cheapest read of any statement that bounds published_at.
-	if _, err := database.Pool.Exec(ctx, `
-		with project as (
-			insert into projects (key, name, default_assignee, visibility)
-			values ('PLAN', 'Plan checks', 'alice', 'private') returning key
-		), issue as (
-			insert into issues (key, project_key, number, title, created_by, rank, created_at)
-			select 'PLAN-1', key, 1, 'Publication plan', '{"kind":"user","id":"alice"}', 'U1',
-				$1::timestamptz - interval '1 hour' from project returning *
-		), issue_event as (
-			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-			select key, 1, 'issue.created', created_by, to_jsonb(issue), false, created_at from issue
-		), message as (
-			insert into messages (issue_key, author, body, created_at)
-			select key, created_by, 'The private publication.', $1 from issue returning *
-		)
-		insert into events (issue_key, type, actor, payload, notify, created_at, published_at, published_destinations, seq)
-		select case when n = 6000 then message.issue_key end, 'message.created', message.author,
-		       case when n = 6000 then to_jsonb(message) else '{}'::jsonb end, false, at.created,
-		       case when n <> 6000 then at.created end,
-		       array[case when n < 6000 or n = 6000 then $3::text else $3 || '-other-' || n % 80 end],
-		       case when n = 6000 then 2 else 0 end
-		from generate_series(0, 17999) n cross join message
-		cross join lateral (select case when n < 3000 then $1::timestamptz - interval '1 microsecond'
-		                                when n < 6000 then $2::timestamptz + interval '1 microsecond'
-		                                else $1::timestamptz end as created) at
-	`, since, cut.Time(), topic); err != nil {
-		t.Fatalf("seed the window and surrounding events: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
-	}
-	const index = "events_person_words_destinations"
-	for _, statement := range []struct {
-		name, sql                      string
-		args                           []any
-		serverEvidence, memberEvidence bool
-	}{
-		{"cutPublicationQuery, server", cutPublicationQuery, []any{since, topic, cut.Time(), serverVisibility}, true, false},
-		{"cutPublicationQuery, member", cutPublicationQuery, []any{since, topic, cut.Time(),
-			`{"person":"alice","open":true,"private":true,"sees":["PLAN"]}`}, false, true},
-		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time(), serverVisibility}, false, false},
-	} {
-		bound, err := asof.Bind(statement.sql, cut)
-		if err != nil {
-			t.Fatal(err)
-		}
-		plan, _ := explaintest.AnalyzedPlan(t, ctx, database.Pool, bound, statement.args...)
-		scans := 0
-		ownerRead := false
-		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Index == index && node.Loops > 0 {
-				scans++
-				if node.Loops != 1 || node.Rows != 1 ||
-					!strings.Contains(node.IndexCond, "published_destinations @>") ||
-					!strings.Contains(node.IndexCond, "created_at >=") ||
-					!strings.Contains(node.IndexCond, "created_at <=") {
-					t.Errorf("%s did not read one matching row under both bounds: %+v", statement.name, node)
-				}
-			}
-			ownerRead = ownerRead || (node.Relation == "issues" && node.Loops > 0 && node.Rows == 1)
-			if statement.serverEvidence && node.Relation != "" && node.Relation != "events" {
-				t.Errorf("the publication evidence read %s (%g loops)", node.Relation, node.Loops)
-			}
-		}
-		if scans != 1 {
-			t.Fatalf("%s should scan %s once, got %d:\n%s",
-				statement.name, index, scans, explaintest.Outline(t, plan))
-		}
-		if statement.memberEvidence && !ownerRead {
-			t.Errorf("%s did not read the message's project owner:\n%s", statement.name, explaintest.Outline(t, plan))
-		}
-	}
-	items, err := List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
-	if !errors.Is(err, ErrPublicationAtCutUnknown) || items != nil {
-		t.Fatalf("the unconfirmed event should leave the items unknown, got %#v, %v", items, err)
-	}
-
-	// A resolution that is not a decline is not S1 evidence, even on the exact topic.
-	if _, err := database.Pool.Exec(ctx, `
-		update events set type = 'ask.resolved', payload = '{"resolution":{"kind":"retracted"}}'
-		where created_at = $1 and published_destinations @> array[$2::text]
-	`, since, topic); err != nil {
-		t.Fatalf("replace the one qualifying event with a retraction: %v", err)
-	}
-	items, err = List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
-	if err != nil || items == nil || len(items) != 0 {
-		t.Fatalf("the retraction and out-of-window events should give an empty list, got %#v, %v", items, err)
-	}
-}
-
-// messageDeliveriesTemplate is the template
-// TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange clones. Its Fill
-// (writeMessageDeliveries) writes, freezes and analyzes the deliveries once per test binary, and
-// TestMain names it (storetest.MainEager), so the test clones their pages, their visibility map
-// and their statistics rather than writing and vacuuming them itself.
-var messageDeliveriesTemplate = storetest.Filled{Key: "the message deliveries fixture", Fill: writeMessageDeliveries}
-
-// writeMessageDeliveries is messageDeliveriesTemplate's Fill: one message and 4,000 deliveries of
-// it over 20 sessions, one an hour back from the database's now, as long-lived sessions' histories
-// of broadcast copies, on pages every one of which is all-visible, as autovacuum keeps a
-// production table's: Postgres costs an index-only scan by that share, and with none it reads the
-// same index through a bitmap heap scan. A VACUUM after a plain insert marks a page only once
-// every snapshot in the database sees the insert committed and its commit is flushed, so a server
-// with synchronous_commit off (the seed's commit not yet flushed when VACUUM reaches its pages), or
-// a snapshot older than the seed in this database, such as an autovacuum worker's, leaves none
-// marked. So the seed is written frozen: COPY FREEZE, which writes only into a table its own
-// transaction created or truncated, marks each page all-visible as it fills it, whatever any
-// snapshot or the WAL flush says. The VACUUM then truncates the empty pages COPY's bulk extension
-// leaves past the last row, as many as the server's buffer settings make it, and ANALYZE gathers
-// the statistics. The test reads its window's start off its own clock once the tests run, which
-// moves it by far less than the hour between two rows. Every connection the Fill takes goes back
-// to the store's pool before it returns, its transaction committed or rolled back.
-func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
-	var messageID string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Broadcast.', 'session:session-0')
-		returning id
-	`).Scan(&messageID); err != nil {
-		return fmt.Errorf("seed message: %w", err)
-	}
-	seed, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin the seed: %w", err)
-	}
-	defer seed.Rollback(ctx)
-	if _, err := seed.Exec(ctx, `truncate message_deliveries`); err != nil {
-		return fmt.Errorf("truncate deliveries for the frozen copy: %w", err)
-	}
-	var now time.Time
-	if err := seed.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
-		return fmt.Errorf("read the seed's now: %w", err)
-	}
-	var rows strings.Builder
-	for n := 1; n <= 4000; n++ {
-		fmt.Fprintf(&rows, "%s\t%d\tbtw\tsession-%d\tsent\t%s\n",
-			messageID, n, n%20, now.Add(-time.Duration(n)*time.Hour).Format(time.RFC3339Nano))
-	}
-	if _, err := seed.Conn().PgConn().CopyFrom(ctx, strings.NewReader(rows.String()), `
-		copy message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
-		from stdin (freeze)
-	`); err != nil {
-		return fmt.Errorf("seed deliveries: %w", err)
-	}
-	if err := seed.Commit(ctx); err != nil {
-		return fmt.Errorf("commit the seed: %w", err)
-	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze message_deliveries`); err != nil {
-		return fmt.Errorf("vacuum deliveries: %w", err)
-	}
-	return nil
-}
-
-// The read of a session's message deliveries (S2) is an index-only scan of
-// message_deliveries_session_taken (20261114081435) over the window's range, the session's entries
-// created since an hour before the window's start, never a read of every delivery the session ever
-// received: through message_deliveries_session (0051), or through the window's own index by the
-// session alone. It is explained twice: as the custom plan a statement's first runs get, and as
-// the generic plan Postgres caches for it afterwards, which knows neither the session nor the
-// window's start.
-func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
-	t.Parallel()
-	database := storetest.OpenFilled(t, messageDeliveriesTemplate)
 	ctx := context.Background()
-	// The clone holds the template's pages, visibility map and statistics as the Fill left them
-	// (writeMessageDeliveries).
-	var pages, visible int
-	if err := database.Pool.QueryRow(ctx, `
-		select relpages, relallvisible from pg_class where oid = 'message_deliveries'::regclass
-	`).Scan(&pages, &visible); err != nil {
-		t.Fatalf("read the deliveries' visibility: %v", err)
+	if _, err := database.Pool.Exec(ctx, `
+		with posts as (
+			insert into comments (author, body, direct_session_id, created_at)
+			select '{"kind":"user","id":"alice"}', 'Broadcast.', 'session-' || n % 20, now() - n * interval '1 hour'
+			from generate_series(1, 4000) n
+			returning id, direct_session_id, created_at
+		)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+		select id, 'session:' || direct_session_id, 1, 'btw', direct_session_id, 'sent', created_at
+		from posts
+	`); err != nil {
+		t.Fatalf("seed the deliveries: %v", err)
 	}
-	if pages == 0 || visible != pages {
-		t.Fatalf("the seed left %d of message_deliveries' %d pages all-visible, want every one", visible, pages)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comments, comment_deliveries`); err != nil {
+		t.Fatalf("analyze the deliveries: %v", err)
 	}
 
 	tx, err := database.Pool.Begin(ctx)
@@ -868,59 +811,375 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	}
 
 	since := time.Now().Add(-72 * time.Hour)
-	const session, topic = "session-1", "notifications.agent.session-1"
-	requireMessageDeliveryPlan(t, explain(query, session, since, topic, serverVisibility), "custom plan")
-	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, topic, serverVisibility), "capable custom plan")
-	// Move the message test outside the ordered subquery: the result is the same, but
-	// every command reads the recipient's window again before checking message IDs.
+	const session = "session-1"
+	query, commandQuery := queries.of(legacyReader), queries.of(commandReader)
+	asOfQuery, commandAsOfQuery := asOfQueries.of(legacyReader), asOfQueries.of(commandReader)
+	requireCommentDeliveryPlan(t, explain(query, session, since, serverVisibility), 1, "custom plan", false)
+	requireCommentDeliveryPlan(t, explain(commandQuery, session, since, serverVisibility), 2, "capable custom plan", false)
+	requireCommentDeliveryPlan(t, explain(asOfQuery, session, since, serverVisibility, int64(math.MaxInt64), []string{}), 1, "custom plan as of a position", true)
+	requireCommentDeliveryPlan(t, explain(commandAsOfQuery, session, since, serverVisibility, int64(math.MaxInt64), []string{}), 2, "capable custom plan as of a position", true)
+	// Move the post test outside the ordered subquery: the result is the same, but
+	// every command reads the recipient's window again before checking post IDs.
 	control := strings.NewReplacer(
 		"select attempt, delivery, session_id, state, created_at",
-		"select message_id, attempt, delivery, session_id, state, created_at",
-		"where message_id = m.id and accepted.session_id is null and cmd.head is not null",
+		"select comment_id, attempt, delivery, session_id, state, created_at",
+		"where comment_id = c.id and accepted.session_id is null and cmd.head is not null",
 		"where accepted.session_id is null and cmd.head is not null"+
 			" and session_id = $1 and state in "+model.DeliveryTakenStatesSQL+" and created_at >= $2 - interval '1 hour'",
-		"where d.session_id = $1 and d.state in",
-		"where d.message_id = m.id and d.session_id = $1 and d.state in",
+		"where t.took or x.pending_delivery is not null",
+		"where d.comment_id = c.id and (t.took or x.pending_delivery is not null)",
 	).Replace(query)
-	broad := explain(control, session, since, topic, serverVisibility)
-	explaintest.RequireControlFails(t, "custom plan", "window scan on each command", "a window scan from a message-keyed probe",
-		broad, func(t testing.TB) { requireMessageDeliveryPlan(t, broad, "window scan on each command") })
-	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, text, jsonb) as "+query); err != nil {
-		t.Fatalf("prepare the read: %v", err)
-	}
+	broad := explain(control, session, since, serverVisibility)
+	explaintest.RequireControlFails(t, "custom plan", "window scan on each command", "a window scan from a post-keyed probe",
+		broad, func(t testing.TB) { requireCommentDeliveryPlan(t, broad, 1, "window scan on each command", false) })
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plans: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`')`),
-		"generic plan")
-	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, text, jsonb) as "+commandQuery); err != nil {
-		t.Fatalf("prepare the capable read: %v", err)
+	for _, read := range []struct {
+		name, statement, parameters, arguments string
+		windows                                int
+		asOf                                   bool
+	}{
+		{"generic plan", query, "text, timestamptz, jsonb", "", 1, false},
+		{"capable generic plan", commandQuery, "text, timestamptz, jsonb", "", 2, false},
+		{"generic plan as of a position", asOfQuery, "text, timestamptz, jsonb, bigint, text[]", ", 9223372036854775807, '{}'", 1, true},
+		{"capable generic plan as of a position", commandAsOfQuery, "text, timestamptz, jsonb, bigint, text[]", ", 9223372036854775807, '{}'", 2, true},
+	} {
+		name := strings.ReplaceAll(read.name, " ", "_")
+		if _, err := tx.Exec(ctx, "prepare "+name+" ("+read.parameters+") as "+read.statement); err != nil {
+			t.Fatalf("prepare the %s: %v", read.name, err)
+		}
+		requireCommentDeliveryPlan(t, explain(`execute `+name+`('session-1', now() - interval '72 hours', '`+serverVisibility+`'`+read.arguments+`)`),
+			read.windows, read.name, read.asOf)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`')`),
-		"capable generic plan")
 }
 
-// requireMessageDeliveryPlan permits only the source's one index-only scan of the window
-// and the two command probes keyed by message ID, not a window scan for each command.
-func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject string) {
+// requireCommentDeliveryPlan permits only the source's scans of the window, one and a second of the
+// session's failed attempts in a read that marks commands (windows), the two command probes keyed by
+// post ID, and, as of a position (asOf), the one probe by post ID of the attempts of a post another
+// attempt of which moved after the position (takenAtBound), or else the one read by post ID of the
+// attempts of each intent's post (unsettled), not a window scan for each command. As of a position it
+// requires the intent arm to read each intent's receipts by its post (isReceiptLookup) rather than
+// its attempts, and else no read of receipts that a position bounds.
+func requireCommentDeliveryPlan(t testing.TB, plan json.RawMessage, windows int, subject string, asOf bool) {
 	t.Helper()
-	var windows, probes int
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "message_deliveries" {
+	nodes := explaintest.Nodes(t, plan)
+	children := explaintest.Children(nodes)
+	var windowScans, probes, unmoved, attempts int
+	for at, node := range nodes {
+		if node.Relation != "comment_deliveries" {
 			continue
 		}
+		index, cond := node.Index, node.IndexCond
+		if node.Type == "Bitmap Heap Scan" && len(children[at]) == 1 && nodes[children[at][0]].Type == "Bitmap Index Scan" {
+			index, cond = nodes[children[at][0]].Index, nodes[children[at][0]].IndexCond
+		}
+		source := node.Alias == "cd" || node.Alias == "failed"
 		switch {
-		case node.Alias == "md" && node.Type == "Index Only Scan" && node.Index == "message_deliveries_session_taken" &&
-			strings.Contains(node.IndexCond, "(session_id = ") && strings.Contains(node.IndexCond, "(created_at >= "):
-			windows++
-		case node.Alias != "md" && strings.Contains(node.IndexCond, "(message_id = "):
+		case source && index == "comment_deliveries_session" &&
+			strings.Contains(cond, "(session_id = ") && strings.Contains(cond, "(created_at >= "):
+			windowScans++
+		case strings.HasPrefix(node.Alias, "unmoved") && strings.Contains(cond, "(comment_id = "):
+			unmoved++
+		case strings.HasPrefix(node.Alias, "settled_attempt") && strings.Contains(cond, "(comment_id = "):
+			attempts++
+		case !source && strings.Contains(cond, "(comment_id = "):
 			probes++
 		default:
-			t.Errorf("%s: %s (alias %s) reads deliveries on %q, want a bounded source or a message ID probe:\n%s",
-				subject, node, node.Alias, node.IndexCond, plan)
+			t.Errorf("%s: %s (alias %s) reads deliveries on %q, want a bounded source or a post ID probe:\n%s",
+				subject, node, node.Alias, cond, plan)
 		}
 	}
-	if windows != 1 || probes != 2 {
-		t.Errorf("%s: %d window scans, %d message ID probes; want 1 and 2:\n%s", subject, windows, probes, plan)
+	wantUnmoved, wantAttempts := 0, 1
+	if asOf {
+		wantUnmoved, wantAttempts = 1, 0
+	}
+	if windowScans != windows || probes != 2 || unmoved != wantUnmoved || attempts != wantAttempts {
+		t.Errorf("%s: %d window scans, %d command probes, %d probes of a moved post's attempts and %d reads of an intent's post's attempts, both by post ID; want %d, 2, %d and %d:\n%s",
+			subject, windowScans, probes, unmoved, attempts, windows, wantUnmoved, wantAttempts, plan)
+	}
+	if lookup := slices.ContainsFunc(explaintest.Nodes(t, plan), isReceiptLookup); lookup != asOf {
+		t.Errorf("%s reads the intents' receipts by a read of %s that names the post and bounds the id: %t, want %t:\n%s",
+			subject, receiptsIndex, lookup, asOf, plan)
+	}
+}
+
+// List reads the list as the current state decides it, so its statement reads each relation by a
+// range of an index - by the session and its window, or by a post's or an attempt's key - and
+// nothing by a position in the log: under the generic plan a prepared statement settles on and
+// under the plan made for its values, both run, with sequential scans off, the statement List sends
+// (listStatement), for each reader, reads at no position (readsAtNoPosition).
+// Postgres prices a generic plan's read of the events above a position it does not know at a third
+// of the log, so a statement with such a read is planned afresh on every run. The control, the read
+// as of a position at the newest event (asOfQueries), must fail the check.
+func TestListReadsTheCurrentStateByIndexRanges(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := context.Background()
+	sent := &listStatement{}
+	traced := storetest.TracedStore(t, f.database, sent)
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer store.ReleaseAsNew(ctx, connection)
+	since := time.Now().Add(-Window)
+	type read struct {
+		name, statement string
+		arguments       []any
+		control         bool
+	}
+	var reads []read
+	for _, flags := range readers {
+		sent.sql, sent.arguments = "", nil
+		if _, err := List(ctx, traced.Pool, *model.ServerViewer, answersReader, since, flags.commandOutcomes, flags.targetedComments); err != nil {
+			t.Fatalf("list the reader's answers: %v", err)
+		}
+		if sent.sql == "" {
+			t.Fatal("List sent no answers read")
+		}
+		arguments := slices.Clone(sent.arguments)
+		for at, argument := range arguments {
+			if text, ok := argument.([]byte); ok {
+				arguments[at] = string(text)
+			}
+		}
+		reads = append(reads, read{fmt.Sprintf("List's read with command outcomes %t and targeted comments %t", flags.commandOutcomes, flags.targetedComments), sent.sql, arguments, false})
+	}
+	reads = append(reads, read{"the read as of the newest event", asOfQueries.of(legacyReader), []any{answersReader, since, serverVisibility, f.newest(t), []string{}}, true})
+	for number, read := range reads {
+		for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool, fmt.Sprintf("list_arms_%d", number), read.name, read.statement, read.arguments) {
+			subject := fmt.Sprintf("%s under %s", read.name, plan.name)
+			if read.control {
+				explaintest.RequireControlFails(t, subject, "the control", "a read by a position in the log from a read of the current state",
+					plan.plan, func(t testing.TB) { readsAtNoPosition(t, plan.plan, subject) })
+				continue
+			}
+			readsAtNoPosition(t, plan.plan, subject)
+		}
+	}
+}
+
+// listStatement records the answers read List sends, its text and its arguments, from the trace
+// of each statement its connection starts (pgx.QueryTracer).
+type listStatement struct {
+	sql       string
+	arguments []any
+}
+
+func (s *listStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "reached_by_destination") {
+		s.sql, s.arguments = data.SQL, data.Args
+	}
+	return ctx
+}
+
+func (*listStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// readsAtNoPosition holds plan, a plan of List's statement, to reading the current state alone:
+// each relation of rangedRelations under an index condition (readsByIndexRanges), and no receipt
+// through receiptsIndex but those that give a listed post its kind (deliveredAsMessage's reached),
+// which the post's id keys, no event after a position (isReceiptsAfterScan) and no state event of
+// an ask (answer_ids' state_event, as of a position). Each failure names subject and prints the plan
+// through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+func readsAtNoPosition(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	readsByIndexRanges(t, plan, subject)
+	nodes := explaintest.Nodes(t, plan)
+	for at, node := range nodes {
+		switch {
+		case node.Index == receiptsIndex && !strings.HasPrefix(scanAlias(nodes, at), "reached"):
+			t.Errorf("%s reads receipts by %s on `%s`, want no read of an attempt's receipts:\n%s", subject, node, node.IndexCond, plan)
+		case isReceiptsAfterScan(node):
+			t.Errorf("%s reads the events after a position by %s on `%s`, want no read of the log by a position:\n%s", subject, node, node.IndexCond, plan)
+		case node.Alias == "state_event":
+			t.Errorf("%s reads an ask's state events by %s on `%s`, want the ask's answer from its row:\n%s", subject, node, node.IndexCond, plan)
+		}
+	}
+}
+
+// A message's own delivery intent to the session lists it until its attempt's receipt, and no
+// longer: an ordinary message and a command, each of whose attempts no session took yet, are listed
+// from their intents, the command with the outcome not_known, and a message whose attempt the
+// session accepted and then failed is not, since the failure's receipt ended the attempt: a failed
+// command is listed only through its failed receipt or its recorded outcome, which only a reader of
+// command outcomes takes. So it is in the read, in a read at a cut after that receipt, and in an
+// after read from a cursor taken before any was written, which names changed only the messages the
+// read lists and removed nothing: the list held none of them at the cursor (reachStatement). A
+// command that the session had accepted by the cut, with its receipt still to come, keeps the
+// outcome not_known there: the attempt's shadow holds the acceptance and no session.
+func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	cursor := f.position(t)
+	at := f.now.Add(-time.Minute)
+	target := "session:" + answersReader
+	const hardStop = "The message was not sent: this session closed before the command ran."
+	failed := commandAttempt{
+		mode: "steer", state: "failed", failure: hardStop, acceptedAt: new(at.Add(time.Second)), receiptAt: at.Add(2 * time.Second),
+	}
+	accepted := commandAttempt{mode: "steer", state: "sent", acceptedAt: new(at.Add(time.Second)), receiptAt: at.Add(4 * time.Second)}
+	cases := []struct {
+		name, body       string
+		attempt          *commandAttempt
+		without, withOut model.SessionAnswerCommandOutcome
+		listedWithout    bool
+		listedWith       bool
+		id               string
+	}{
+		{name: "an ordinary message no attempt took", body: "Please look at the queue.", listedWithout: true, listedWith: true},
+		{name: "a command no attempt took", body: "/cost", listedWithout: true, without: "not_known", listedWith: true, withOut: "not_known"},
+		{
+			name: "a command the session accepted, whose receipt came after the cut", body: "/usage", attempt: &accepted,
+			listedWithout: true, without: "not_known", listedWith: true, withOut: "not_known",
+		},
+		{name: "an ordinary message the session accepted and then failed", body: "Please look at the pool.", attempt: &failed},
+		{name: "a command the session accepted and then failed", body: "/context", attempt: &failed, listedWith: true, withOut: "not_sent"},
+	}
+	for i := range cases {
+		tc := &cases[i]
+		message := f.message(fixtureMessage{author: alice, body: tc.body, target: &target, at: at})
+		tc.id = message.ID
+		f.messageCreated(message)
+		if tc.attempt != nil {
+			f.commandDelivery(message, 1, *tc.attempt)
+		} else {
+			f.messageDelivery(message, "", "steer", "pending", at)
+		}
+		f.intent("message", message.ID, target, answersReader, model.IntentReasonDirect, "steer", "pending", at, nil)
+	}
+	f.send()
+	cut := asof.CutAt(at.Add(3 * time.Second))
+	for _, read := range []struct {
+		name  string
+		ctx   context.Context
+		since time.Time
+	}{
+		{"the read", t.Context(), f.now.Add(-72 * time.Hour)},
+		{"the read at a cut", asof.WithCut(t.Context(), cut), cut.Time().Add(-72 * time.Hour)},
+	} {
+		for _, commandOutcomes := range []bool{false, true} {
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, read.since, commandOutcomes, false)
+			if err != nil {
+				t.Fatalf("%s with command_outcomes=%t: %v", read.name, commandOutcomes, err)
+			}
+			for _, tc := range cases {
+				var listed *model.SessionAnswer
+				for i := range items {
+					if items[i].ID == tc.id {
+						listed = &items[i]
+					}
+				}
+				want, outcome := tc.listedWithout, tc.without
+				if commandOutcomes {
+					want, outcome = tc.listedWith, tc.withOut
+				}
+				switch {
+				case want && (listed == nil || listed.CommandOutcome != outcome):
+					t.Errorf("%s with command_outcomes=%t lists %s as %+v, want it listed with outcome %q", read.name, commandOutcomes, tc.name, listed, outcome)
+				case !want && listed != nil:
+					t.Errorf("%s with command_outcomes=%t lists %s: %+v", read.name, commandOutcomes, tc.name, *listed)
+				}
+			}
+		}
+	}
+	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), f.now.Add(-7*24*time.Hour), false, false)
+	if err != nil {
+		t.Fatalf("read the after read: %v", err)
+	}
+	var changed []string
+	for _, item := range change.Changed {
+		changed = append(changed, item.ID)
+	}
+	slices.Sort(changed)
+	var listed []string
+	for _, tc := range cases {
+		if tc.listedWithout {
+			listed = append(listed, tc.id)
+		}
+	}
+	slices.Sort(listed)
+	if !slices.Equal(changed, listed) {
+		t.Errorf("the after read names %v changed, want only the messages the read lists, %v", changed, listed)
+	}
+	if len(change.Removed) != 0 {
+		t.Errorf("the after read names %v removed, want nothing, since the list held none of the messages at its cursor", change.Removed)
+	}
+}
+
+// A failed command counts with its outcome only where the outcome dates at or before its failed
+// receipt (failedCommandAt): the session's failure records the outcome in the receipt's own
+// transaction, and an outcome a later reply records is none the attempt held at the failure. Two
+// commands the session accepted eight days ago and failed, neither with the stopped error: one
+// whose failure recorded not_sent, and one whose failure recorded nothing. The read from no start
+// at a cursor after both lists the first and not the second (the control). Once the session's
+// later reply sends the second and records that it ran, the list as of that cursor is still the
+// same, and the after read from it names nothing removed, since the list as of the cursor never
+// held the second; the reply leaves it past the week the after read renders.
+func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at := f.now.Add(-8 * 24 * time.Hour)
+	failedAt := at.Add(2 * time.Second)
+	target := "session:" + answersReader
+	failure := commandAttempt{
+		mode: "steer", state: "failed", failure: "The session's turn ended in an error.", acceptedAt: new(at.Add(time.Second)), receiptAt: failedAt,
+	}
+	withOutcome := f.message(fixtureMessage{author: alice, body: "/context", target: &target, at: at})
+	f.commandDelivery(withOutcome, 1, failure)
+	f.exec(`update message_deliveries set command_outcome = 'not_sent', command_outcome_at = $2 where message_id = $1`, withOutcome.ID, failedAt)
+	laterOutcome := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at})
+	f.commandDelivery(laterOutcome, 1, failure)
+	f.send()
+	cursor := f.position(t)
+	held := func(items []model.SessionAnswer) []string {
+		var ids []string
+		for _, item := range items {
+			if item.Kind == model.SessionAnswerKindComment {
+				ids = append(ids, item.ID)
+			}
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	atTheCursor, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, time.Time{}, true, true)
+	if err != nil {
+		t.Fatalf("read the list at the cursor: %v", err)
+	}
+	if got := held(atTheCursor); !slices.Equal(got, []string{withOutcome.ID}) {
+		t.Fatalf("control: the read from no start at the cursor lists %v, want only the command whose failure recorded its outcome, %s", got, withOutcome.ID)
+	}
+
+	repliedAt := time.Now()
+	reply := f.message(fixtureMessage{author: reader, body: "/cost ran in this session and printed nothing.", target: &target, inReplyTo: laterOutcome, at: repliedAt})
+	f.exec(`
+		update message_deliveries set state = 'sent', error = null, reply_id = $2, command_outcome = 'ran', command_outcome_at = $3
+		where message_id = $1 and attempt = 1
+	`, laterOutcome.ID, reply.ID, repliedAt)
+	f.messageCreated(reply)
+	f.event(laterOutcome.owner, "message.delivery", alice, model.MessageDeliveryEventPayload{
+		MessageID: laterOutcome.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader, State: model.DeliveryStateSent,
+	}, repliedAt)
+	f.send()
+
+	moved, err := movedAfter(t.Context(), f.database.Pool, cursor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asOfTheCursor, err := list(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, time.Time{}, &asOfPosition{id: cursor.ID, moved: moved}, readerFlags{commandOutcomes: true, targetedComments: true})
+	if err != nil {
+		t.Fatalf("read the list as of the cursor: %v", err)
+	}
+	if got, want := held(asOfTheCursor), held(atTheCursor); !slices.Equal(got, want) {
+		t.Errorf("once a reply after the cursor records the outcome of %s, the list as of the cursor lists %v, want %v as the read at the cursor did",
+			laterOutcome.ID, got, want)
+	}
+	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), true, true)
+	if err != nil {
+		t.Fatalf("read the after read: %v", err)
+	}
+	if len(change.Removed) != 0 {
+		t.Errorf("the after read names %v removed, want nothing: the list as of its cursor held no failed %s, whose outcome a reply recorded after it",
+			change.Removed, laterOutcome.ID)
 	}
 }

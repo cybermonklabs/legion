@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { SessionContext as HostSessionContext, PiApi } from "@legion/pi-shared/pi-types";
@@ -9,17 +10,26 @@ import type { EnvoyModule } from "./envoy-module";
 import {
   createPi,
   type PassClock,
+  plainIntervals,
   rowProbe,
   rowSessionShutdown,
   sessionContext,
   settle,
 } from "./extension-harness";
-import { natsState, pushNatsStatus, response, rowCheck, stillOn } from "./listener-stand-in";
+import {
+  natsState,
+  noCheckIns,
+  pushNatsStatus,
+  response,
+  rowCheck,
+  stillOn,
+} from "./listener-stand-in";
 import type { SessionContext } from "./stand-in-host";
 
 type HostContextMembers = Pick<HostSessionContext, "hasPendingMessages" | "runEphemeralTurn">;
 
 const DISPATCH_TOKEN = fixtureSecret("dsp");
+export const WRITTEN_DISPATCH_TOKEN = fixtureSecret("written");
 
 export const SESSION = "ses_delivery";
 export const AGENT = `notifications.agent.${SESSION}`;
@@ -54,6 +64,7 @@ export function removal(issue: string, topic: string): string {
     payload: JSON.stringify({
       issue_key: issue,
       type: "subscription.removed",
+      created_at: new Date().toISOString(),
       actor: by,
       notify: true,
       payload: { session_id: SESSION, by, topics: [topic] },
@@ -103,6 +114,22 @@ export async function bootConsumer(
     readonly turn?: "idle" | "streaming";
     readonly runEphemeralTurn?: HostContextMembers["runEphemeralTurn"];
     readonly sendUserInput?: PiApi["sendUserInput"];
+    readonly pendingWork?: () => {
+      readonly turnRunning: boolean;
+      readonly backgroundJobs: number;
+      readonly earliestWakeup: string | null;
+    };
+    readonly mode?: HostSessionContext["mode"];
+    readonly setTimeout?: SessionContext["setTimeout"];
+    readonly sendResult?: (message: SentCard) => void | Promise<void>;
+    readonly listAgents?: false | NonNullable<PiApi["agents"]>["list"];
+    readonly directReplies?: {
+      readonly sessionFile: string;
+      readonly agents: NonNullable<PiApi["agents"]>;
+    };
+    readonly registrationReply?: (
+      registration: Registration
+    ) => Response | undefined | Promise<Response | undefined>;
     readonly listenerClock?: () => number;
     readonly withoutRelay?: boolean;
     readonly dispatch?: (
@@ -111,17 +138,30 @@ export async function bootConsumer(
     ) => Response | undefined | Promise<Response | undefined>;
     readonly hostSessionID?: () => string;
     readonly refuseCard?: (message: SentCard) => boolean;
+    readonly losesRow?: (message: SentCard) => boolean;
     readonly unsubscribe?: () => Response;
     readonly clock?: PassClock;
     readonly registry?: InterestEntry;
-    readonly refuseEntry?: (customType: string) => boolean;
+    readonly refuseEntry?: (customType: string, data: unknown) => boolean;
+    readonly consumerStart?: number;
+    readonly dispatchCredential?: "broker" | "written";
   } = {}
 ) {
   const ownRow = rowCheck();
   stillOn(ownRow, "booting a consumer session");
   process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
   process.env.DISPATCH_URL = "http://dispatch.test";
-  process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+  if (options.dispatchCredential === undefined) process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+  else delete process.env.DISPATCH_TOKEN;
+  if (options.dispatchCredential === "written") {
+    delete process.env.DISPATCH_URL;
+    const written = {
+      dispatch: { serverUrl: "http://dispatch.test", token: WRITTEN_DISPATCH_TOKEN },
+    };
+    writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", `${JSON.stringify(written)}\n`, {
+      mode: 0o600,
+    });
+  }
   let refusing = options.refuse;
   let holding: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
   const registrations: Registration[] = [];
@@ -140,11 +180,16 @@ export async function bootConsumer(
         readonly topics: readonly string[];
         readonly delivery?: Registration["delivery"];
       };
-      registrations.push({
+      const registration: Registration = {
         topics: body.topics,
         ...(body.delivery === undefined ? {} : { delivery: body.delivery }),
         relaySubscribed: natsState.controls.get(RELAY)?.active() === true,
-      });
+      };
+      registrations.push(registration);
+      if (options.registrationReply !== undefined) {
+        const override = await options.registrationReply(registration);
+        if (override !== undefined) return override;
+      }
       const held = holding;
       if (held !== undefined) await held.promise;
       if (refusing !== undefined) {
@@ -162,10 +207,14 @@ export async function bootConsumer(
         machine_id: "test",
         dir: body.dir,
         topics: body.topics,
-        delivery: consumerDelivery(SESSION, {
-          streamID: STREAM,
-          gap: options.gap === true && registrations.length === 1,
-        }),
+        ...(options.directReplies === undefined ? {} : { subagent_direct: true }),
+        delivery: {
+          ...consumerDelivery(SESSION, {
+            streamID: STREAM,
+            gap: options.gap === true && registrations.length === 1,
+          }),
+          ...(options.consumerStart !== undefined ? { consumer_start: options.consumerStart } : {}),
+        },
       });
     }
     if (url.pathname === "/v1/interests/unsubscribe" && options.registry !== undefined) {
@@ -192,7 +241,7 @@ export async function bootConsumer(
     }
     const read = await options.dispatch?.(url, init);
     if (read !== undefined) return read;
-    return response({});
+    return noCheckIns(url) ?? response({});
   }) as typeof fetch;
   const listenerClock = options.listenerClock;
   globalThis.fetch =
@@ -228,18 +277,34 @@ export async function bootConsumer(
       context
     );
   };
+  const agents =
+    options.directReplies?.agents ??
+    (process.env.AGENT_ADMISSION_SOCKET !== undefined && options.listAgents !== false
+      ? {
+          list: options.listAgents ?? (() => []),
+          get: () => undefined,
+          ensureLive: async () => {
+            throw new Error("this host has no parked agent to resume");
+          },
+          prompt: async () => {
+            throw new Error("this host cannot prompt an agent");
+          },
+        }
+      : undefined);
   await envoyExtension({
     ...fixture.pi,
+    ...(agents === undefined ? {} : { agents }),
     ...(options.sendUserInput !== undefined && { sendUserInput: options.sendUserInput }),
     sendMessage: (message: SentCard, sendOptions: unknown) => {
       if (options.refuseCard?.(message) === true) throw new Error("the host refused the card");
       fixture.pi.sendMessage(message, sendOptions);
       events.push(`handed ${message.details?.event_id ?? message.content}`);
-      if (turn === "idle") void write(message);
-      else held.push(message);
+      if (turn !== "idle") held.push(message);
+      else if (options.losesRow?.(message) !== true) void write(message);
+      return options.sendResult?.(message);
     },
     appendEntry: (customType: string, data: unknown) => {
-      if (options.refuseEntry?.(customType) === true) {
+      if (options.refuseEntry?.(customType, data) === true) {
         throw new Error("the session file could not be written");
       }
       fixture.pi.appendEntry(customType, data);
@@ -250,9 +315,14 @@ export async function bootConsumer(
   const notifications: string[] = [];
   const context: SessionContext & HostContextMembers = {
     ...base,
+    ...(options.mode === undefined ? {} : { mode: options.mode }),
+    ...(options.setTimeout === undefined ? {} : { setTimeout: options.setTimeout }),
     sessionManager: {
       ...base.sessionManager,
       getBranch: () => [...prior, ...fixture.entries, ...written],
+      ...(options.directReplies === undefined
+        ? {}
+        : { getSessionFile: () => options.directReplies?.sessionFile }),
       getEntries: () => [...prior, ...fixture.entries, ...written],
       ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
     },
@@ -263,6 +333,7 @@ export async function bootConsumer(
     hasPendingMessages: () => held.length > 0,
     ui: { ...base.ui, notify: (message) => notifications.push(message) },
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
+    ...(options.pendingWork !== undefined && { pendingWork: options.pendingWork }),
   };
   const untilFact = (what: string, fact: () => boolean, clock: PassClock | undefined) =>
     clock === undefined ? until(what, rowProbe(fact)) : clock.hold(what, fact);
@@ -277,6 +348,7 @@ export async function bootConsumer(
   let inboxes = 0;
   const session = {
     fixture,
+    context,
     events,
     registrations,
     dispatchReplies,
@@ -316,6 +388,8 @@ export async function bootConsumer(
         readonly subject?: string;
         readonly delivered?: number;
         readonly storedAt?: Date;
+        readonly streamID?: string;
+        readonly gap?: boolean;
       } = {}
     ): string => {
       stillOn(ownRow, `relaying stored message ${seq}`);
@@ -326,9 +400,10 @@ export async function bootConsumer(
       controls.push(data, inbox, {
         [RelayHeader.subject]: frame.subject ?? AGENT,
         [RelayHeader.streamSeq]: String(seq),
-        [RelayHeader.streamID]: STREAM,
+        [RelayHeader.streamID]: frame.streamID ?? STREAM,
         [RelayHeader.delivered]: String(frame.delivered ?? 1),
         [RelayHeader.storedAt]: (frame.storedAt ?? new Date()).toISOString(),
+        ...(frame.gap ? { [RelayHeader.gap]: "true" } : {}),
       });
       return inbox;
     },
@@ -339,18 +414,18 @@ export async function bootConsumer(
     tick: async (clock?: PassClock) => {
       stillOn(ownRow, "ticking the consumer session's heartbeat");
       const before = registrations.length;
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
       await untilFact("the heartbeat's registration", () => registrations.length > before, clock);
       await settle();
     },
     beat: () => {
       stillOn(ownRow, "ticking the consumer session's heartbeat");
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
     },
     tickWithoutNats: async () => {
       stillOn(ownRow, "ticking the consumer session's heartbeat");
       const dials = natsState.failConnects;
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
       await until(
         "the tick's NATS dial",
         rowProbe(() => natsState.failConnects < dials)

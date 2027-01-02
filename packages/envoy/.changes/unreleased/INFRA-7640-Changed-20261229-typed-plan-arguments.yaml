@@ -1,0 +1,5 @@
+kind: Changed
+body: Command plans keep each proposed argument as JSON through validation, review, dependency resolution, request translation and displayed previews. Stored argument bytes, number spellings, nulls, omitted fields and refusal messages stay unchanged.
+time: 2026-12-29T14:15:00Z
+custom:
+  Issue: INFRA-7640

@@ -8,6 +8,7 @@ import { expect } from "@playwright/test";
 
 import { createAsk, createIssue, createProject } from "./api";
 import { needsYouCards } from "./editor";
+import { expectView } from "./issue-views";
 import { stubbed } from "./stub/stub-test";
 
 const session = {
@@ -41,7 +42,7 @@ test("issue landing keeps Spec primary and puts open asks in Needs you", async (
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(`/issues/${scene.issue}`);
 
-  await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
+  await expectView(page, "Spec");
 
   await expect(
     needsYouCards(page).filter({ hasText: "Approve the document-first layout?" })

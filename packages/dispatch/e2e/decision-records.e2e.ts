@@ -198,7 +198,7 @@ test("a decision whose answer carries no reading is drawn block by block", async
     { as: "agent" }
   );
 
-  await serveWithoutDisplayTrees(page);
+  const taken = await serveWithoutDisplayTrees(page);
 
   await page.goto(`/issues/${issue.key}/decisions`);
   const card = page
@@ -209,6 +209,9 @@ test("a decision whose answer carries no reading is drawn block by block", async
   await expect(card.getByTestId("decision-unsure")).toHaveText("Unsure: the index may be slow.");
   await expect(card.getByText("Notices live in a table.")).toHaveCount(1);
   await expect(card).not.toContainText("##");
+  expect([...taken], "the decision's reading was taken out").toContain(
+    `/api/v1/issues/${issue.key}/decisions text_tree`
+  );
 
   await card.getByRole("button", { name: "Change" }).click();
   await expect(

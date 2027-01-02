@@ -1,0 +1,15 @@
+# nats-account-gate-drops-what-the-api-server-refused-last: a wait that ends while the API server refuses each try does not say so.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareFailsWhereItCannotLookAtTheServers
+# must fail: TestAccountGateCompareWaitsUntilTheControllerHasSeenTheWrite
+--- a/packages/envoy/infra/accountgate/job.go
++++ b/packages/envoy/infra/accountgate/job.go
+@@ -172,7 +172,7 @@
+ 		if over || err != nil && !passing(err) {
+ 			return err
+ 		}
+-		refused = err
++		refused = nil
+ 		if g.clock.Sleep(ctx, pause) != nil {
+ 			return ended()
+ 		}

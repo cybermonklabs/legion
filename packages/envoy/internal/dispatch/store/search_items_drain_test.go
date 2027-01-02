@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -42,6 +45,7 @@ func TestTheSearchItemsDrainSizesItsBatchesByTheirTime(t *testing.T) {
 func searchItemsTheLimitEnds(t *testing.T, most int, comments ...string) *Store {
 	t.Helper()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedSearchItemsProject(t, database)
 	seedSearchItemsIssue(t, database, 1, "The comments' issue")
 	drainSearchItems(t, database)
@@ -71,6 +75,12 @@ func queuedSearchItems(t *testing.T, store *Store) (texts []string) {
 
 // The queue is almost empty most of the time, so a backlog can follow statistics that say one row.
 // A batch then still reads each waiting row a few times at most, and not again for each row it takes.
+// The queue holds and loses an earlier backlog before its statistics are taken, so that they say one
+// row in the pages of many: with one page PostgreSQL hashes a list of the batch's ids and reads the
+// queue twice, whichever way the batch takes its rows.
+//
+// Negative control: a batch that deletes the ids in (select id ... order by id limit n) reads the
+// backlog again for each row it takes, far past the bound.
 func TestABatchReadsABacklogOnceWhenTheQueueWasAnalyzedAlmostEmpty(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -93,19 +103,12 @@ func TestABatchReadsABacklogOnceWhenTheQueueWasAnalyzedAlmostEmpty(t *testing.T)
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	rowsRead := func() (read int64) {
-		t.Helper()
-		if err := tx.QueryRow(ctx, `select coalesce(sum(seq_tup_read + idx_tup_fetch), 0) from pg_stat_xact_user_tables where relname = 'search_items_queue'`).Scan(&read); err != nil {
-			t.Fatalf("read how many rows of the queue the connection has read: %v", err)
-		}
-		return read
-	}
-	before := rowsRead()
-	batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, SearchItemsQueueBatch)
+	before := rowsReadOf(t, ctx, tx, "search_items_queue")
+	batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, true, SearchItemsAsk{Rows: SearchItemsQueueBatch})
 	if err != nil || batch.Taken != SearchItemsQueueBatch {
 		t.Fatalf("a batch took %d rows (%v), want %d", batch.Taken, err, SearchItemsQueueBatch)
 	}
-	read := rowsRead() - before
+	read := rowsReadOf(t, ctx, tx, "search_items_queue") - before
 	if read < SearchItemsQueueBatch || read > readsOfEachRow*backlog {
 		t.Errorf("a batch of %d read %d rows of a queue of %d, want at least the batch and at most %d", SearchItemsQueueBatch, read, backlog+1, readsOfEachRow*backlog)
 	}
@@ -130,7 +133,7 @@ func TestTheSearchItemsDrainGoesOnWithFewerRowsAfterTheLimitEndedABatch(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, SearchItemsQueueBatch)
+		batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, true, SearchItemsAsk{Rows: SearchItemsQueueBatch})
 		_ = tx.Rollback(ctx)
 		if err == nil || ReadCancellation(ctx, err) != TimedOut || batch.Taken != 12 {
 			t.Fatalf("control: attempt %d of a full batch took %d rows and answered %v, want 12 rows and the statement_timeout", attempt+1, batch.Taken, err)
@@ -179,6 +182,38 @@ func TestARowThatCannotBeWrittenAloneLetsTheRowsBehindItGo(t *testing.T) {
 	requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
 }
 
+func TestADrainWhoseCallerLeftLeavesTheQueueAndTheSizeAsTheyWere(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		asked int64
+	}{
+		{"a batch of every row", SearchItemsQueueBatch},
+		{"a batch of the slow row alone", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, leave := context.WithCancel(testwait.Context(t))
+			defer leave()
+			database := searchItemsTheLimitEnds(t, 0, "slow", "first", "second")
+			process := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+				config.ConnConfig.Tracer = leavingCaller{leave}
+			})
+			process.searchItemsQueueRows.Store(row.asked)
+			drained, err := process.DrainSearchItemsQueue(ctx, versions.HeadForm)
+			if drained != 0 || ReadCancellation(ctx, err) != CallerLeft {
+				t.Fatalf("the drain took %d rows and answered %v, want none and the cancelled statement's error", drained, err)
+			}
+			if size := process.searchItemsQueueRows.Load(); size != row.asked {
+				t.Errorf("after its caller left the next batch asks for %d rows, want %d", size, row.asked)
+			}
+			if queued := queuedSearchItems(t, database); fmt.Sprint(queued) != "[slow first second]" {
+				t.Errorf("after its caller left the queue holds %v, want [slow first second]", queued)
+			}
+		})
+	}
+}
+
 // Two processes drain one queue, and the second waits for the search items lock while the limit ends
 // the first one's batch of the row that cannot be written. The first moves the row before it lets
 // the lock go, so the second takes the rows behind it. The test holds that lock until both wait for
@@ -215,7 +250,7 @@ func TestTheMoveOfARowThatCannotBeWrittenIsNotLostToAnotherProcess(t *testing.T)
 			rows, err := process.DrainSearchItemsQueue(ctx, versions.HeadForm)
 			ended <- drain{rows, err}
 		}()
-		if early, answered := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), pid, ended); answered {
+		if early, answered := awaitBlockedBy(t, database, BackendPID(holder), pid, ended); answered {
 			t.Fatalf("a drain answered %+v while another transaction held the search items lock", early)
 		}
 		return ended
@@ -258,6 +293,7 @@ func TestTheSearchItemsDrainKeepsItsSizeForShortRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	database.locking.Clock = clocktest.New(time.Unix(0, 0).UTC())
 	seedSearchItemsProject(t, database)
 	seedSearchItemsIssue(t, database, 1, "The comments' issue")
@@ -298,6 +334,7 @@ func TestAWaitForTheSearchItemsLockIsNoPartOfABatchsTime(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedSearchItemsProject(t, database)
 	seedSearchItemsIssue(t, database, 1, "The comments' issue")
 	drainSearchItems(t, database)
@@ -324,7 +361,7 @@ func TestAWaitForTheSearchItemsLockIsNoPartOfABatchsTime(t *testing.T) {
 		taken, more, held, err := worker.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
 		ended <- batch{taken, more, held, err}
 	}()
-	if early, answered := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), pid, ended); answered {
+	if early, answered := awaitBlockedBy(t, database, BackendPID(holder), pid, ended); answered {
 		t.Fatalf("the batch answered %+v while another transaction held the search items lock", early)
 	}
 	fake.Advance(time.Minute)

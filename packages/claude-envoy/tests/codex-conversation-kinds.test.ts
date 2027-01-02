@@ -10,6 +10,7 @@ import {
   agentStreamFramesSubject,
   legacyDispatchIssueSubject,
   PICTURE_PLACEHOLDER,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import {
@@ -28,6 +29,7 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { RUN_ID_MAX_MS } from "../src/codex/codex-run-claims"
 import { FakeNats } from "./channel-session-harness"
 import { producer, startCodexAgentStream, transcriptReader } from "./codex-kinds-host"
 
@@ -53,6 +55,13 @@ interface ExpectedRow {
   readonly item?: number
 }
 
+const HOOK_SENDERS_NOT_RECORDED =
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+const DEVELOPER_SENDERS_NOT_RECORDED =
+  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+const QUEUED_SENDER_NOT_RECORDED =
+  "sender not recorded: a person, another session, Dispatch or a notice"
+
 const expected: Record<string, readonly ExpectedRow[]> = {
   "msg_01a1d759-e45d-7e00-b915-a27f84684ee4": [
     { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0", origin: "Codex instructions", item: 0 },
@@ -60,9 +69,9 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:2", origin: "Codex instructions", item: 2 },
   ],
   "msg_01a1d759-e45d-7e00-b915-a2868e26c863": [{ origin: "Codex environment" }],
-  "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: "Codex hook" }],
+  "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: HOOK_SENDERS_NOT_RECORDED }],
   "01a1d759-e543-7e92-aa9f-558cabe49b7b": [{ role: "user", text: "2" }],
-  "msg_01a1d759-e548-7ce2-a13e-af962b7523f8": [{ origin: "Codex hook" }],
+  "msg_01a1d759-e548-7ce2-a13e-af962b7523f8": [{ origin: HOOK_SENDERS_NOT_RECORDED }],
   "response_item:msg_18": [{ role: "assistant", text: "ECHO: 2" }],
   "idle-envoy": [
     {
@@ -199,7 +208,9 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
   ],
   custom: [{ role: "assistant", tool: "apply_patch", call: "custom-call" }],
-  "custom-output": [{ tool: "apply_patch", call: "custom-call", output: "No files changed." }],
+  "custom-output": [
+    { tool: "apply_patch", call: "custom-call", output: "No files changed.\n[image]" },
+  ],
   "local-shell": [{ role: "assistant", tool: "local_shell", call: "shell-call" }],
   "shell-output": [{ tool: "local_shell", call: "shell-call", output: "shell" }],
   "tool-search": [{ role: "assistant", tool: "tool_search", call: "search-call" }],
@@ -295,7 +306,12 @@ function rowFrames(frames: readonly AgentStreamFrame[]): RowFrame[] {
 
 async function viewer(now = 1_794_614_360_000) {
   const nats = new FakeNats()
-  const stream = startCodexAgentStream({ connection: nats, sessionId: SESSION, now: () => now })
+  const stream = startCodexAgentStream({
+    connection: nats,
+    now: () => now,
+    sessionId: SESSION,
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+  })
   const frames = (since = 0): AgentStreamFrame[] =>
     nats.published
       .slice(since)
@@ -570,6 +586,29 @@ test("reloading the plugin replays the same messages, ids, order and senders, th
     expect(
       replay.find((frame) => frame.kind === "message" && frame.message.id === id),
     ).toMatchObject({ message: { dispatchMessageId } })
+  }
+})
+
+test("says which rows are notices and which compactions, live and after a reload, and gives no kind to words a person, another agent or an unrecorded sender wrote", () => {
+  const kindOf = (origin: string) =>
+    origin === "Codex compaction"
+      ? "compaction"
+      : origin === "Codex shell command" ||
+          origin.startsWith("Codex agent message") ||
+          origin.startsWith("Envoy message") ||
+          /^senders? not recorded/.test(origin)
+        ? null
+        : "notice"
+  for (const frames of [rowFrames(live), rowFrames(restarted.frames)]) {
+    const events = frames.flatMap((frame) =>
+      frame.kind === "message" && frame.message.id.startsWith("e:") ? [frame.message] : [],
+    )
+    const origins = events.map((message) => {
+      const [heading] = message.parts
+      return heading?.type === "text" ? heading.text.slice(0, -1) : ""
+    })
+    expect(events.map((message) => message.eventKind ?? null)).toEqual(origins.map(kindOf))
+    expect(new Set(origins.map(kindOf))).toEqual(new Set(["notice", "compaction", null]))
   }
 })
 
@@ -908,11 +947,17 @@ test("keeps hiding every local path the session has had once a newer turn change
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
   expect(messages.map((message) => message.parts)).toEqual([
     [
-      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      {
+        type: "text",
+        text: `${DEVELOPER_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+      },
       { type: "text", text: "From [local path]" },
     ],
     [
-      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      {
+        type: "text",
+        text: `${DEVELOPER_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+      },
       { type: "text", text: "[local path] [local path] [local path]" },
     ],
     [
@@ -1438,13 +1483,31 @@ test.each(cardEndings)(
 )
 
 const typedCards = [
-  ["typed at the terminal", TYPED_CLIENT_ID, "this"],
-  ["with no client id", undefined, "this"],
-  ["with a client id made after the run ended", queueClientId(QUEUED_AT + 30_001), "this"],
-  ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
+  ["typed at the terminal", TYPED_CLIENT_ID],
+  ["with no client id", undefined],
 ] as const
 test.each(typedCards)(
   "shows a whole Envoy card block a person sent %s as their own row, with all of its words",
+  async (_label, clientId) => {
+    const words = editCard(DIFF, false)
+    const session = inboxes()
+    recordQueued(session, words, { content: words }, QUEUED_AT)
+    const frames = await rowsFor(
+      [userMessage("typed-card", words, clientId)],
+      inboxDeliveries(session),
+    )
+    expect(shownRows(frames)).toEqual([
+      { id: "typed-card", parts: [{ type: "text", text: words }] },
+    ])
+  },
+  150_000,
+)
+
+test.each([
+  ["made after the run ended", queueClientId(QUEUED_AT + RUN_ID_MAX_MS + 1), "this"],
+  ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
+] as const)(
+  "shows a whole Envoy card block with a client id of codex queue, %s, under the senders it could be from, with all of its words",
   async (_label, clientId, inboxOf) => {
     const words = editCard(DIFF, false)
     const session = inboxes()
@@ -1455,10 +1518,18 @@ test.each(typedCards)(
       inboxDeliveries(session),
     )
     expect(shownRows(frames)).toEqual([
-      { id: "typed-card", parts: [{ type: "text", text: words }] },
+      {
+        id: "e:typed-card",
+        parts: [
+          {
+            type: "text",
+            text: `${QUEUED_SENDER_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+          },
+          { type: "text", text: words },
+        ],
+      },
     ])
   },
-  150_000,
 )
 
 async function hookRows(
@@ -1556,14 +1627,14 @@ test("shows an Envoy message the hook delivered that reads as no card under Envo
   ])
 })
 
-test("shows a hook context this session's inbox kept no record of as one row of the hook's, with no tag", async () => {
+test("shows a hook context this session's inbox kept no record of as one row whose senders are not recorded, with no tag", async () => {
   const items = [{ content: "Mine.", dispatchMessageId: "other-session-send" }]
   expect(await hookRows(items, inboxes(), inboxes())).toEqual([
     {
       dispatchMessageId: undefined,
       id: "e:wrapper",
       parts: [
-        { type: "text", text: `Codex hook${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: `${HOOK_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
         { type: "text", text: inboxContext(items) },
       ],
     },

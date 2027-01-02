@@ -83,7 +83,7 @@ func blockParsers() []util.PrioritizedValue {
 }
 
 func Parse(markdown string) (*Node, error) {
-	return parseStamped(markdown, dropLeadingMark, NewWriteBudget())
+	return ParseWithBlockIDs(markdown, MintBlockID)
 }
 
 func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
@@ -91,7 +91,7 @@ func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 }
 
 func ParseRendering(markdown string) (*Node, error) {
-	return parseRenderingWithBlockIDs(markdown, mintBlockID)
+	return parseRenderingWithBlockIDs(markdown, MintBlockID)
 }
 
 func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
@@ -100,6 +100,17 @@ func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 
 func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
+}
+
+func ParseVersionRendering(markdown, artifactID string) (*Node, error) {
+	doc, err := parseUnstamped(markdown, readBackBudget())
+	if err != nil {
+		return nil, err
+	}
+	if err := StampVersionBlockIDs(artifactID, doc); err != nil {
+		return nil, err
+	}
+	return doc, nil
 }
 
 func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
@@ -114,38 +125,6 @@ func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 	return doc, starts, nil
 }
 
-type Outline struct {
-	Headings    []OutlineHeading
-	TypedBlocks []OutlineTypedBlock
-}
-
-type OutlineHeading struct {
-	LineStart    int
-	Start        int
-	Within       int
-	ContainerEnd int
-}
-
-type OutlineTypedBlock struct {
-	Start, End int
-	Within     int
-}
-
-func RenderingOutline(markdown string) (Outline, error) {
-	var outline Outline
-	_, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
-		outline = outlineOf(root, source, rest, offsets)
-	})
-	if err != nil {
-		return Outline{}, err
-	}
-	return outline, nil
-}
-
-func parseStamped(markdown string, leading leadingMark, budget *WriteBudget) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, leading, budget, mintBlockID)
-}
-
 func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
 	doc, err := parseMarkdown(blockReader, markdown, at, leading, true, "", budget, nil)
 	if err != nil {
@@ -155,38 +134,88 @@ func parseStampedAt(markdown string, at origin, leading leadingMark, budget *Wri
 	return doc, nil
 }
 
-func ParseForWrite(markdown string, live *Node) (*Node, error) {
-	doc, _, err := ParseWritten(markdown, live)
-	return doc, err
+func ParseWritten(markdown string, live *Node) (*Node, *StandIns, WrittenReadBack, error) {
+	return parseWritten(markdown, live, live)
 }
 
-func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
-	doc, err := parseForWrite(markdown, live, NewWriteBudget())
+// ParseWrittenToCheck is ParseWritten of a new document for a caller that changes no tree it gets.
+// Where the document renders as markdown, it reads the text once, and the tree of the read-back is
+// the document itself.
+func ParseWrittenToCheck(markdown string) (*Node, WrittenReadBack, error) {
+	schema, budget := ServedSchema(), NewWriteBudget()
+	doc, _, _, err := parseForWriteHolding(markdown, nil, nil, true, "", dropLeadingMark, budget)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	return withWrittenReadBack(doc)
+	return withWrittenReadBack(doc, givenText(schema, doc, markdown, budget))
 }
 
-func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
+// ParseWrittenOver reads markdown as ParseWritten does, for a document that is written anew over
+// held: its blocks take no id from held, and what held holds, this write does not create.
+func ParseWrittenOver(markdown string, held *Node) (*Node, *StandIns, WrittenReadBack, error) {
+	return parseWritten(markdown, nil, held)
+}
+
+func parseWritten(markdown string, live, held *Node) (*Node, *StandIns, WrittenReadBack, error) {
+	doc, stands, _, err := parseForWriteHolding(markdown, live, held, true, "", dropLeadingMark, NewWriteBudget())
+	if err != nil {
+		return nil, nil, WrittenReadBack{}, err
+	}
+	return provenUpload(doc, stands)
+}
+
+func provenUpload(doc *Node, stands *StandIns) (*Node, *StandIns, WrittenReadBack, error) {
+	doc, read, err := withWrittenReadBack(doc, nil)
+	if err != nil {
+		return nil, nil, WrittenReadBack{}, err
+	}
+	stands.givePageIDs()
+	return doc, stands, read, nil
+}
+
+// ParseWrittenWithoutImageLinks reads an upload as ParseWritten does, each image without the link
+// around it. The links go before the blocks take the ids of live, which the caller gives without
+// its image links too, so a block with an image matches the live one that differs in the link alone.
+func ParseWrittenWithoutImageLinks(markdown string, live *Node) (*Node, *StandIns, WrittenReadBack, error) {
 	doc, definitions, err := parseWrite(markdown, dropLeadingMark, true, "", NewWriteBudget())
+	if err != nil {
+		return nil, nil, WrittenReadBack{}, err
+	}
+	doc, _ = WithoutImageLinks(doc)
+	doc, stands, err := identifiedForWrite(doc, live, live, definitions.found)
+	if err != nil {
+		return nil, nil, WrittenReadBack{}, err
+	}
+	return provenUpload(doc, stands)
+}
+
+// ParseWrittenAsReplacement reads markdown as the text of a document that already stands. The caller
+// changes no tree it gets, as ParseWrittenToCheck says.
+func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
+	schema, budget := ServedSchema(), NewWriteBudget()
+	doc, definitions, err := parseWrite(markdown, dropLeadingMark, true, "", budget)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
 	EnsureBlockIDs(doc)
-	return withWrittenReadBack(settledWithoutDefinitions(doc, definitions.found))
+	doc = settledWithoutDefinitions(doc, definitions.found)
+	return withWrittenReadBack(doc, givenText(schema, doc, markdown, budget))
 }
 
-func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := documentMisread(doc)
+func givenText(schema Schema, doc *Node, markdown string, budget *WriteBudget) *WrittenReadBack {
+	if budget.ReadLinkDefinition() {
+		return nil
+	}
+	given, _ := text.WithoutLeadingMark(LineFeeds(markdown))
+	return &WrittenReadBack{Markdown: given, Tree: doc, schema: schema, reading: readingOf(schema, given, countsOf(budget))}
+}
+
+func withWrittenReadBack(doc *Node, given *WrittenReadBack) (*Node, WrittenReadBack, error) {
+	read, misread, refused, err := documentMisread(doc, given)
 	if err := refuseMisread(misread, refused, err); err != nil {
 		return nil, WrittenReadBack{}, err
 	}
 	return doc, read, nil
-}
-
-func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {
-	return ParseFragmentHolding(markdown, opensDocument, budget, nil)
 }
 
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
@@ -194,19 +223,15 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 	return doc, err
 }
 
-// ParseFragmentReadingDefinitions is ParseFragmentHolding, and reports whether the parse read a link
-// reference definition in markdown, where it then refuses markdown too.
+// ParseFragmentReadingDefinitions reports whether the fragment read a link reference definition,
+// including when the parse refuses the fragment.
 func ParseFragmentReadingDefinitions(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (doc *Node, found bool, err error) {
-	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
+	doc, _, found, err = parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
+	return doc, found, err
 }
 
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	doc, _, err := parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
-	return doc, err
-}
-
-func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, error) {
-	doc, _, err := parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget)
+	doc, _, _, err := parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
 	return doc, err
 }
 
@@ -221,31 +246,51 @@ func settledWithoutDefinitions(doc *Node, found bool) *Node {
 	if !found {
 		return doc
 	}
-	return SettleDerived(&Node{Type: "doc"}, doc, nil)
+	return SettleDerived(&Node{Type: "doc"}, doc, func(block *Node) BlockReadBack {
+		missingID := false
+		Walk(block, func(node *Node) bool {
+			missingID = IsTypedBlock(node.Type) && node.ID() == ""
+			return !missingID
+		})
+		if missingID {
+			block = cloneNode(block)
+			ensureBlockIDs(block, newBlockID)
+		}
+		return ReadBackBlock(block)
+	})
 }
 
-func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (doc *Node, found bool, err error) {
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (doc *Node, stands *StandIns, found bool, err error) {
 	doc, definitions, err := parseWrite(markdown, leading, readFrontmatter, within, budget)
 	found = definitions.found
 	if err != nil {
-		return nil, found, err
+		return nil, nil, found, err
 	}
+	doc, stands, err = identifiedForWrite(doc, live, held, found)
+	return doc, stands, found, err
+}
+
+func identifiedForWrite(doc, live, held *Node, found bool) (*Node, *StandIns, error) {
 	if err := writtenContentError(doc); err != nil {
-		return nil, found, err
+		return nil, nil, err
 	}
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
-		return nil, found, fmt.Errorf("%w: %w", ErrSchema, err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
 	refuse := refuseUncreatable
 	if live != held {
 		refuse = refuseUncreatableFragment
 	}
 	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
-		return nil, found, err
+		return nil, nil, err
 	}
-	carryBlockIDs(doc, live)
+	doc = settledWithoutDefinitions(doc, found)
+	stands, err := carryBlockIDs(doc, live, writtenBlockIDs(doc))
+	if err != nil {
+		return nil, nil, err
+	}
 	EnsureBlockIDs(doc)
-	return settledWithoutDefinitions(doc, found), found, nil
+	return doc, stands, nil
 }
 
 func LineFeeds(text string) string {
@@ -410,86 +455,6 @@ func sourceStarts(doc *Node, root ast.Node, offset int) []int {
 		block = block.NextSibling()
 	}
 	return starts
-}
-
-func outlineOf(root ast.Node, source []byte, rest int, offsets markdownOffsets) Outline {
-	var outline Outline
-	addHeading := func(start, within, containerEnd int) {
-		outline.Headings = append(outline.Headings, OutlineHeading{
-			LineStart: rest + lineStart(source, start), Start: rest + start, Within: within, ContainerEnd: containerEnd,
-		})
-	}
-	var held func(node ast.Node, within, containerEnd int)
-	held = func(node ast.Node, within, containerEnd int) {
-		for child := node.FirstChild(); child != nil; child = child.NextSibling() {
-			if _, heading := child.(*ast.Heading); heading {
-				if start := sourceStart(child); start >= 0 && opensATXHeading(source[start:]) {
-					addHeading(start, within, rest+containerEnd)
-				}
-			} else if first := child.FirstChild(); first != nil && first.Type() == ast.TypeBlock {
-				held(child, within, containerEnd)
-			}
-		}
-	}
-	var walk func(parent ast.Node, within, last int)
-	walk = func(parent ast.Node, within, last int) {
-		for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
-			start := sourceStart(child)
-			if start < 0 {
-				continue
-			}
-			switch block := child.(type) {
-			case *ast.Heading:
-				if opensATXHeading(source[start:]) {
-					addHeading(start, within, -1)
-				}
-			case *typedDirective:
-				closer, end := last, rest+len(source)
-				switch {
-				case block.Closed:
-					closer, end = block.closer, rest+block.end
-				case within >= 0:
-					end = outline.TypedBlocks[within].End
-				}
-				outline.TypedBlocks = append(outline.TypedBlocks, OutlineTypedBlock{Start: rest + lineStart(source, start), End: end, Within: within})
-				walk(block, len(outline.TypedBlocks)-1, closer)
-			case *ast.List, *ast.Blockquote, *extensionast.Footnote:
-				containerEnd := last
-				for next := child.NextSibling(); next != nil; next = next.NextSibling() {
-					if at := sourceStart(next); at >= 0 {
-						containerEnd = lineStart(source, at)
-						break
-					}
-				}
-				containerEnd = start + len(bytes.TrimRight(source[start:containerEnd], "\n"))
-				held(child, within, containerEnd)
-			}
-		}
-	}
-	walk(root, -1, len(source))
-	if !offsets.moves() {
-		return outline
-	}
-	for index := range outline.Headings {
-		heading := &outline.Headings[index]
-		offsets.inMarkdown(&heading.LineStart)
-		offsets.inMarkdown(&heading.Start)
-		offsets.inMarkdown(&heading.ContainerEnd)
-	}
-	for index := range outline.TypedBlocks {
-		block := &outline.TypedBlocks[index]
-		offsets.inMarkdown(&block.Start)
-		offsets.inMarkdown(&block.End)
-	}
-	return outline
-}
-
-func opensATXHeading(text []byte) bool {
-	marker := 0
-	for marker < len(text) && text[marker] == '#' {
-		marker++
-	}
-	return marker >= 1 && marker <= 6 && (marker == len(text) || util.IsSpace(text[marker]))
 }
 
 func startsInMarkdown(starts []int, offsets markdownOffsets) []int {
@@ -678,6 +643,8 @@ func readBlockAlone(block *Node) (alone, back *Node, err error) {
 	if err != nil {
 		return alone, nil, err
 	}
+	countBlockWork(len(markdown))
+	countBlockWork(len(markdown))
 	if back, err = ParseRendering(markdown); err != nil {
 		return alone, nil, renderedNesting(block, err)
 	}
@@ -757,7 +724,7 @@ func parseTableRows(markdown string, width int, labels []string, budget *WriteBu
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
 	parse := func(rows string, budget *WriteBudget) (*Node, error) {
-		return parseStampedAt(header+rows+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
+		return parseStampedAt(header+rows+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, MintBlockID)
 	}
 	before := *budget
 	parsed, err := parse(markdown[start:end], budget)
@@ -1150,6 +1117,35 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 	}}}, nil
 }
 
+func wholeImage(link *ast.Link) (*ast.Image, bool) {
+	image, first := link.FirstChild().(*ast.Image)
+	return image, first && link.ChildCount() == 1 && writableAddress(decodeMarkdownText(link.Destination))
+}
+
+func writableAddress(href string) bool {
+	return href != "" && !strings.ContainsFunc(href, func(char rune) bool {
+		return asciiControl(char) && numericReferenceCharacter(int(char)) != char
+	})
+}
+
+func linkedImage(link *ast.Link, href string, source []byte, footnotes map[int]string) (*Node, error) {
+	image, whole := wholeImage(link)
+	if !whole {
+		return nil, nil
+	}
+	node, err := parseImage(image, source, footnotes)
+	if err != nil {
+		return nil, err
+	}
+	core := attrsOf[ImageAttrs](node.Attrs.Core)
+	core.Link = Some(href)
+	if title, titled := titleOrNil(link.Title).Get(); titled {
+		core.LinkTitle = Some(title)
+	}
+	node.Attrs.Core = core
+	return node, nil
+}
+
 func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) ([]*Node, error) {
 	children, _, err := parseInlineMarks(parent, source, initial, footnotes)
 	return children, err
@@ -1237,6 +1233,14 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			children = append(children, content...)
 		case *ast.Link:
 			href := decodeMarkdownText(current.Destination)
+			image, err := linkedImage(current, href, source, footnotes)
+			if err != nil {
+				return nil, nil, err
+			}
+			if image != nil {
+				children = append(children, image)
+				continue
+			}
 			content, err := within(current, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: titleOrNil(current.Title)}}})
 			if err != nil {
 				return nil, nil, err

@@ -1,10 +1,8 @@
+import type { IssueSummary } from "@legion/contracts";
+import { Button } from "@legion/design/ui";
 import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-
-import type { IssueSummary } from "../../api/types";
-import { selectedCardBg } from "../../theme/classes";
-import { borderDefault, listFocusRing, surfaceBg } from "../../theme/shell-classes";
-import { DataTableCells } from "../DataTable";
+import { DataTableRow } from "../DataTable";
 import { heldPress } from "../held-press";
 
 export interface IssueRowItem {
@@ -32,35 +30,29 @@ export function IssueRow<TItem extends IssueRowItem>({
   const { issue, queue } = row.original;
   const changed = moved.has(issue.key);
   return (
-    <tr
+    <DataTableRow
       aria-label={`${issue.key} ${issue.title}`}
-      className={`group align-top ${listFocusRing} ${changed ? selectedCardBg : ""}`}
-      data-index={index}
+      cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
+      chosen={changed}
       data-issue-group={row.getParentRow()?.id ?? "ungrouped"}
       data-issue-row={issue.key}
       data-list-part="issue-row"
       data-moved={changed || undefined}
-      ref={measure}
-      tabIndex={-1}
+      index={index}
+      measure={measure}
+      row={row}
     >
-      <DataTableCells
-        cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
-        highlight={changed ? selectedCardBg : undefined}
-        row={row}
-        trailing={
-          onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
-            // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
-            <button
-              // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-              className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
-              {...heldPress(busy, () => onStartNext(issue.key))}
-              type="button"
-            >
-              Start next
-            </button>
-          ) : null
-        }
-      />
-    </tr>
+      {onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
+        <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
+          <Button
+            onClick={heldPress(busy, () => onStartNext(issue.key)).onClick}
+            pending={busy}
+            variant="secondary-small"
+          >
+            Start next
+          </Button>
+        </span>
+      ) : null}
+    </DataTableRow>
   );
 }

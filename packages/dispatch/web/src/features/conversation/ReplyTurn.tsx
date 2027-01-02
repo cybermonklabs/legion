@@ -1,23 +1,26 @@
-import type { MessageDeliveryMode } from "@legion/contracts";
+import type {
+  Actor,
+  DisplayTree,
+  MessageDeliveryMode,
+  ReplyBlockWithTrees,
+} from "@legion/contracts";
 import type { ReactNode } from "react";
 
-import type { Actor, DisplayTree, ReplyBlockWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { secondaryButtonBorder, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { AgentName, type AgentPart } from "../refs/AgentName";
+import { AgentName, type AgentPart, Avatar } from "../refs/AgentName";
 import { EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import type { TextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
-import { Avatar } from "./Avatar";
 import { resendable } from "./delivery";
+import type { TargetedMessageAttempt } from "./delivery-headline";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyQuote } from "./ReplyQuote";
 import {
   DeliveryRetry,
   DeliveryStatus,
   type RetryCapabilities,
-  type TargetedMessageAttempt,
   takenAsUserTurn,
 } from "./TargetedMessageCard";
 
@@ -52,10 +55,9 @@ export interface ReplyDelivery {
 }
 
 export function ReplyTurn({
-  actions,
   at,
   author,
-  body,
+  children,
   current = false,
   deleted,
   delivery,
@@ -66,10 +68,9 @@ export function ReplyTurn({
   replyDisabled = false,
   turnID,
 }: {
-  actions?: ReactNode;
   at: string;
   author: Actor;
-  body: ReactNode;
+  children: ReactNode;
   current?: boolean;
   deleted?: PostDeletion | null;
   delivery?: ReplyDelivery;
@@ -126,13 +127,13 @@ export function ReplyTurn({
             to={quote.to}
           />
         )}
-        {body}
+        {children}
         {delivery === undefined ? null : (
           <>
             <DeliveryStatus
               answeredBy={delivery.answeredBy}
               deliveries={delivery.attempts}
-              retryRow={retry !== undefined}
+              retryable={retry !== undefined}
               targetName={delivery.targetName}
             />
             {retry === undefined ? null : (
@@ -148,7 +149,6 @@ export function ReplyTurn({
         )}
       </div>
       <TurnActions>
-        {actions}
         {onReply === undefined || (deleted ?? null) !== null ? null : (
           <ReplyButton disabled={replyDisabled} onClick={onReply} />
         )}

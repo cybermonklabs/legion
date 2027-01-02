@@ -1,0 +1,13 @@
+# service-end-lost-contact-without-end: a call whose grant nobody can read goes on without end.
+# package: ./internal/cipher/proxy/
+# must fail: TestAnOpenCallWithoutContactEndsAfterTenMinutes
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -553,7 +553,6 @@
+ 		call.lost.Reset(rest)
+ 		return
+ 	}
+-	s.cutLocked(call.handled, call, &cutCall{http.StatusServiceUnavailable, codeGrantUnreadable, contactLost})
+ }
+ 
+ // lastLook checks the grants of call again directly before its request leaves for its service: each

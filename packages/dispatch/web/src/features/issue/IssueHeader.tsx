@@ -1,46 +1,51 @@
-import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useRef, useState } from "react";
-
-import {
-  AGENT_LIST_REFILLING,
-  api,
-  apiErrorCodeIn,
-  apiErrorMessage,
-  issuePatchRequest,
-} from "../../api/client";
-import { mergeIssue } from "../../api/issue-cache";
-import { userStateQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
-import { readWithinBound } from "../../api/read-bound";
 import type {
   Artifact,
   ExternalLink,
   IssueDetails,
   UserIssueState,
   UserState,
-} from "../../api/types";
+} from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useId, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { issueCheckInQuery } from "../../api/check-ins";
+import {
+  AGENT_LIST_REFILLING,
+  api,
+  apiErrorCodeIn,
+  apiErrorMessage,
+  claimReleaseRequest,
+  issuePatchRequest,
+  subscribersIn,
+} from "../../api/client";
+import { mergeIssue } from "../../api/issue-cache";
+import { userStateQuery } from "../../api/queries";
+import { replaceQueryData } from "../../api/query-client";
+import { readWithinBound } from "../../api/read-bound";
 import { CappedGroup } from "../../components/CappedGroup";
-import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
+import { armHeldClick } from "../../components/held-press";
+import { useKeptWords } from "../../components/kept-room";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelectPill } from "../../components/list/status";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import {
+  type ListMarks,
+  type MenuControl,
+  MultiSelect,
+  useMenuOpen,
+} from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useKeymap } from "../../hooks/keymap";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import {
-  badgePrimary,
-  bgTransparent,
-  borderStrongHover,
-  focusBorder,
-  pageWaitingChip,
-  surfaceMutedStrongBg,
-  textPrimaryOnSurface,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
+import { issueStatuses, openIssueStatuses, statusText } from "../../lib/issue-status";
+import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {
   borderTransparent,
   calloutWarningBg,
@@ -49,30 +54,32 @@ import {
   card,
   dangerText,
   focusVisibleRing,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
+  pressClearanceMore,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
-import { referencesQuery } from "../refs/reference-target";
-import { buildDispatchReference } from "../refs/routes";
-import { useKeymap } from "../shell/keymap";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
+import { doubtedNote, writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
+import { keptConversationSwitch } from "./conversation-switch";
 import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries } from "./gated-steps";
-import { HeaderDetails, type HeaderDetailsRow } from "./HeaderDetails";
+import {
+  HeaderDetails,
+  HeaderDetailsPanel,
+  HeaderDetailsRow,
+  HeaderDetailsRows,
+  HeaderDetailsToggle,
+} from "./HeaderDetails";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
@@ -110,20 +117,36 @@ function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
   return input.status === undefined ? `${key}: ${field} saved` : `${key} set to ${input.status}`;
 }
 
+const SM_VIEWPORT_QUERY = "(min-width: 40rem)";
 const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
+const TURN_PILL =
+  "inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold";
+const CHECK_IN_LINK = `inline-flex h-9 shrink-0 items-center gap-2 rounded-md border ${borderTransparent} px-3 text-sm font-medium whitespace-nowrap text-text hover:bg-surface-hover md:h-7 ${focusVisibleRing}`;
+
+function checkInThreadPath(issueKey: string, threadId: string, search: string): string {
+  const query = new URLSearchParams(keptConversationSwitch(search));
+  query.set(THREADS_TAB.name, THREADS_TAB.value);
+  return `${buildIssuePath({ key: issueKey, kind: "threads", record: threadId })}?${query}`;
+}
 
 export function IssueHeader({
   documentArtifact,
+  documentPageVersion,
   isClosed,
   issue,
+  priorityMenu,
   priorityWrite,
   state,
+  statusMenu = {},
 }: {
   documentArtifact: Artifact | undefined;
+  documentPageVersion: number | undefined;
   isClosed: boolean;
   issue: IssueDetails;
+  priorityMenu?: MenuControl;
   priorityWrite: IssuePriorityWrite;
   state: UserIssueState;
+  statusMenu?: MenuControl;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [editingTitle, setEditingTitle] = useState(false);
@@ -132,17 +155,21 @@ export function IssueHeader({
   const [parentEditing, setParentEditing] = useState(false);
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
-  const [referencesOpen, setReferencesOpen] = useState(false);
+  const smViewport = useMediaQuery(SM_VIEWPORT_QUERY);
   const agentText = useCachedAgentText();
+  const { search } = useLocation();
+  const liveCheckIn =
+    useQuery({ ...issueCheckInQuery(issue.key), ...EVENT_FRESH }).data?.check_in ?? undefined;
   const subscribers = useQuery({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
+  const subscriberList = subscribers.isError ? [] : subscribersIn(subscribers.data);
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
-    method: "DELETE",
+    request: () => claimReleaseRequest(issue.key),
+    target: () => undefined,
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
     inline: true,
     label: () => `Claim on ${issue.key} released`,
@@ -194,6 +221,7 @@ export function IssueHeader({
       if (reread !== undefined && input.status !== undefined) return readWithinBound(reread);
     },
   });
+  const removeLabelsOnly = isClosed && issue.status === "done";
   const labelsMutation = useKeyedWrite({
     label: () => `Labels of ${issue.key}`,
     target: () => `issue:${issue.key}`,
@@ -248,8 +276,8 @@ export function IssueHeader({
   const statusSavingId = useId();
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   const shownStatus = pendingStatus ?? issue.status;
-  const [statusOpen, setStatusOpen] = useState(false);
   const statusHeld = isClosed || statusBusy;
+  const [statusOpen, setStatusOpen] = useMenuOpen(statusMenu, statusHeld);
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const waitingForHuman = waitingOnHuman(openAsks);
@@ -260,6 +288,7 @@ export function IssueHeader({
       : waitingForHuman.length > 0
         ? `Waiting on you (${waitingForHuman.length})`
         : `Waiting on agents (${waitingOnAgents})`;
+  const keptTurn = useKeptWords(whoseTurn === null ? {} : { turn: whoseTurn }, issue.key).turn;
   const approvalRequestOpen = openAsks.some((ask) => ask.kind === "approval");
   const entries = gatedStepEntries(issue);
   const stepHoldsPrimaryDocument = entries.some(
@@ -314,23 +343,32 @@ export function IssueHeader({
     drafts.discardParent();
     setParentEditing(false);
   };
+  const pinFailure = writeFailure(
+    updateState,
+    "the pin status",
+    "saved",
+    "Could not save pin status."
+  );
+  const releaseFailure = writeFailure(
+    releaseClaim,
+    "the release of this claim",
+    "made",
+    "Could not release this claim."
+  );
   const parentSaveFailed = updateIssue.isError && updateIssue.variables?.parent !== undefined;
   const parentError =
-    updateIssue.error instanceof SendStoppedError
-      ? stoppedWriteNote("the new parent", "saved", {
-          anew: "Saving it again sends it as a new write.",
-        })
-      : apiErrorMessage(updateIssue.error, "Could not save parent.");
+    doubtedNote(
+      updateIssue.error,
+      "the new parent",
+      "saved",
+      "Saving it again sends it as a new write."
+    ) ?? apiErrorMessage(updateIssue.error, "Could not save parent.");
   const titleRefusal =
     updateIssue.isError &&
     updateIssue.variables?.title !== undefined &&
     apiErrorCodeIn(updateIssue.error, titleRefusals)
       ? updateIssue.error.message
       : null;
-  const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
-  const referencesPanelId = useId();
-  const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
-  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, false)?.length;
   const titleId = useId();
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
@@ -341,132 +379,6 @@ export function IssueHeader({
     if (routeEditing) cancelRouteEdit();
     if (parentEditing) cancelParentEdit();
   };
-  const detailsRows: HeaderDetailsRow[] = [
-    {
-      id: "advances",
-      label: "Advances",
-      value: <IssuePriorityLine disabled={isClosed} issue={issue} />,
-    },
-    ...(issue.created_by == null
-      ? []
-      : [
-          {
-            id: "opened-by",
-            label: "Opened by",
-            value: (
-              <span title={agentText.label(issue.created_by)}>
-                <AgentName actor={issue.created_by} inline />
-              </span>
-            ),
-          },
-        ]),
-    {
-      id: "route",
-      label: "Message route",
-      value: (
-        <IssueRouteDetails
-          drafts={drafts}
-          editing={routeEditing}
-          isClosed={isClosed}
-          onCancel={cancelRouteEdit}
-          onEditingChange={setRouteEditing}
-          saving={updateIssue.isPending}
-        />
-      ),
-    },
-    {
-      id: "subscribers",
-      label: "Subscribers",
-      value: (
-        <button
-          aria-expanded={subscribersOpen}
-          aria-label={subscribersCounted ? `Subscribers: ${subscriberList.length}` : "Subscribers"}
-          className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
-          onClick={() => setSubscribersOpen((open) => !open)}
-          type="button"
-        >
-          {subscribersCounted ? subscriberList.length : "Subscribers"}
-        </button>
-      ),
-    },
-    {
-      id: "referenced-by",
-      label: "Referenced by",
-      value: (
-        // biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged
-        <button
-          aria-controls={referencesPanelId}
-          aria-expanded={referencesOpen}
-          className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
-          onClick={() => setReferencesOpen((open) => !open)}
-          type="button"
-        >
-          {referencesListed === undefined ? "Referenced by" : `Referenced by (${referencesListed})`}
-        </button>
-      ),
-    },
-    {
-      id: "parent",
-      label: "Parent",
-      value: (
-        <IssueParentDetails
-          drafts={drafts}
-          editing={parentEditing}
-          isClosed={isClosed}
-          onCancel={cancelParentEdit}
-          onEditingChange={setParentEditing}
-          parent={issue.parent}
-          project={issue.project}
-          saving={updateIssue.isPending}
-        />
-      ),
-    },
-    {
-      id: "repository",
-      label: "Repository",
-      value: (
-        <RepoControl
-          disabled={isClosed || updateIssue.isPending}
-          issueKey={issue.key}
-          project={issue.project}
-          repo={issue.repo}
-          resolvedRepo={issue.resolved_repo}
-        />
-      ),
-    },
-    {
-      id: "due-date",
-      label: "Due date",
-      value: <DueDateControl disabled={isClosed} dueDate={issue.due_date} issueKey={issue.key} />,
-    },
-    {
-      id: "components",
-      label: "Components",
-      value: <IssueComponentsLine issue={issue} />,
-    },
-    ...[
-      { id: "pull-requests", label: "Pull requests", links: pullRequests },
-      { id: "links", label: "Links", links: otherLinks },
-    ]
-      .filter((row) => row.links.length > 0)
-      .map((row) => ({
-        id: row.id,
-        label: row.label,
-        value: (
-          <CappedGroup
-            className="flex min-w-0 flex-col items-start gap-1"
-            label={row.label.toLowerCase()}
-            name={row.id}
-          >
-            {row.links.map((link) => (
-              <span className="flex min-w-0 max-w-full items-center" key={link.url}>
-                <GitHubLink link={link} />
-              </span>
-            ))}
-          </CappedGroup>
-        ),
-      })),
-  ];
 
   return (
     <header
@@ -479,28 +391,33 @@ export function IssueHeader({
           className={`mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg p-3 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
         >
           <span>This issue is closed.</span>
-          <button
+          <Button
             aria-label="Reopen issue"
-            className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            {...heldPress(statusBusy, () => requestStatus("backlog"))}
+            onClick={(event) => {
+              armHeldClick(event);
+              requestStatus("backlog");
+            }}
+            pending={statusBusy}
             title="Reopen into Backlog"
-            type="button"
+            variant="ghost"
           >
             {pendingStatus === "backlog" ? "Reopening…" : "Reopen"}
-          </button>
+          </Button>
         </div>
       ) : null}
-      <div className="flex flex-wrap items-center gap-2">
+      <div
+        className={`flex flex-wrap items-center gap-2 ${issue.claim === null ? "" : "xl:any-pointer-coarse:mb-2"}`}
+      >
         <div
           className="flex min-w-0 grow basis-full flex-col gap-2 sm:flex-row sm:items-start 2xl:basis-auto"
           data-testid="issue-identity"
         >
           <div className="flex shrink-0 items-center gap-1 self-start">
-            <p
+            <code
               className={`rounded-md px-2.5 py-1.5 font-mono text-sm font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
             >
               {issue.key}
-            </p>
+            </code>
             <CopyRefButton
               primary={{ label: `issue key ${issue.key}`, value: issue.key }}
               route={{ key: issue.key, kind: "issue" }}
@@ -508,34 +425,34 @@ export function IssueHeader({
           </div>
           <div className="flex min-w-0 flex-1 items-start gap-2">
             {editingTitle ? (
-              <input
-                aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
-                aria-label="Issue title"
-                className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
-                disabled={isClosed}
-                maxLength={ISSUE_TITLE_MAX}
-                onBlur={saveTitle}
-                onChange={(event) => drafts.writeTitle(event.target.value)}
-                onKeyDown={(event) => {
-                  if (inputMethodKey(event)) return;
-                  if (event.key === "Escape") {
-                    drafts.discardTitle();
-                    setEditingTitle(false);
-                    return;
-                  }
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    returningTitleFocus.current = true;
-                    saveTitle();
-                  }
-                }}
-                ref={focusOnMount}
-                value={drafts.title}
-              />
+              <div className="min-w-0 flex-1">
+                <HeadingEditor
+                  aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
+                  disabled={isClosed}
+                  label="Issue title"
+                  maxLength={ISSUE_TITLE_MAX}
+                  onBlur={saveTitle}
+                  onKeyDown={(event) => {
+                    if (inputMethodKey(event)) return;
+                    if (event.key === "Escape") {
+                      drafts.discardTitle();
+                      setEditingTitle(false);
+                      return;
+                    }
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      returningTitleFocus.current = true;
+                      saveTitle();
+                    }
+                  }}
+                  onWrite={drafts.writeTitle}
+                  value={drafts.title}
+                />
+              </div>
             ) : (
               <div className="relative min-w-0 flex-1">
                 <h1
-                  className={`break-words rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface}`}
+                  className={headingBox}
                   id={titleId}
                   {...{ elementtiming: "issue-page-content" }}
                 >
@@ -575,27 +492,28 @@ export function IssueHeader({
           className="flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 md:w-auto"
           data-testid="issue-state-actions"
         >
-          <div className={headerGroup} data-testid="issue-state">
+          <div className={`${headerGroup} ${XL_CLEARANCE_FOR_28}`} data-testid="issue-state">
             {}
             <StatusSelectPill status={shownStatus}>
               {(label) => (
                 <MultiSelect
                   ariaDisabled={statusHeld}
-                  chevron={false}
                   emptyMessage="No status matches that."
+                  menuKeys
                   label="Status"
                   marks={statusMarks(shownStatus)}
                   mode="single"
-                  onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
+                  onOpenChange={setStatusOpen}
                   onPick={(picked) => {
                     if (!statusHeld && picked !== shownStatus) requestStatus(picked);
                   }}
                   open={statusOpen}
                   optionLabel={statusText}
                   options={selectableStatuses}
+                  restoreFocusTo={statusMenu.restoreFocusTo}
                   searchLabel="Search statuses"
-                  triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
                   triggerDescribedBy={statusSaving ? statusSavingId : undefined}
+                  triggerLook="bare"
                   value={shownStatus}
                 >
                   {label}
@@ -606,6 +524,7 @@ export function IssueHeader({
               disabled={isClosed || updateIssue.isPending}
               issueKey={issue.key}
               write={priorityWrite}
+              {...priorityMenu}
             />
             <AssigneeControl
               assignee={issue.assignee}
@@ -618,12 +537,17 @@ export function IssueHeader({
               <ApprovalChip
                 artifact={documentArtifact}
                 layout="contents"
+                pageVersion={documentPageVersion}
                 showActions={showApprovalActions}
                 variant="header"
               />
             )}
             {entries.length === 0 ? null : (
-              <ApprovalSteps entries={entries} primaryArtifactId={issue.primary_artifact_id} />
+              <ApprovalSteps
+                entries={entries}
+                primaryArtifactId={issue.primary_artifact_id}
+                primaryPageVersion={documentPageVersion}
+              />
             )}
           </div>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the group took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the group (`armOnPress`), so the group needs no role of its own. */}
@@ -634,13 +558,22 @@ export function IssueHeader({
             onFocus={noteAttentionFocus}
             ref={attention}
           >
-            {whoseTurn === null ? null : (
+            {whoseTurn !== null ? (
               <span
-                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${waitingForHuman.length > 0 ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
+                className={`${TURN_PILL} ${waitingForHuman.length > 0 ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
                 data-testid="issue-whose-turn"
               >
                 {whoseTurn}
               </span>
+            ) : keptTurn === undefined ? null : (
+              // The pill shown on this visit keeps its room when the last question is answered,
+              // so the header keeps its lines and nothing under it moves. CSS draws its words,
+              // so no one reads them.
+              <span
+                aria-hidden="true"
+                className={`${TURN_PILL} invisible before:content-[attr(data-kept)]`}
+                data-kept={keptTurn}
+              />
             )}
             {!routeSaving && !routeAwaitsRead ? (
               <>
@@ -664,76 +597,156 @@ export function IssueHeader({
             {issue.claim === null ? null : (
               <span className="flex min-w-0 max-w-full grow basis-64 items-center gap-2">
                 <ClaimChip claim={issue.claim} liveness={issue} />
-                <button
+                <Button
                   aria-label={`Release the claim on ${issue.key}`}
-                  className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-                  {...heldPress(releaseClaim.isPending, () => releaseClaim.mutate())}
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    releaseClaim.mutate();
+                  }}
+                  pending={releaseClaim.isPending}
                   title="Release this claim so another agent can take the issue"
-                  type="button"
+                  variant="ghost"
                 >
                   {releaseClaim.isPending ? "Releasing…" : "Release"}
-                </button>
+                </Button>
               </span>
             )}
           </div>
         </div>
       </div>
-      <HeaderDetails
-        after={
-          <>
-            {subscribersOpen ? (
-              <SubscribedAgents
-                onUnsubscribe={unsubscribe.mutate}
-                ownerLabel={issue.key}
-                subscribers={subscriberList}
-                unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
-              />
-            ) : null}
-            {referencesOpen ? (
-              <ReferencedBy
-                className="mt-3"
-                reference={issueReference}
-                toggle={{ id: referencesPanelId }}
-              />
-            ) : null}
-          </>
-        }
-        leading={
+      <HeaderDetails onClose={discardUnsavedDetailsEdits}>
+        <div className="flex min-w-0 flex-wrap items-end justify-between gap-x-4 gap-y-2">
           <div className="min-w-0 max-w-full" data-testid="issue-labels-group">
             <IssueLabels
-              disabled={isClosed}
+              disabled={isClosed && !removeLabelsOnly}
               externalLinks={issue.external_links ?? []}
+              key={removeLabelsOnly ? "remove-only" : "normal"}
               labels={issue.labels ?? []}
               onSave={(labels) => labelsMutation.mutateAsync(labels)}
               project={issue.project}
+              removeOnly={removeLabelsOnly}
               saving={labelsMutation.isPending}
             />
           </div>
-        }
-        onClose={discardUnsavedDetailsEdits}
-        trailing={
-          isClosed ? null : (
-            <div className={headerGroup} data-testid="issue-actions">
-              <button
-                aria-label="Close issue"
-                className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-                {...heldPress(statusBusy, () => requestStatus("done"))}
-                type="button"
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            {liveCheckIn == null ? null : (
+              <WorkspaceLink
+                className={CHECK_IN_LINK}
+                data-issue-check-in={liveCheckIn.state}
+                to={checkInThreadPath(issue.key, liveCheckIn.thread_id, search)}
               >
-                {pendingStatus === "done" ? (
-                  "Closing…"
-                ) : (
-                  <>
-                    <span className="sm:hidden">Close</span>
-                    <span className="hidden sm:inline">Close issue</span>
-                  </>
-                )}
-              </button>
-            </div>
-          )
-        }
-        rows={detailsRows}
-      />
+                See check-in
+              </WorkspaceLink>
+            )}
+            {isClosed ? null : (
+              <div className={headerGroup} data-testid="issue-actions">
+                <Button
+                  aria-label="Close issue"
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    requestStatus("done");
+                  }}
+                  pending={statusBusy}
+                  variant="ghost"
+                >
+                  {pendingStatus === "done" ? "Closing…" : smViewport ? "Close issue" : "Close"}
+                </Button>
+              </div>
+            )}
+            <HeaderDetailsToggle />
+          </div>
+        </div>
+        <HeaderDetailsPanel>
+          <HeaderDetailsRows>
+            <HeaderDetailsRow id="advances" label="Advances">
+              <IssuePriorityLine disabled={isClosed} issue={issue} />
+            </HeaderDetailsRow>
+            {issue.created_by == null ? null : (
+              <HeaderDetailsRow id="opened-by" label="Opened by">
+                <span title={agentText.label(issue.created_by)}>
+                  <AgentName actor={issue.created_by} inline />
+                </span>
+              </HeaderDetailsRow>
+            )}
+            <HeaderDetailsRow id="route" label="Message route">
+              <IssueRouteDetails
+                drafts={drafts}
+                editing={routeEditing}
+                isClosed={isClosed}
+                onCancel={cancelRouteEdit}
+                onEditingChange={setRouteEditing}
+                saving={updateIssue.isPending}
+              />
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="subscribers" label="Subscribers">
+              <Button
+                aria-expanded={subscribersOpen}
+                aria-label={
+                  subscribersCounted ? `Subscribers: ${subscriberList.length}` : "Subscribers"
+                }
+                onClick={() => setSubscribersOpen((open) => !open)}
+              >
+                {subscribersCounted ? String(subscriberList.length) : "Subscribers"}
+              </Button>
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="parent" label="Parent">
+              <IssueParentDetails
+                drafts={drafts}
+                editing={parentEditing}
+                isClosed={isClosed}
+                onCancel={cancelParentEdit}
+                onEditingChange={setParentEditing}
+                parent={issue.parent}
+                project={issue.project}
+                saving={updateIssue.isPending}
+              />
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="repository" label="Repository">
+              <RepoControl
+                disabled={isClosed || updateIssue.isPending}
+                issueKey={issue.key}
+                project={issue.project}
+                repo={issue.repo}
+                resolvedRepo={issue.resolved_repo}
+              />
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="due-date" label="Due date">
+              <DueDateControl disabled={isClosed} dueDate={issue.due_date} issueKey={issue.key} />
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="components" label="Components">
+              <IssueComponentsLine issue={issue} />
+            </HeaderDetailsRow>
+            {[
+              { id: "pull-requests", label: "Pull requests", links: pullRequests },
+              { id: "links", label: "Links", links: otherLinks },
+            ]
+              .filter((row) => row.links.length > 0)
+              .map((row) => (
+                <HeaderDetailsRow id={row.id} key={row.id} label={row.label}>
+                  <CappedGroup
+                    className={`flex min-w-0 flex-col items-start gap-1 ${pressClearanceMore}`}
+                    label={row.label.toLowerCase()}
+                    name={row.id}
+                  >
+                    {row.links.map((link) => (
+                      <span className="flex min-w-0 max-w-full items-center" key={link.url}>
+                        <GitHubLink link={link} />
+                      </span>
+                    ))}
+                  </CappedGroup>
+                </HeaderDetailsRow>
+              ))}
+          </HeaderDetailsRows>
+          {subscribersOpen ? (
+            <SubscribedAgents
+              onUnsubscribe={unsubscribe.mutate}
+              ownerLabel={issue.key}
+              subscribers={subscriberList}
+              unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
+            />
+          ) : null}
+        </HeaderDetailsPanel>
+      </HeaderDetails>
       {drafts.titleError === null ? null : (
         <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-help">
           {drafts.titleError}
@@ -762,10 +775,8 @@ export function IssueHeader({
       ) : null}
       {updateState.isError ? (
         <QueryError
-          message={
-            stoppedNote(updateState, "the pin status", "saved") ?? "Could not save pin status."
-          }
-          onRetry={() => pinGuard.retryLast(updateState)}
+          message={pinFailure.message}
+          onRetry={pinFailure.retryable ? () => pinGuard.retryLast(updateState) : undefined}
           retrying={updateState.isPending}
         />
       ) : null}
@@ -778,11 +789,8 @@ export function IssueHeader({
       ) : null}
       {releaseClaim.isError ? (
         <QueryError
-          message={
-            stoppedNote(releaseClaim, "the release of this claim", "made") ??
-            "Could not release this claim."
-          }
-          onRetry={releaseClaim.retry}
+          message={releaseFailure.message}
+          onRetry={releaseFailure.retryable ? releaseClaim.retry : undefined}
           retrying={releaseClaim.isPending}
         />
       ) : null}
@@ -798,11 +806,12 @@ export function IssueHeader({
         ) : (
           <QueryError
             message={
-              updateIssue.error instanceof SendStoppedError
-                ? stoppedWriteNote("this change to the issue", "saved", {
-                    anew: "Retry sends what the field holds now as a new write.",
-                  })
-                : "Could not update this issue."
+              doubtedNote(
+                updateIssue.error,
+                "this change to the issue",
+                "saved",
+                "Retry sends what the field holds now as a new write."
+              ) ?? "Could not update this issue."
             }
             onRetry={drafts.retry}
             retrying={updateIssue.isPending}
