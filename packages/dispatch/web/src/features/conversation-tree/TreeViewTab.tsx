@@ -132,7 +132,7 @@ export default function TreeViewTab({
   });
   const resultsError = readsResults && results.isError ? (results.error ?? undefined) : undefined;
   const loading = readsResults && results.data === undefined && resultsError === undefined;
-  const resultsAnswered = view !== "verification" || !loading;
+  const resultsAnswered = !loading;
   const [held, setHeld] = useState(read.nodes);
   if (visible && held !== read.nodes) setHeld(read.nodes);
   const nodes = visible ? read.nodes : held;

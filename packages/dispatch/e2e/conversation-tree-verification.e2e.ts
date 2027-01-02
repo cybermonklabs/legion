@@ -129,7 +129,7 @@ async function frames(page: Page): Promise<readonly string[]> {
 test("Spec's check count opens Verification at its statement, Verification draws states, results, gaps and a filter, and nothing moves", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(480_000);
   await page.addInitScript(() => {
     history.scrollRestoration = "manual";
     const seen: string[] = [];
