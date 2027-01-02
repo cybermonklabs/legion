@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1575,4 +1578,144 @@ func TestATaskFinishedNoticeTheListenerCannotReachOutlivesItsBound(t *testing.T)
 		t.Fatalf("the bound logged %v, want one line that names the listener's outage as the last error", freed)
 	}
 	rig.wantDeliveredAfterFree()
+}
+
+// TestATaskEndOnDispatchPastItsBoundFreesTheCloseAndStaysQueued runs a plan task to its end on a
+// real Dispatch while the architect's holder does not answer. The task (work) passes, which makes
+// the root's verified close due, and the daemon queues the work's done notice before the close's
+// teardown of the architect, so that teardown waits for the notice. The listener answers each offer
+// of the notice as it answers a publish to a role whose holder has stopped answering, so the daemon
+// keeps the notice and offers it again. The outbox's clock then moves past the bound of an
+// undelivered task-finished notice, taskFinishedUndeliveredAge after its first offer, and the next
+// refused offer frees the close. The outbox row stays: not delivered and not deleted, marked as
+// holding the close no more, and still queued. The architect's teardown goes on without it, and
+// the issue holds the comment that says no delivery has succeeded and the notice stays queued.
+func TestATaskEndOnDispatchPastItsBoundFreesTheCloseAndStaysQueued(t *testing.T) {
+	t.Parallel()
+	var skew atomic.Int64
+	outboxNow := func() time.Time { return time.Now().UTC().Add(time.Duration(skew.Load())) }
+	r, client := newTypedPlanRig(t, func(r *tasksRig) {
+		r.cfg.Linger = time.Hour
+		r.tune = func(o *overrides) { o.outboxNow = outboxNow }
+	})
+	recordOutboxWrites(t, r.st.Pool())
+	architect := r.worker(claim.RoleArchitect)
+	topic := notify.RoleTopicPrefix + string(architect.token)
+	refused := func() []listenerPublish { return taskFinishedPublishes(t, r.notices.refusedOn(topic)) }
+	accepted := func() []listenerPublish { return taskFinishedPublishes(t, r.notices.acceptedOn(topic)) }
+	r.notices.lapseHolderOf(topic, noticeSummary(taskFinishedKind, r.key))
+	artifact := r.document("plan.md", ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nDo the work.\n:::\n")
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the authored task plan: %d %s", status, body)
+	}
+	approveTypedPlan(r)
+	worker, start := takePlanTask(r, client, "work", claim.RoleImplementer)
+
+	// A passing document check leaves the root eligible for its verified close, which the work's
+	// pass then makes due.
+	const control = "Remove document.md so the check cannot find it on the default branch."
+	verification := r.document("verification.md", fmt.Sprintf(`:::check{#document when="default_branch" surface="cli" run="git cat-file -e HEAD:document.md" negative_control=%q}
+The default branch contains the published document.
+:::
+`, control))
+	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	document := r.repo.Commit(t, "main", map[string]string{"document.md": "An independent document check\n"}, "publish the checked document")
+	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
+		"check": "document", "verdict": "pass", "commit": document, "observed": "document.md is on the default branch.",
+		"negative_control": control,
+	}, http.StatusCreated, nil)
+	head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"work.txt": "the work\n"}, "do the work")
+	passing := readTypedPlan(t, client, r.key).Revision
+	submitTypedPlanReport(t, client, worker, start, report.Facts{Summary: "Did the work.", Commit: head, Body: `{"summary":"Did the work."}`})
+	worker.endTurn()
+	replayTaskIssueEvent(t, r, client, passing, report.Event)
+
+	var notice int64
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the work's done notice to be queued", func() bool {
+		if ids := writtenTaskEndIDs(t, r.st.Pool(), r.key); len(ids) > 0 {
+			notice = ids[0]
+		}
+		return notice != 0
+	})
+	closePath := "/api/v2/issues/" + r.key + "/close"
+	var closeState dispatch.CloseState
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		r.person(http.MethodGet, closePath, nil, http.StatusOK, &closeState)
+		return closeState.State == "closed" && closeState.Disposition == "verified"
+	}) {
+		t.Fatalf("the work's pass did not lead to the root's verified close: %+v", closeState)
+	}
+	// Inside the bound the teardown waits for the notice, whose offers the listener refuses.
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the architect's teardown to wait for its refused notice", func() bool {
+		if state := storedClaimState(t, r.st.Pool(), architect.token); state == supervise.StateQueued {
+			t.Fatalf("the architect stopped while its task's notice was undelivered and inside its bound")
+		}
+		return closeWaitsForTaskFinishedAt(t, r, notice, outboxNow()) && len(refused()) >= 2
+	})
+	if got, freed, _ := taskEndRowState(t, r.st.Pool(), notice); !got || freed {
+		t.Fatalf("inside the bound the notice %d is queued=%t with its close freed=%t, want it queued and holding the close", notice, got, freed)
+	}
+	if got := accepted(); len(got) != 0 {
+		t.Fatalf("the architect's topic accepted %+v while its holder does not answer, want nothing", got)
+	}
+
+	// The outbox's clock moves past the bound, counted from the first offer. The next refused offer
+	// frees the close and keeps the notice.
+	skew.Store(int64(taskFinishedUndeliveredAge + time.Minute))
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "a refused offer past the bound to free the close", func() bool {
+		_, freed, _ := taskEndRowState(t, r.st.Pool(), notice)
+		return freed
+	})
+	if closeWaitsForTaskFinishedAt(t, r, notice, outboxNow()) {
+		t.Fatalf("past the bound the architect's teardown still waits for the notice %d, want it due without the notice", notice)
+	}
+	architect.waitState(supervise.StateQueued)
+	queued, freed, attempts := taskEndRowState(t, r.st.Pool(), notice)
+	if !queued || !freed || attempts < 3 || pendingTaskEnds(t, r.st.Pool(), r.key) != 1 {
+		t.Fatalf("after the teardown went on the notice %d is queued=%t, its close freed=%t, after %d offers, with %d task ends pending; "+
+			"want the one notice still queued, not deleted, its close freed, after at least three offers", notice, queued, freed, attempts, pendingTaskEnds(t, r.st.Pool(), r.key))
+	}
+	if got := accepted(); len(got) != 0 || len(refused()) < 3 {
+		t.Fatalf("the architect's topic accepted %+v and refused %d offers of the notice, want none accepted and at least three refused", got, len(refused()))
+	}
+	if ids := writtenTaskEndIDs(t, r.st.Pool(), r.key); !slices.Equal(ids, []int64{notice}) {
+		t.Fatalf("the daemon wrote the task-finished rows %v, want the one notice %d", ids, notice)
+	}
+
+	// The comment on the issue names the end and says the delivery has not succeeded and the
+	// notice stays queued. Its words are spelled out here.
+	ended := "Task work of " + r.key + " is done."
+	var comments []string
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the comment that names the undelivered end", func() bool {
+		comments = nil
+		for _, event := range postEvents(t, r.dispatch.base, r.dispatch.token, r.key) {
+			if event.Type == "comment.created" && strings.Contains(event.Payload.Body, ended) {
+				comments = append(comments, event.Payload.Body)
+			}
+		}
+		return len(comments) > 0
+	})
+	if len(comments) != 1 || !strings.HasPrefix(comments[0], ended) || !strings.Contains(comments[0], "no delivery has succeeded") ||
+		!strings.Contains(comments[0], "The notice stays queued") {
+		t.Fatalf("the issue holds the comments %q, want one that names the end, says no delivery has succeeded and says the notice stays queued", comments)
+	}
+	if queued, freed, _ := taskEndRowState(t, r.st.Pool(), notice); !queued || !freed || len(accepted()) != 0 {
+		t.Fatalf("after the comment the notice %d is queued=%t with its close freed=%t and the topic accepted %+v, want it still queued and undelivered",
+			notice, queued, freed, accepted())
+	}
+}
+
+// taskEndRowState reads the outbox row id of a task-finished notice: whether the outbox still holds
+// it, whether its close is freed, and how many offers it has had.
+func taskEndRowState(t *testing.T, pool *store.Pool, id int64) (queued, freed bool, attempts int) {
+	t.Helper()
+	err := pool.QueryRow(t.Context(), `select coalesce(payload->'taskFinished'->>'closeFreed', '') = 'true', attempts from outbox where id = $1`,
+		id).Scan(&freed, &attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, 0
+	}
+	if err != nil {
+		t.Fatalf("read the task-finished row %d: %v", id, err)
+	}
+	return true, freed, attempts
 }

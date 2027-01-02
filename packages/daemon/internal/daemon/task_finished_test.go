@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -154,79 +155,282 @@ func endWithoutMark(end record.NoticeTaskFinished) record.NoticeTaskFinished {
 	return end
 }
 
-// TestOneTaskFinishedPerTaskDoneOrCancelled runs an authored plan through the Dispatch task workflow
-// on a real Dispatch. W (work) is an implementer task; R (remove) waits for it and a later plan
-// version removes R with a reason, whose notice's first send is interrupted and retried. An
-// attesting task (attest) fails W's first round with a report of verdict fail that names W, so W's
-// first attempt ends and Dispatch gives W a second attempt: W has not ended, so the architect holds
-// no notice of W from W's first pass until W ends, and Dispatch's board reads W passed while the
-// attesting task can still fail that pass, then running on its second attempt. The attesting task
-// is then removed, and W's second attempt passes, which closes the root, so W's notice, its one done
-// end keyed by that second attempt, and the close of the architect's session meet. No notice shows
-// the architect an attempt, a launch or a session of a task.
+// TestOneTaskFinishedPerTaskDoneOrCancelled runs the seven cases of the task-finished notice in one
+// authored plan on a real Dispatch (oneTaskFinishedPlanOnDispatch): W (work), R (remove), S (stop),
+// C (check), the attesting task (attest), the slot cancelled twice (twice) and the bound slot
+// (bound). It runs the plan once for each arm of the slot cancelled twice: where the second removal
+// gives another reason, and where it gives the reason of the first. The first run also has the
+// daemon read C's removal before C is restored, and the second has Dispatch restore C before the
+// daemon ever reads the removal.
 func TestOneTaskFinishedPerTaskDoneOrCancelled(t *testing.T) {
 	t.Parallel()
-	var holdDone atomic.Bool
-	var heldNotice atomic.Int64
-	holdDone.Store(true)
+	for _, tc := range []struct {
+		name         string
+		twiceReason  string
+		checkRemoval bool
+	}{
+		{name: "the slot cancelled twice for another reason", twiceReason: "Drop the edge cases again: the plan no longer tests them.", checkRemoval: true},
+		{name: "the slot cancelled twice for the same reason", twiceReason: twiceFirstReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			oneTaskFinishedPlanOnDispatch(t, tc.twiceReason, tc.checkRemoval)
+		})
+	}
+}
+
+const (
+	// twiceFirstReason is the reason of the first removal of the slot cancelled twice.
+	twiceFirstReason = "Drop the edge cases from the plan."
+	// checkRemovedReason is the reason of C's removal.
+	checkRemovedReason = "Drop the second check from the plan."
+)
+
+// oneTaskFinishedPlanOnDispatch runs one authored plan through the Dispatch task workflow on a real
+// Dispatch and counts the architect's task-finished notices by task. Every end is a real write to
+// Dispatch, read by the daemon and delivered to the architect's listener.
+//
+// W (work) is an implementer task. R (remove) waits for W, and version 2 removes it with a reason;
+// its notice's first send is interrupted and retried. S (stop) runs on a launch of its own until a
+// person stops it with a close of its release, naming its attempt and team run: a stopped task is
+// an end of its own, neither done nor cancelled. The slot cancelled twice (twice) runs; a plan
+// version removes it for one reason, a later one restores it unchanged and it starts its retry, a
+// new attempt of the same slot, and a later one removes that retry for twiceReason: two decisions,
+// each told once, also where both reasons are the same. The attesting task (attest) fails W's first
+// round with a report of verdict fail that names W, so W's first attempt ends and Dispatch gives W a
+// second attempt: W has not ended, so the architect holds no notice of W then. A plan version
+// removes the attesting task, and a later one adds C (check), which attests W. A plan version
+// removes C while it waits and a later one restores it unchanged. Where checkRemoval holds, the
+// daemon reads the removal and tells C's cancellation, whose first send is refused and whose retry
+// waits for the restoration, and which stands as first sent; otherwise Dispatch removes and restores
+// C while the daemon is down, so the daemon never reads C cancelled. The bound slot (bound) then
+// passes while the architect's holder answers each offer of its notice as a holder that does not
+// answer. W's second attempt passes, C runs and passes it, and W and C are done; their notices wait
+// behind the bound slot's. S, stopped, is unfinished work still in the plan, so the root stays open.
+// A later plan version removes S with a reason: S's second end, told as cancelled and never as a
+// second stop, waits behind the bound slot's notice too, and the root closes. The close's teardown
+// of the architect waits for the bound slot's notice until the outbox's clock passes the bound of
+// an undelivered task-finished notice: then the notice is not delivered and not deleted, it holds
+// the close no more, it stays queued, the teardown goes on, the notices behind it arrive, W's done
+// notice before the architect stops, and the issue's comment says no delivery has succeeded and the
+// notice stays queued. Each end is told exactly once. No notice shows the architect an attempt, a
+// launch or a session of a task.
+func oneTaskFinishedPlanOnDispatch(t *testing.T, twiceReason string, checkRemoval bool) {
+	t.Helper()
+	began := time.Now()
+	reached := func(what string) { t.Logf("%s: %s", time.Since(began).Round(100*time.Millisecond), what) }
+	// holdRetry holds each task-finished notice the outbox has offered once, so C's refused
+	// cancellation is not retried before the test lets it be.
+	var holdRetry atomic.Bool
+	// skew moves the outbox's clock: past the backoff of a refused notice's retry (retryNow), and
+	// past the bound of an undelivered task-finished notice.
+	var skew atomic.Int64
+	outboxNow := func() time.Time { return time.Now().UTC().Add(time.Duration(skew.Load())) }
 	r, client := newTypedPlanRig(t, func(r *tasksRig) {
 		r.cfg.Linger = time.Hour
 		r.tune = func(o *overrides) {
-			o.holdOutbox = func(row record.OutboxRow) bool {
-				if !holdDone.Load() || row.Kind != record.OutboxKindNotice {
-					return false
-				}
-				var notice taskFinishedPayload
-				if err := json.Unmarshal(row.Payload, &notice); err != nil || notice.Kind != taskFinishedKind || notice.End != (taskEndNotice{"work", "done"}) {
-					return false
-				}
-				heldNotice.CompareAndSwap(0, row.ID)
-				return true
-			}
+			o.outboxNow = outboxNow
+			o.holdOutbox = holdTaskEndRetries(&holdRetry)
+			// The outbox looks for due rows this often, so each step of a launch, a stop and a
+			// notice runs as soon as it is due.
+			o.outboxSweep = 20 * time.Millisecond
 		}
 	})
-	recordOutboxWrites(t, r.st.Pool())
+	pool := r.st.Pool()
+	recordOutboxWrites(t, pool)
 	architect := r.worker(claim.RoleArchitect)
 	topic := notify.RoleTopicPrefix + string(architect.token)
-	rows := func() []record.Notice { return writtenNotices(t, r.st.Pool(), r.key, taskFinishedKind) }
+	summary := noticeSummary(taskFinishedKind, r.key)
+	rows := func() []record.Notice { return writtenNotices(t, pool, r.key, taskFinishedKind) }
 	writes := func() int { return len(rows()) }
 	read := func() []taskEndNotice { return receivedTaskEnds(t, r.notices.acceptedOn(topic)) }
-	const original = `:::plan_task{#work role="implementer" merges="false"}
-Do the work.
-:::
-`
+	accepted := func() []listenerPublish { return taskFinishedPublishes(t, r.notices.acceptedOn(topic)) }
+	refused := func() []listenerPublish { return taskFinishedPublishes(t, r.notices.refusedOn(topic)) }
+	// retryNow waits until the outbox has scheduled the retry of the task-finished notice of task
+	// that the listener refused, and moves the outbox's clock to that retry, so the test does not
+	// wait out the backoff in real time. The retry is the same send the outbox would make later.
+	// Where the outbox has already delivered the notice and deleted its row, it moves nothing.
+	retryNow := func(task string) {
+		t.Helper()
+		var nextAt time.Time
+		testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the retry of the refused notice of "+task+" to be scheduled", func() bool {
+			var attempts int
+			var leased bool
+			err := pool.QueryRow(t.Context(), `select attempts, coalesce(lease_token, '') <> '', next_at from outbox where issue = $1 and kind = $2
+				and payload->>'kind' = $3 and payload->'taskFinished'->>'task' = $4 order by id desc limit 1`,
+				r.key, string(record.OutboxKindNotice), taskFinishedKind, task).Scan(&attempts, &leased, &nextAt)
+			if errors.Is(err, pgx.ErrNoRows) {
+				nextAt = time.Time{}
+				return true
+			}
+			if err != nil {
+				t.Fatalf("read the retry of the notice of %s: %v", task, err)
+			}
+			return attempts > 0 && !leased
+		})
+		if ahead := nextAt.Sub(outboxNow()); !nextAt.IsZero() && ahead > 0 {
+			skew.Add(int64(ahead + 10*time.Millisecond))
+		}
+	}
+	// of keeps the publishes among published that tell an end of task.
+	of := func(task string, published []listenerPublish) []listenerPublish {
+		t.Helper()
+		var kept []listenerPublish
+		for _, publish := range published {
+			var notice taskFinishedPayload
+			if err := json.Unmarshal([]byte(publish.Payload), &notice); err != nil {
+				t.Fatalf("decode the notice at %s: %v", publish.DedupeKey, err)
+			}
+			if notice.End.Task == task {
+				kept = append(kept, publish)
+			}
+		}
+		return kept
+	}
+	// endsOf gives the notices the daemon wrote for the ends of task, in order.
+	endsOf := func(task string) []record.Notice {
+		t.Helper()
+		var ends []record.Notice
+		for _, notice := range rows() {
+			if notice.TaskFinished == nil {
+				t.Fatalf("a task-finished notice carries no end: %+v", notice)
+			}
+			if notice.TaskFinished.Task == task {
+				ends = append(ends, notice)
+			}
+		}
+		return ends
+	}
+	// delivered waits until the architect's topic has accepted want task-finished notices, or for
+	// its bound; the reads after it say which.
+	delivered := func(want int) {
+		t.Helper()
+		testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool { return len(accepted()) >= want })
+	}
+	// wake moves the issue after Dispatch revision after and replays that event to the daemon, which
+	// returns once the daemon has settled it: a plan write moves no issue's sequence.
+	wake := func(after int64, title string) {
+		t.Helper()
+		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, nil)
+		replayTaskIssueEvent(t, r, client, after, "issue.updated")
+	}
+	// cancelledBy is the slot of task in view, which version of the plan cancelled for reason.
+	cancelledBy := func(view dispatch.WorkflowSnapshot, task string, version int, reason string) dispatch.WorkflowTaskSlot {
+		t.Helper()
+		slot := typedPlanSlot(t, view, task)
+		if !slot.Cancelled || slot.CancelReason == nil || *slot.CancelReason != reason || slot.Cancellation == nil ||
+			slot.Cancellation.PlanID != view.Plan.ID || slot.Cancellation.Version == nil || *slot.Cancellation.Version != int64(version) {
+			t.Fatalf("after version %d Dispatch's slot of %s is %+v naming %+v, want it cancelled for %q by version %d of plan %s",
+				version, task, slot, slot.Cancellation, reason, version, view.Plan.ID)
+		}
+		return slot
+	}
+
+	const workBlock = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nDo the work.\n:::\n"
+	const stopBlock = "\n:::plan_task{#stop role=\"implementer\" merges=\"false\"}\nDocument the widget's flag.\n:::\n"
+	const twiceBlock = "\n:::plan_task{#twice role=\"implementer\" merges=\"false\"}\nTest the widget's edge cases.\n:::\n"
+	const boundBlock = "\n:::plan_task{#bound role=\"implementer\" merges=\"false\"}\nWrite the widget's changelog.\n:::\n"
 	dependency := "dispatch://" + r.key + "/artifact/plan-md#b-work"
-	removed := fmt.Sprintf(`
-:::plan_task{#remove role="tester" needs=%q attests=%q}
-Check work that no longer needs an independent report.
-:::
-`, dependency, dependency)
-	attesting := fmt.Sprintf(`
-:::plan_task{#attest role="reviewer" needs=%q attests=%q}
-Review the work and fail it, naming it, where it is wrong.
-:::
-`, dependency, dependency)
-	artifact := r.document("plan.md", original+removed+attesting)
+	removedBlock := fmt.Sprintf("\n:::plan_task{#remove role=\"tester\" needs=%q attests=%q}\nCheck work that no longer needs an independent report.\n:::\n",
+		dependency, dependency)
+	attestBlock := fmt.Sprintf("\n:::plan_task{#attest role=\"reviewer\" needs=%q attests=%q}\nReview the work and fail it, naming it, where it is wrong.\n:::\n",
+		dependency, dependency)
+	checkBlock := fmt.Sprintf("\n:::plan_task{#check role=\"reviewer\" needs=%q attests=%q}\nCheck the work once more.\n:::\n", dependency, dependency)
+	// kept holds the blocks of the tasks every version keeps in the document.
+	const kept = workBlock + stopBlock + twiceBlock + boundBlock
+	artifact := r.document("plan.md", kept+removedBlock+attestBlock)
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register authored task plan: %d %s", status, body)
 	}
+	// register has the architect register body, which holds the block of every task it selects,
+	// as the next version of the plan through the daemon's register_plan, cancelling what
+	// cancellations name, and returns the version and Dispatch's workflow after the write. It does
+	// not wait for the daemon.
+	register := func(body string, cancellations ...report.PlanTaskCancellation) (int, dispatch.WorkflowSnapshot) {
+		t.Helper()
+		doc := r.upload("plan.md", body, r.live(artifact).Token)
+		request := api.PlanRegisterRequest{GrantID: architect.grant(), Issue: r.key, ArtifactID: doc.id, Version: doc.version, Cancellations: cancellations}
+		if status, answer := r.d.request(http.MethodPost, "/legion/v1/plans/register", request, false); status != http.StatusOK {
+			t.Fatalf("register the authored plan version %d: %d %s", doc.version, status, answer)
+		}
+		view := readTypedPlan(t, client, r.key)
+		if view.Plan == nil || view.Plan.Version == nil || *view.Plan.Version != doc.version {
+			t.Fatalf("after the register of version %d Dispatch selects %+v", doc.version, view.Plan)
+		}
+		return doc.version, view
+	}
+	// selectTasks uploads body as the next version of the document and selects that version as the
+	// plan with the tasks of the selected plan that keep keeps and the tasks add, cancelling what
+	// cancellations name. Dispatch keeps a task's slot only across an unbroken run of its block in
+	// the plan document (docs.AddVersionTaskIdentities), and the architect's register_plan selects
+	// every task block of its document, so a removal that a later version undoes keeps the task's
+	// block in the document and writes through Dispatch's plan route as register_plan writes it:
+	// the same plan, generation, source and group, and the architect's plan attempt where one holds
+	// the plan. It returns the write, the version and Dispatch's workflow after the write. It does
+	// not wait for the daemon, which it needs not be up for.
+	selectTasks := func(body string, keep func(dispatch.WorkflowTask) bool, add []dispatch.WorkflowTask,
+		cancellations ...report.PlanTaskCancellation,
+	) (dispatch.TaskPlanWrite, int, dispatch.WorkflowSnapshot) {
+		t.Helper()
+		current := readTypedPlan(t, client, r.key)
+		var tasks []dispatch.WorkflowTask
+		for _, task := range append(slices.Clone(current.Plan.Tasks), add...) {
+			if !keep(task) {
+				continue
+			}
+			task.DependencyInputs = nil
+			if task.Needs == nil {
+				task.Needs = []string{}
+			}
+			tasks = append(tasks, task)
+		}
+		doc := r.upload("plan.md", body, r.live(artifact).Token)
+		write := dispatch.TaskPlanWrite{Generation: uint64(current.Plan.Generation), Source: current.Plan.Source, Group: current.Plan.Group,
+			PlanDocument: &dispatch.PlanDocument{ArtifactID: doc.id, Version: doc.version}, Tasks: tasks, Cancellations: cancellations}
+		if held := current.PlanTask; held != nil && held.Attempt != "" {
+			write.PlanAttempt, write.ArchitectSession = held.Attempt, architect.session
+		}
+		if plan, err := client.PutTaskPlan(t.Context(), r.key, current.Plan.ID, write); err != nil || plan.Version == nil || *plan.Version != doc.version {
+			t.Fatalf("select version %d of the plan with %d task(s): %+v, %v", doc.version, len(tasks), plan, err)
+		}
+		view := readTypedPlan(t, client, r.key)
+		if view.Plan == nil || view.Plan.Version == nil || *view.Plan.Version != doc.version {
+			t.Fatalf("after the write of version %d Dispatch selects %+v", doc.version, view.Plan)
+		}
+		return write, doc.version, view
+	}
+	without := func(task string) func(dispatch.WorkflowTask) bool {
+		return func(selected dispatch.WorkflowTask) bool { return selected.ID != task }
+	}
+	reached("the rig is up and version 1 is registered")
 	approveTypedPlan(r)
+	reached("version 1 is approved")
 	worker, start := takePlanTask(r, client, "work", claim.RoleImplementer)
+	reached("W runs")
+	stopper, stopping := takePlanTask(r, client, "stop", claim.RoleImplementer)
+	twicer, twiceStart := takePlanTask(r, client, "twice", claim.RoleImplementer)
+	bounder, bounding := takePlanTask(r, client, "bound", claim.RoleImplementer)
 	before := readTypedPlan(t, client, r.key)
 	if slot := typedPlanSlot(t, before, "work"); slot.Attempt != start.Run || slot.Attempt == "" {
 		t.Fatalf("the running task has %+v, want the real launch of %s", slot, start.Run)
 	}
-	if got := rows(); len(got) != 0 {
-		t.Fatalf("starting the attempt and launch wrote %+v, want no terminal notice", got)
+	if tokens := []claim.Token{worker.token, stopper.token, twicer.token, bounder.token}; len(slices.Compact(slices.Sorted(slices.Values(tokens)))) != len(tokens) {
+		t.Fatalf("W, S, the slot cancelled twice and the bound slot run on the claims %v, want a claim of each task's own", tokens)
 	}
+	if got := rows(); len(got) != 0 {
+		t.Fatalf("starting the attempts and launches wrote %+v, want no terminal notice", got)
+	}
+	reached("W, S, the slot cancelled twice and the bound slot run")
 
+	// Version 2 removes R for a reason. Its notice's first send is interrupted, and its retry
+	// arrives once, with the key and the bytes of its first send.
 	const reason = "Remove the extra check from the plan."
-	doc := r.upload("plan.md", original+attesting, r.live(artifact).Token)
+	doc := r.upload("plan.md", kept+attestBlock, r.live(artifact).Token)
 	request := api.PlanRegisterRequest{
 		GrantID: architect.grant(), Issue: r.key, ArtifactID: doc.id, Version: doc.version,
 		Cancellations: []report.PlanTaskCancellation{{Task: "remove", Reason: reason}},
 	}
-	r.notices.refuseFirstOf(topic, noticeSummary(taskFinishedKind, r.key), 1)
+	r.notices.refuseFirstOf(topic, summary, 1)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", request, false); status != http.StatusOK {
 		t.Fatalf("select authored plan version %d: %d %s", doc.version, status, body)
 	}
@@ -238,34 +442,28 @@ Review the work and fail it, naming it, where it is wrong.
 	if cancelling == nil || cancelling.PlanID == "" || cancelling.Version == nil {
 		t.Fatalf("Dispatch's cancelled slot names the cancelling plan write %+v, want a plan and its version: the daemon tells no cancellation without one", cancelling)
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": "Task cancellation recorded"}, http.StatusOK, nil)
-	replayTaskIssueEvent(t, r, client, after.Revision, "issue.updated")
+	wake(after.Revision, "Task cancellation recorded")
 	if got := rows(); len(got) != 1 || !strings.HasSuffix(got[0].Reason, reason) {
 		t.Fatalf("reconciling the cancelled Dispatch task wrote %+v, want one notice with the authored reason", got)
 	}
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the cancellation notice to arrive after one interrupted send", func() bool {
-		return len(read()) > 0
-	})
 	want := []taskEndNotice{{"remove", "cancelled"}}
+	retryNow("remove")
+	delivered(len(want))
 	if got := read(); !slices.Equal(got, want) || writes() != 1 {
 		t.Fatalf("cancellation delivered %+v and wrote %d rows, want one %+v", got, writes(), want)
 	}
-	if got := deliveredCancellations(t, r.notices.acceptedOn(topic)); !slices.Equal(got, []string{namedBy(cancelling)}) {
+	if got := deliveredCancellations(t, accepted()); !slices.Equal(got, []string{namedBy(cancelling)}) {
 		t.Fatalf("the delivered cancellation carries %q, want the plan write Dispatch names as the one that cancelled the slot, %s", got, namedBy(cancelling))
 	}
-	refused := r.notices.refusedOn(topic)
-	accepted := r.notices.acceptedOn(topic)
-	if len(refused) != 1 || refused[0].DedupeKey == "" || !slices.Contains(accepted, refused[0]) {
-		t.Fatalf("interrupted cancellation send = %+v, accepted attempts = %+v; want a successful retry with the same key and bytes", refused, accepted)
+	if refusedR, acceptedR := refused(), accepted(); len(refusedR) != 1 || refusedR[0].DedupeKey == "" || !slices.Contains(acceptedR, refusedR[0]) {
+		t.Fatalf("interrupted cancellation send = %+v, accepted attempts = %+v; want a successful retry with the same key and bytes", refusedR, acceptedR)
 	}
-
 	beforeReplay := readTypedPlan(t, client, r.key).Revision
 	request.GrantID = architect.grant()
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", request, false); status != http.StatusOK {
 		t.Fatalf("replay the cancellation write: %d %s", status, body)
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": "The original cancellation still stands"}, http.StatusOK, nil)
-	replayTaskIssueEvent(t, r, client, beforeReplay, "issue.updated")
+	wake(beforeReplay, "The original cancellation still stands")
 	if got := read(); !slices.Equal(got, want) || writes() != 1 {
 		t.Fatalf("replaying the cancellation delivered %+v and wrote %d rows, want the first cancellation only", got, writes())
 	}
@@ -275,24 +473,110 @@ Review the work and fail it, naming it, where it is wrong.
 			"a replay that named another write would read as a second cancellation", replayed, cancelling.PlanID, *cancelling.Version)
 	}
 	testTaskNoticeObservationOrder(t, before, after)
+	reached("R is told cancelled once")
+
+	// A person stops S as Dispatch lets one: a close of its release, naming its attempt and team
+	// run. The stop closes the slot under a release and cancels nothing, so S's end is a third
+	// outcome, stopped, told once. A replay of each Dispatch event since the stop tells nothing more.
+	running := readTypedPlan(t, client, r.key)
+	stopSlot := typedPlanSlot(t, running, "stop")
+	stopAttempt := attestationAttempt(t, running, stopping.Run)
+	if stopSlot.Attempt != stopping.Run || stopSlot.ClosedAt != nil || stopSlot.Cancelled || !stopAttempt.Current ||
+		!slices.ContainsFunc(stopAttempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return launch.Number == stopping.Launch && !launch.Retired && launch.Session == stopper.session
+		}) {
+		t.Fatalf("before the stop S's slot reads %+v and its attempt %+v, want it running attempt %s on the live launch %d of %s",
+			stopSlot, stopAttempt, stopping.Run, stopping.Launch, stopper.session)
+	}
+	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/tasks/"+url.PathEscape(stopSlot.Key)+"/release/close",
+		dispatch.TaskReleaseClose{TeamRun: stopAttempt.TeamRun, Attempt: stopping.Run}, http.StatusOK, nil)
+	stoppedView := readTypedPlan(t, client, r.key)
+	stoppedSlot := typedPlanSlot(t, stoppedView, "stop")
+	if stoppedSlot.Key != stopSlot.Key || stoppedSlot.ClosedAt == nil || stoppedSlot.ReleaseID == "" || stoppedSlot.Cancelled ||
+		stoppedSlot.Cancellation != nil || stoppedSlot.CompletedWithoutCommit || slices.ContainsFunc(stoppedView.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
+		return attempt.TaskKey == stoppedSlot.Key && attempt.PassStands
+	}) {
+		t.Fatalf("the stopped slot reads %+v, want the slot %s closed under a release, not cancelled and with no result: this test observes no stop otherwise",
+			stoppedSlot, stopSlot.Key)
+	}
+	want = append(want, taskEndNotice{"stop", "stopped"})
+	// The stop's own Dispatch event wakes the daemon.
+	delivered(len(want))
+	replayedStop := replayTaskIssueEventsAfter(t, r, client, running.Revision)
+	if !slices.Contains(replayedStop, report.TaskChangedEvent) {
+		t.Fatalf("the events replayed since the stop are %q, want the stop's own %s among them", replayedStop, report.TaskChangedEvent)
+	}
+	if got := read(); !slices.Equal(got, want) || writes() != 2 {
+		t.Fatalf("after the person stopped S and the replays of %q the architect received %+v and %d notices were written, want %+v",
+			replayedStop, got, writes(), want)
+	}
+	// The mark is spelled out here, not built the way the daemon builds it.
+	stopMark := r.key + "/stopped/" + stoppedSlot.Key + "/" + stoppedSlot.ReleaseID
+	if got := rows(); got[1].TaskFinished == nil || !sameEnd(got[1].TaskFinished, record.NoticeTaskFinished{Task: "stop",
+		Generation: uint64(stoppedView.Plan.Generation), Ended: "stopped", Mark: stopMark}) || got[1].Reason != "Task stop of "+r.key+" is stopped." {
+		t.Fatalf("the daemon wrote S's end as %+v, want one stopped end keyed by the release %s that closed the slot", got[1], stoppedSlot.ReleaseID)
+	}
+	reached("S is told stopped once")
+
+	// The slot cancelled twice runs its first attempt, and version 3 removes it for a reason through
+	// Dispatch's plan route, keeping its block in the document. The daemon reads the removal and
+	// tells the first cancellation.
+	twiceLaunched := r.d.claim(twicer.token).Generation
+	_, twiceFirstVersion, twiceRemoved := selectTasks(kept+attestBlock+"\nThis version leaves the edge cases out of the plan.\n",
+		without("twice"), nil, report.PlanTaskCancellation{Task: "twice", Reason: twiceFirstReason})
+	twiceSlot := cancelledBy(twiceRemoved, "twice", twiceFirstVersion, twiceFirstReason)
+	wake(twiceRemoved.Revision, "The edge cases are removed")
+	want = append(want, taskEndNotice{"twice", "cancelled"})
+	delivered(len(want))
+	if got := read(); !slices.Equal(got, want) || writes() != 3 {
+		t.Fatalf("the first removal of the slot cancelled twice delivered %+v and wrote %d rows, want %+v", got, writes(), want)
+	}
+	twiceFirstSend := of("twice", accepted())[0]
+
+	// The architect's register_plan of the whole document restores the slot unchanged. Dispatch
+	// clears the cancelling write, and the restoration's wake tells nothing. The removal stopped the
+	// first attempt's process, so the retry runs in a process the daemon launches again for the
+	// slot's claim: once the first process has stopped, the rig meets the new one as the claim's
+	// agent.
+	removedLaunchEnded(t, client, r.key, twiceStart)
+	twiceRestoredVersion, twiceRestored := register(kept + attestBlock)
+	if slot := typedPlanSlot(t, twiceRestored, "twice"); slot.Cancelled || slot.Cancellation != nil || slot.Key != twiceSlot.Key {
+		t.Fatalf("after version %d Dispatch's slot of twice is %+v, want the slot %s restored and naming no cancelling write",
+			twiceRestoredVersion, slot, twiceSlot.Key)
+	}
+	wake(twiceRestored.Revision, "The edge cases are restored")
+	if got := writes(); got != 3 {
+		t.Fatalf("the restoration of the slot cancelled twice wrote %d notices, want the 3 before it: the task runs again", got)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the removed slot's first process to stop", func() bool {
+		held := r.d.claim(twicer.token)
+		return held.Locator == nil || held.Generation > twiceLaunched
+	})
+	twicer.closeConn()
+	r.ended[twicer.token] = true
+	retrier, twiceRetry := takePlanTask(r, client, "twice", claim.RoleImplementer)
+	retrying := readTypedPlan(t, client, r.key)
+	retried := attestationAttempt(t, retrying, twiceRetry.Run)
+	if slot := typedPlanSlot(t, retrying, "twice"); slot.Key != twiceSlot.Key || slot.Cancelled || slot.ClosedAt != nil ||
+		slot.Attempt != twiceRetry.Run || twiceRetry.Run == twiceStart.Run || !retried.Current ||
+		!slices.ContainsFunc(retried.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return launch.Number == twiceRetry.Launch && !launch.Retired && launch.Session == retrier.session
+		}) {
+		t.Fatalf("after version %d the slot of twice reads %+v and its attempt %+v, want the slot %s running its retry %s, not its first attempt %s, on the live launch %d of %s",
+			twiceRestoredVersion, slot, retried, twiceSlot.Key, twiceRetry.Run, twiceStart.Run, twiceRetry.Launch, retrier.session)
+	}
+	if got := writes(); got != 3 {
+		t.Fatalf("the retry of the slot cancelled twice wrote %d notices, want 3: no attempt or launch is an end", got)
+	}
+	reached("the slot cancelled twice runs its retry")
 
 	// noWorkNotice fails the test where the daemon has written a notice of the work, which has not
 	// ended; when says at which moment.
 	noWorkNotice := func(when string) {
 		t.Helper()
-		got := rows()
-		if !slices.ContainsFunc(got, func(notice record.Notice) bool {
-			return notice.TaskFinished != nil && notice.TaskFinished.Task == "work"
-		}) {
-			return
+		if ends := endsOf("work"); len(ends) != 0 {
+			t.Fatalf("%s the daemon wrote the work's ends %+v, want none: it has not ended", when, ends)
 		}
-		var ends []record.NoticeTaskFinished
-		for _, notice := range got {
-			if notice.TaskFinished != nil {
-				ends = append(ends, *notice.TaskFinished)
-			}
-		}
-		t.Fatalf("%s the daemon wrote %+v, want no notice of work: it has not ended", when, ends)
 	}
 
 	// W's first attempt passes, and the attesting task fails W's first round with a report of
@@ -316,24 +600,24 @@ Review the work and fail it, naming it, where it is wrong.
 	failure := submitTypedPlanReport(t, client, reviewer, reviewing, report.Facts{Summary: "The work is wrong; do it again.", Commit: tried,
 		Verdict: "fail", FailedTasks: []string{"work"}, Body: "{}"})
 	reviewer.endTurn()
-	var retried dispatch.WorkflowSnapshot
+	var retriedWork dispatch.WorkflowSnapshot
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to give the work a second attempt", func() bool {
-		retried = readTypedPlan(t, client, r.key)
-		next := typedPlanSlot(t, retried, "work").Attempt
+		retriedWork = readTypedPlan(t, client, r.key)
+		next := typedPlanSlot(t, retriedWork, "work").Attempt
 		return next != "" && next != start.Run
 	})
-	second := attestationAttempt(t, retried, typedPlanSlot(t, retried, "work").Attempt)
-	if firstAttempt := attestationAttempt(t, retried, start.Run); second.Previous != start.Run || !slices.Contains(second.Findings, failure.ID) ||
+	second := attestationAttempt(t, retriedWork, typedPlanSlot(t, retriedWork, "work").Attempt)
+	if firstAttempt := attestationAttempt(t, retriedWork, start.Run); second.Previous != start.Run || !slices.Contains(second.Findings, failure.ID) ||
 		firstAttempt.Current || firstAttempt.PassStands {
 		t.Fatalf("the failed round left the work's first attempt %+v and its next %+v, want the first ended and the next after it with the finding %s",
 			firstAttempt, second, failure.ID)
 	}
-	if slot := typedPlanSlot(t, retried, "work"); slot.Cancelled || slot.ClosedAt != nil {
+	if slot := typedPlanSlot(t, retriedWork, "work"); slot.Cancelled || slot.ClosedAt != nil {
 		t.Fatalf("the work's slot reads %+v after its failed round, want it running its second attempt", slot)
 	}
 	replayTaskIssueEvent(t, r, client, reviewed, report.Event)
 	noWorkNotice(fmt.Sprintf("after the first attempt %s of work ended and before work ended", start.Run))
-	if got := read(); !slices.Equal(got, want) || writes() != 1 {
+	if got := read(); !slices.Equal(got, want) || writes() != 3 {
 		t.Fatalf("after the first attempt of work ended the architect received %+v and %d notices were written, want only %+v", got, writes(), want)
 	}
 	fixer, fixing := takePlanTask(r, client, "work", claim.RoleImplementer)
@@ -345,47 +629,262 @@ Review the work and fail it, naming it, where it is wrong.
 		t.Fatalf("after the work's second attempt launched the board reads the work's slot %+v, want it running attempt %s", slot, second.ID)
 	}
 	noWorkNotice(fmt.Sprintf("after the work's second attempt %s launched", second.ID))
+	reached("W runs its second attempt")
 
-	// A later plan version removes the attesting task, which reported its failure, so W's second
-	// attempt is the last task to end.
+	// A later plan version removes the attesting task, which reported its failure.
 	const withdrawn = "The work no longer needs a second review."
-	unreviewed := r.upload("plan.md", original, r.live(artifact).Token)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: architect.grant(), Issue: r.key, ArtifactID: unreviewed.id, Version: unreviewed.version,
-		Cancellations: []report.PlanTaskCancellation{{Task: "attest", Reason: withdrawn}},
-	}, false); status != http.StatusOK {
-		t.Fatalf("select authored plan version %d that removes the attesting task: %d %s", unreviewed.version, status, body)
-	}
-	unattested := readTypedPlan(t, client, r.key)
+	unreviewedVersion, unattested := register(kept, report.PlanTaskCancellation{Task: "attest", Reason: withdrawn})
 	attestCancelling := typedPlanSlot(t, unattested, "attest").Cancellation
-	if slot := typedPlanSlot(t, unattested, "attest"); !slot.Cancelled || slot.CancelReason == nil || *slot.CancelReason != withdrawn ||
-		attestCancelling == nil || attestCancelling.Version == nil || *attestCancelling.Version != int64(unreviewed.version) {
-		t.Fatalf("Dispatch's attesting slot is %+v naming %+v, want it cancelled with reason %q by version %d", slot, attestCancelling, withdrawn, unreviewed.version)
-	}
+	cancelledBy(unattested, "attest", unreviewedVersion, withdrawn)
 	if slot := typedPlanSlot(t, unattested, "work"); slot.Attempt != second.ID {
 		t.Fatalf("removing the attesting task left the work's slot %+v, want its second attempt %s running", slot, second.ID)
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": "The review is withdrawn"}, http.StatusOK, nil)
-	replayTaskIssueEvent(t, r, client, unattested.Revision, "issue.updated")
+	wake(unattested.Revision, "The review is withdrawn")
 	want = append(want, taskEndNotice{"attest", "cancelled"})
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the attesting task's cancellation to arrive", func() bool {
-		return len(read()) >= len(want)
-	})
-	if got := read(); !slices.Equal(got, want) || writes() != 2 {
+	delivered(len(want))
+	if got := read(); !slices.Equal(got, want) || writes() != 4 {
 		t.Fatalf("removing the attesting task delivered %+v and wrote %d rows, want %+v", got, writes(), want)
 	}
 
-	var toldAtStop atomic.Bool
-	r.rt.HoldStop(func(loc runtime.Locator) {
-		if loc.Claim == architect.token {
-			for _, entry := range r.notices.acceptedOn(topic) {
-				var notice taskFinishedPayload
-				if json.Unmarshal([]byte(entry.Payload), &notice) == nil && notice.Kind == taskFinishedKind && notice.End == (taskEndNotice{"work", "done"}) {
-					toldAtStop.Store(true)
-				}
+	// A later version adds C, which attests W and waits for W's second attempt. A version removes C
+	// for a reason while it waits, keeping its block in the document, and a later one restores it
+	// unchanged, each through Dispatch's plan route.
+	checkAddedVersion, checkAdded := register(kept + checkBlock)
+	waiting := typedPlanSlot(t, checkAdded, "check")
+	if waiting.Key == "" || waiting.Cancelled || waiting.Ready || waiting.Attempt != "" {
+		t.Fatalf("after version %d Dispatch's slot of C reads %+v, want it waiting for the work it checks", checkAddedVersion, waiting)
+	}
+	checkDefinition := checkAdded.Plan.Tasks[slices.IndexFunc(checkAdded.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "check" })]
+	wake(checkAdded.Revision, "The work gets a second check")
+	if got := writes(); got != 4 {
+		t.Fatalf("adding C wrote %d notices, want the 4 before it", got)
+	}
+	removeCheck := func() (int, dispatch.WorkflowSnapshot) {
+		_, version, view := selectTasks(kept+checkBlock+"\nThis version leaves the second check out of the plan.\n", without("check"), nil,
+			report.PlanTaskCancellation{Task: "check", Reason: checkRemovedReason})
+		return version, view
+	}
+	restoreCheck := func() (int, dispatch.WorkflowSnapshot) {
+		_, version, view := selectTasks(kept+checkBlock, func(dispatch.WorkflowTask) bool { return true }, []dispatch.WorkflowTask{checkDefinition})
+		return version, view
+	}
+	var checkRemovedVersion, checkRestoredVersion int
+	var checkRemoved, checkRestored dispatch.WorkflowSnapshot
+	if checkRemoval {
+		// C's cancellation's first send is refused, and the outbox holds its retry (holdRetry).
+		r.notices.refuseFirstOf(topic, summary, 1)
+		holdRetry.Store(true)
+		checkRemovedVersion, checkRemoved = removeCheck()
+	} else {
+		// Dispatch removes C and restores it while the daemon is down. Each plan write and each
+		// document upload wakes the daemon through Dispatch's outbox after the write has returned,
+		// so with the daemon up a wake could land between the two writes. The daemon boots after
+		// the restoration and reads Dispatch as it is then, and it reconnects each pane it still
+		// runs. A claim it holds queued has no pane to take back: the daemon refuses its hello until
+		// it launches it again.
+		r.d.stop()
+		checkRemovedVersion, checkRemoved = removeCheck()
+		checkRestoredVersion, checkRestored = restoreCheck()
+		rebindHeldPorts(t, &r.cfg)
+		r.boot()
+		for _, c := range r.claims {
+			if r.d.claim(c.token).State != string(supervise.StateQueued) {
+				c.reconnect()
 			}
 		}
+	}
+	checkCancelling := cancelledBy(checkRemoved, "check", checkRemovedVersion, checkRemovedReason).Cancellation
+	if slot := typedPlanSlot(t, checkRemoved, "check"); slot.Key != waiting.Key {
+		t.Fatalf("version %d cancelled C's slot %s, want the slot %s that waits", checkRemovedVersion, slot.Key, waiting.Key)
+	}
+	// The mark is spelled out here, not built the way the daemon builds it.
+	checkCancelMark := r.key + "/" + waiting.Key + "/cancellation/" + checkRemoved.Plan.ID + "/" + fmt.Sprint(checkRemovedVersion)
+	checkCancelledEnd := record.NoticeTaskFinished{Task: "check", Generation: uint64(checkRemoved.Plan.Generation), Ended: "cancelled",
+		Cancellation: &record.NoticeCancellation{PlanID: checkRemoved.Plan.ID, Version: int64(checkRemovedVersion)}, Mark: checkCancelMark}
+	checkCancelledReason := "Task check of " + r.key + " is cancelled. " + checkRemovedReason
+	checkTold := 0
+	var checkFirstSend listenerPublish
+	if checkRemoval {
+		// The daemon reads the removal and commits C's cancellation, whose first send the
+		// architect's listener refuses. A replay of the removal's wake adds nothing.
+		wake(checkRemoved.Revision, "The second check is removed")
+		checkTold = 1
+		if got := endsOf("check"); len(got) != 1 || !sameEnd(got[0].TaskFinished, checkCancelledEnd) || got[0].Reason != checkCancelledReason {
+			t.Fatalf("the daemon's read of C's removal wrote %+v, want one notice of %+v with reason %q", got, checkCancelledEnd, checkCancelledReason)
+		}
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "C's cancellation's first send to be refused", func() bool {
+			return len(of("check", refused())) > 0
+		})
+		checkFirstSend = of("check", refused())[0]
+		replayTaskIssueEvent(t, r, client, checkRemoved.Revision, "issue.updated")
+		if got := writes(); got != 5 || len(of("check", accepted())) != 0 {
+			t.Fatalf("a replay of C's removal's wake left %d notices written and the architect holding %+v, want C's one cancellation beside the 4 before it, not yet delivered",
+				got, of("check", accepted()))
+		}
+		checkRestoredVersion, checkRestored = restoreCheck()
+	}
+	// The restoration left C as it was: the same slot, which waits again for the work, names no
+	// cancelling write and keeps the reason of its removal.
+	if slot := typedPlanSlot(t, checkRestored, "check"); slot.Key != waiting.Key || slot.Cancelled || slot.Cancellation != nil ||
+		slot.CancelReason == nil || *slot.CancelReason != checkRemovedReason || slot.Ready || slot.Attempt != "" {
+		t.Fatalf("after version %d Dispatch's slot of C reads %+v, want the slot %s restored, waiting, naming no cancelling write and keeping the reason %q",
+			checkRestoredVersion, slot, waiting.Key, checkRemovedReason)
+	}
+	// The wake's replay returns once the daemon has settled every event before it, the plan
+	// writes' own among them. Where the daemon was not to read the removal, a notice or a spent
+	// cancellation mark here says it did, and the arm would run the other one.
+	wake(checkRestored.Revision, "The second check is restored")
+	if got := len(endsOf("check")); got != checkTold || !checkRemoval && taskEndMarkSpent(t, pool, r.records, checkCancelMark) {
+		t.Fatalf("the daemon's read of C's restoration left %d notice(s) of C written, and C's cancellation's mark %s is spent=%t; want %d, and the mark unspent where the daemon was not to read the removal",
+			got, checkCancelMark, taskEndMarkSpent(t, pool, r.records, checkCancelMark), checkTold)
+	}
+	if checkRemoval {
+		// The restoration and a replay of the removal's wake leave the one cancellation queued and
+		// undelivered. Once the outbox may retry it, it arrives once, as first sent.
+		replayTaskIssueEvent(t, r, client, checkRemoved.Revision, "issue.updated")
+		if got, pending := len(endsOf("check")), pendingTaskEnds(t, pool, r.key); got != 1 || pending != 1 || len(of("check", accepted())) != 0 {
+			t.Fatalf("after C's restoration and a replay of its removal's wake the daemon has written %d notice(s) of C with %d queued, and the architect holds %+v; want C's one cancellation queued and undelivered",
+				got, pending, of("check", accepted()))
+		}
+		holdRetry.Store(false)
+		retryNow("check")
+		want = append(want, taskEndNotice{"check", "cancelled"})
+		delivered(len(want))
+		if arrived := of("check", accepted()); len(arrived) != 1 || arrived[0].DedupeKey != checkFirstSend.DedupeKey || arrived[0].Payload != checkFirstSend.Payload ||
+			arrived[0].Message != checkFirstSend.Message || checkFirstSend.DedupeKey == "" {
+			t.Fatalf("C's cancellation arrived as %+v after its refused first send %+v, want it once, with the key and the bytes of that send", arrived, checkFirstSend)
+		}
+		// The outbox deletes the row once the send is accepted, just after the listener holds it.
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "C's delivered cancellation to leave the outbox", func() bool {
+			return pendingTaskEnds(t, pool, r.key) == 0
+		})
+	}
+	if got := read(); !slices.Equal(got, want) || writes() != len(want) {
+		t.Fatalf("after C's removal and restoration the architect received %+v and %d notices were written, want %+v", got, writes(), want)
+	}
+	reached("C is removed and restored")
+
+	// A later version removes the retry of the slot cancelled twice for twiceReason, through
+	// Dispatch's plan route. The second cancellation's first send is refused. A replay of that
+	// write, a replay of the wake of each cancellation and a later plan edit that cancels nothing
+	// add nothing, and the second arrives once, under the key of its first send, beside the first
+	// under a key of its own.
+	r.notices.refuseFirstOf(topic, summary, 1)
+	again, twiceSecondVersion, twiceRecancelled := selectTasks(kept+checkBlock+"\nThis version leaves the edge cases out of the plan again.\n",
+		without("twice"), nil, report.PlanTaskCancellation{Task: "twice", Reason: twiceReason})
+	twiceSecondSlot := cancelledBy(twiceRecancelled, "twice", twiceSecondVersion, twiceReason)
+	if twiceSecondSlot.Key != twiceSlot.Key {
+		t.Fatalf("version %d cancelled the slot %s, want the slot %s that version %d cancelled and version %d restored",
+			twiceSecondVersion, twiceSecondSlot.Key, twiceSlot.Key, twiceFirstVersion, twiceRestoredVersion)
+	}
+	wake(twiceRecancelled.Revision, "The edge cases are removed again")
+	if got := endsOf("twice"); len(got) != 2 {
+		t.Fatalf("the slot cancelled a second time, by version %d after version %d restored it, wrote %d notice(s), %+v; want 2, one for each plan write that cancelled it",
+			twiceSecondVersion, twiceRestoredVersion, len(got), got)
+	}
+	want = append(want, taskEndNotice{"twice", "cancelled"})
+	retryNow("twice")
+	delivered(len(want))
+	if plan, err := client.PutTaskPlan(t.Context(), r.key, twiceRecancelled.Plan.ID, again); err != nil || plan.Version == nil || *plan.Version != twiceSecondVersion {
+		t.Fatalf("replay the write of version %d: %+v, %v", twiceSecondVersion, plan, err)
+	}
+	replayTaskIssueEvent(t, r, client, twiceRemoved.Revision, "issue.updated")
+	replayTaskIssueEvent(t, r, client, twiceRecancelled.Revision, "issue.updated")
+	_, edit, edited := selectTasks(kept+checkBlock+"\nThe work no longer needs a test of its edge cases.\n", without("twice"), nil)
+	wake(edited.Revision, "The plan is edited")
+	if slot := typedPlanSlot(t, edited, "twice"); !slot.Cancelled || slot.Cancellation == nil || namedBy(slot.Cancellation) != namedBy(twiceSecondSlot.Cancellation) {
+		t.Fatalf("after the plan edit of version %d Dispatch's slot of twice is %+v naming %+v, want it still cancelled by version %d",
+			edit, slot, slot.Cancellation, twiceSecondVersion)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the outbox to hold no task-finished row of "+r.key, func() bool {
+		return pendingTaskEnds(t, pool, r.key) == 0
 	})
+	twiceCancelled := []record.NoticeTaskFinished{
+		{Task: "twice", Generation: uint64(twiceRemoved.Plan.Generation), Ended: "cancelled",
+			Cancellation: &record.NoticeCancellation{PlanID: twiceRemoved.Plan.ID, Version: int64(twiceFirstVersion)}},
+		{Task: "twice", Generation: uint64(twiceRecancelled.Plan.Generation), Ended: "cancelled",
+			Cancellation: &record.NoticeCancellation{PlanID: twiceRemoved.Plan.ID, Version: int64(twiceSecondVersion)}},
+	}
+	twiceReasons := []string{"Task twice of " + r.key + " is cancelled. " + twiceFirstReason, "Task twice of " + r.key + " is cancelled. " + twiceReason}
+	twiceEnds := endsOf("twice")
+	if len(twiceEnds) != 2 || writes() != len(want) {
+		t.Fatalf("after the replays and the plan edit the daemon has written %+v of twice and %d notices in all, want the two cancellations of twice and %d notices",
+			twiceEnds, writes(), len(want))
+	}
+	for i, notice := range twiceEnds {
+		if !sameEnd(notice.TaskFinished, twiceCancelled[i]) || notice.Reason != twiceReasons[i] {
+			t.Fatalf("notice %d of the cancellations of twice is %+v, want %+v with reason %q", i, notice, twiceCancelled[i], twiceReasons[i])
+		}
+	}
+	twiceAccepted, twiceRefused := of("twice", accepted()), of("twice", refused())
+	if len(twiceAccepted) != 2 || len(twiceRefused) != 1 || twiceAccepted[0] != twiceFirstSend || twiceAccepted[1].DedupeKey != twiceRefused[0].DedupeKey ||
+		twiceAccepted[1].Payload != twiceRefused[0].Payload || twiceAccepted[1].DedupeKey == twiceAccepted[0].DedupeKey {
+		t.Fatalf("the architect received the ends of twice %+v after the refused send %+v, want the first cancellation as first sent, %+v, then the second "+
+			"under the key and bytes of its refused send, a key that is not the first's", twiceAccepted, twiceRefused, twiceFirstSend)
+	}
+	for i, publish := range twiceAccepted {
+		var notice record.Notice
+		if err := json.Unmarshal([]byte(publish.Payload), &notice); err != nil {
+			t.Fatal(err)
+		}
+		if !sameEnd(notice.TaskFinished, twiceCancelled[i]) || notice.Reason != twiceReasons[i] {
+			t.Fatalf("delivered notice %d of twice is %+v, want %+v with reason %q", i, notice, twiceCancelled[i], twiceReasons[i])
+		}
+	}
+	twiceCarried := []string{fmt.Sprintf("%s/%d", twiceRemoved.Plan.ID, twiceFirstVersion), fmt.Sprintf("%s/%d", twiceRemoved.Plan.ID, twiceSecondVersion)}
+	if got := deliveredCancellations(t, twiceAccepted); !slices.Equal(got, twiceCarried) {
+		t.Fatalf("the two delivered cancellations of twice carry %q, want %q: each the plan write that removed the task that time", got, twiceCarried)
+	}
+	if got := []string{namedBy(twiceSlot.Cancellation), namedBy(twiceSecondSlot.Cancellation)}; !slices.Equal(got, twiceCarried) {
+		t.Fatalf("Dispatch names the writes that cancelled the slot of twice %q, want %q", got, twiceCarried)
+	}
+	// The marks are spelled out here, not built the way the daemon builds them.
+	for _, version := range []int{twiceFirstVersion, twiceSecondVersion} {
+		if mark := r.key + "/" + twiceSlot.Key + "/cancellation/" + twiceRemoved.Plan.ID + "/" + fmt.Sprint(version); !taskEndMarkSpent(t, pool, r.records, mark) {
+			t.Fatalf("the mark %s of the cancellation of twice by version %d is unspent, want it spent, so a replay of that wake tells nothing", mark, version)
+		}
+	}
+	if got := read(); !slices.Equal(got, want) {
+		t.Fatalf("after the second cancellation of twice the architect received %+v, want %+v", got, want)
+	}
+	reached("the slot cancelled twice is told both cancellations")
+
+	// The bound slot passes while the architect's holder answers each offer of its notice as a
+	// listener answers a publish to a role whose holder has stopped answering, so the daemon keeps
+	// the notice and offers it again. The notices written after it wait behind it.
+	r.notices.lapseHolderOfTask(topic, summary, "bound")
+	logged := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"changelog.txt": "the changelog\n"}, "write the changelog")
+	bounded := readTypedPlan(t, client, r.key).Revision
+	submitTypedPlanReport(t, client, bounder, bounding, report.Facts{Summary: "Wrote the changelog.", Commit: logged, Body: `{"summary":"Wrote the changelog."}`})
+	bounder.endTurn()
+	replayTaskIssueEvent(t, r, client, bounded, report.Event)
+	if slot := typedPlanSlot(t, readTypedPlan(t, client, r.key), "bound"); slot.State != "done" {
+		t.Fatalf("after the bound slot's pass the board reads its slot %+v, want it done", slot)
+	}
+	var boundNotice int64
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the bound slot's done notice to be queued and offered", func() bool {
+		var ids []int64
+		found, err := pool.Query(t.Context(), `select distinct id from outbox_written where issue = $1 and kind = $2 and payload->>'kind' = $3
+			and payload->'taskFinished'->>'task' = 'bound' order by id`, r.key, string(record.OutboxKindNotice), taskFinishedKind)
+		if err == nil {
+			ids, err = pgx.CollectRows(found, pgx.RowTo[int64])
+		}
+		if err != nil {
+			t.Fatalf("read the bound slot's task-finished rows: %v", err)
+		}
+		if len(ids) > 1 {
+			t.Fatalf("the daemon wrote the bound slot's rows %v, want one", ids)
+		}
+		if len(ids) == 1 {
+			boundNotice = ids[0]
+		}
+		return boundNotice != 0 && len(of("bound", refused())) > 0
+	})
+	reached("the bound slot's notice is refused")
+
+	// A passing document check leaves the root eligible for its verified close. W's second attempt
+	// passes; C, which attests it, can still fail it, so the board reads W passed. C then runs on
+	// the slot it had, and passes W: W and C are done, and each end is written once.
 	const control = "Remove document.md so the check cannot find it on the default branch."
 	verification := r.document("verification.md", fmt.Sprintf(`:::check{#document when="default_branch" surface="cli" run="git cat-file -e HEAD:document.md" negative_control=%q}
 The default branch contains the published document.
@@ -411,61 +910,234 @@ The default branch contains the published document.
 	head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"work.txt": "finished\n"}, "finish the work")
 	finishing := readTypedPlan(t, client, r.key).Revision
 	submitTypedPlanReport(t, client, fixer, fixing, report.Facts{Summary: "Finished the work.", Commit: head, Body: `{"summary":"Finished the work."}`})
-	if slot := typedPlanSlot(t, readTypedPlan(t, client, r.key), "work"); slot.State != "done" {
-		t.Fatalf("after the work's second attempt passed, with no task left to attest it, the board reads the work's slot %+v, want it done", slot)
-	}
 	replayTaskIssueEvent(t, r, client, finishing, report.Event)
-	// W has ended: the daemon writes its done notice, which the outbox holds back for now. The wait
-	// ends at that notice or at its bound, and the read after it says which.
-	workDone := func() bool {
-		return slices.ContainsFunc(rows(), func(notice record.Notice) bool {
-			return notice.TaskFinished != nil && notice.TaskFinished.Task == "work" && notice.TaskFinished.Ended == "done"
-		})
+	if slot := typedPlanSlot(t, readTypedPlan(t, client, r.key), "work"); slot.State != "passed" {
+		t.Fatalf("after the work's second attempt passed the board reads the work's slot %+v, want it passed while C can still fail it", slot)
 	}
-	testwait.Holds(stepRecordsWait, 50*time.Millisecond, workDone)
-	if !workDone() {
-		t.Fatalf("after the work's second attempt %s passed and Dispatch read the work done, the daemon wrote %+v, want the work's done notice", second.ID, rows())
+	noWorkNotice(fmt.Sprintf("after the work's second attempt %s passed and before C answered", second.ID))
+	checker, checking := takePlanTask(r, client, "check", claim.RoleReviewer)
+	checkRunning := readTypedPlan(t, client, r.key)
+	if slot := typedPlanSlot(t, checkRunning, "check"); slot.Key != waiting.Key || slot.Attempt != checking.Run {
+		t.Fatalf("the restored C runs as %+v, want the slot %s running attempt %s", slot, waiting.Key, checking.Run)
 	}
+	requireAttestationInputs(t, checkRunning, checking.Run, []dispatch.WorkflowInput{{Attempt: second.ID, Attests: true}})
+	checked := checkRunning.Revision
+	submitTypedPlanReport(t, client, checker, checking, report.Facts{Summary: "The work is right.", Commit: head, Verdict: "pass", Body: "{}"})
+	checker.endTurn()
+	passedView := readTypedPlan(t, client, r.key)
+	if workSlot, checkSlot := typedPlanSlot(t, passedView, "work"), typedPlanSlot(t, passedView, "check"); workSlot.State != "done" ||
+		checkSlot.State != "done" || checkSlot.Key != waiting.Key {
+		t.Fatalf("after C's pass the board reads the work %+v and C %+v, want both done", workSlot, checkSlot)
+	}
+	replayTaskIssueEvent(t, r, client, checked, report.Event)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the work's and C's done notices to be written", func() bool {
+		return len(endsOf("work")) > 0 && len(endsOf("check")) > checkTold
+	})
+	workEnds := endsOf("work")
+	workKey := typedPlanSlot(t, passedView, "work").Key
+	doneEnd := func(task, key, attempt string) record.NoticeTaskFinished {
+		return record.NoticeTaskFinished{Task: task, Generation: uint64(passedView.Plan.Generation), Ended: "done", Mark: r.key + "/done/" + key + "/" + attempt}
+	}
+	if len(workEnds) != 1 || !sameEnd(workEnds[0].TaskFinished, doneEnd("work", workKey, second.ID)) || workEnds[0].Reason != "Task work of "+r.key+" is done." {
+		t.Fatalf("the daemon wrote the work's ends %+v, want one done end, keyed by its second attempt %s", workEnds, second.ID)
+	}
+	checkEnds := endsOf("check")
+	wantCheck := []record.NoticeTaskFinished{doneEnd("check", waiting.Key, checking.Run)}
+	wantCheckReasons := []string{"Task check of " + r.key + " is done."}
+	if checkRemoval {
+		wantCheck = append([]record.NoticeTaskFinished{checkCancelledEnd}, wantCheck...)
+		wantCheckReasons = append([]string{checkCancelledReason}, wantCheckReasons...)
+	}
+	if len(checkEnds) != len(wantCheck) {
+		t.Fatalf("the daemon wrote C's ends %+v, want %+v", checkEnds, wantCheck)
+	}
+	for i, notice := range checkEnds {
+		if !sameEnd(notice.TaskFinished, wantCheck[i]) || notice.Reason != wantCheckReasons[i] {
+			t.Fatalf("C's end %d is %+v with reason %q, want %+v with reason %q", i, *notice.TaskFinished, notice.Reason, wantCheck[i], wantCheckReasons[i])
+		}
+	}
+	if !taskEndMarkSpent(t, pool, r.records, wantCheck[len(wantCheck)-1].Mark) || taskEndMarkSpent(t, pool, r.records, checkCancelMark) != checkRemoval {
+		t.Fatalf("C's done mark is spent=%t and its cancellation's mark %s spent=%t, want the done mark spent and the cancellation's spent=%t",
+			taskEndMarkSpent(t, pool, r.records, wantCheck[len(wantCheck)-1].Mark), checkCancelMark, taskEndMarkSpent(t, pool, r.records, checkCancelMark), checkRemoval)
+	}
+	reached("W and C are done")
+
+	// S is stopped and still in the plan. A stopped task is unfinished work, so the daemon asks no
+	// close: the root stays open though every other task has ended. The wake returns once the
+	// daemon has settled it, and a close the daemon asks is asked in that settling, so a short hold
+	// after it sees one: the outbox looks for due rows every 20ms.
+	wake(readTypedPlan(t, client, r.key).Revision, "The work is done while S is stopped")
+	if testwait.Holds(time.Second, 50*time.Millisecond, func() bool {
+		r.person(http.MethodGet, closePath, nil, http.StatusOK, &closeState)
+		return closeState.State != "open" || closeState.Request != nil
+	}) {
+		t.Fatalf("with S stopped and still in the plan the root's close reads %+v, request %+v; want it open and asked for by no one",
+			closeState.CloseState, closeState.Request)
+	}
+
+	var toldAtStop atomic.Bool
+	r.rt.HoldStop(func(loc runtime.Locator) {
+		if loc.Claim != architect.token {
+			return
+		}
+		for _, entry := range r.notices.acceptedOn(topic) {
+			var notice taskFinishedPayload
+			if json.Unmarshal([]byte(entry.Payload), &notice) == nil && notice.Kind == taskFinishedKind && notice.End == (taskEndNotice{"work", "done"}) {
+				toldAtStop.Store(true)
+			}
+		}
+	})
+	// A later plan version removes S for a reason. Dispatch cancels S's stopped slot under that
+	// write, keeping its close and release: a second end of S, told as cancelled, not as a second
+	// stop. Its notice waits behind the bound slot's, as an issue's task ends go out in the order
+	// they were written.
+	const dropped = "The widget's flag needs no document."
+	_, unstoppedVersion, unstoppedView := selectTasks(kept+checkBlock+"\nThis version leaves the flag's document out of the plan.\n",
+		without("stop"), nil, report.PlanTaskCancellation{Task: "stop", Reason: dropped})
+	removedStop := cancelledBy(unstoppedView, "stop", unstoppedVersion, dropped)
+	if removedStop.Key != stoppedSlot.Key || removedStop.ClosedAt == nil || removedStop.ReleaseID != stoppedSlot.ReleaseID {
+		t.Fatalf("after plan version %d removed the stopped S Dispatch's slot of S reads %+v, want the slot %s keeping its close under the release %s",
+			unstoppedVersion, removedStop, stoppedSlot.Key, stoppedSlot.ReleaseID)
+	}
+	wake(unstoppedView.Revision, "The stopped S is removed")
+	// The mark is spelled out here, not built the way the daemon builds it.
+	stopCancelMark := r.key + "/" + stoppedSlot.Key + "/cancellation/" + unstoppedView.Plan.ID + "/" + fmt.Sprint(unstoppedVersion)
+	stopEnds := func(when string) {
+		t.Helper()
+		ends := endsOf("stop")
+		if len(ends) != 2 || !sameEnd(ends[0].TaskFinished, record.NoticeTaskFinished{Task: "stop", Generation: uint64(stoppedView.Plan.Generation),
+			Ended: "stopped", Mark: stopMark}) || !sameEnd(ends[1].TaskFinished, record.NoticeTaskFinished{Task: "stop",
+			Generation: uint64(unstoppedView.Plan.Generation), Ended: "cancelled", Mark: stopCancelMark,
+			Cancellation: &record.NoticeCancellation{PlanID: unstoppedView.Plan.ID, Version: int64(unstoppedVersion)}}) ||
+			ends[1].Reason != "Task stop of "+r.key+" is cancelled. "+dropped {
+			t.Fatalf("%s the daemon wrote S's ends %+v, want its one stop and then one cancellation for %q by plan version %d under the mark %s",
+				when, ends, dropped, unstoppedVersion, stopCancelMark)
+		}
+	}
+	stopEnds("after the removal of the stopped S")
+	replayTaskIssueEvent(t, r, client, unstoppedView.Revision, "issue.updated")
+	stopEnds("after a replay of the removal's wake")
 	if !testwait.Holds(20*time.Second, 100*time.Millisecond, func() bool {
 		r.person(http.MethodGet, closePath, nil, http.StatusOK, &closeState)
 		return closeState.State == "closed" && closeState.Disposition == "verified"
 	}) {
-		t.Fatalf("the closing report did not lead to a verified close: %+v, blockers %s, request %+v",
+		t.Fatalf("with every task ended and S removed the root's close reads %+v, blockers %s, request %+v; want a verified close",
 			closeState.CloseState, closeState.Blockers, closeState.Request)
 	}
-	var waits bool
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the architect close to wait behind the pending done notice", func() bool {
-		if storedClaimState(t, r.st.Pool(), architect.token) == supervise.StateQueued {
-			t.Fatal("the architect stopped while its closing task's notice was pending")
+	reached("the root closes")
+
+	// Inside the bound the teardown waits for the bound slot's notice, whose offers the listener
+	// refuses, and the notices written after it wait behind it.
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the architect's teardown to wait for the bound slot's refused notice", func() bool {
+		if state := storedClaimState(t, pool, architect.token); state == supervise.StateQueued {
+			t.Fatalf("the architect stopped while the bound slot's notice was undelivered and inside its bound")
 		}
-		if id := heldNotice.Load(); id != 0 {
-			waits = closeWaitsForTaskFinished(t, r, id)
-		}
-		return waits
+		return closeWaitsForTaskFinishedAt(t, r, boundNotice, outboxNow()) && len(of("bound", refused())) >= 2
 	})
-	if got := read(); !slices.Equal(got, want) {
-		t.Fatalf("the listener received %+v while the done notice was held, want %+v", got, want)
+	if queued, freed, _ := taskEndRowState(t, pool, boundNotice); !queued || freed {
+		t.Fatalf("inside the bound the notice %d is queued=%t with its close freed=%t, want it queued and holding the close", boundNotice, queued, freed)
 	}
-	holdDone.Store(false)
+	if got := read(); !slices.Equal(got, want) || len(of("bound", accepted())) != 0 {
+		t.Fatalf("while the bound slot's notice is refused the architect received %+v, want %+v: the ends written after it wait behind it", got, want)
+	}
+
+	// The outbox's clock moves past the bound, counted from the first offer. The next refused offer
+	// frees the close and keeps the notice; the notices behind it arrive, and the teardown goes on.
+	skew.Store(int64(taskFinishedUndeliveredAge + time.Minute))
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "a refused offer past the bound to free the close", func() bool {
+		_, freed, _ := taskEndRowState(t, pool, boundNotice)
+		return freed
+	})
+	if closeWaitsForTaskFinishedAt(t, r, boundNotice, outboxNow()) {
+		t.Fatalf("past the bound the architect's teardown still waits for the notice %d, want it due without the notice", boundNotice)
+	}
 	architect.waitState(supervise.StateQueued)
-	want = append(want, taskEndNotice{"work", "done"})
-	if got := read(); !slices.Equal(got, want) || writes() != 3 || !toldAtStop.Load() {
-		t.Fatalf("after the closing report: delivered %+v, wrote %d, done notice seen before stopping=%t, want %+v once before the architect stops", got, writes(), toldAtStop.Load(), want)
-	}
-	var workEnds []record.NoticeTaskFinished
-	for _, notice := range rows() {
-		if notice.TaskFinished != nil && notice.TaskFinished.Task == "work" {
-			workEnds = append(workEnds, *notice.TaskFinished)
+	// The notices behind the bound slot's arrive in the order they were written.
+	var behind []taskEndNotice
+	for _, notice := range rows()[len(want):] {
+		if notice.TaskFinished.Task != "bound" {
+			behind = append(behind, taskEndNotice{notice.TaskFinished.Task, notice.TaskFinished.Ended})
 		}
 	}
-	if len(workEnds) != 1 || workEnds[0].Ended != "done" || !strings.HasSuffix(workEnds[0].Mark, "/"+second.ID) {
-		t.Fatalf("the daemon wrote the work's ends %+v, want one done end, keyed by its second attempt %s", workEnds, second.ID)
+	want = append(want, behind...)
+	delivered(len(want))
+	if got := read(); !slices.Equal(got, want) || !toldAtStop.Load() {
+		t.Fatalf("past the bound the architect received %+v, and the work's done notice before it stopped=%t; want %+v, the work's done notice before the architect stops",
+			got, toldAtStop.Load(), want)
 	}
-	if got, carried := deliveredCancellations(t, r.notices.acceptedOn(topic)), []string{namedBy(cancelling), namedBy(attestCancelling), "none"}; !slices.Equal(got, carried) {
-		t.Fatalf("the delivered task ends carry %q, want %q: each cancellation its plan write and the done notice none", got, carried)
+	if queued, freed, attempts := taskEndRowState(t, pool, boundNotice); !queued || !freed || attempts < 3 || pendingTaskEnds(t, pool, r.key) != 1 {
+		t.Fatalf("after the teardown went on the notice %d is queued=%t, its close freed=%t, after %d offers, with %d task ends pending; "+
+			"want the one notice still queued, not deleted, its close freed, after at least three offers", boundNotice, queued, freed, attempts, pendingTaskEnds(t, pool, r.key))
+	}
+	if got := of("bound", accepted()); len(got) != 0 || len(of("bound", refused())) < 3 {
+		t.Fatalf("the architect's topic accepted %+v and refused %d offers of the bound slot's notice, want none accepted and at least three refused", got, len(of("bound", refused())))
+	}
+	// The comment on the issue names the end and says the delivery has not succeeded and the notice
+	// stays queued. Its words are spelled out here.
+	boundEnded := "Task bound of " + r.key + " is done."
+	var comments []string
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the comment that names the undelivered end", func() bool {
+		comments = nil
+		for _, event := range postEvents(t, r.dispatch.base, r.dispatch.token, r.key) {
+			if event.Type == "comment.created" && strings.Contains(event.Payload.Body, boundEnded) {
+				comments = append(comments, event.Payload.Body)
+			}
+		}
+		return len(comments) > 0
+	})
+	if len(comments) != 1 || !strings.HasPrefix(comments[0], boundEnded) || !strings.Contains(comments[0], "no delivery has succeeded") ||
+		!strings.Contains(comments[0], "The notice stays queued") {
+		t.Fatalf("the issue holds the comments %q, want one that names the bound slot's end, says no delivery has succeeded and says the notice stays queued", comments)
+	}
+	if queued, freed, _ := taskEndRowState(t, pool, boundNotice); !queued || !freed || len(of("bound", accepted())) != 0 {
+		t.Fatalf("after the comment the notice %d is queued=%t with its close freed=%t and the topic accepted %+v, want it still queued and undelivered",
+			boundNotice, queued, freed, of("bound", accepted()))
+	}
+	reached("the bound frees the close")
+
+	// Each end is told exactly once, counted by task and outcome: W done, R and the attesting task
+	// cancelled, S stopped and then cancelled, C done (and cancelled, where the daemon read its
+	// removal), the slot cancelled twice cancelled twice, and the bound slot done. The counts are
+	// spelled out here. Each end but the bound slot's reached the architect once, under a key of its
+	// own, carrying the plan write that cancelled it or none.
+	told := map[string]int{}
+	var carried []string
+	for _, notice := range rows() {
+		told[notice.TaskFinished.Task+" "+notice.TaskFinished.Ended]++
+		if notice.TaskFinished.Task != "bound" {
+			carried = append(carried, carriedOf(notice))
+		}
+	}
+	wantTold := map[string]int{"work done": 1, "remove cancelled": 1, "attest cancelled": 1, "stop stopped": 1, "stop cancelled": 1,
+		"check done": 1, "twice cancelled": 2, "bound done": 1}
+	if checkRemoval {
+		wantTold["check cancelled"] = 1
+	}
+	if !reflect.DeepEqual(told, wantTold) {
+		t.Fatalf("the daemon told the ends %v, want each end once %v", told, wantTold)
+	}
+	keys := map[string]bool{}
+	for _, publish := range accepted() {
+		keys[publish.DedupeKey] = true
+	}
+	if got := deliveredCancellations(t, accepted()); !slices.Equal(got, carried) || len(keys) != len(accepted()) || len(accepted()) != writes()-1 {
+		t.Fatalf("the delivered task ends carry %q under %d keys for %d notices, want %q, one key each, for every end written but the bound slot's",
+			got, len(keys), len(accepted()), carried)
+	}
+	for _, by := range []*dispatch.WorkflowTaskCancellation{cancelling, attestCancelling, twiceSlot.Cancellation, twiceSecondSlot.Cancellation,
+		removedStop.Cancellation} {
+		if !slices.Contains(carried, namedBy(by)) {
+			t.Fatalf("the delivered task ends carry %q, want the plan write %s that Dispatch names among them", carried, namedBy(by))
+		}
+	}
+	if checkRemoval && !slices.Contains(carried, namedBy(checkCancelling)) {
+		t.Fatalf("the delivered task ends carry %q, want C's cancelling write %s among them", carried, namedBy(checkCancelling))
 	}
 	architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic),
-		worker.session, reviewer.session, start.BindingID, reviewing.BindingID, fixing.BindingID)
+		worker.session, reviewer.session, stopper.session, twicer.session, retrier.session, bounder.session, checker.session,
+		start.BindingID, reviewing.BindingID, fixing.BindingID, stopping.BindingID, twiceStart.BindingID, twiceRetry.BindingID,
+		bounding.BindingID, checking.BindingID)
+	reached("each end is told once")
 }
 
 // TestAnAttestedPassIsToldDoneOnceItsAttesterPassesIt runs, on a real Dispatch, a plan whose
@@ -550,8 +1222,15 @@ Review the work and pass it where it is right.
 
 func closeWaitsForTaskFinished(t *testing.T, r *tasksRig, noticeID int64) bool {
 	t.Helper()
+	return closeWaitsForTaskFinishedAt(t, r, noticeID, time.Now().UTC())
+}
+
+// closeWaitsForTaskFinishedAt reports whether the architect's session end or the issue's close
+// waits, at now, for the task-finished notice noticeID.
+func closeWaitsForTaskFinishedAt(t *testing.T, r *tasksRig, noticeID int64, now time.Time) bool {
+	t.Helper()
 	held, err := store.ReadOnly(t.Context(), r.st.Pool(), "read the close held by its task notice", func(ctx context.Context, tx pgx.Tx) ([]record.HeldRow, error) {
-		return r.records.HeldRows(ctx, tx, r.cfg.Project, r.key, time.Now().UTC())
+		return r.records.HeldRows(ctx, tx, r.cfg.Project, r.key, now)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -566,6 +1245,20 @@ func closeWaitsForTaskFinished(t *testing.T, r *tasksRig, noticeID int64) bool {
 		}
 		stop, ok := payload.(record.SuperviseRequest)
 		return ok && stop.Role == claim.RoleArchitect && (stop.Op == "end_session" || stop.Op == "issue_close")
+	})
+}
+
+// removedLaunchEnded waits until Dispatch records the end of the launch that a removed slot's
+// attempt ran on. A removal stops the attempt's process, and the daemon then records the launch's
+// end; Dispatch re-adds the task only after that (workflowstore's reopenCancelledTasks), so a
+// restoration that comes first is refused.
+func removedLaunchEnded(t *testing.T, client *dispatch.HTTPClient, issue string, ran reportTaskIdentity) {
+	t.Helper()
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the removed slot's launch to end in Dispatch", func() bool {
+		attempt := attestationAttempt(t, readTypedPlan(t, client, issue), ran.Run)
+		return slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return launch.Number == ran.Launch && (launch.Retired || launch.EndedAt != nil)
+		})
 	})
 }
 
@@ -600,7 +1293,7 @@ func takePlanTask(r *tasksRig, client *dispatch.HTTPClient, id string, role clai
 					c.prompts <- p
 					continue
 				}
-				slot := typedPlanSlot(t, view, id)
+				slot := typedPlanSlotByKey(t, view, attempt.TaskKey)
 				if !attempt.Current || slot.Attempt != named.Run || attempt.Definition.Role != string(role) ||
 					!slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool {
 						return l.Number == named.Launch && !l.Retired && l.Session == c.session
@@ -620,6 +1313,17 @@ func takePlanTask(r *tasksRig, client *dispatch.HTTPClient, id string, role clai
 		worker.startTurn(received)
 	}
 	return worker, identity
+}
+
+// typedPlanSlotByKey gives the slot of view whose key is key. A removed task and a later task of
+// the same name hold two slots, which typedPlanSlot, reading by name, does not tell apart.
+func typedPlanSlotByKey(t *testing.T, view dispatch.WorkflowSnapshot, key string) dispatch.WorkflowTaskSlot {
+	t.Helper()
+	i := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == key })
+	if i < 0 {
+		t.Fatalf("the workflow of %s has no slot %s: %+v", view.Issue, key, view.Tasks)
+	}
+	return view.Tasks[i]
 }
 
 func testTaskNoticeObservationOrder(t *testing.T, active, cancelled dispatch.WorkflowSnapshot) {
@@ -796,7 +1500,14 @@ func testTaskNoticeObservationOrder(t *testing.T, active, cancelled dispatch.Wor
 
 func replayTaskIssueEvent(t *testing.T, r *tasksRig, client *dispatch.HTTPClient, after int64, kind string) {
 	t.Helper()
-	page, err := client.EventsPage(t.Context(), r.key, after)
+	replayIssueEvent(t, r, client, r.key, after, kind)
+}
+
+// replayIssueEvent replays to the daemon the first event of type kind in the Dispatch log of issue
+// after sequence after, as replayTaskIssueEvent does for the rig's own issue.
+func replayIssueEvent(t *testing.T, r *tasksRig, client *dispatch.HTTPClient, issue string, after int64, kind string) {
+	t.Helper()
+	page, err := client.EventsPage(t.Context(), issue, after)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -809,11 +1520,11 @@ func replayTaskIssueEvent(t *testing.T, r *tasksRig, client *dispatch.HTTPClient
 			t.Fatal(err)
 		}
 		if event.Type == kind {
-			publishTaskIssueEventAgain(t, r, event.ID, event.Type, raw)
+			publishIssueEventAgain(t, r, issue, event.ID, event.Type, raw)
 			return
 		}
 	}
-	t.Fatalf("Dispatch's issue log after sequence %d has no %s event to replay", after, kind)
+	t.Fatalf("Dispatch's log of %s after sequence %d has no %s event to replay", issue, after, kind)
 }
 
 // replayTaskIssueEventsAfter replays to the daemon each event of the issue's Dispatch log after
@@ -847,7 +1558,13 @@ func replayTaskIssueEventsAfter(t *testing.T, r *tasksRig, client *dispatch.HTTP
 // the daemon once more, and returns once the daemon has settled it.
 func publishTaskIssueEventAgain(t *testing.T, r *tasksRig, id int64, kind string, raw json.RawMessage) {
 	t.Helper()
-	topic := "notifications.dispatch.issue." + r.cfg.Project + "." + r.key + "." + kind
+	publishIssueEventAgain(t, r, r.key, id, kind, raw)
+}
+
+// publishIssueEventAgain is publishTaskIssueEventAgain for an event of issue.
+func publishIssueEventAgain(t *testing.T, r *tasksRig, issue string, id int64, kind string, raw json.RawMessage) {
+	t.Helper()
+	topic := "notifications.dispatch.issue." + r.cfg.Project + "." + issue + "." + kind
 	r.publishEnvelope(topic, "dispatch", intake.DispatchEventID(id), string(raw))
 	stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
@@ -1428,18 +2145,18 @@ func (d *architectDelivery) pending() int {
 // Two cancellations of one slot around its restoration are two decisions, each the plan write that
 // removed the task, so the architect is told both: also where both name the same reason and the two
 // notices read the same. Every write is real, on a real Dispatch: the daemon reads each wake from
-// Dispatch, reconciles it and delivers to the architect's listener. Version 2 removes the check for
-// one reason, version 3 restores it unchanged, so it waits again for the work it checks, and version
-// 4 removes it again, in one arm for the same reason and in the other for another reason. A key
-// that cannot tell two decisions apart passes the second arm alone. Dispatch keeps a task's slot
-// only across an unbroken run of its block in the plan document (docs.AddVersionTaskIdentities), and
-// the architect's register_plan selects every task block of the document, so each removal keeps the
-// check's block in the document and selects the plan without it through Dispatch's plan route, the
-// write register_plan itself makes; version 3 is the architect's register_plan of the whole
-// document. The second cancellation's first send is refused. A replay of version 4's write, a replay
-// of the wake of each cancellation and a later plan edit (version 5) that cancels nothing add
-// nothing, and the second arrives once, under the key of its first send, beside the first under a
-// key of its own.
+// Dispatch, reconciles it and delivers to the architect's listener. The check runs on an attempt of
+// its own when version 2 removes it for one reason. Version 3 restores it unchanged, and it starts
+// its retry, a new attempt of the same slot, on a launch of its own. Version 4 removes that retry,
+// in one arm for the same reason and in the other for another reason. A key that cannot tell two
+// decisions apart passes the second arm alone. Dispatch keeps a task's slot only across an unbroken
+// run of its block in the plan document (docs.AddVersionTaskIdentities), and the architect's
+// register_plan selects every task block of the document, so each removal keeps the check's block
+// in the document and selects the plan without it through Dispatch's plan route, the write
+// register_plan itself makes; version 3 is the architect's register_plan of the whole document. The
+// second cancellation's first send is refused. A replay of version 4's write, a replay of the wake
+// of each cancellation and a later plan edit (version 5) that cancels nothing add nothing, and the
+// second arrives once, under the key of its first send, beside the first under a key of its own.
 func TestASlotCancelledAgainAfterItsRestorationTellsBothCancellations(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, reason string }{
@@ -1454,8 +2171,7 @@ func TestASlotCancelledAgainAfterItsRestorationTellsBothCancellations(t *testing
 			topic := notify.RoleTopicPrefix + string(architect.token)
 			rows := func() []record.Notice { return writtenNotices(t, r.st.Pool(), r.key, taskFinishedKind) }
 			const work = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nDo the work.\n:::\n"
-			dependency := "dispatch://" + r.key + "/artifact/plan-md#b-work"
-			check := fmt.Sprintf("\n:::plan_task{#check role=\"tester\" needs=%q attests=%q}\nCheck the work.\n:::\n", dependency, dependency)
+			check := "\n:::plan_task{#check role=\"implementer\" merges=\"false\"}\nCheck the widget on its own.\n:::\n"
 			artifact := r.document("plan.md", work+check)
 			if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 				t.Fatalf("register the authored task plan: %d %s", status, body)
@@ -1563,10 +2279,12 @@ func TestASlotCancelledAgainAfterItsRestorationTellsBothCancellations(t *testing
 				return ends(r.notices.acceptedOn(topic))
 			}
 
-			// Version 2 removes the check, which waits for the work it checks.
-			if slot := typedPlanSlot(t, readTypedPlan(t, client, r.key), "check"); slot.Cancelled || slot.Ready || slot.Attempt != "" {
-				t.Fatalf("the registered check slot reads %+v, want it waiting for the work it checks", slot)
+			// The check runs its first attempt, and version 2 removes it.
+			checker, firstRun := takePlanTask(r, client, "check", claim.RoleImplementer)
+			if slot := typedPlanSlot(t, readTypedPlan(t, client, r.key), "check"); slot.Cancelled || slot.ClosedAt != nil || slot.Attempt != firstRun.Run {
+				t.Fatalf("the registered check slot reads %+v, want it running its first attempt %s", slot, firstRun.Run)
 			}
+			launched := r.d.claim(checker.token).Generation
 			_, first, removed := withoutCheck(work+check+"\nVersion 2 leaves the check out of the plan.\n",
 				report.PlanTaskCancellation{Task: "check", Reason: restoredSlotReason})
 			firstSlot := removal(removed, first, restoredSlotReason)
@@ -1575,6 +2293,7 @@ func TestASlotCancelledAgainAfterItsRestorationTellsBothCancellations(t *testing
 			}
 			told := delivered("the first cancellation to arrive", 1)
 
+			removedLaunchEnded(t, client, r.key, firstRun)
 			// Version 3, the architect's register_plan of the whole document, restores the slot
 			// unchanged. Dispatch clears the cancelling write, and the restoration's wake tells nothing.
 			restoredVersion, restored := register(work + check)
@@ -1583,10 +2302,33 @@ func TestASlotCancelledAgainAfterItsRestorationTellsBothCancellations(t *testing
 					restoredVersion, slot, firstSlot.Key)
 			}
 			if got := rows(); len(got) != 1 {
-				t.Fatalf("the restoration wrote %+v, want the first cancellation's one notice: the task waits again", got)
+				t.Fatalf("the restoration wrote %+v, want the first cancellation's one notice: the task runs again", got)
 			}
-
-			// Version 4 removes the restored slot again. Its notice's first send is refused.
+			// The removal stopped the check's first attempt and its process, so the restored slot's
+			// retry runs in a process the daemon launches again for the slot's claim: once the first
+			// process has stopped, the rig meets the new one as the claim's agent.
+			testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the removed check's first process to stop", func() bool {
+				held := r.d.claim(checker.token)
+				return held.Locator == nil || held.Generation > launched
+			})
+			checker.closeConn()
+			r.ended[checker.token] = true
+			// The restored slot starts its retry: a new attempt of the same slot, on a live launch.
+			retrier, retry := takePlanTask(r, client, "check", claim.RoleImplementer)
+			retrying := readTypedPlan(t, client, r.key)
+			retried := attestationAttempt(t, retrying, retry.Run)
+			if slot := typedPlanSlot(t, retrying, "check"); slot.Key != firstSlot.Key || slot.Cancelled || slot.ClosedAt != nil ||
+				slot.Attempt != retry.Run || retry.Run == firstRun.Run || !retried.Current ||
+				!slices.ContainsFunc(retried.Launches, func(launch dispatch.WorkflowLaunch) bool {
+					return launch.Number == retry.Launch && !launch.Retired && launch.Session == retrier.session
+				}) {
+				t.Fatalf("after version %d the check slot reads %+v and its attempt %+v, want the slot %s running its retry %s, not its first attempt %s, on the live launch %d of %s",
+					restoredVersion, slot, retried, firstSlot.Key, retry.Run, firstRun.Run, retry.Launch, retrier.session)
+			}
+			if got := rows(); len(got) != 1 {
+				t.Fatalf("the restored check's retry wrote %+v, want the first cancellation's one notice: no attempt or launch is an end", got)
+			}
+			// Version 4 removes the restored slot's retry. Its notice's first send is refused.
 			r.notices.refuseFirstOf(topic, noticeSummary(taskFinishedKind, r.key), 1)
 			again, second, recancelled := withoutCheck(work+check+"\nVersion 4 leaves the check out of the plan again.\n",
 				report.PlanTaskCancellation{Task: "check", Reason: tc.reason})
@@ -1671,7 +2413,8 @@ func TestASlotCancelledAgainAfterItsRestorationTellsBothCancellations(t *testing
 					t.Fatalf("the mark %s of the cancellation by version %d is spent=%t (%v), want it spent, so a replay of that wake tells nothing", mark, version, spent, err)
 				}
 			}
-			architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), written, r.notices.acceptedOn(topic), architect.session)
+			architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), written, r.notices.acceptedOn(topic),
+				architect.session, checker.session, retrier.session, firstRun.BindingID, retry.BindingID)
 		})
 	}
 }
@@ -2040,21 +2783,33 @@ func TestACancelledSlotRestoredAndFinishedTellsItsCompletionToo(t *testing.T) {
 	}
 }
 
-// TestACancelledSlotRestoredAndPassedOnDispatchTellsEachEndTheDaemonRead runs, on a real Dispatch,
-// the task (check) that a plan version removes, a later version restores unchanged, and that then
-// runs and passes. The check reviews and attests the work (work) it waits for. Version 2 removes the
-// check for a reason and version 3 restores it, each through Dispatch's plan route with the check's
-// block kept in the document, so Dispatch keeps the check's slot; Dispatch's restore clears the
-// slot's cancelling write, and the check then runs under an attempt of the same slot key. Each
-// upload and each plan write reaches the daemon through Dispatch's outbox some time after it
-// returns, so the test wakes the daemon itself and waits for it to settle.
-//
-// Where the daemon reads the removal before the restoration, the architect is told the
-// cancellation, and later the completion, and the cancellation stands as first sent. Where
-// Dispatch restores the slot before the daemon ever reads the removal, because the daemon is down
-// across both writes, the daemon never sees the check cancelled, and the completion alone is told.
-// In both arms the work is told done once, when the check passes it; the architect's topic accepts
-// each notice; and a replay of each wake, and of the check's pass, adds nothing.
+// TestASlotRestoredOnDispatchBeforeTheFirstReadTellsOnlyItsFinish is the real-Dispatch sibling of
+// TestASlotRestoredBeforeTheFirstReadTellsOnlyItsFinish. Dispatch removes the check and restores it
+// while the daemon is down, so the daemon never reads the removal: the slot was active at every
+// read, it did not end, and the daemon tells no cancellation. The restored check then runs and
+// passes, and its completion is its one end, told once. The run is restoredSlotOnDispatch.
+func TestASlotRestoredOnDispatchBeforeTheFirstReadTellsOnlyItsFinish(t *testing.T) {
+	t.Parallel()
+	restoredSlotOnDispatch(t, false)
+}
+
+// TestACancellationReadOnDispatchBeforeItsSlotIsRestoredArrivesOnceAsFirstSent is the real-Dispatch
+// sibling of TestACancellationReadBeforeItsSlotIsRestoredArrivesOnceAsFirstSent. The daemon reads
+// the removal and commits its cancellation, whose first send the architect's listener refuses.
+// The outbox holds the retry until Dispatch has restored the slot and the removal's wake is
+// replayed: the one row stays queued, and the cancellation then arrives once, with the key and the
+// bytes of its first send. The restored check then runs and passes, and its completion reaches the
+// architect under a key of its own. The run is restoredSlotOnDispatch.
+func TestACancellationReadOnDispatchBeforeItsSlotIsRestoredArrivesOnceAsFirstSent(t *testing.T) {
+	t.Parallel()
+	restoredSlotOnDispatch(t, true)
+}
+
+// TestACancelledSlotRestoredAndPassedOnDispatchTellsEachEndTheDaemonRead runs both arms of
+// restoredSlotOnDispatch: where the daemon reads the removal before the restoration, the architect
+// is told the cancellation, and later the completion, and the cancellation stands as first sent;
+// where Dispatch restores the slot before the daemon ever reads the removal, the completion alone
+// is told.
 func TestACancelledSlotRestoredAndPassedOnDispatchTellsEachEndTheDaemonRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2066,277 +2821,354 @@ func TestACancelledSlotRestoredAndPassedOnDispatchTellsEachEndTheDaemonRead(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, client := newTypedPlanRig(t, func(r *tasksRig) { r.cfg.Linger = time.Hour })
-			recordOutboxWrites(t, r.st.Pool())
-			architect := r.worker(claim.RoleArchitect)
-			topic := notify.RoleTopicPrefix + string(architect.token)
-			rows := func() []record.Notice { return writtenNotices(t, r.st.Pool(), r.key, taskFinishedKind) }
-			accepted := func() []listenerPublish { return taskFinishedPublishes(t, r.notices.acceptedOn(topic)) }
-			const work = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nDo the work.\n:::\n"
-			dependency := "dispatch://" + r.key + "/artifact/plan-md#b-work"
-			check := fmt.Sprintf("\n:::plan_task{#check role=\"reviewer\" needs=%q attests=%q}\nCheck the work.\n:::\n", dependency, dependency)
-			artifact := r.document("plan.md", work+check)
-			if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-				t.Fatalf("register the authored task plan: %d %s", status, body)
-			}
-			approveTypedPlan(r)
-			worker, start := takePlanTask(r, client, "work", claim.RoleImplementer)
-			registered := readTypedPlan(t, client, r.key)
-			waiting := typedPlanSlot(t, registered, "check")
-			if waiting.Key == "" || waiting.Cancelled || waiting.Ready || waiting.Attempt != "" {
-				t.Fatalf("the registered check slot reads %+v, want it waiting for the work it checks", waiting)
-			}
-			workKey := typedPlanSlot(t, registered, "work").Key
-			// The tasks of version 1, as Dispatch holds them; each later write selects some of them.
-			definitions := registered.Plan.Tasks
-
-			// wake moves the issue after Dispatch revision after and replays that event to the daemon,
-			// which returns once the daemon has settled it.
-			wake := func(after int64, title string) {
-				t.Helper()
-				r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, nil)
-				replayTaskIssueEvent(t, r, client, after, "issue.updated")
-			}
-			// selectTasks uploads body, which keeps the check's block, as the next version of the
-			// document, and selects that version as the plan with the tasks of version 1 that keep
-			// keeps, cancelling what cancellations name. It writes through Dispatch's plan route as
-			// register_plan writes it: the same plan, generation and group, and the architect's plan
-			// attempt where one holds the plan. It returns the version and Dispatch's workflow after
-			// the write. It does not wait for the daemon: Dispatch's outbox wakes it later.
-			selectTasks := func(body string, keep func(dispatch.WorkflowTask) bool, cancellations ...report.PlanTaskCancellation) (int, dispatch.WorkflowSnapshot) {
-				t.Helper()
-				current := readTypedPlan(t, client, r.key)
-				var tasks []dispatch.WorkflowTask
-				for _, task := range definitions {
-					if !keep(task) {
-						continue
-					}
-					task.DependencyInputs = nil
-					if task.Needs == nil {
-						task.Needs = []string{}
-					}
-					tasks = append(tasks, task)
-				}
-				doc := r.upload("plan.md", body, r.live(artifact).Token)
-				write := dispatch.TaskPlanWrite{Generation: uint64(current.Plan.Generation), Source: "owner", Group: current.Plan.Group,
-					PlanDocument: &dispatch.PlanDocument{ArtifactID: doc.id, Version: doc.version}, Tasks: tasks, Cancellations: cancellations}
-				if held := current.PlanTask; held != nil && held.Attempt != "" {
-					write.PlanAttempt, write.ArchitectSession = held.Attempt, architect.session
-				}
-				if plan, err := client.PutTaskPlan(t.Context(), r.key, current.Plan.ID, write); err != nil || plan.Version == nil || *plan.Version != doc.version {
-					t.Fatalf("select version %d of the plan with %d task(s): %+v, %v", doc.version, len(tasks), plan, err)
-				}
-				view := readTypedPlan(t, client, r.key)
-				if view.Plan == nil || view.Plan.Version == nil || *view.Plan.Version != doc.version {
-					t.Fatalf("after the write of version %d Dispatch selects %+v", doc.version, view.Plan)
-				}
-				return doc.version, view
-			}
-			// spent reads whether the notice mark is spent. Each mark is spelled out here, not built
-			// the way the daemon builds it.
-			spent := func(mark string) bool {
-				t.Helper()
-				spent, err := store.ReadOnly(t.Context(), r.st.Pool(), "read a notice mark", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-					return r.records.Processed(ctx, tx, "dispatch-task-finished", mark)
-				})
-				if err != nil {
-					t.Fatalf("read the mark %s: %v", mark, err)
-				}
-				return spent
-			}
-
-			// Version 2 removes the waiting check for a reason, and version 3 restores it unchanged.
-			removeCheck := func() (int, dispatch.WorkflowSnapshot) {
-				return selectTasks(work+check+"\nVersion 2 leaves the check out of the plan.\n",
-					func(task dispatch.WorkflowTask) bool { return task.ID == "work" },
-					report.PlanTaskCancellation{Task: "check", Reason: restoredSlotReason})
-			}
-			restoreCheck := func() (int, dispatch.WorkflowSnapshot) {
-				return selectTasks(work+check, func(dispatch.WorkflowTask) bool { return true })
-			}
-			var removedVersion, restoredVersion int
-			var removed, restored dispatch.WorkflowSnapshot
-			if tc.readRemoval {
-				removedVersion, removed = removeCheck()
-			} else {
-				// Dispatch removes the check and restores it while the daemon is down. Each plan
-				// write and each document upload wakes the daemon through Dispatch's outbox after
-				// the write has returned, so with the daemon up a wake could land between the two
-				// writes. The daemon boots after the restoration and reads Dispatch as it is then.
-				r.d.stop()
-				removedVersion, removed = removeCheck()
-				restoredVersion, restored = restoreCheck()
-				rebindHeldPorts(t, &r.cfg)
-				r.boot()
-				for _, c := range r.claims {
-					c.reconnect()
-				}
-			}
-			if slot := typedPlanSlot(t, removed, "check"); slot.Key != waiting.Key || !slot.Cancelled || slot.CancelReason == nil ||
-				*slot.CancelReason != restoredSlotReason || slot.Cancellation == nil || slot.Cancellation.PlanID != removed.Plan.ID ||
-				slot.Cancellation.Version == nil || *slot.Cancellation.Version != int64(removedVersion) {
-				t.Fatalf("after version %d Dispatch's check slot reads %+v naming %+v, want the slot %s cancelled for %q by version %d of plan %s",
-					removedVersion, slot, slot.Cancellation, waiting.Key, restoredSlotReason, removedVersion, removed.Plan.ID)
-			}
-			cancellationMark := r.key + "/" + waiting.Key + "/cancellation/" + removed.Plan.ID + "/" + fmt.Sprint(removedVersion)
-			cancelledEnd := record.NoticeTaskFinished{Task: "check", Generation: uint64(removed.Plan.Generation), Ended: "cancelled",
-				Cancellation: &record.NoticeCancellation{PlanID: removed.Plan.ID, Version: int64(removedVersion)}, Mark: cancellationMark}
-			cancelledReason := "Task check of " + r.key + " is cancelled. " + restoredSlotReason
-			told := 0
-			var firstSend listenerPublish
-			if tc.readRemoval {
-				// The daemon reads the removal, and the architect is told the cancellation. A replay
-				// of the removal's wake adds nothing.
-				wake(removed.Revision, "The check is removed")
-				told = 1
-				// The mark is read with the check's other ends, below.
-				if got := rows(); len(got) != told || !sameEnd(got[0].TaskFinished, endWithoutMark(cancelledEnd)) || got[0].Reason != cancelledReason {
-					t.Fatalf("the daemon's read of the removal wrote %+v, want one notice of %+v with reason %q", got, cancelledEnd, cancelledReason)
-				}
-				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the cancellation to reach the architect", func() bool {
-					return len(accepted()) >= told
-				})
-				firstSend = accepted()[0]
-				replayTaskIssueEvent(t, r, client, removed.Revision, "issue.updated")
-				if got := rows(); len(got) != told {
-					t.Fatalf("a replay of the removal's wake left %+v written, want the one cancellation", got)
-				}
-				restoredVersion, restored = restoreCheck()
-			}
-
-			// Version 3 restored the check unchanged: the same slot, which waits again for the work,
-			// names no cancelling write and keeps the reason of version 2's removal.
-			if slot := typedPlanSlot(t, restored, "check"); slot.Key != waiting.Key || slot.Cancelled || slot.Cancellation != nil ||
-				slot.CancelReason == nil || *slot.CancelReason != restoredSlotReason || slot.Ready || slot.Attempt != "" {
-				t.Fatalf("after version %d Dispatch's check slot reads %+v, want the slot %s restored, waiting, naming no cancelling write and keeping the reason %q",
-					restoredVersion, slot, waiting.Key, restoredSlotReason)
-			}
-			// The wake's replay returns once the daemon has settled every event before it, the
-			// plan writes' own among them. Where the daemon was not to read the removal, a notice or
-			// a spent cancellation mark here says it did, and the arm would run the other one.
-			wake(restored.Revision, "The check is restored")
-			if got := rows(); len(got) != told || !tc.readRemoval && spent(cancellationMark) {
-				t.Fatalf("the daemon's read of the restoration left %+v written, and the cancellation's mark %s is spent=%t; want %d notice(s), and the mark unspent where the daemon was not to read the removal",
-					got, cancellationMark, spent(cancellationMark), told)
-			}
-
-			// The work passes. The check can still fail that pass, so Dispatch reads the work passed,
-			// and no task has ended.
-			head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"work.txt": "the work\n"}, "do the work")
-			passing := readTypedPlan(t, client, r.key).Revision
-			submitTypedPlanReport(t, client, worker, start, report.Facts{Summary: "Did the work.", Commit: head, Body: `{"summary":"Did the work."}`})
-			worker.endTurn()
-			replayTaskIssueEvent(t, r, client, passing, report.Event)
-			if slot := typedPlanSlot(t, readTypedPlan(t, client, r.key), "work"); slot.State != "passed" {
-				t.Fatalf("after the work's pass the board reads the work's slot %+v, want it passed while the restored check can still fail it", slot)
-			}
-			if got := rows(); len(got) != told {
-				t.Fatalf("after the work's pass the daemon has written %+v, want %d notice(s): no task has ended", got, told)
-			}
-
-			// The restored check runs on the slot it had and passes the work.
-			checker, checking := takePlanTask(r, client, "check", claim.RoleReviewer)
-			running := readTypedPlan(t, client, r.key)
-			if slot := typedPlanSlot(t, running, "check"); slot.Key != waiting.Key || slot.Attempt != checking.Run {
-				t.Fatalf("the restored check runs as %+v, want the slot %s running attempt %s", slot, waiting.Key, checking.Run)
-			}
-			requireAttestationInputs(t, running, checking.Run, []dispatch.WorkflowInput{{Attempt: start.Run, Attests: true}})
-			checked := running.Revision
-			submitTypedPlanReport(t, client, checker, checking, report.Facts{Summary: "The work is right.", Commit: head, Verdict: "pass", Body: "{}"})
-			checker.endTurn()
-			passed := readTypedPlan(t, client, r.key)
-			if workSlot, checkSlot := typedPlanSlot(t, passed, "work"), typedPlanSlot(t, passed, "check"); workSlot.State != "done" ||
-				checkSlot.State != "done" || checkSlot.Key != waiting.Key {
-				t.Fatalf("after the check's pass the board reads the work %+v and the check %+v, want both done", workSlot, checkSlot)
-			}
-			replayTaskIssueEvent(t, r, client, checked, report.Event)
-			// The wait ends once the architect's topic holds both ends, or at its bound; the reads
-			// after it say which.
-			testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool { return len(accepted()) >= told+2 })
-
-			// Each end the daemon read, told once.
-			doneEnd := func(task, key, attempt string) record.NoticeTaskFinished {
-				return record.NoticeTaskFinished{Task: task, Generation: uint64(passed.Plan.Generation), Ended: "done",
-					Mark: r.key + "/done/" + key + "/" + attempt}
-			}
-			wantCheck := []record.NoticeTaskFinished{doneEnd("check", waiting.Key, checking.Run)}
-			wantReasons := []string{"Task check of " + r.key + " is done."}
-			if tc.readRemoval {
-				wantCheck = append([]record.NoticeTaskFinished{cancelledEnd}, wantCheck...)
-				wantReasons = append([]string{cancelledReason}, wantReasons...)
-			}
-			wantWork := doneEnd("work", workKey, start.Run)
-			endsTold := func(when string) {
-				t.Helper()
-				written := rows()
-				var checkEnds, workEnds []record.Notice
-				for _, notice := range written {
-					switch {
-					case notice.TaskFinished == nil:
-						t.Fatalf("%s a task-finished notice carries no end: %+v", when, notice)
-					case notice.TaskFinished.Task == "check":
-						checkEnds = append(checkEnds, notice)
-					case notice.TaskFinished.Task == "work":
-						workEnds = append(workEnds, notice)
-					}
-				}
-				if len(written) != len(wantCheck)+1 || len(checkEnds) != len(wantCheck) || len(workEnds) != 1 {
-					t.Fatalf("%s the daemon has written %+v, want the check's ends %+v and the work's one done end %+v", when, written, wantCheck, wantWork)
-				}
-				for i, notice := range checkEnds {
-					if !sameEnd(notice.TaskFinished, wantCheck[i]) || notice.Reason != wantReasons[i] {
-						t.Fatalf("%s the check's end %d is %+v with reason %q, want %+v with reason %q",
-							when, i, *notice.TaskFinished, notice.Reason, wantCheck[i], wantReasons[i])
-					}
-				}
-				if !sameEnd(workEnds[0].TaskFinished, wantWork) || workEnds[0].Reason != "Task work of "+r.key+" is done." {
-					t.Fatalf("%s the work's end is %+v, want %+v", when, *workEnds[0].TaskFinished, wantWork)
-				}
-				arrived := accepted()
-				if len(arrived) != len(written) {
-					t.Fatalf("%s the architect's topic accepted %d task-finished notices, %+v, want the %d written", when, len(arrived), arrived, len(written))
-				}
-				keys := map[string]bool{}
-				var got, want []string
-				for _, publish := range arrived {
-					var notice record.Notice
-					if err := json.Unmarshal([]byte(publish.Payload), &notice); err != nil {
-						t.Fatal(err)
-					}
-					got = append(got, notice.TaskFinished.Task+"/"+notice.TaskFinished.Ended+"/"+notice.TaskFinished.Mark)
-					keys[publish.DedupeKey] = true
-				}
-				for _, end := range append(slices.Clone(wantCheck), wantWork) {
-					want = append(want, end.Task+"/"+end.Ended+"/"+end.Mark)
-				}
-				slices.Sort(got)
-				slices.Sort(want)
-				if !slices.Equal(got, want) || len(keys) != len(arrived) {
-					t.Fatalf("%s the architect's topic accepted the ends %q under %d keys, want %q, each under a key of its own", when, got, len(keys), want)
-				}
-				if tc.readRemoval && (arrived[0].DedupeKey != firstSend.DedupeKey || arrived[0].Payload != firstSend.Payload) {
-					t.Fatalf("%s the architect holds the cancellation as %+v, want it as first sent, %+v", when, arrived[0], firstSend)
-				}
-			}
-			endsTold("after the check's pass")
-			if !spent(wantCheck[len(wantCheck)-1].Mark) || spent(cancellationMark) != tc.readRemoval {
-				t.Fatalf("the check's done mark is spent=%t and its cancellation's mark %s spent=%t, want the done mark spent and the cancellation's spent=%t",
-					spent(wantCheck[len(wantCheck)-1].Mark), cancellationMark, spent(cancellationMark), tc.readRemoval)
-			}
-
-			// A replay of the check's pass, of the wake after the removal and of the restoration's
-			// wake: none is a new end.
-			replayTaskIssueEvent(t, r, client, checked, report.Event)
-			replayTaskIssueEvent(t, r, client, removed.Revision, "issue.updated")
-			replayTaskIssueEvent(t, r, client, restored.Revision, "issue.updated")
-			endsTold("after the replays")
-			if spent(cancellationMark) != tc.readRemoval {
-				t.Fatalf("after the replays the cancellation's mark %s is spent=%t, want %t", cancellationMark, spent(cancellationMark), tc.readRemoval)
-			}
-			architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic),
-				worker.session, checker.session, start.BindingID, checking.BindingID)
+			restoredSlotOnDispatch(t, tc.readRemoval)
 		})
 	}
+}
+
+// restoredSlotOnDispatch runs, on a real Dispatch, the task (check) that a plan version removes, a
+// later version restores unchanged, and that then runs and passes. The check reviews and attests
+// the work (work) it waits for. Version 2 removes the check for a reason and version 3 restores it,
+// each through Dispatch's plan route with the check's block kept in the document, so Dispatch keeps
+// the check's slot; Dispatch's restore clears the slot's cancelling write, and the check then runs
+// under an attempt of the same slot key. Each upload and each plan write reaches the daemon through
+// Dispatch's outbox some time after it returns, so the test wakes the daemon itself and waits for it
+// to settle.
+//
+// Where the daemon reads the removal before the restoration (readRemoval), the architect is told
+// the cancellation, whose first send is refused and whose retry waits for the restoration, and
+// later the completion, and the cancellation stands as first sent. Where Dispatch restores the slot
+// before the daemon ever reads the removal, because the daemon is down across both writes, the
+// daemon never sees the check cancelled, and the completion alone is told. In both arms the work is
+// told done once, when the check passes it; the architect's topic accepts each notice; and a replay
+// of each wake, and of the check's pass, adds nothing.
+func restoredSlotOnDispatch(t *testing.T, readRemoval bool) {
+	t.Helper()
+	// holdRetry holds each task-finished notice the outbox has already offered once, so the
+	// refused first send of the cancellation is not retried before the test lets it be.
+	var holdRetry atomic.Bool
+	holdRetry.Store(readRemoval)
+	r, client := newTypedPlanRig(t, func(r *tasksRig) {
+		r.cfg.Linger = time.Hour
+		r.tune = func(o *overrides) { o.holdOutbox = holdTaskEndRetries(&holdRetry) }
+	})
+	recordOutboxWrites(t, r.st.Pool())
+	architect := r.worker(claim.RoleArchitect)
+	topic := notify.RoleTopicPrefix + string(architect.token)
+	rows := func() []record.Notice { return writtenNotices(t, r.st.Pool(), r.key, taskFinishedKind) }
+	accepted := func() []listenerPublish { return taskFinishedPublishes(t, r.notices.acceptedOn(topic)) }
+	const work = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nDo the work.\n:::\n"
+	dependency := "dispatch://" + r.key + "/artifact/plan-md#b-work"
+	check := fmt.Sprintf("\n:::plan_task{#check role=\"reviewer\" needs=%q attests=%q}\nCheck the work.\n:::\n", dependency, dependency)
+	artifact := r.document("plan.md", work+check)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the authored task plan: %d %s", status, body)
+	}
+	approveTypedPlan(r)
+	worker, start := takePlanTask(r, client, "work", claim.RoleImplementer)
+	registered := readTypedPlan(t, client, r.key)
+	waiting := typedPlanSlot(t, registered, "check")
+	if waiting.Key == "" || waiting.Cancelled || waiting.Ready || waiting.Attempt != "" {
+		t.Fatalf("the registered check slot reads %+v, want it waiting for the work it checks", waiting)
+	}
+	workKey := typedPlanSlot(t, registered, "work").Key
+	// The tasks of version 1, as Dispatch holds them; each later write selects some of them.
+	definitions := registered.Plan.Tasks
+
+	// wake moves the issue after Dispatch revision after and replays that event to the daemon,
+	// which returns once the daemon has settled it.
+	wake := func(after int64, title string) {
+		t.Helper()
+		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, nil)
+		replayTaskIssueEvent(t, r, client, after, "issue.updated")
+	}
+	// selectTasks uploads body, which keeps the check's block, as the next version of the
+	// document, and selects that version as the plan with the tasks of version 1 that keep
+	// keeps, cancelling what cancellations name. It writes through Dispatch's plan route as
+	// register_plan writes it: the same plan, generation and group, and the architect's plan
+	// attempt where one holds the plan. It returns the version and Dispatch's workflow after
+	// the write. It does not wait for the daemon: Dispatch's outbox wakes it later.
+	selectTasks := func(body string, keep func(dispatch.WorkflowTask) bool, cancellations ...report.PlanTaskCancellation) (int, dispatch.WorkflowSnapshot) {
+		t.Helper()
+		current := readTypedPlan(t, client, r.key)
+		var tasks []dispatch.WorkflowTask
+		for _, task := range definitions {
+			if !keep(task) {
+				continue
+			}
+			task.DependencyInputs = nil
+			if task.Needs == nil {
+				task.Needs = []string{}
+			}
+			tasks = append(tasks, task)
+		}
+		doc := r.upload("plan.md", body, r.live(artifact).Token)
+		write := dispatch.TaskPlanWrite{Generation: uint64(current.Plan.Generation), Source: current.Plan.Source, Group: current.Plan.Group,
+			PlanDocument: &dispatch.PlanDocument{ArtifactID: doc.id, Version: doc.version}, Tasks: tasks, Cancellations: cancellations}
+		if held := current.PlanTask; held != nil && held.Attempt != "" {
+			write.PlanAttempt, write.ArchitectSession = held.Attempt, architect.session
+		}
+		if plan, err := client.PutTaskPlan(t.Context(), r.key, current.Plan.ID, write); err != nil || plan.Version == nil || *plan.Version != doc.version {
+			t.Fatalf("select version %d of the plan with %d task(s): %+v, %v", doc.version, len(tasks), plan, err)
+		}
+		view := readTypedPlan(t, client, r.key)
+		if view.Plan == nil || view.Plan.Version == nil || *view.Plan.Version != doc.version {
+			t.Fatalf("after the write of version %d Dispatch selects %+v", doc.version, view.Plan)
+		}
+		return doc.version, view
+	}
+	// spent reads whether the notice mark is spent. Each mark is spelled out here, not built
+	// the way the daemon builds it.
+	spent := func(mark string) bool {
+		t.Helper()
+		spent, err := store.ReadOnly(t.Context(), r.st.Pool(), "read a notice mark", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return r.records.Processed(ctx, tx, "dispatch-task-finished", mark)
+		})
+		if err != nil {
+			t.Fatalf("read the mark %s: %v", mark, err)
+		}
+		return spent
+	}
+
+	// Version 2 removes the waiting check for a reason, and version 3 restores it unchanged.
+	removeCheck := func() (int, dispatch.WorkflowSnapshot) {
+		return selectTasks(work+check+"\nVersion 2 leaves the check out of the plan.\n",
+			func(task dispatch.WorkflowTask) bool { return task.ID == "work" },
+			report.PlanTaskCancellation{Task: "check", Reason: restoredSlotReason})
+	}
+	restoreCheck := func() (int, dispatch.WorkflowSnapshot) {
+		return selectTasks(work+check, func(dispatch.WorkflowTask) bool { return true })
+	}
+	var removedVersion, restoredVersion int
+	var removed, restored dispatch.WorkflowSnapshot
+	if readRemoval {
+		// The cancellation's first send is refused, and the outbox holds its retry (holdRetry).
+		r.notices.refuseFirstOf(topic, noticeSummary(taskFinishedKind, r.key), 1)
+		removedVersion, removed = removeCheck()
+	} else {
+		// Dispatch removes the check and restores it while the daemon is down. Each plan
+		// write and each document upload wakes the daemon through Dispatch's outbox after
+		// the write has returned, so with the daemon up a wake could land between the two
+		// writes. The daemon boots after the restoration and reads Dispatch as it is then.
+		r.d.stop()
+		removedVersion, removed = removeCheck()
+		restoredVersion, restored = restoreCheck()
+		rebindHeldPorts(t, &r.cfg)
+		r.boot()
+		for _, c := range r.claims {
+			c.reconnect()
+		}
+	}
+	if slot := typedPlanSlot(t, removed, "check"); slot.Key != waiting.Key || !slot.Cancelled || slot.CancelReason == nil ||
+		*slot.CancelReason != restoredSlotReason || slot.Cancellation == nil || slot.Cancellation.PlanID != removed.Plan.ID ||
+		slot.Cancellation.Version == nil || *slot.Cancellation.Version != int64(removedVersion) {
+		t.Fatalf("after version %d Dispatch's check slot reads %+v naming %+v, want the slot %s cancelled for %q by version %d of plan %s",
+			removedVersion, slot, slot.Cancellation, waiting.Key, restoredSlotReason, removedVersion, removed.Plan.ID)
+	}
+	cancellationMark := r.key + "/" + waiting.Key + "/cancellation/" + removed.Plan.ID + "/" + fmt.Sprint(removedVersion)
+	cancelledEnd := record.NoticeTaskFinished{Task: "check", Generation: uint64(removed.Plan.Generation), Ended: "cancelled",
+		Cancellation: &record.NoticeCancellation{PlanID: removed.Plan.ID, Version: int64(removedVersion)}, Mark: cancellationMark}
+	cancelledReason := "Task check of " + r.key + " is cancelled. " + restoredSlotReason
+	told := 0
+	var firstSend listenerPublish
+	if readRemoval {
+		// The daemon reads the removal and commits the cancellation, whose first send the
+		// architect's listener refuses. A replay of the removal's wake adds nothing.
+		wake(removed.Revision, "The check is removed")
+		told = 1
+		// The mark is read with the check's other ends, below.
+		if got := rows(); len(got) != told || !sameEnd(got[0].TaskFinished, endWithoutMark(cancelledEnd)) || got[0].Reason != cancelledReason {
+			t.Fatalf("the daemon's read of the removal wrote %+v, want one notice of %+v with reason %q", got, cancelledEnd, cancelledReason)
+		}
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the cancellation's first send to be refused", func() bool {
+			return len(taskFinishedPublishes(t, r.notices.refusedOn(topic))) >= told
+		})
+		firstSend = taskFinishedPublishes(t, r.notices.refusedOn(topic))[0]
+		replayTaskIssueEvent(t, r, client, removed.Revision, "issue.updated")
+		if got := rows(); len(got) != told || len(accepted()) != 0 {
+			t.Fatalf("a replay of the removal's wake left %+v written and the architect holding %+v, want the one cancellation, not yet delivered", got, accepted())
+		}
+		restoredVersion, restored = restoreCheck()
+	}
+
+	// Version 3 restored the check unchanged: the same slot, which waits again for the work,
+	// names no cancelling write and keeps the reason of version 2's removal.
+	if slot := typedPlanSlot(t, restored, "check"); slot.Key != waiting.Key || slot.Cancelled || slot.Cancellation != nil ||
+		slot.CancelReason == nil || *slot.CancelReason != restoredSlotReason || slot.Ready || slot.Attempt != "" {
+		t.Fatalf("after version %d Dispatch's check slot reads %+v, want the slot %s restored, waiting, naming no cancelling write and keeping the reason %q",
+			restoredVersion, slot, waiting.Key, restoredSlotReason)
+	}
+	// The wake's replay returns once the daemon has settled every event before it, the
+	// plan writes' own among them. Where the daemon was not to read the removal, a notice or
+	// a spent cancellation mark here says it did, and the arm would run the other one.
+	wake(restored.Revision, "The check is restored")
+	if got := rows(); len(got) != told || !readRemoval && spent(cancellationMark) {
+		t.Fatalf("the daemon's read of the restoration left %+v written, and the cancellation's mark %s is spent=%t; want %d notice(s), and the mark unspent where the daemon was not to read the removal",
+			got, cancellationMark, spent(cancellationMark), told)
+	}
+	if readRemoval {
+		// The restoration and a replay of the removal's wake leave the one cancellation queued and
+		// undelivered. Once the outbox may retry it, it arrives once, as first sent.
+		replayTaskIssueEvent(t, r, client, removed.Revision, "issue.updated")
+		if got, pending := rows(), pendingTaskEnds(t, r.st.Pool(), r.key); len(got) != told || pending != 1 || len(accepted()) != 0 {
+			t.Fatalf("after the restoration and a replay of the removal's wake the daemon has written %+v with %d queued, and the architect holds %+v; want the one cancellation queued and undelivered",
+				got, pending, accepted())
+		}
+		holdRetry.Store(false)
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the cancellation to arrive on its retry", func() bool {
+			return len(accepted()) >= told
+		})
+		if arrived := accepted(); len(arrived) != told || arrived[0].DedupeKey != firstSend.DedupeKey || arrived[0].Payload != firstSend.Payload ||
+			arrived[0].Message != firstSend.Message || firstSend.DedupeKey == "" {
+			t.Fatalf("the cancellation arrived as %+v after its refused first send %+v, want it once, with the key and the bytes of that send", arrived, firstSend)
+		}
+		// The outbox deletes the row once the send is accepted, just after the listener holds it.
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the delivered cancellation to leave the outbox", func() bool {
+			return pendingTaskEnds(t, r.st.Pool(), r.key) == 0
+		})
+		if got := rows(); len(got) != told {
+			t.Fatalf("after its delivery %d task-finished notices were written, want the one cancellation", len(got))
+		}
+	}
+
+	// The work passes. The check can still fail that pass, so Dispatch reads the work passed,
+	// and no task has ended.
+	head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"work.txt": "the work\n"}, "do the work")
+	passing := readTypedPlan(t, client, r.key).Revision
+	submitTypedPlanReport(t, client, worker, start, report.Facts{Summary: "Did the work.", Commit: head, Body: `{"summary":"Did the work."}`})
+	worker.endTurn()
+	replayTaskIssueEvent(t, r, client, passing, report.Event)
+	if slot := typedPlanSlot(t, readTypedPlan(t, client, r.key), "work"); slot.State != "passed" {
+		t.Fatalf("after the work's pass the board reads the work's slot %+v, want it passed while the restored check can still fail it", slot)
+	}
+	if got := rows(); len(got) != told {
+		t.Fatalf("after the work's pass the daemon has written %+v, want %d notice(s): no task has ended", got, told)
+	}
+
+	// The restored check runs on the slot it had and passes the work.
+	checker, checking := takePlanTask(r, client, "check", claim.RoleReviewer)
+	running := readTypedPlan(t, client, r.key)
+	if slot := typedPlanSlot(t, running, "check"); slot.Key != waiting.Key || slot.Attempt != checking.Run {
+		t.Fatalf("the restored check runs as %+v, want the slot %s running attempt %s", slot, waiting.Key, checking.Run)
+	}
+	requireAttestationInputs(t, running, checking.Run, []dispatch.WorkflowInput{{Attempt: start.Run, Attests: true}})
+	checked := running.Revision
+	submitTypedPlanReport(t, client, checker, checking, report.Facts{Summary: "The work is right.", Commit: head, Verdict: "pass", Body: "{}"})
+	checker.endTurn()
+	passed := readTypedPlan(t, client, r.key)
+	if workSlot, checkSlot := typedPlanSlot(t, passed, "work"), typedPlanSlot(t, passed, "check"); workSlot.State != "done" ||
+		checkSlot.State != "done" || checkSlot.Key != waiting.Key {
+		t.Fatalf("after the check's pass the board reads the work %+v and the check %+v, want both done", workSlot, checkSlot)
+	}
+	replayTaskIssueEvent(t, r, client, checked, report.Event)
+	// The wait ends once the architect's topic holds both ends, or at its bound; the reads
+	// after it say which.
+	testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool { return len(accepted()) >= told+2 })
+
+	// Each end the daemon read, told once.
+	doneEnd := func(task, key, attempt string) record.NoticeTaskFinished {
+		return record.NoticeTaskFinished{Task: task, Generation: uint64(passed.Plan.Generation), Ended: "done",
+			Mark: r.key + "/done/" + key + "/" + attempt}
+	}
+	wantCheck := []record.NoticeTaskFinished{doneEnd("check", waiting.Key, checking.Run)}
+	wantReasons := []string{"Task check of " + r.key + " is done."}
+	if readRemoval {
+		wantCheck = append([]record.NoticeTaskFinished{cancelledEnd}, wantCheck...)
+		wantReasons = append([]string{cancelledReason}, wantReasons...)
+	}
+	wantWork := doneEnd("work", workKey, start.Run)
+	endsTold := func(when string) {
+		t.Helper()
+		written := rows()
+		var checkEnds, workEnds []record.Notice
+		for _, notice := range written {
+			switch {
+			case notice.TaskFinished == nil:
+				t.Fatalf("%s a task-finished notice carries no end: %+v", when, notice)
+			case notice.TaskFinished.Task == "check":
+				checkEnds = append(checkEnds, notice)
+			case notice.TaskFinished.Task == "work":
+				workEnds = append(workEnds, notice)
+			}
+		}
+		if len(written) != len(wantCheck)+1 || len(checkEnds) != len(wantCheck) || len(workEnds) != 1 {
+			t.Fatalf("%s the daemon has written %+v, want the check's ends %+v and the work's one done end %+v", when, written, wantCheck, wantWork)
+		}
+		for i, notice := range checkEnds {
+			if !sameEnd(notice.TaskFinished, wantCheck[i]) || notice.Reason != wantReasons[i] {
+				t.Fatalf("%s the check's end %d is %+v with reason %q, want %+v with reason %q",
+					when, i, *notice.TaskFinished, notice.Reason, wantCheck[i], wantReasons[i])
+			}
+		}
+		if !sameEnd(workEnds[0].TaskFinished, wantWork) || workEnds[0].Reason != "Task work of "+r.key+" is done." {
+			t.Fatalf("%s the work's end is %+v, want %+v", when, *workEnds[0].TaskFinished, wantWork)
+		}
+		arrived := accepted()
+		if len(arrived) != len(written) {
+			t.Fatalf("%s the architect's topic accepted %d task-finished notices, %+v, want the %d written", when, len(arrived), arrived, len(written))
+		}
+		keys := map[string]bool{}
+		var got, want []string
+		for _, publish := range arrived {
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(publish.Payload), &notice); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, notice.TaskFinished.Task+"/"+notice.TaskFinished.Ended+"/"+notice.TaskFinished.Mark)
+			keys[publish.DedupeKey] = true
+		}
+		for _, end := range append(slices.Clone(wantCheck), wantWork) {
+			want = append(want, end.Task+"/"+end.Ended+"/"+end.Mark)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) || len(keys) != len(arrived) {
+			t.Fatalf("%s the architect's topic accepted the ends %q under %d keys, want %q, each under a key of its own", when, got, len(keys), want)
+		}
+		if readRemoval && (arrived[0].DedupeKey != firstSend.DedupeKey || arrived[0].Payload != firstSend.Payload) {
+			t.Fatalf("%s the architect holds the cancellation as %+v, want it as first sent, %+v", when, arrived[0], firstSend)
+		}
+	}
+	endsTold("after the check's pass")
+	if !spent(wantCheck[len(wantCheck)-1].Mark) || spent(cancellationMark) != readRemoval {
+		t.Fatalf("the check's done mark is spent=%t and its cancellation's mark %s spent=%t, want the done mark spent and the cancellation's spent=%t",
+			spent(wantCheck[len(wantCheck)-1].Mark), cancellationMark, spent(cancellationMark), readRemoval)
+	}
+
+	// A replay of the check's pass, of the wake after the removal and of the restoration's
+	// wake: none is a new end.
+	replayTaskIssueEvent(t, r, client, checked, report.Event)
+	replayTaskIssueEvent(t, r, client, removed.Revision, "issue.updated")
+	replayTaskIssueEvent(t, r, client, restored.Revision, "issue.updated")
+	endsTold("after the replays")
+	if spent(cancellationMark) != readRemoval {
+		t.Fatalf("after the replays the cancellation's mark %s is spent=%t, want %t", cancellationMark, spent(cancellationMark), readRemoval)
+	}
+	architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic),
+		worker.session, checker.session, start.BindingID, checking.BindingID)
+}
+
+// holdTaskEndRetries is an outbox hold (overrides.holdOutbox) that holds each task-finished notice
+// that the outbox has offered at least once, while held reads true. A first send goes out as ever.
+func holdTaskEndRetries(held *atomic.Bool) func(record.OutboxRow) bool {
+	return func(row record.OutboxRow) bool {
+		if !held.Load() || row.Kind != record.OutboxKindNotice || row.Attempts == 0 {
+			return false
+		}
+		var notice taskFinishedPayload
+		return json.Unmarshal(row.Payload, &notice) == nil && notice.Kind == taskFinishedKind
+	}
+}
+
+// pendingTaskEnds counts the task-finished notices of issue that the outbox still holds.
+func pendingTaskEnds(t *testing.T, pool *store.Pool, issue string) int {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		issue, string(record.OutboxKindNotice), taskFinishedKind).Scan(&count); err != nil {
+		t.Fatalf("count the pending task-finished rows of %s: %v", issue, err)
+	}
+	return count
 }
 
 // restoredSlotClosed is Dispatch's workflow of issue at revision with the check slot closed and
@@ -2920,4 +3752,604 @@ func TestAnAuthoredRemovalThatNamesNoReasonIsTold(t *testing.T) {
 		t.Fatalf("the architect's topic accepted %+v, want the reasonless removal's one notice", got)
 	}
 	architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic), architect.session)
+}
+
+// wakeTaskIssue wakes the daemon on the rig's issue with a person's title change and waits until the
+// daemon has settled the change's event, which it reads after every event before it.
+func wakeTaskIssue(t *testing.T, r *tasksRig, client *dispatch.HTTPClient, title string) {
+	t.Helper()
+	at := readTypedPlan(t, client, r.key).Revision
+	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, nil)
+	replayTaskIssueEvent(t, r, client, at, "issue.updated")
+}
+
+// toldMarks gives the mark of each task-finished notice among written, in order.
+func toldMarks(t *testing.T, written []record.Notice) []string {
+	t.Helper()
+	marks := make([]string, 0, len(written))
+	for _, notice := range written {
+		if notice.TaskFinished == nil {
+			t.Fatalf("a task-finished notice carries no end: %+v", notice)
+		}
+		marks = append(marks, notice.TaskFinished.Mark)
+	}
+	return marks
+}
+
+// TestASecondWriteOfAnEndOnDispatchTellsNothing is the real-Dispatch sibling of
+// TestASecondWriteOfAnEndTellsNothing. A plan version removes a task (drop) for a reason, and a task
+// (stay) passes. Each end is then written or read again: the removing plan write is sent again under
+// a new grant, each Dispatch event since the removal and the pass's report event are replayed, a
+// later wake reads the issue again, and a restarted daemon, a new reader, reads it once more. None
+// of them is a new end, so each end has one notice, under its one mark, and the architect's topic
+// accepts each end once.
+func TestASecondWriteOfAnEndOnDispatchTellsNothing(t *testing.T) {
+	t.Parallel()
+	r, client := newTypedPlanRig(t, func(r *tasksRig) { r.cfg.Linger = time.Hour })
+	recordOutboxWrites(t, r.st.Pool())
+	architect := r.worker(claim.RoleArchitect)
+	topic := notify.RoleTopicPrefix + string(architect.token)
+	rows := func() []record.Notice { return writtenNotices(t, r.st.Pool(), r.key, taskFinishedKind) }
+	read := func() []taskEndNotice { return receivedTaskEnds(t, r.notices.acceptedOn(topic)) }
+	const stay = ":::plan_task{#stay role=\"implementer\" merges=\"false\"}\nKeep the widget.\n:::\n"
+	drop := fmt.Sprintf("\n:::plan_task{#drop role=\"implementer\" merges=\"false\" needs=%q}\nDocument the widget's retired flag.\n:::\n",
+		"dispatch://"+r.key+"/artifact/plan-md#b-stay")
+	artifact := r.document("plan.md", stay+drop)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the authored task plan: %d %s", status, body)
+	}
+	approveTypedPlan(r)
+	worker, start := takePlanTask(r, client, "stay", claim.RoleImplementer)
+
+	const reason = "The retired flag needs no document."
+	doc := r.upload("plan.md", stay, r.live(artifact).Token)
+	request := api.PlanRegisterRequest{GrantID: architect.grant(), Issue: r.key, ArtifactID: doc.id, Version: doc.version,
+		Cancellations: []report.PlanTaskCancellation{{Task: "drop", Reason: reason}}}
+	beforeRemoval := readTypedPlan(t, client, r.key).Revision
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", request, false); status != http.StatusOK {
+		t.Fatalf("select the plan version %d that removes drop: %d %s", doc.version, status, body)
+	}
+	dropped := typedPlanSlot(t, readTypedPlan(t, client, r.key), "drop")
+	if !dropped.Cancelled || dropped.CancelReason == nil || *dropped.CancelReason != reason || dropped.Cancellation == nil ||
+		dropped.Cancellation.Version == nil || *dropped.Cancellation.Version != int64(doc.version) {
+		t.Fatalf("Dispatch's slot of drop reads %+v, want it cancelled for %q by version %d", dropped, reason, doc.version)
+	}
+	wakeTaskIssue(t, r, client, "The removal is recorded")
+	want := []taskEndNotice{{"drop", "cancelled"}}
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the removal's notice to reach the architect", func() bool {
+		return len(read()) >= len(want)
+	})
+	// The marks are spelled out here, not built the way the daemon builds them.
+	marks := []string{r.key + "/" + dropped.Key + "/cancellation/" + dropped.Cancellation.PlanID + "/" + fmt.Sprint(doc.version)}
+	told := func(when string) {
+		t.Helper()
+		if got, arrived := toldMarks(t, rows()), read(); !slices.Equal(got, marks) || !slices.Equal(arrived, want) {
+			t.Fatalf("%s the daemon wrote the ends %q and the architect received %+v, want the ends %q, each once, received as %+v", when, got, arrived, marks, want)
+		}
+		for _, mark := range marks {
+			if !taskEndMarkSpent(t, r.st.Pool(), r.records, mark) {
+				t.Fatalf("%s the mark %s is not spent, want it spent with its notice", when, mark)
+			}
+		}
+	}
+	told("after the removal")
+
+	// The same removal written again: the plan write sent again under a new grant, which names the
+	// same cancelling write, and each Dispatch event since the removal replayed.
+	request.GrantID = architect.grant()
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", request, false); status != http.StatusOK {
+		t.Fatalf("send the removing plan write again: %d %s", status, body)
+	}
+	if again := typedPlanSlot(t, readTypedPlan(t, client, r.key), "drop").Cancellation; again == nil || namedBy(again) != namedBy(dropped.Cancellation) {
+		t.Fatalf("after the removing write was sent again Dispatch names the cancelling write %+v, want the first, %s", again, namedBy(dropped.Cancellation))
+	}
+	replayed := replayTaskIssueEventsAfter(t, r, client, beforeRemoval)
+	wakeTaskIssue(t, r, client, "The removal stands")
+	told(fmt.Sprintf("after the removing write was sent again and the events %q replayed", replayed))
+
+	// The stay task passes, and its report event and each event since it are replayed.
+	head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"stay.txt": "kept\n"}, "keep the widget")
+	passing := readTypedPlan(t, client, r.key).Revision
+	submitTypedPlanReport(t, client, worker, start, report.Facts{Summary: "Kept the widget.", Commit: head, Body: `{"summary":"Kept the widget."}`})
+	worker.endTurn()
+	replayTaskIssueEvent(t, r, client, passing, report.Event)
+	want = append(want, taskEndNotice{"stay", "done"})
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the pass's notice to reach the architect", func() bool {
+		return len(read()) >= len(want)
+	})
+	stayKey := typedPlanSlot(t, readTypedPlan(t, client, r.key), "stay").Key
+	marks = append(marks, r.key+"/done/"+stayKey+"/"+start.Run)
+	told("after the pass")
+	replayTaskIssueEvent(t, r, client, passing, report.Event)
+	replayed = replayTaskIssueEventsAfter(t, r, client, passing)
+	wakeTaskIssue(t, r, client, "The pass stands")
+	told(fmt.Sprintf("after the pass's report event and the events %q were replayed", replayed))
+
+	// A restarted daemon reads the issue anew, and finds both ends told.
+	r.restartAttestation()
+	wakeTaskIssue(t, r, client, "Both ends stand")
+	told("after a restarted daemon read the issue")
+	architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic), worker.session, start.BindingID)
+}
+
+// TestAPlanWithNoDocumentCancelsAtVersionZeroOnDispatch removes a task of a plan that no document
+// backs, on a real Dispatch. The daemon selects its default plan, which has no plan document; a
+// later default plan with no document adds a task (check), and the one after it drops check for a
+// reason. Dispatch stamps that cancelling write with its plan's ID and version 0, since a plan with
+// no document has no version of one (the cancelling write of workflowstore's SyncTaskPlan). The
+// architect is told the cancellation, and the notice's cancellation names that write at version 0:
+// a version of zero, not a missing one.
+func TestAPlanWithNoDocumentCancelsAtVersionZeroOnDispatch(t *testing.T) {
+	t.Parallel()
+	r, client := newTypedPlanRig(t)
+	recordOutboxWrites(t, r.st.Pool())
+	architect := r.worker(claim.RoleArchitect)
+	topic := notify.RoleTopicPrefix + string(architect.token)
+	rows := func() []record.Notice { return writtenNotices(t, r.st.Pool(), r.key, taskFinishedKind) }
+	accepted := func() []listenerPublish { return taskFinishedPublishes(t, r.notices.acceptedOn(topic)) }
+	noDocument := func(view dispatch.WorkflowSnapshot) bool {
+		return view.Plan != nil && view.Plan.Source == "default" && view.Plan.ArtifactID == nil && (view.Plan.Version == nil || *view.Plan.Version == 0)
+	}
+	var daemons dispatch.WorkflowSnapshot
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the daemon to select its default plan", func() bool {
+		daemons = readTypedPlan(t, client, r.key)
+		return noDocument(daemons) && len(daemons.Plan.Tasks) > 0
+	})
+	held := daemons.Plan.Tasks
+	// check waits for the first task of the daemon's plan, so it does not run while the test removes it.
+	check := dispatch.WorkflowTask{ID: "check", Role: "implementer", Type: "implementation", Agent: "implementer",
+		Needs: []string{held[0].ID}, Merges: new(false)}
+	write := func(plan string, tasks []dispatch.WorkflowTask, cancellations []report.PlanTaskCancellation) {
+		t.Helper()
+		if _, err := client.PutTaskPlan(t.Context(), r.key, plan, dispatch.TaskPlanWrite{
+			Generation: uint64(daemons.Plan.Generation), Source: daemons.Plan.Source, Group: daemons.Plan.Group, Tasks: tasks, Cancellations: cancellations,
+		}); err != nil {
+			t.Fatalf("select the default plan %s with no document: %v", plan, err)
+		}
+	}
+	added := uuid.NewString()
+	write(added, append(slices.Clone(held), check), nil)
+	selected := readTypedPlan(t, client, r.key)
+	if !noDocument(selected) || selected.Plan.ID != added || typedPlanSlot(t, selected, "check").Cancelled {
+		t.Fatalf("Dispatch's selected plan reads %+v, want plan %s with no document and its check live: this test observes no plan without a document otherwise",
+			selected.Plan, added)
+	}
+	const reason = "The check is no longer needed."
+	plan := uuid.NewString()
+	write(plan, slices.Clone(held), []report.PlanTaskCancellation{{Task: "check", Reason: reason}})
+	removed := readTypedPlan(t, client, r.key)
+	slot := typedPlanSlot(t, removed, "check")
+	if !noDocument(removed) || removed.Plan.ID != plan || !slot.Cancelled || slot.CancelReason == nil || *slot.CancelReason != reason ||
+		slot.Cancellation == nil || slot.Cancellation.PlanID != plan || slot.Cancellation.Version == nil || *slot.Cancellation.Version != 0 {
+		t.Fatalf("Dispatch's plan reads %+v and its slot of check %+v naming %+v, want it cancelled for %q by plan %s, which has no document, at version 0",
+			removed.Plan, slot, slot.Cancellation, reason, plan)
+	}
+	wakeTaskIssue(t, r, client, "The check is dropped")
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the cancellation to reach the architect", func() bool {
+		return len(accepted()) > 0
+	})
+	// The mark and the carried write are spelled out here, not built the way the daemon builds them.
+	mark := r.key + "/" + slot.Key + "/cancellation/" + plan + "/0"
+	want := record.NoticeTaskFinished{Task: "check", Generation: 1, Ended: "cancelled",
+		Cancellation: &record.NoticeCancellation{PlanID: plan, Version: 0}, Mark: mark}
+	if got := rows(); len(got) != 1 || !sameEnd(got[0].TaskFinished, want) || got[0].Reason != "Task check of "+r.key+" is cancelled. "+reason {
+		t.Fatalf("the removal wrote %+v, want one notice of %+v", got, want)
+	}
+	if got := writtenCancellations(t, r.st.Pool(), r.key); !slices.Equal(got, []string{plan + "/0"}) {
+		t.Fatalf("the stored notice carries the cancellation %q, want the plan write %s at version 0, not a missing version", got, plan)
+	}
+	if got := deliveredCancellations(t, accepted()); !slices.Equal(got, []string{plan + "/0"}) {
+		t.Fatalf("the delivered notice carries the cancellation %q, want the plan write %s at version 0, not a missing version", got, plan)
+	}
+	if !taskEndMarkSpent(t, r.st.Pool(), r.records, mark) {
+		t.Fatalf("the mark %s of the cancellation at version 0 is not spent", mark)
+	}
+	wakeTaskIssue(t, r, client, "The check stays dropped")
+	if got := rows(); len(got) != 1 || len(accepted()) != 1 {
+		t.Fatalf("a later wake left %+v written and %d accepted, want the one cancellation", got, len(accepted()))
+	}
+	architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic), architect.session)
+}
+
+// issueEventSeqs gives the sequence of each event of type kind in the Dispatch log of issue.
+func issueEventSeqs(t *testing.T, client *dispatch.HTTPClient, issue, kind string) []int64 {
+	t.Helper()
+	page, err := client.EventsPage(t.Context(), issue, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seqs []int64
+	for _, raw := range page.Events {
+		var event struct {
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type == kind {
+			seqs = append(seqs, event.Seq)
+		}
+	}
+	return seqs
+}
+
+// TestAChildAPersonReopenedOnDispatchIsToldAtEachClose runs, on a real Dispatch, a plan task (part)
+// that a child issue of the root delivers. The child closes, a person reopens it, and it closes
+// again. Each close is an end of the task, named by the child and the issue.closed event that closed
+// it, so the architect gets two done notices of the task, one for each close. The reopening is no
+// end. A wake of the root and a replay of the child's closing event after each close add none.
+func TestAChildAPersonReopenedOnDispatchIsToldAtEachClose(t *testing.T) {
+	t.Parallel()
+	r, client := newTypedPlanRig(t, func(r *tasksRig) { r.cfg.Linger = time.Hour })
+	recordOutboxWrites(t, r.st.Pool())
+	architect := r.worker(claim.RoleArchitect)
+	topic := notify.RoleTopicPrefix + string(architect.token)
+	rows := func() []record.Notice { return writtenNotices(t, r.st.Pool(), r.key, taskFinishedKind) }
+	read := func() []taskEndNotice { return receivedTaskEnds(t, r.notices.acceptedOn(topic)) }
+	var child createdIssue
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "The child's part of the widget", "parent": r.key},
+		http.StatusCreated, &child)
+	artifact := r.document("plan.md", ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nDo the work.\n:::\n\n"+
+		":::plan_task{#part role=\"implementer\" issue=\"dispatch://"+child.Key+"\"}\nBuild the child's part.\n:::\n")
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the authored task plan: %d %s", status, body)
+	}
+	approveTypedPlan(r)
+	part := typedPlanSlot(t, readTypedPlan(t, client, r.key), "part")
+	if part.Child == nil || part.Child.Issue != child.Key || !part.Child.Open || part.ChildClosedSeq != nil || part.Cancelled {
+		t.Fatalf("Dispatch's slot of part reads %+v with child %+v, want it bound to the open child %s: this test observes no delegated child otherwise",
+			part, part.Child, child.Key)
+	}
+	move := func(status string) {
+		t.Helper()
+		r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{"status": status}, http.StatusOK, nil)
+	}
+	var marks []string
+	var want []taskEndNotice
+	told := func(when string) {
+		t.Helper()
+		if got, arrived := toldMarks(t, rows()), read(); !slices.Equal(got, marks) || !slices.Equal(arrived, want) {
+			t.Fatalf("%s the daemon wrote the ends %q and the architect received %+v, want the ends %q, received as %+v", when, got, arrived, marks, want)
+		}
+	}
+	// closeChild closes the child for the nth time and reads the end it makes: one more notice,
+	// keyed by the child and the issue.closed event of that close, which the mark spells out here.
+	closeChild := func(nth int) int64 {
+		t.Helper()
+		move("done")
+		closes := issueEventSeqs(t, client, child.Key, "issue.closed")
+		if len(closes) != nth {
+			t.Fatalf("the child's log holds the closes %v after close %d, want %d", closes, nth, nth)
+		}
+		closed := closes[nth-1]
+		wakeTaskIssue(t, r, client, fmt.Sprintf("The child closed %d times", nth))
+		if slot := typedPlanSlot(t, readTypedPlan(t, client, r.key), "part"); slot.Key != part.Key || slot.ChildClosedSeq == nil || *slot.ChildClosedSeq != closed {
+			t.Fatalf("after close %d Dispatch's slot of part reads %+v, want the slot %s naming the close at sequence %d", nth, slot, part.Key, closed)
+		}
+		want = append(want, taskEndNotice{"part", "done"})
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("the notice of close %d to reach the architect", nth), func() bool {
+			return len(read()) >= len(want)
+		})
+		marks = append(marks, r.key+"/done/"+part.Key+"/child-"+child.Key+"@"+fmt.Sprint(closed))
+		told(fmt.Sprintf("after close %d", nth))
+		replayIssueEvent(t, r, client, child.Key, closed-1, "issue.closed")
+		wakeTaskIssue(t, r, client, fmt.Sprintf("The child's close %d is read again", nth))
+		told(fmt.Sprintf("after a replay of close %d and a later wake", nth))
+		return closed
+	}
+	first := closeChild(1)
+
+	move("in_progress")
+	wakeTaskIssue(t, r, client, "The child is reopened")
+	if slot := typedPlanSlot(t, readTypedPlan(t, client, r.key), "part"); slot.Child == nil || !slot.Child.Open || slot.ChildClosedSeq != nil {
+		t.Fatalf("after the person reopened the child Dispatch's slot of part reads %+v with child %+v, want the child open and no close named", slot, slot.Child)
+	}
+	told("after the person reopened the child")
+
+	closeChild(2)
+	replayIssueEvent(t, r, client, child.Key, first-1, "issue.closed")
+	wakeTaskIssue(t, r, client, "The first close is read again")
+	told("after a replay of the first close")
+	for _, mark := range marks {
+		if !taskEndMarkSpent(t, r.st.Pool(), r.records, mark) {
+			t.Fatalf("the mark %s is not spent, want it spent with its notice", mark)
+		}
+	}
+	architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic), architect.session)
+}
+
+// TestARenamedOrReusedTaskIsToldForEachSlotOnDispatch runs two plans on a real Dispatch whose task
+// names and slots part ways. Renamed: a plan version renames a task (check to verify), keeping its
+// slot through a transfer, and a later version removes it. The rename is no end, and the removal is
+// the one end of the slot, told under its new name; no end is told for the old name. Reused: a plan
+// version removes a task (x), and a later version adds a new task under the same name, which runs
+// and which a person stops. Each end is told once, under the slot it ended, and neither is taken
+// for the other.
+func TestARenamedOrReusedTaskIsToldForEachSlotOnDispatch(t *testing.T) {
+	t.Parallel()
+	const work = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nDo the work.\n:::\n"
+	// waiting is a task id that waits for the work, so it does not run while the test removes it.
+	waiting := func(r *tasksRig, id string) string {
+		return fmt.Sprintf("\n:::plan_task{#%s role=\"implementer\" merges=\"false\" needs=%q}\nCheck the widget.\n:::\n",
+			id, "dispatch://"+r.key+"/artifact/plan-md#b-work")
+	}
+	t.Run("renamed", func(t *testing.T) {
+		t.Parallel()
+		r, client := newTypedPlanRig(t)
+		recordOutboxWrites(t, r.st.Pool())
+		architect := r.worker(claim.RoleArchitect)
+		topic := notify.RoleTopicPrefix + string(architect.token)
+		rows := func() []record.Notice { return writtenNotices(t, r.st.Pool(), r.key, taskFinishedKind) }
+		read := func() []taskEndNotice { return receivedTaskEnds(t, r.notices.acceptedOn(topic)) }
+		artifact := r.document("plan.md", work+waiting(r, "check"))
+		if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+			t.Fatalf("register the authored task plan: %d %s", status, body)
+		}
+		approveTypedPlan(r)
+		original := typedPlanSlot(t, readTypedPlan(t, client, r.key), "check")
+
+		renaming := r.upload("plan.md", work+waiting(r, "verify"), r.live(artifact).Token)
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+			GrantID: architect.grant(), Issue: r.key, ArtifactID: renaming.id, Version: renaming.version,
+			Transfers: []report.PlanTaskTransfer{{Task: "check", Binding: "verify"}},
+		}, false); status != http.StatusOK {
+			t.Fatalf("select the plan version %d that renames check to verify: %d %s", renaming.version, status, body)
+		}
+		renamed := readTypedPlan(t, client, r.key)
+		if slot := typedPlanSlot(t, renamed, "verify"); slot.Key != original.Key || slot.Cancelled ||
+			slices.ContainsFunc(renamed.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == "check" }) {
+			t.Fatalf("after the rename Dispatch's slots read %+v, want verify in check's slot %s and no slot named check: this test observes no rename otherwise",
+				renamed.Tasks, original.Key)
+		}
+		wakeTaskIssue(t, r, client, "The check is renamed")
+		if got := rows(); len(got) != 0 {
+			t.Fatalf("the rename wrote %+v, want no notice: a renamed task has not ended", got)
+		}
+
+		const reason = "The widget needs no separate verification."
+		removing := r.upload("plan.md", work, r.live(artifact).Token)
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+			GrantID: architect.grant(), Issue: r.key, ArtifactID: removing.id, Version: removing.version,
+			Cancellations: []report.PlanTaskCancellation{{Task: "verify", Reason: reason}},
+		}, false); status != http.StatusOK {
+			t.Fatalf("select the plan version %d that removes verify: %d %s", removing.version, status, body)
+		}
+		removed := typedPlanSlot(t, readTypedPlan(t, client, r.key), "verify")
+		if removed.Key != original.Key || !removed.Cancelled || removed.Cancellation == nil || removed.Cancellation.Version == nil ||
+			*removed.Cancellation.Version != int64(removing.version) {
+			t.Fatalf("Dispatch's slot of verify reads %+v, want the slot %s cancelled by version %d", removed, original.Key, removing.version)
+		}
+		wakeTaskIssue(t, r, client, "The verification is removed")
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the removal's notice to reach the architect", func() bool {
+			return len(read()) > 0
+		})
+		// The mark is spelled out here, not built the way the daemon builds it.
+		mark := r.key + "/" + original.Key + "/cancellation/" + removed.Cancellation.PlanID + "/" + fmt.Sprint(removing.version)
+		check := func(when string) {
+			t.Helper()
+			got := rows()
+			if len(got) != 1 || got[0].TaskFinished == nil || got[0].TaskFinished.Task != "verify" || got[0].TaskFinished.Mark != mark ||
+				got[0].Reason != "Task verify of "+r.key+" is cancelled. "+reason || !slices.Equal(read(), []taskEndNotice{{"verify", "cancelled"}}) {
+				t.Fatalf("%s the daemon wrote %+v and the architect received %+v, want one cancellation of verify under the mark %s, and no end of check",
+					when, got, read(), mark)
+			}
+		}
+		check("after the removal")
+		wakeTaskIssue(t, r, client, "The verification stays removed")
+		check("after a later wake")
+		architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic), architect.session)
+	})
+	t.Run("reused", func(t *testing.T) {
+		t.Parallel()
+		r, client := newTypedPlanRig(t)
+		recordOutboxWrites(t, r.st.Pool())
+		architect := r.worker(claim.RoleArchitect)
+		topic := notify.RoleTopicPrefix + string(architect.token)
+		rows := func() []record.Notice { return writtenNotices(t, r.st.Pool(), r.key, taskFinishedKind) }
+		read := func() []taskEndNotice { return receivedTaskEnds(t, r.notices.acceptedOn(topic)) }
+		artifact := r.document("plan.md", work+waiting(r, "x"))
+		if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+			t.Fatalf("register the authored task plan: %d %s", status, body)
+		}
+		approveTypedPlan(r)
+		first := typedPlanSlot(t, readTypedPlan(t, client, r.key), "x")
+
+		const reason = "The first x is not needed."
+		removing := r.upload("plan.md", work, r.live(artifact).Token)
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+			GrantID: architect.grant(), Issue: r.key, ArtifactID: removing.id, Version: removing.version,
+			Cancellations: []report.PlanTaskCancellation{{Task: "x", Reason: reason}},
+		}, false); status != http.StatusOK {
+			t.Fatalf("select the plan version %d that removes x: %d %s", removing.version, status, body)
+		}
+		removed := typedPlanSlot(t, readTypedPlan(t, client, r.key), "x")
+		if removed.Key != first.Key || !removed.Cancelled || removed.Cancellation == nil || removed.Cancellation.Version == nil {
+			t.Fatalf("Dispatch's slot of x reads %+v, want the slot %s cancelled by version %d", removed, first.Key, removing.version)
+		}
+		wakeTaskIssue(t, r, client, "The first x is removed")
+		want := []taskEndNotice{{"x", "cancelled"}}
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the removal's notice to reach the architect", func() bool {
+			return len(read()) >= len(want)
+		})
+		// The marks are spelled out here, not built the way the daemon builds them.
+		marks := []string{r.key + "/" + first.Key + "/cancellation/" + removed.Cancellation.PlanID + "/" + fmt.Sprint(removing.version)}
+		told := func(when string) {
+			t.Helper()
+			if got, arrived := toldMarks(t, rows()), read(); !slices.Equal(got, marks) || !slices.Equal(arrived, want) {
+				t.Fatalf("%s the daemon wrote the ends %q and the architect received %+v, want the ends %q, received as %+v", when, got, arrived, marks, want)
+			}
+		}
+		told("after the removal")
+
+		// A later version adds a new x, which runs at once.
+		adding := r.upload("plan.md", work+"\n:::plan_task{#x role=\"implementer\" merges=\"false\"}\nDocument the widget.\n:::\n", r.live(artifact).Token)
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+			GrantID: architect.grant(), Issue: r.key, ArtifactID: adding.id, Version: adding.version,
+		}, false); status != http.StatusOK {
+			t.Fatalf("select the plan version %d that adds a new x: %d %s", adding.version, status, body)
+		}
+		stopper, stopping := takePlanTask(r, client, "x", claim.RoleImplementer)
+		running := readTypedPlan(t, client, r.key)
+		attempt := attestationAttempt(t, running, stopping.Run)
+		second := typedPlanSlotByKey(t, running, attempt.TaskKey)
+		if second.Key == first.Key || second.Cancelled || second.Attempt != stopping.Run ||
+			!slices.ContainsFunc(running.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == first.Key && slot.Cancelled }) {
+			t.Fatalf("after the new x was added Dispatch's slots read %+v, want the new x running attempt %s in a slot of its own beside the first x's cancelled slot %s",
+				running.Tasks, stopping.Run, first.Key)
+		}
+		wakeTaskIssue(t, r, client, "The new x runs")
+		told("after the new x started")
+
+		r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/tasks/"+url.PathEscape(second.Key)+"/release/close",
+			dispatch.TaskReleaseClose{TeamRun: attempt.TeamRun, Attempt: stopping.Run}, http.StatusOK, nil)
+		// The new x's slot is read by its key: the first x's slot bears the same name.
+		stopped := typedPlanSlotByKey(t, readTypedPlan(t, client, r.key), second.Key)
+		if stopped.Key != second.Key || stopped.ClosedAt == nil || stopped.ReleaseID == "" || stopped.Cancelled {
+			t.Fatalf("the stopped x reads %+v, want the slot %s closed under a release and not cancelled", stopped, second.Key)
+		}
+		wakeTaskIssue(t, r, client, "The new x is stopped")
+		want = append(want, taskEndNotice{"x", "stopped"})
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the stop's notice to reach the architect", func() bool {
+			return len(read()) >= len(want)
+		})
+		marks = append(marks, r.key+"/stopped/"+second.Key+"/"+stopped.ReleaseID)
+		told("after the new x was stopped")
+		wakeTaskIssue(t, r, client, "Both x ends stand")
+		told("after a later wake")
+		architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic),
+			architect.session, stopper.session, stopping.BindingID)
+	})
+}
+
+// TestATaskEndFirstReadAfterItsRootIsDoneIsToldOnceAcrossAWayBack runs, on a real Dispatch, a task
+// (work) whose end the daemon first reads after a person has closed its root. The daemon is down
+// while the work passes and the person closes the root, so its first read of the work's end finds
+// the root closed. The end is told all the same: the daemon queues its notice, which the outbox
+// holds for now. The daemon then stops, the operator runs the way back of migration
+// 20270101215502, which parks the queued notice, and the daemon boots again: its roll-forward puts
+// the notice back under its own id, and reads of the issue since queue nothing more, since the
+// end's mark is spent. Once the outbox may offer it, the architect gets the one notice.
+func TestATaskEndFirstReadAfterItsRootIsDoneIsToldOnceAcrossAWayBack(t *testing.T) {
+	t.Parallel()
+	var hold atomic.Bool
+	hold.Store(true)
+	r, client := newTypedPlanRig(t, func(r *tasksRig) {
+		r.cfg.Linger = time.Hour
+		r.tune = func(o *overrides) {
+			o.holdOutbox = func(row record.OutboxRow) bool {
+				if !hold.Load() || row.Kind != record.OutboxKindNotice {
+					return false
+				}
+				var notice taskFinishedPayload
+				return json.Unmarshal(row.Payload, &notice) == nil && notice.Kind == taskFinishedKind
+			}
+		}
+	})
+	pool := r.st.Pool()
+	recordOutboxWrites(t, pool)
+	architect := r.worker(claim.RoleArchitect)
+	topic := notify.RoleTopicPrefix + string(architect.token)
+	rows := func() []record.Notice { return writtenNotices(t, pool, r.key, taskFinishedKind) }
+	accepted := func() []listenerPublish { return taskFinishedPublishes(t, r.notices.acceptedOn(topic)) }
+	artifact := r.document("plan.md", ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nDo the work.\n:::\n")
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the authored task plan: %d %s", status, body)
+	}
+	approveTypedPlan(r)
+	worker, start := takePlanTask(r, client, "work", claim.RoleImplementer)
+	// restart boots the daemon again and reconnects each pane it still runs. A claim it holds
+	// queued has no pane to take back: the daemon refuses its hello until it launches it again.
+	restart := func() {
+		t.Helper()
+		rebindHeldPorts(t, &r.cfg)
+		r.boot()
+		for _, c := range r.claims {
+			if r.d.claim(c.token).State != string(supervise.StateQueued) {
+				c.reconnect()
+			}
+		}
+	}
+
+	// While the daemon is stopped, the work passes and a person closes the root.
+	r.d.stop()
+	head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"work.txt": "the work\n"}, "do the work")
+	submitTypedPlanReport(t, client, worker, start, report.Facts{Summary: "Did the work.", Commit: head, Body: `{"summary":"Did the work."}`})
+	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "done"}, http.StatusOK, nil)
+	closed := readTypedPlan(t, client, r.key)
+	if closed.Open || closed.Status != "done" || !attestationAttempt(t, closed, start.Run).PassStands {
+		t.Fatalf("while the daemon was down Dispatch reads the root open=%t in %s and the work's attempt %+v, want the root closed done and the work's pass standing",
+			closed.Open, closed.Status, attestationAttempt(t, closed, start.Run))
+	}
+	if got := rows(); len(got) != 0 {
+		t.Fatalf("before the daemon read the close it wrote %+v, want no notice", got)
+	}
+	restart()
+	// The daemon reads the root done, and the work's end after it.
+	var stored *record.Issue
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the daemon to read the root done and queue the work's end", func() bool {
+		var err error
+		if stored, err = store.ReadOnly(t.Context(), pool, "read the root", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+			return r.records.Issue(ctx, tx, r.key)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return stored != nil && stored.Phase == phase.Done && len(rows()) > 0
+	})
+	workKey := typedPlanSlot(t, closed, "work").Key
+	// The mark is spelled out here, not built the way the daemon builds it.
+	mark := r.key + "/done/" + workKey + "/" + start.Run
+	queued := rows()
+	ids := writtenTaskEndIDs(t, pool, r.key)
+	if len(queued) != 1 || len(ids) != 1 || queued[0].TaskFinished == nil || queued[0].TaskFinished.Task != "work" ||
+		queued[0].TaskFinished.Ended != "done" || queued[0].TaskFinished.Mark != mark || pendingTaskEnds(t, pool, r.key) != 1 || len(accepted()) != 0 {
+		t.Fatalf("the daemon's first read of the work's end after the root's close wrote %+v as the rows %v, with %d queued and %d delivered; want one done end of the work under the mark %s, queued and held",
+			queued, ids, pendingTaskEnds(t, pool, r.key), len(accepted()), mark)
+	}
+	id := ids[0]
+
+	// The way back parks the queued end, and the boot after the roll-forward puts it back.
+	r.d.stop()
+	before := outboxRowWhole(t, pool, id)
+	warned := parkedWarnings(runFirstAttemptWayBack(t, pool))
+	if parked := parkedRowWhole(t, pool, id); len(warned) != 1 || parked != before || pendingTaskEnds(t, pool, r.key) != 0 ||
+		!taskEndMarkSpent(t, pool, r.records, mark) {
+		t.Fatalf("after the way back it warned %q, %d task ends are queued, the parked row reads %q and the mark %s is spent=%t; want one warning, the end parked whole as %s and its mark spent",
+			warned, pendingTaskEnds(t, pool, r.key), parked, mark, taskEndMarkSpent(t, pool, r.records, mark), before)
+	}
+	restart()
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the boot to put the parked end back", func() bool {
+		return pendingTaskEnds(t, pool, r.key) == 1
+	})
+	if back := noticesIn(t, pool, "outbox", r.key, taskFinishedKind); len(back) != 1 || !reflect.DeepEqual(back[0], queued[0]) ||
+		outboxRowWhole(t, pool, id) == "" || parkedRowWhole(t, pool, id) != "" {
+		t.Fatalf("after the roll-forward the outbox holds %+v, row %d reads %q and the parking table holds %q; want the parked end %+v back under its own id and no longer parked",
+			back, id, outboxRowWhole(t, pool, id), parkedRowWhole(t, pool, id), queued[0])
+	}
+	// The closed root takes no edit, so a replay of its close has the daemon read it again.
+	replayIssueEvent(t, r, client, r.key, 0, "issue.closed")
+	if written := writtenTaskEndIDs(t, pool, r.key); !slices.Equal(written, ids) || len(accepted()) != 0 {
+		t.Fatalf("after the roll-forward a read of the issue left the rows %v written with %d delivered, want only the row %d, still held", written, len(accepted()), id)
+	}
+
+	hold.Store(false)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the end to reach the architect and leave the outbox", func() bool {
+		return len(accepted()) > 0 && pendingTaskEnds(t, pool, r.key) == 0
+	})
+	replayIssueEvent(t, r, client, r.key, 0, "issue.closed")
+	arrived := accepted()
+	if len(arrived) != 1 || pendingTaskEnds(t, pool, r.key) != 0 {
+		t.Fatalf("the architect received %+v with %d task ends waiting, want the one end taken", arrived, pendingTaskEnds(t, pool, r.key))
+	}
+	var delivered record.Notice
+	if err := json.Unmarshal([]byte(arrived[0].Payload), &delivered); err != nil {
+		t.Fatal(err)
+	}
+	if !sameEnd(delivered.TaskFinished, *queued[0].TaskFinished) || !reflect.DeepEqual(receivedTaskEnds(t, r.notices.acceptedOn(topic)), []taskEndNotice{{"work", "done"}}) {
+		t.Fatalf("the architect received %+v, want the one end %+v", delivered.TaskFinished, *queued[0].TaskFinished)
+	}
+	if written := writtenTaskEndIDs(t, pool, r.key); !slices.Equal(written, ids) {
+		t.Fatalf("after the end was told the rows %v are written, want only the row %d", written, id)
+	}
+	architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic), worker.session, start.BindingID)
 }

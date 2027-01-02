@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -290,6 +291,7 @@ type noticeListener struct {
 	refuse       map[string]int
 	holders      map[string]string
 	refuseOnly   map[string]string
+	lapse        map[string]lapsedHolder
 	refuseUnheld bool
 	accepted     []listenerPublish
 	refused      []listenerPublish
@@ -303,7 +305,7 @@ type listenerPublish struct {
 }
 
 func newNoticeListener() *noticeListener {
-	return &noticeListener{refuse: map[string]int{}, holders: map[string]string{}, refuseOnly: map[string]string{}}
+	return &noticeListener{refuse: map[string]int{}, holders: map[string]string{}, refuseOnly: map[string]string{}, lapse: map[string]lapsedHolder{}}
 }
 
 func (l *noticeListener) holds(role, session string) {
@@ -346,6 +348,20 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	published := request.listenerPublish
+	if lapsed, ok := l.lapse[published.Topic]; ok && lapsed.covers(published) {
+		// The answer of a listener whose role holder stopped answering: it keeps the holder's claim
+		// and calls the holder unresponsive. The body has the shape a real listener answered with
+		// (internal/notify/testdata/publish/404-lapsed-unresponsive.json).
+		l.refused = append(l.refused, published)
+		role, seen := strings.TrimPrefix(published.Topic, notify.RoleTopicPrefix), time.Now().UnixMilli()
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error":  fmt.Sprintf("role %s holder ses_lapsed lapsed; claim retained (last seen %d)", role, seen),
+			"reason": "holder_lapsed", "holder": "ses_lapsed", "holder_epoch": seen * 1000, "holder_state": "unresponsive",
+			"claim_revision": 1, "claimed_at": seen, "last_seen": seen, "claim_released": false,
+		})
+		return
+	}
 	if l.refuse[published.Topic] > 0 && l.refuseOnly[published.Topic] == published.Message {
 		l.refuse[published.Topic]--
 		l.refused = append(l.refused, published)
@@ -377,6 +393,37 @@ func (l *noticeListener) refuseFirstOf(topic, message string, n int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.refuse[topic], l.refuseOnly[topic] = n, message
+}
+
+// lapseHolderOf answers each publish of message on topic, from now on, as a listener answers a
+// publish to a role whose holder has stopped answering: 404, the holder unresponsive, its claim
+// kept. Each such publish is recorded as refused.
+func (l *noticeListener) lapseHolderOf(topic, message string) {
+	l.lapseHolderOfTask(topic, message, "")
+}
+
+// lapseHolderOfTask is lapseHolderOf for the task-finished notices of task alone, where task is not
+// empty: the listener takes every other publish as before.
+func (l *noticeListener) lapseHolderOfTask(topic, message, task string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lapse[topic] = lapsedHolder{message: message, task: task}
+}
+
+// lapsedHolder is the publish a listener answers as one to a role whose holder has stopped
+// answering: each publish of message, or, where task is not empty, each such publish of an end of
+// task.
+type lapsedHolder struct{ message, task string }
+
+func (h lapsedHolder) covers(published listenerPublish) bool {
+	if published.Message != h.message {
+		return false
+	}
+	if h.task == "" {
+		return true
+	}
+	var notice taskFinishedPayload
+	return json.Unmarshal([]byte(published.Payload), &notice) == nil && notice.End.Task == h.task
 }
 
 func (l *noticeListener) acceptedOn(topic string) []listenerPublish {

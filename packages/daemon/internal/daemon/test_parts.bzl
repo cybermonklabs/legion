@@ -158,6 +158,20 @@ _STOPPED_WAITS = {
     "daemon_wait_time_stopped_test": "TestAWaitWhoseTimeComesReachesAStoppedWorkerOnceItIsRetried",
 }
 
+# TestOneTaskFinishedPerTaskDoneOrCancelled runs one authored plan for each arm of its slot
+# cancelled twice. The check it runs puts seven cases in that one plan, in the order of events it
+# names, and one arm takes about 45-50 s on CI: the daemon launches the plan's tasks one at a time and
+# each wake waits for the daemon to settle it. A small part's 60 s leaves its waits about 40 s, so
+# each arm, a subtest, is a medium part of its own with a 120 s deadline, which takes one of
+# daemon_test's shards (bazel/slow-tests.tsv). daemon_test skips those subtests (PART_SUBTESTS), not
+# the whole test, so that a case added to it later still runs (bazel/go/go_name_lists.py, rule 4).
+_ONE_TASK_FINISHED = "TestOneTaskFinishedPerTaskDoneOrCancelled"
+
+_ONE_TASK_FINISHED_ARMS = {
+    "daemon_one_task_finished_another_reason_test": "the_slot_cancelled_twice_for_another_reason",
+    "daemon_one_task_finished_same_reason_test": "the_slot_cancelled_twice_for_the_same_reason",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -185,6 +199,8 @@ PART_TESTS = (
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
 )
+
+PART_SUBTESTS = anchored([_ONE_TASK_FINISHED]) + "/^(" + "|".join(sorted(_ONE_TASK_FINISHED_ARMS.values())) + ")$$"
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     for case in [
@@ -668,6 +684,30 @@ def daemon_test_parts(daemon_test_env):
                 "jj",
                 "tmux",
             ],
+        )
+
+    for name, arm in _ONE_TASK_FINISHED_ARMS.items():
+        go_test_part(
+            name = name,
+            size = "medium",
+            timeout = "moderate",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([_ONE_TASK_FINISHED]) + "/^" + arm + "$$",
+            ],
+            deadline = 120,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres_dispatch",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = ["jj"],
         )
 
     go_test_part(
