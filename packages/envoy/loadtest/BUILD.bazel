@@ -414,6 +414,7 @@ go_library(
         "continuation_quiet.go",
         "continuation_summary.go",
         "copy.go",
+        "copy_autovacuum.go",
         "copy_builds.go",
         "copy_census.go",
         "copy_checkpoint.go",
@@ -2657,6 +2658,35 @@ go_test(
         "testmain_test.go",
     ],
     deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_autovacuum_test.go
+# keep
+go_test(
+    name = "loadtest_copy_autovacuum_test",
+    size = "medium",
+    srcs = [
+        "copy_autovacuum_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     tags = ["cpu:4"],
