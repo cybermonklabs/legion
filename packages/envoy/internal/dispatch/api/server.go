@@ -879,6 +879,11 @@ type routeLayer struct {
 
 func routeLayerTable() []routeLayer {
 	return []routeLayer{
+		{applies: func(route core.ApiRoute) bool { return route.OnRequestPool }, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.OnRequestPool(next)
+		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
+		}},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).WithinSeenDocument(route, handler)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {

@@ -55,6 +55,7 @@ import {
   unfoldEveryBranch,
   WIDE_NOTE_COLUMNS,
 } from "./issue-page-g";
+import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
@@ -317,8 +318,7 @@ test("at 390 px a focused row stands below the view row that stays at the top, a
 
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page, "t s did not open Spec").toHaveURL(
       new RegExp(`${presetPath(seeded.key, "spec")}$`)
     );

@@ -8,8 +8,8 @@ import type {
   IssueDetails,
 } from "../../api/types";
 import { componentsWritten } from "../../api/write-events";
+import type { IssueStatus } from "../../lib/issue-status";
 import { predictTree } from "../architecture/logic/architecture-model";
-import type { IssueStatus } from "../project/board-model";
 import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 

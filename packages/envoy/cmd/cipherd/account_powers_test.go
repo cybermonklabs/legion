@@ -64,6 +64,7 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 		{method: http.MethodPost, pattern: "/v1/oauth/revoke", path: "/v1/oauth/revoke",
 			contentType: "application/x-www-form-urlencoded", body: "token=a-token-nobody-issued", caller: dispatchCaller},
 		{method: http.MethodGet, pattern: "/v1/pending", path: "/v1/pending?approver=" + powersApprover, caller: dispatchCaller},
+		{method: http.MethodGet, pattern: "/v1/pending/count", path: "/v1/pending/count?approver=" + powersApprover, caller: dispatchCaller},
 		{method: http.MethodPost, pattern: "/v1/credential-requests/{record}/approve", path: "/v1/credential-requests/" + unknownRecord + "/approve",
 			contentType: "application/json", body: `{"approver":"` + powersApprover + `"}`, caller: dispatchCaller},
 		{method: http.MethodPost, pattern: "/v1/credential-requests/{record}/deny", path: "/v1/credential-requests/" + unknownRecord + "/deny",
