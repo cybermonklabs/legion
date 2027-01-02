@@ -1,4 +1,4 @@
-*	v-agent-failures,v-approval-basis,v-attest,v-boundaries,v-child-wait-defaults,v-controller,v-engine-admission-grant,v-engine-authorities,v-engine-capacity-notice,v-engine-controller-feeds,v-engine-derived-architect,v-engine-durable-action,v-engine-exhausted-outage,v-engine-issue-machine,v-engine-issue-slots,v-engine-legacy-replacements,v-engine-replay,v-engine-request-identity,v-engine-session-machine,v-engine-source-obligation,v-engine-typed-events,v-engine-wait-order,v-existing-pr,v-fix-end,v-merge-ordinary,v-outside-merge,v-partial-work-claim,v-review-pass,v-task-custody,v-tree-stop,v-work-disposition
+*	-
 INFRA-3570/hide-needs-of-private-issues	-
 INFRA-3570/restore-live-proof-entry-points	-
 fix/daemon-tests-after-13801-second	-
@@ -22,7 +22,7 @@ fix/native-session-park-holds-descendants	v-session-park
 fix/orphaned-live-proofs	-
 fix/readmitted-root-launch-gate	-
 fix/repository-recovery-gate	v-repository-recovery
-fix/stale-contract-restart-precondition	v-restored-turn
+fix/stale-contract-restart-precondition	-
 fix/step-records-live	-
 fix/task-github-review-notices	v-controller-combined
 infra-10405/rebase-16325	-
