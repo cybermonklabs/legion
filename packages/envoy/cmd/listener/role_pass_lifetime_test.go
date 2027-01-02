@@ -669,8 +669,9 @@ func TestARefusalHandledAfterTheConfirmationEndsTheHandOvers(t *testing.T) {
 				return nil
 			})
 			release()
-			testwait.Eventually(t, "the listener to say that it takes no hand-over", func() bool {
-				return !pass.stands.Load() && len(logLines(logs.String(), `"msg":"role pass refused`)) == 1
+			testwait.Until(t, "the listener to say that it takes no hand-over", func() (string, bool) {
+				said := logs.String()
+				return said, !pass.stands.Load() && len(logLines(said, `"msg":"role pass refused`)) == 1
 			})
 		})
 	}

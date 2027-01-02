@@ -209,7 +209,8 @@ export function replayDrag(
   during?: () => void,
   moveAtDrop = move
 ): void {
-  view.dragging = { slice: view.state.selection.content(), move };
+  const { slice } = view.serializeForClipboard(view.state.selection.content());
+  view.dragging = { slice, move };
   try {
     during?.();
     const { after, pointer } = landing();

@@ -441,6 +441,20 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_github_standin",
+    size = "small",
+    srcs = ["github-standin.test.ts"],
+    bun_args = [
+        "--timeout=30000",
+        "scripts/e2e/lib/github-standin.test.ts",
+    ],
+    data = ["github-standin.ts"],
+    directory = "",
+    script = None,
+    tools = ["gh"],
+)
+
+bun_test(
     name = "bun_test_leftovers",
     size = "small",
     srcs = ["leftovers.test.ts"],
@@ -787,6 +801,7 @@ with_tools_test(
     name = "gofmt",
     size = "small",
     args = ["scripts/e2e/lib"],
+    command_case = True,
     test = ":gofmt_command",
     tools = [
         "gofmt",
@@ -1013,6 +1028,7 @@ exports_files(
     [
         "dispatch-request-line.ts",
         "dispatch-results-rig.ts",
+        "scoped-sessions.ts",
     ],
     visibility = ["//scripts:__pkg__"],
 )
@@ -1100,4 +1116,9 @@ filegroup(
         "omp-home.sh",
     ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+exports_files(
+    ["dispatch_log_line.py"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

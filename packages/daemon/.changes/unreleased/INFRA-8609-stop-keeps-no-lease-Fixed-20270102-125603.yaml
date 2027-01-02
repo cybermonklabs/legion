@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  After a restart of the daemon, an agent no longer waits up to 30 seconds for its start because the
+  daemon before it stopped at the moment it noted the end of an earlier outbox row of the issue.
+  A stop now leaves that note up to 5 seconds to finish, as it already did for a row whose work the
+  stop interrupted. Before, the stop cut the note, the row kept its lease, and every later row of
+  the issue waited until the lease ran out.
+time: 2027-01-02T12:56:03Z
+custom:
+    Issue: INFRA-8609

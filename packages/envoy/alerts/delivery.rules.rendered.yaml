@@ -2,7 +2,7 @@ groups:
   - name: envoy_delivery
     rules:
       - alert: envoy_registration_refused
-        expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > 100
+        expr: sum by (cause) (increase(envoy_registrations_refused_total{cause!="path_elsewhere"}[10m])) > 100
         for: 0s
         annotations:
           summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
@@ -31,6 +31,11 @@ groups:
         for: 0s
         annotations:
           summary: A listener has not read the records of sessions' moves completely for more than 10 minutes.
+      - alert: envoy_session_move_program_left_behind
+        expr: max(last_over_time(envoy_session_moves_late_old_path_sessions[5m])) > 0
+        for: 0s
+        annotations:
+          summary: A program of a session still asks for the old path more than 30 minutes after the session's move to the new path ended, so it gets no mail.
       - alert: envoy_probe_delivery_overdue
         expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > 0
         for: 0s
@@ -46,6 +51,16 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
+      - alert: envoy_role_message_unplaced
+        expr: sum(increase(envoy_role_service_unplaced_messages_total[10m])) > 0
+        for: 0s
+        annotations:
+          summary: A role message was stored whose projects cannot be read, so nobody gets it.
+      - alert: envoy_role_group_stores_differ
+        expr: max(envoy_role_service_group_stores_differ) > 0
+        for: 5m
+        annotations:
+          summary: The two stores of the role groups' records have differed for 5 minutes, and the roles go on with only one of them.
       - alert: envoy_role_group_listeners_differ
         expr: max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > 0
         for: 1m
