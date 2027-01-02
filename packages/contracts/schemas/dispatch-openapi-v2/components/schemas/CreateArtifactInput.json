@@ -1,0 +1,53 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The session that writes, for a caller with a bearer token."
+    },
+    "content": {
+      "description": "The Markdown of a document. A multipart upload sends a file instead.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "delete_count": {
+      "description": "How many times the document had been deleted when its content was read, which its text read answers. Absent is 0.",
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "name": {
+      "description": "The artifact's name, without the space around it.",
+      "type": "string"
+    },
+    "precondition": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EditPrecondition"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The token of the version that the upload replaces, in document. blocks is refused."
+    },
+    "summary": {
+      "description": "What this version changed.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+}
