@@ -376,21 +376,24 @@ func SessionClause(sessionExpr, viewerParam string) string {
 // answer it. session_owners has no index by bytes, so its lookup keeps the collation of
 // session_owners_pair: by bytes it would read the table for each id.
 //
-// rosterIDs holds the ids as one value that PostgreSQL reads once, before the tables. The plan for
+// The ids are one value that PostgreSQL reads once, before the tables. The plan for
 // the ids at hand is then the plan for any others, so PostgreSQL keeps it (blockNodesAddressed in
 // refs/node_loaders.go).
-var RosterSessionsSQL = Marker + "SessionClause */ " + `
+var RosterSessionsSQL = Marker + "SessionClause */ " + rosterSessions("$1::text[]", "$2")
+
+func rosterSessions(ids, viewerParam string) string {
+	return `
 	with listed as materialized (
-		select id collate "C" as id from unnest($1::text[]) as roster(id)
+		select id collate "C" as id from unnest(` + ids + `) as roster(id)
 	), viewer as materialized (
 		select session, person, sees, open_viewer, all_sessions, has_private,
 			not all_sessions and (has_private or not open_viewer) as check_projects
 		from (
-			select $2::jsonb->>'session' as session, $2::jsonb->>'person' as person,
-				case when jsonb_typeof($2::jsonb->'sees') = 'array' then $2::jsonb->'sees' else '[]'::jsonb end as sees,
-				coalesce(($2::jsonb->>'open')::boolean, false) as open_viewer,
-				coalesce(($2::jsonb->>'all')::boolean, false) as all_sessions,
-				coalesce(($2::jsonb->>'private')::boolean, false) as has_private
+			select ` + viewerParam + `::jsonb->>'session' as session, ` + viewerParam + `::jsonb->>'person' as person,
+				case when jsonb_typeof(` + viewerParam + `::jsonb->'sees') = 'array' then ` + viewerParam + `::jsonb->'sees' else '[]'::jsonb end as sees,
+				coalesce((` + viewerParam + `::jsonb->>'open')::boolean, false) as open_viewer,
+				coalesce((` + viewerParam + `::jsonb->>'all')::boolean, false) as all_sessions,
+				coalesce((` + viewerParam + `::jsonb->>'private')::boolean, false) as has_private
 		) flags
 	), sees as materialized (
 		select jsonb_array_elements_text(sees) as key from viewer
@@ -404,15 +407,15 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 		from (
 			select session_id collate "C" as id, project_key, null::text[] as used_keys, true as recorded
 			from public.session_projects
-			where (select check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
+			where (select check_projects from viewer) and session_id collate "C" = any((select ` + ids + `)::text[])
 			union all
 			select id collate "C", project_key, target_project_keys, false
 			from public.agent_sessions
-			where (select check_projects from viewer) and id collate "C" = any(` + rosterIDs + `)
+			where (select check_projects from viewer) and id collate "C" = any((select ` + ids + `)::text[])
 			union all
 			select session_id collate "C", project_key, null::text[], false
 			from public.session_reached_projects
-			where (select check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
+			where (select check_projects from viewer) and session_id collate "C" = any((select ` + ids + `)::text[])
 		) facts
 	), tied as materialized (
 		select id from (
@@ -436,8 +439,35 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 				and listed.id not in (select id from placed where not seen)
 				and (listed.id in (select id from placed where recorded) or listed.id in (select id from tied))
 			else listed.id in (select id from own) and (not viewer.has_private or listed.id not in (select id from placed where hidden)) end)`
+}
 
-const rosterIDs = `(select $1::text[])::text[]`
+// AskedSessions is the relations asked_session, the ids that the query sessions selects, and visible_session, those of them that
+// the viewer sees, for a statement that judges the conversations with thousands of agents by SessionClauseAmongAsked and
+// ConversationClauseAmongAsked. It asks the rule of RosterSessionsSQL once, where SessionClause calls a function for each agent,
+// and the calls take longer than the rest of such a statement. Only an open viewer's ids are asked: SessionContentClause is
+// stricter than that rule for any other. The statement runs as the owner of the tables, since the rule calls
+// dispatch_session_recorded, which the role of a request's reads (dispatch_reader) may not run.
+func AskedSessions(sessions, viewerParam string) string {
+	return `asked_session as materialized (
+		select distinct asked.id from (` + sessions + `) asked(id) where asked.id is not null and ` + ViewerFlag(viewerParam, "open") + `
+	),
+	visible_session as materialized (` + Marker + "SessionClause */ " + rosterSessions("(select array_agg(id) from asked_session)", viewerParam) + `
+	)`
+}
+
+// FirstPostSessions selects the sessions that ConversationClauseAmongAsked judges for the first posts in relation, which has the
+// columns direct_session_id and author: the one that each is addressed to, and the one that wrote it. An author that another
+// session wrote for is not among them, and the clause judges it by itself.
+func FirstPostSessions(relation string) string {
+	return `select direct_session_id from ` + relation + ` union all select ` + writingSession("author") + ` from ` + relation
+}
+
+// SessionClauseAmongAsked is PartyClause of the session sessionExpr alone, for a statement that holds AskedSessions. It judges a
+// session that the statement did not ask about by itself, and so answers the same for every session.
+func SessionClauseAmongAsked(sessionExpr, viewerParam string) string {
+	return clause("SessionClauseAmongAsked", `(case when (`+sessionExpr+`) in (select id from asked_session) then (`+sessionExpr+`) in (select id from visible_session)
+		else `+PartyClause(`array['session:' || (`+sessionExpr+`)]`, viewerParam)+` end)`)
+}
 
 // SeenSessions answers which of the sessions ids viewer sees, by RosterSessionsSQL. The statement runs as the tables' owner:
 // the policy of agent_sessions hides from a request the row that places an agent in a hidden project, and the policy of

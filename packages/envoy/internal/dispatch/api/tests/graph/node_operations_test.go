@@ -449,8 +449,8 @@ func TestARequirementPlacedUnderAMessageStandsUnderItsComment(t *testing.T) {
 	requireOrder("moved away and back", next, last, older)
 }
 
-// TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten: an older build's message is a comment at once,
-// and a pass writes its graph node later. Until then a comment moves after the post, a
+// TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten: a pass writes the graph node of a moved post
+// after its comment stands. Until then a comment moves after the post, a
 // requirement stands under the post and names it in informed_by, an ask moves under it, and the post
 // itself moves, each as with its node. Production change that fails it: a check that asks for the node of a comment.
 func TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten(t *testing.T) {
@@ -459,7 +459,7 @@ func TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten(t *testing.T) {
 	ctx := context.Background()
 	var post string
 	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Every write keeps its order.') returning id::text`,
+		insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', 'Every write keeps its order.', true) returning id::text`,
 		rig.issue).Scan(&post); err != nil {
 		t.Fatalf("write the older build's message: %v", err)
 	}

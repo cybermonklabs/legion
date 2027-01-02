@@ -131,12 +131,18 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	}
 
 	// SettleNow arms each sibling's settlement with no delay, so it fires at once, on the fake too.
-	// The settlements of one issue take turns, so one of them queues on the issue row behind the held
-	// write, holding the last connection of the pool.
 	for _, artifactID := range siblings {
 		service.SettleNow(artifactID)
 	}
-	waitForAcquiredConns(t, database, maxConns)
+	type waiting struct {
+		settlements int
+		connections int32
+	}
+	testwait.Until(t, "a settlement to wait behind the held write and leave the pool a connection", func() (waiting, bool) {
+		givingWay, placed := database.Pool.StepsWaitingForOwnerForTest(store.IssueOwner(issue.Key))
+		now := waiting{givingWay + placed, database.Pool.Stat().AcquiredConns()}
+		return now, now.settlements > 0 && now.connections < maxConns
+	})
 
 	release()
 	testwait.Returns(t, "the held anchored write and the write queued behind it to answer once released (a wedged pool never lets them)", writes.Wait)
@@ -147,12 +153,4 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 			t.Errorf("anchored write %d: status=%d, want 201", index, status)
 		}
 	}
-}
-
-func waitForAcquiredConns(t *testing.T, database *store.Store, want int32) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the pool to hand out %d connections (the connections it had out)", want), func() (int32, bool) {
-		acquired := database.Pool.Stat().AcquiredConns()
-		return acquired, acquired >= want
-	})
 }

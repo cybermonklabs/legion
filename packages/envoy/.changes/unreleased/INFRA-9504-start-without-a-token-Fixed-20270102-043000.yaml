@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A stopped agent that starts again without a token no longer loses the private messages that waited
+  for it, its private topics or its private roles.
+  A listener refuses such a start with 403 where the session's known-session record names a private
+  project, also where that record holds no registration key.
+  While the listener cannot read the record, it accepts the start: public messages reach the agent,
+  and private ones wait until its next registration after the record can be read.
+  An agent whose record names no private project still has private messages dropped.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-9504

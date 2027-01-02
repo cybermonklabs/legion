@@ -89,11 +89,11 @@ func seedInbox(t *testing.T) seeded {
 	s.unread, s.read, s.gone = thread(), thread(), thread()
 	exec(t, db, `update user_threads set read_through = now() where login = $1 and thread_id = $2`, alice, s.read)
 	exec(t, db, `update user_threads set read_through = now(), dismissed_at = now() where login = $1 and thread_id = $2`, alice, s.gone)
-	if err := db.Pool.QueryRow(t.Context(), `insert into messages (target, author, body) values ('session:s1', $1, 'Deploy is tonight.') returning id::text`,
+	if err := db.Pool.QueryRow(t.Context(), `insert into comments (direct_session_id, author, body) values ('s1', $1, 'Deploy is tonight.') returning id::text`,
 		map[string]string{"kind": "user", "id": alice}).Scan(&s.agentRoot); err != nil {
 		t.Fatal(err)
 	}
-	exec(t, db, `insert into messages (target, author, body, in_reply_to) values ('session:s1', '{"kind":"session","id":"s1"}', 'Noted.', $1::uuid)`, s.agentRoot)
+	exec(t, db, `insert into comments (direct_session_id, author, body, reply_to, answers) values ('s1', '{"kind":"session","id":"s1"}', 'Noted.', $1::uuid, $1::uuid)`, s.agentRoot)
 	return s
 }
 
@@ -326,27 +326,27 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 		values ('s1', 'CORE'), ('core', 'CORE'), ('secret-1', 'SECRET'), ('secret-2', 'SECRET')`)
 	const each, seen, agents = 5, 6, 4
 	exec(t, s.db, `with asked as (
-			insert into messages (target, author, body)
-			select 'session:' || agent, $1::jsonb, 'Deploy is tonight.'
+			insert into comments (direct_session_id, author, body)
+			select agent, $1::jsonb, 'Deploy is tonight.'
 			from unnest(array['core', 'secret-1', 'secret-2']) agent, generate_series(1, $2)
-			returning id, target
+			returning id, direct_session_id
 		)
-		insert into messages (target, author, body, in_reply_to)
-		select target, jsonb_build_object('kind', 'session', 'id', substr(target, 9)), 'Noted.', id from asked`,
+		insert into comments (direct_session_id, author, body, reply_to, answers)
+		select direct_session_id, jsonb_build_object('kind', 'session', 'id', direct_session_id), 'Noted.', id, id from asked`,
 		map[string]string{"kind": "user", "id": alice}, each)
 	exec(t, s.db, `with asked as (
-			insert into messages (target, author, body)
-			select 'session:' || agent, $1::jsonb, 'Was the deploy fine?' from unnest(array['core', 'secret-1']) agent
-			returning id, target
+			insert into comments (direct_session_id, author, body)
+			select agent, $1::jsonb, 'Was the deploy fine?' from unnest(array['core', 'secret-1']) agent
+			returning id, direct_session_id
 		), replied as (
-			insert into messages (target, author, body, in_reply_to)
-			select target, jsonb_build_object('kind', 'session', 'id', substr(target, 9)), 'It was.', id from asked
-			returning id, target
+			insert into comments (direct_session_id, author, body, reply_to, answers)
+			select direct_session_id, jsonb_build_object('kind', 'session', 'id', direct_session_id), 'It was.', id, id from asked
+			returning id, direct_session_id
 		)
-		insert into user_agent_reply_read (login, session_id, reply_id) select $2, substr(target, 9), id from replied`,
+		insert into user_agent_reply_read (login, session_id, reply_id) select $2, direct_session_id, id from replied`,
 		map[string]string{"kind": "user", "id": alice}, alice)
 	sessions := map[string]string{}
-	rows, err := s.db.Pool.Query(t.Context(), `select id::text, substr(target, 9) from messages where in_reply_to is null and target like 'session:%'`)
+	rows, err := s.db.Pool.Query(t.Context(), `select id::text, direct_session_id from comments where reply_to is null and direct_session_id is not null`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,8 +426,8 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 // TestSeenConversationsAreTheRulesOfAnAnswer: of each of a person's direct posts to agents,
 // SeenConversations and access.ConversationClause answer what access.PostClause answers of an
 // answer from the agent it is addressed to, for each kind of agent that a conversation can be with
-// or begun by and each kind of reader, whether the older build stored the first post as a message
-// or this one stored it as a comment. The first groups the conversations by their parties, the
+// or begun by and each kind of reader, whether the first post is a moved post of an older build or
+// one that this build stored. The first groups the conversations by their parties, the
 // second judges one conversation and the third one post.
 func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	t.Parallel()
@@ -435,37 +435,42 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, bob))
 	const carol, dan = "carol@example.com", "dan@example.com"
 	exec(t, s.db, `insert into people (email, member_kind) values ($1, 'full'), ($2, 'restricted') on conflict (email) do update set member_kind = excluded.member_kind`, carol, dan)
-	exec(t, s.db, `insert into session_owners (session_id, login) values ('core', $1), ('core-2', $1), ('secret', $2), ('both', $2), ('of-bob', $2), ('of-dan', $3)`, alice, bob, dan)
+	exec(t, s.db, `insert into agent_sessions (id, person, target_project_keys) values ('of-dan', $1, '{}'), ('listed', $2, '{CORE}')`, dan, alice)
+	exec(t, s.db, `insert into session_owners (session_id, login) values ('core', $1), ('core-2', $1), ('secret', $2), ('both', $2), ('of-bob', $2), ('of-dan', $3), ('listed', $1)`, alice, bob, dan)
 	exec(t, s.db, `insert into session_projects (session_id, project_key) values
 		('core', 'CORE'), ('core-2', 'CORE'), ('secret', 'SECRET'), ('both', 'CORE'), ('both', 'SECRET'), ('of-bob', 'CORE'), ('of-dan', 'CORE')`)
 	exec(t, s.db, `update projects set visibility = 'private', owner = $1 where key = 'SECRET'`, bob)
 	exec(t, s.db, `insert into project_access (project_key, principal_kind, principal, added_by) values
 		('SECRET', 'person', $1, '{"kind":"user","id":"bob@example.com"}'), ('CORE', 'person', $2, '{"kind":"user","id":"alice@example.com"}')`, carol, dan)
-	names := map[string]string{s.agentRoot: "s1, that nothing is known of"}
-	for name, root := range map[string]struct{ session, writer string }{
-		"core":                              {"core", ""},
-		"secret":                            {"secret", ""},
-		"an agent of both projects":         {"both", ""},
-		"an agent of who reads SECRET":      {"of-bob", ""},
-		"an agent of a restricted member":   {"of-dan", ""},
-		"an agent that nothing is known of": {"unknown", ""},
-		"core, by an agent of SECRET":       {"core", "secret"},
-		"core, by an agent of CORE":         {"core", "core-2"},
-		"secret, by an agent of CORE":       {"secret", "core"},
+	names, began := map[string]string{s.agentRoot: "s1, that nothing is known of"}, map[string]int{alice: 1}
+	for name, root := range map[string]struct{ person, session, writer string }{
+		"core":                              {alice, "core", ""},
+		"secret":                            {alice, "secret", ""},
+		"an agent of both projects":         {alice, "both", ""},
+		"an agent of who reads SECRET":      {alice, "of-bob", ""},
+		"an agent of a restricted member":   {alice, "of-dan", ""},
+		"an agent that nothing is known of": {alice, "unknown", ""},
+		"core, by an agent of SECRET":       {alice, "core", "secret"},
+		"core, by an agent of CORE":         {alice, "core", "core-2"},
+		"secret, by an agent of CORE":       {alice, "secret", "core"},
+		"dan's, with an agent held to CORE": {dan, "listed", ""},
+		"dan's, with the agent of SECRET":   {dan, "secret", ""},
+		"dan's, with an agent of their own": {dan, "of-dan", ""},
 	} {
-		author := map[string]any{"kind": "user", "id": alice}
+		author := map[string]any{"kind": "user", "id": root.person}
 		if root.writer != "" {
 			author["act"] = map[string]any{"session": root.writer}
 		}
 		for kept, statement := range map[string]string{
-			"a message": `insert into messages (target, author, body) values ('session:' || $1::text, $2, 'Deploy is tonight.') returning id::text`,
-			"a comment": `insert into comments (direct_session_id, author, body) values ($1, $2, 'Deploy is tonight.') returning id::text`,
+			"a moved post": `insert into comments (direct_session_id, author, body, moved) values ($1, $2, 'Deploy is tonight.', true) returning id::text`,
+			"a comment":    `insert into comments (direct_session_id, author, body) values ($1, $2, 'Deploy is tonight.') returning id::text`,
 		} {
 			var id string
 			if err := s.db.Pool.QueryRow(t.Context(), statement, root.session, author).Scan(&id); err != nil {
 				t.Fatal(err)
 			}
 			names[id] = name + ", stored as " + kept
+			began[root.person]++
 		}
 	}
 	const answered = "It is at nine."
@@ -476,9 +481,9 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		return model.Actor{Kind: "session", ID: session, Owner: &owner,
 			Credential: &model.Credential{Session: session, Scopes: []string{model.ScopePerson}, Projects: projects}}
 	}
-	seenOf := func(query, viewer string) []string {
+	seenOf := func(query, person, viewer string) []string {
 		t.Helper()
-		rows, err := s.db.Pool.Query(t.Context(), query, alice, alice, nil, viewer)
+		rows, err := s.db.Pool.Query(t.Context(), query, person, person, nil, viewer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -503,18 +508,20 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	}
 	partly, beganAlone := 0, 0
 	for _, reader := range []struct {
-		name  string
-		actor model.Actor
+		name   string
+		person string
+		actor  model.Actor
 	}{
-		{"alice", modeltest.BrowserActor(alice)},
-		{"carol, who is listed on SECRET", modeltest.BrowserActor(carol)},
-		{"dan, a restricted member", modeltest.BrowserActor(dan)},
-		{"alice's agent on CORE", agent("elsewhere", alice, "CORE")},
-		{"the agent core itself, which began one with secret", agent("core", alice, "CORE")},
-		{"the agent core-2, which began one with core", agent("core-2", alice, "CORE")},
-		{"the agent secret itself", agent("secret", bob, "SECRET")},
-		{"carol's agent that names CORE", agent("of-carol", carol, "CORE")},
-		{"the server", model.ServerReader},
+		{"alice", alice, modeltest.BrowserActor(alice)},
+		{"carol, who is listed on SECRET", alice, modeltest.BrowserActor(carol)},
+		{"dan, a restricted member", alice, modeltest.BrowserActor(dan)},
+		{"dan, a restricted member, of what they began", dan, modeltest.BrowserActor(dan)},
+		{"alice's agent on CORE", alice, agent("elsewhere", alice, "CORE")},
+		{"the agent core itself, which began one with secret", alice, agent("core", alice, "CORE")},
+		{"the agent core-2, which began one with core", alice, agent("core-2", alice, "CORE")},
+		{"the agent secret itself", alice, agent("secret", bob, "SECRET")},
+		{"carol's agent that names CORE", alice, agent("of-carol", carol, "CORE")},
+		{"the server", alice, model.ServerReader},
 	} {
 		resolved := *cmp.Or(reader.actor.Viewer, &model.Viewer{})
 		if reader.actor.Viewer == nil {
@@ -525,20 +532,25 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		}
 		viewer := string(access.VisibilityArgument(resolved))
 		grouped := seenOf(`with `+inboxsql.SeenConversations(inboxsql.MyAgentInboxRoots, "$4")+`
-			select root_id from seen_conversations`, viewer)
+			select root_id from seen_conversations`, reader.person, viewer)
+		among := seenOf(inboxsql.MyAgentInboxRoots+`, `+access.AskedSessions(`select root.direct_session_id from roots r join comments root on root.id = r.root_id`, "$4")+`
+			select root.id from roots r join comments root on root.id = r.root_id where `+access.ConversationClauseAmongAsked("root", "$4"), reader.person, viewer)
 		judged := seenOf(inboxsql.MyAgentInboxRoots+`
-			select r.root_id from roots r join comments answer on answer.reply_to = r.root_id and answer.body = '`+answered+`' where `+access.PostClause("answer", "$4"), viewer)
+			select r.root_id from roots r join comments answer on answer.reply_to = r.root_id and answer.body = '`+answered+`' where `+access.PostClause("answer", "$4"), reader.person, viewer)
 		of := func(clause func(alias, viewer string) string) []string {
 			t.Helper()
-			return seenOf(inboxsql.MyAgentInboxRoots+` select root.id from roots r join comments root on root.id = r.root_id where `+clause("root", "$4"), viewer)
+			return seenOf(inboxsql.MyAgentInboxRoots+` select root.id from roots r join comments root on root.id = r.root_id where `+clause("root", "$4"), reader.person, viewer)
 		}
-		for by, seen := range map[string][]string{"SeenConversations": grouped, "ConversationClause": of(access.ConversationClause)} {
+		for by, seen := range map[string][]string{"SeenConversations": grouped, "ConversationClauseAmongAsked": among, "ConversationClause": of(access.ConversationClause)} {
 			if !slices.Equal(seen, judged) {
 				t.Errorf("%s reads %q by %s and %q by the rule of an answer", reader.name, named(seen), by, named(judged))
 			}
 		}
 		beganAlone += len(of(access.PostClause)) - len(judged)
-		if held := len(judged); held > 0 && held < len(names) {
+		switch held := len(judged); {
+		case held == 0:
+			t.Errorf("%s reads none of the conversations, want at least one", reader.name)
+		case held < began[reader.person]:
 			partly++
 		}
 	}
@@ -1015,7 +1027,7 @@ func TestReadTakesAnExactStoredCountWithoutReadingTheAsksLinks(t *testing.T) {
 	linksRead := func(mode string) (rows float64, scans []explaintest.ScanRead) {
 		for _, scan := range explaintest.ScanReads(t, explaintest.ExplainBuffered(t, t.Context(), s.db.Pool, asks, mode, "json")) {
 			switch scan.Relation {
-			case "refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs":
+			case "refs", "block_refs", "ask_block_refs", "comment_block_refs":
 				rows, scans = rows+scan.RowsRead, append(scans, scan)
 			}
 		}

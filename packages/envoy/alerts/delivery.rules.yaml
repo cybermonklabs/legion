@@ -7,7 +7,7 @@
 rules:
   - name: envoy_registration_refused
     summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
-    expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > ${count}
+    expr: sum by (cause) (increase(envoy_registrations_refused_total{cause!="path_elsewhere"}[10m])) > ${count}
     for: 0s
     params:
       count:
@@ -71,6 +71,15 @@ rules:
         value: 600
         reason: A listener looks every 20 seconds, so 10 minutes are 30 looks without a complete one. Until the next one, a listener that starts anew can serve a session that has moved.
 
+  - name: envoy_session_move_program_left_behind
+    summary: A program of a session still asks for the old path more than 30 minutes after the session's move to the new path ended, so it gets no mail.
+    expr: max(last_over_time(envoy_session_moves_late_old_path_sessions[5m])) > ${sessions}
+    for: 0s
+    params:
+      sessions:
+        value: 0
+        reason: The listener counts a session only where its program asked within the last 5 minutes, and more than 30 minutes after the hub stored the closed record of the session's move. So one such session is a fault, and a batch of any size in which each program changes over in time counts as none.
+
   - name: envoy_probe_delivery_overdue
     summary: A delivery probe message had no receipt 60 seconds after its send.
     expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}
@@ -100,6 +109,24 @@ rules:
       seconds:
         value: 80
         reason: The rule fires at most 80 s, and one 30-second evaluation, after the first heartbeat with no answer, so within 110 s and inside 2 minutes. The 10-second scrape that first carries the send time comes inside the 80 s. The read service has about 70 s to answer one of the session's next tries, which are at most 40 s apart, before the alert, since the last scrape can be 10 s old. The 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker.
+
+  - name: envoy_role_message_unplaced
+    summary: A role message was stored whose projects cannot be read, so nobody gets it.
+    expr: sum(increase(envoy_role_service_unplaced_messages_total[10m])) > ${messages}
+    for: 0s
+    params:
+      messages:
+        value: 0
+        reason: Such a message is a fault of the program that wrote it or of the rule that reads it. Without the alert its sender hears of it only when it ends, after 72 hours.
+
+  - name: envoy_role_group_stores_differ
+    summary: The two stores of the role groups' records have differed for 5 minutes, and the roles go on with only one of them.
+    expr: max(envoy_role_service_group_stores_differ) > ${differ}
+    for: 5m
+    params:
+      differ:
+        value: 0
+        reason: The minute pass writes the record that counts into the other store, and the next scrape comes within a minute, so a difference that still stands after 5 minutes needs a person. The roles go on with one store meanwhile, and only the loss of both stops them.
 
   - name: envoy_role_group_listeners_differ
     summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.

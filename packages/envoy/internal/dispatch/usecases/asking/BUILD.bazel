@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "asking",
@@ -19,7 +19,10 @@ go_library(
         "words.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/usecases/asking",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -43,5 +46,21 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "asking_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "attachments_test.go",
+        "legacy_ref_test.go",
+    ],
+    embed = [":asking"],
+    deps = [
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/text",
     ],
 )

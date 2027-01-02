@@ -25,6 +25,7 @@ import type {
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { movedThreads } from "../../__tests__/comment-fixture";
+import { checkStanding } from "../../lib/check-state";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -48,7 +49,7 @@ import { filterSignals, presetView } from "./presets";
 import { nameOf, namesOf, nodeLineOf, projectedNames, publishingNames } from "./projection-fixture";
 import { knownIssueKeys, rowReferences, rowReferenceWords } from "./row-references";
 import { SENTENCE_TABLE } from "./sentence-table";
-import { blockNodeId, checkStanding, nodeIdOf } from "./statement-rules";
+import { blockNodeId, nodeIdOf } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
 import { treeRows } from "./tree-fold";
 import { decisionBehind, nodesInOrder } from "./tree-keys";
@@ -3477,6 +3478,21 @@ test("an issue addresses a node as its tree does, from the issue alone", () => {
   const context = treeContext({ issue });
   expect(references.map(context.nodeIdOf)).toEqual(references.map(alone));
 });
+
+test.each([
+  ["artifact", `dispatch://${KEY}/artifact/plan-md`, ":::plan_task{#t1}"],
+  ["comment", `dispatch://${KEY}/comment/c1`, ":::plan_task{#t1}"],
+  ["message", `dispatch://${KEY}/message/m1`, ":::plan_task{#t1} example"],
+  ["block", `dispatch://${KEY}/artifact/plan-md#b-t1`, "Ship it."],
+] as const)(
+  "the excerpt of a target of kind %s loses an opener only when the target is a block",
+  (kind, ref, words) => {
+    const name = kind === "block" ? `:::plan_task{#t1}\n${words}\n:::` : words;
+    const issue = issueDetails([artifact("a-spec", SPEC, "spec.md", true)]);
+    const context = treeContext({ issue, targets: [{ gone: false, kind, name, ref }] });
+    expect(context.excerptOf(ref)).toBe(words);
+  }
+);
 
 test("a result node holds the server's reading of its observed text where the read sends one", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);

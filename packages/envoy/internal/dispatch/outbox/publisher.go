@@ -2293,12 +2293,6 @@ func mentionOutcomesOf(event model.Event, look lookup) (mentionOutcomes, error) 
 	return look.mentionOutcomes(comment.ID)
 }
 
-// eventThread names the comment thread a comment event belongs to, for the read of who left it
-// (readThreadLeave): a reply's reply_to, which the read climbs to the thread's root; and the
-// event's own comment where that comment is no reply - an edit, a delete, a resolution or a
-// reopening of the comment that heads a thread. A comment in an ask's thread names none, since an
-// ask's thread is its followers' (addFollowerRoutes), and so does a new comment that heads a
-// thread, which nobody can have left yet.
 func eventThread(event model.Event) string {
 	comment, _ := commentOf(event)
 	return recipients.EventThread(event.Type, recipients.Payload{

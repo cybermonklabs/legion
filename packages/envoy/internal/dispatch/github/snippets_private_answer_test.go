@@ -354,7 +354,7 @@ func TestTheMigrationThatEndsGitHubsAnswersLeavesNothingToServe(t *testing.T) {
 	if _, err := listener.Exec(t.Context(), "listen "+AuthorityChannel); err != nil {
 		t.Fatal(err)
 	}
-	migration, err := fs.ReadFile(store.Migrations(), "migrations/20270102055300_github_answers_ended.up.sql")
+	migration, err := fs.ReadFile(store.Migrations(), "migrations/20270102070300_github_answers_ended.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

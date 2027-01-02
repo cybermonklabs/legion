@@ -468,18 +468,8 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		}
 	}
 	if len(readReplies) > 0 {
-		inserted, err := tx.Exec(ctx, `
-			insert into user_agent_reply_read (login, session_id, reply_id)
-			select $1, $2, wanted.id
-			from unnest($3::uuid[]) with ordinality as wanted(id, position)
-			where not exists (
-				select 1 from comments
-				join user_agent_read on user_agent_read.login = $1 and user_agent_read.session_id = $2
-				where comments.id = wanted.id and comments.created_at <= user_agent_read.read_through
-			)
-			order by wanted.position
-			on conflict do nothing
-		`, model.CanonicalLogin(actor.ID), sessionID, readReplies)
+		login, sessions := model.CanonicalLogin(actor.ID), slices.Repeat([]string{sessionID}, len(readReplies))
+		inserted, err := tx.Exec(ctx, inboxReadMarkAgentReplies, login, sessions, readReplies)
 		if err != nil {
 			return false, err
 		}
@@ -529,68 +519,4 @@ func pruneAgentReplies(ctx context.Context, tx pgx.Tx, login string, sessions []
 		return fmt.Errorf("prune the agent replies the read marks cover: %w", err)
 	}
 	return nil
-}
-
-type UserAgentState struct {
-	ClearedBefore *string `json:"cleared_before,omitempty"`
-	ReadThrough   *string `json:"read_through,omitempty"`
-	UnreadReplies int     `json:"unread_replies"`
-	PinnedAt      *string `json:"pinned_at,omitempty"`
-}
-
-type UserAgentStates map[string]UserAgentState
-
-var everyUserAgentStates, seenUserAgentStates = userAgentStatesQuery(""), userAgentStatesQuery("$4")
-
-func userAgentStatesQuery(viewer string) string {
-	return `
-	with` + core.UnreadDirectRepliesCTE(viewer) + `,
-	unread as (
-		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
-	),
-	pinned as (
-		select session_id, pinned_at from user_agent_pin
-		where login = $1 and ($3::text is null or session_id = $3::text)
-	)
-	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
-	       direct_marks.cleared_before, direct_marks.read_through,
-	       coalesce(unread.unread, 0), pinned.pinned_at
-	from direct_marks
-	full join unread on unread.session_id = direct_marks.session_id
-	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
-	order by 1
-`
-}
-
-func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionID *string) (UserAgentStates, error) {
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	statement, args := everyUserAgentStates, core.UnreadDirectRepliesArgs(login, sessionID)
-	if !access.SeesEveryRow(viewer) {
-		statement, args = seenUserAgentStates, append(args, access.VisibilityArgument(viewer))
-	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	states := UserAgentStates{}
-	for rows.Next() {
-		var session string
-		var clearedBefore, readThrough, pinnedAt *time.Time
-		var state UserAgentState
-		if err := rows.Scan(&session, &clearedBefore, &readThrough, &state.UnreadReplies, &pinnedAt); err != nil {
-			return nil, err
-		}
-		state.ClearedBefore = apiform.TimestampPtr(clearedBefore)
-		state.ReadThrough = apiform.TimestampPtr(readThrough)
-		state.PinnedAt = apiform.TimestampPtr(pinnedAt)
-		states[session] = state
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return s.LeaveOutUnseenAgents(ctx, states)
 }

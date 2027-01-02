@@ -194,17 +194,21 @@ An eventless conversation upload from a build that writes no node can appear as 
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
 
 Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`).
-It marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
+It marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached, and writes the windows of each 32 before it marks the next.
 That tick runs in a process whose roles include `worker`, on the lease connection of the job `block index reconciliation`.
 Its lease is its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
 A tick that marked any logs `dispatch: moved posts` with `windows_owed`, the copied posts it marked.
-The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
-It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and nobody waits for the old posts.
-They are done at about one group a minute at best, some 25 hours for 49,000, and on a server whose writes keep the queue filled they can take days.
-A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
-A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
-A post whose windows were written since the copy, a deleted post and a post with no issue are passed over.
-A deployment with no embedder never empties the queue, so its old posts wait until it has one.
+The embedding queue then embeds an old post as it does any comment.
+A tick marks at most 160 posts, and the next one comes 2 seconds later until every post is reached.
+It marks none while 480 texts of comments wait for their vectors, so a text written now waits behind about 540 texts of old posts at most: 20 seconds at the 1,782 texts a minute that production once embedded, and under a minute at 580.
+It marks none either while a newly written text has waited for its vector for over a minute, and then looks again after 30 seconds.
+So the old posts are done as fast as the queue embeds them: a post has about two windows, so 70,000 take 80 minutes at 1,782 texts a minute, and two hours where 1,170 a minute are left for them.
+A newly written text that a failed call put off still counts from when it was queued, so an outage of the model service stops the marks until such texts have their vectors.
+One that the service refuses each time holds the marks back for about eight minutes, until it is dead; an old post's text that it refuses holds nothing back.
+A post whose windows cannot be written stays owed, each block-index tick tries it again, and 480 of those hold the old posts back until they are repaired.
+A deleted post and a post with no issue are passed over.
+A post whose windows were written since the copy is windowed again, which queues no text that is as it was.
+On a deployment with no embedder no text leaves the queue, so its old posts wait, and the cursor stays, until it has one.
 Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the block texts of each post that the release before had indexed (`docs.DrainCopiedBlockTexts`).
 Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
 The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
@@ -227,8 +231,12 @@ A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
 A version that the release before inserts during a roll has a lane of its own, so it is read at once.
 Where a search items worker of the release before takes that version's queue row first, search finds the file only after the roll, and only with `DISPATCH_FILE_SEARCH=all`.
-The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
+The backlog lane, which reads the files stored before this server started, takes at most 250,000 bytes of text a second, so that it does not hold up other search writes.
+It counts only the text that a search reads, at most 64 KiB of each file.
+It also stands still while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the database are in a transaction, as [the two search fills](/legion/dispatch/running-dispatch/) do, and its log says when such a pause starts and ends.
 Only with `DISPATCH_FILE_SEARCH=all` does that lane also bring into the search table each stored text file that the table lacks, a file that another process left out during a roll among them.
+Of such files it takes up to 100 at once, with at most 1 MiB of such text together.
+So 200,000 files with 5 GB of such text take about six hours on a database that is not busy.
 
 ### The version pass
 

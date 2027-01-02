@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -114,15 +113,7 @@ func (b *heldBroker) grant(t *testing.T) (grantID, password, held string) {
 
 func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 	b := newHeldBroker(t)
-	grantID, _, held := b.grant(t)
-	password := "airlock-" + strings.Repeat("A", 32)
-	tag, err := b.st.Pool.Exec(t.Context(), `insert into airlock_placeholders
-		(placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
-		select $1, $2, id, $3, '~proxy-password', expires_at from grants where id = $4`,
-		placeholder.Hash(password), password, heldName, grantID)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("plant a compact credential for the live grant: %v, %v", tag, err)
-	}
+	_, password, held := b.grant(t)
 	const target = boundHost + ":443"
 	const header = "Proxy-Authorization: Basic "
 
@@ -155,11 +146,8 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 		}
 	}
 
-	legacy := cipheraddr.AirlockProxyUser + ":" + held
-	legacyAnswer, legacyConn, _ := b.connectRaw(target, header+base64.StdEncoding.EncodeToString([]byte(legacy))+"\r\n")
-	legacyConn.Close()
-	if legacyAnswer.StatusCode != http.StatusOK {
-		t.Fatalf("unwrapped application placeholder answered %d; want 200", legacyAnswer.StatusCode)
+	if password == "" || password == held {
+		t.Fatal("the broker did not issue a distinct proxy password")
 	}
 
 	credential := cipheraddr.AirlockProxyUser + ":" + password
