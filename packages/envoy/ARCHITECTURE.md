@@ -3734,6 +3734,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two sockets of one session can differ in access, so the host's word on a sending outranks a socket's withheld answer to it: after the host's `received` that answer settles nothing, and where it came first, `received` puts the message on the session's known-session record as owed until the host's `done`.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
+  A Legion daemon's direct wake and its interrupted question with completed calls belong to one saved conversation. The listener checks the connected session's role before storage and excludes those messages from unread mail copied to a successor.
+  With fenced wake delivery enabled, the listener binds an original outbox key to its daemon and session on the file-backed notification stream.
+  The original inbox write and its outcome commit together, and a fallback outcome can replace only the same open record.
+  The deployment must drain or fence earlier writers and daemon executors before enabling enrollment.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
 
 - The lookup of the sessions that replaced a session goes over both message paths, since a session that gets its mail from the read service is replaced in its list alone.

@@ -167,7 +167,7 @@ func (m *Manager) runTokenCommand(ctx context.Context, app config.GitHubApp, req
 			defer cancel()
 			started := m.now()
 			run.installations, run.err = m.execTokenCommand(bounded, app, request)
-			if run.err == nil && owner == "" {
+			if run.err == nil && owner == "" && !request.read {
 				m.recordOwners(role, run.installations, started)
 			}
 			m.mu.Lock()

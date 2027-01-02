@@ -370,3 +370,61 @@ func TestBackfillReadsTheSeanceSourceOfASessionsHeader(t *testing.T) {
 		t.Errorf("seanceSource of a reader that fails = %q, %v; want %v", got, err, failed)
 	}
 }
+
+func TestBackfillDoesNotLoseASessionWhoseFullReadFails(t *testing.T) {
+	st, dsn := migratedStore(t)
+	ctx := t.Context()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	// The title scan reads the header. A deliberately unreadable part after
+	// that boundary makes the full-session scan fail on a different query.
+	const path = "/sessions/ses-tester.jsonl"
+	if _, err := admin.Exec(ctx, `create table public.omp_session_files (
+		path text, title text, title_source text, content text);
+		create table public.omp_session_files_parts (path text, start_offset bigint, content text);
+		insert into public.omp_session_files_parts values ('/sessions/ses-tester.jsonl', 1073741824, null)`); err != nil {
+		t.Fatal(err)
+	}
+	c := ompCases(t)[0]
+	if _, err := admin.Exec(ctx, `insert into public.omp_session_files values ($1, $2, 'auto', $3)`,
+		path, c.title, ompSession(c.id, c.title, "", c.claimed)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := ompsessions.ConnectURL(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if listed, err := ompsessions.List(ctx, conn); err != nil || len(listed) != 1 || listed[0].Path != path || !listed[0].Titled || listed[0].Title != c.title {
+		t.Fatalf("want the eligible session and its title in the listing: %+v, %v", listed, err)
+	}
+	if head, found, err := ompsessions.DescribeHead(ctx, conn, path); err != nil || !found || head.ID != c.id {
+		t.Fatalf("want the same session's readable head: %+v, found=%t, error=%v", head, found, err)
+	}
+	_, _, readErr := ompsessions.Read(ctx, conn, path)
+	if readErr == nil || !strings.Contains(strings.ToLower(readErr.Error()), "null") {
+		t.Fatalf("expected the full-session scan to reject the null part: %v", readErr)
+	}
+	b := Backfill{Project: legionProject, Store: st, Now: time.Now, Log: (&logs{}).logger()}
+	if err := b.Table(ctx, conn); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), readErr.Error()) {
+		t.Fatalf("backfill hid the failed full session read: %v", err)
+	}
+	if _, found, err := st.AgentConversation(ctx, c.id); err != nil || found {
+		t.Fatalf("unreadable history was indexed: found=%t, error=%v", found, err)
+	}
+}
+
+func TestBackfillDoesNotLoseAnUnreadableSessionFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "unreadable.jsonl")
+	if err := os.Symlink(filepath.Join(root, "missing"), path); err != nil {
+		t.Fatal(err)
+	}
+	b := Backfill{Project: legionProject, Now: time.Now, Log: (&logs{}).logger()}
+	if err := b.Files(t.Context(), root); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), path) {
+		t.Fatalf("backfill ignored an unreadable session file: %v", err)
+	}
+}

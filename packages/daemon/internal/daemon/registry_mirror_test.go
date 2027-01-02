@@ -6,11 +6,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -274,5 +276,97 @@ func TestTheDaemonWritesAStoppedClaimsSessionsToTheAgentRegistryAtBoot(t *testin
 	}
 	if entry, written := listener.entryOf("ses_held_for_none"); written {
 		t.Fatalf("the registry took %+v for a session held for no claim; want no entry", entry)
+	}
+}
+
+func TestTheRegistryKeepsPublishingAndRecoversAfterItsBootReadFails(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	listener := newRegistryListener(t)
+	cfg := testConfig(t)
+	cfg.EnvoyURL = listener.URL
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := cfg.Project + "-5"
+	token, err := claim.NewToken(project, issue, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := st.RegisterConversation(ctx, store.AgentConversation{
+		Session: "ses_already_indexed", Project: project, Issue: issue, Role: claim.RoleArchitect, Token: token,
+		Harness: "omp", StartedAt: now, RecordedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutClaim(ctx, supervise.Claim{
+		Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleArchitect,
+		Generation: 4, State: supervise.StateQueued, Session: "ses_needs_restore",
+		SessionFile: "/sessions/ses_needs_restore.jsonl",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	release := make(chan struct{})
+	fault := &registryRestoreReadFault{release: release, failed: make(chan struct{}, 1)}
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.storeTracer = fault
+	startDaemon(t, cfg, o)
+	testwait.Receive(t, "the planted error in the registry restore read", fault.failed)
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "a false heartbeat and the previously indexed session during failed restore", func() bool {
+		answering, beat := listener.answering()
+		_, entry := listener.entryOf("ses_already_indexed")
+		return beat && !answering && entry
+	})
+	if _, found := listener.entryOf("ses_needs_restore"); found {
+		t.Fatal("the stopped session was published before its history was restored")
+	}
+	close(release)
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the recovered stopped session on the same listener", func() bool {
+		entry, found := listener.entryOf("ses_needs_restore")
+		return found && entry.LegionProject == project && entry.Issue == issue && entry.Role == "architect" && entry.RoleToken == string(token)
+	})
+	if answering, beat := listener.answering(); !beat || answering {
+		t.Fatalf("answers disabled after restoration: heartbeat found=%t, answering=%t", beat, answering)
+	}
+}
+
+type registryRestoreReadFault struct {
+	release <-chan struct{}
+	failed  chan struct{}
+}
+
+func (f *registryRestoreReadFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if !claimsRelation.MatchString(q.SQL) || !slices.ContainsFunc(claimsCallers(), func(frame string) bool {
+		return strings.HasSuffix(frame, ".recordedClaims")
+	}) {
+		return ctx
+	}
+	select {
+	case <-f.release:
+		return ctx
+	default:
+	}
+	canceled, cancel := context.WithCancel(context.WithValue(ctx, f, true))
+	cancel()
+	return canceled
+}
+
+func (f *registryRestoreReadFault) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryEndData) {
+	if ctx.Value(f) == true && q.Err != nil {
+		select {
+		case f.failed <- struct{}{}:
+		default:
+		}
 	}
 }

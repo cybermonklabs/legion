@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -10,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -265,5 +268,53 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 				t.Fatalf("the refused request reached the runtime: %v", h.runtime.Methods()[calls:])
 			}
 		})
+	}
+}
+
+type runnerExitActionStore struct {
+	supervise.Store
+	db                   *store.Store
+	denyClearance        bool
+	clearOnLaunchControl bool
+}
+
+func (s *runnerExitActionStore) CheckLaunch(ctx context.Context, c supervise.Claim) error {
+	pending, err := s.db.RunnerWritePending(ctx, c.Token)
+	if err != nil {
+		return err
+	}
+	if pending {
+		if s.clearOnLaunchControl {
+			if err := s.db.FinishRunnerWrite(ctx, c.Token); err != nil {
+				return err
+			}
+			return s.Store.CheckLaunch(ctx, c)
+		}
+		return errors.New("the fixture's runner exit is unconfirmed")
+	}
+	return s.Store.CheckLaunch(ctx, c)
+}
+
+func (s *runnerExitActionStore) ClearRunnerWriteForControllerResume(ctx context.Context, token claim.Token) error {
+	if s.denyClearance {
+		return nil // Model forgetting the durable clearance, not refusing the authenticated request.
+	}
+	return s.db.FinishRunnerWrite(ctx, token)
+}
+
+func setRunnerExitActionStore(h *harness, denyClearance, clearOnLaunchControl bool) {
+	gate := &runnerExitActionStore{
+		Store: h.supervisor.deps.Store, db: h.store, denyClearance: denyClearance, clearOnLaunchControl: clearOnLaunchControl,
+	}
+	// Like daemon.pruningStore, this wrapper exposes only supervise.Store's methods, not
+	// the reservation clearer. The actual supervisor callback must work through that shape.
+	h.supervisor.deps.Store = struct{ supervise.Store }{Store: gate}
+	h.supervisor.deps.ClearRunnerExitFence = gate.ClearRunnerWriteForControllerResume
+}
+
+func reserveRunnerExitForAction(t *testing.T, h *harness, token claim.Token) {
+	t.Helper()
+	if ok, err := h.store.BeginRunnerWrite(h.ctx, token); err != nil || !ok {
+		t.Fatalf("record the unconfirmed exit for %s: %t, %v", token, ok, err)
 	}
 }

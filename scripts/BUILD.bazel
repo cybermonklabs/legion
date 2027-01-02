@@ -8,6 +8,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
 load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
+load(":answer_controls.bzl", "answer_controls")
 load(":architecture-guides.bzl", "architecture_guide_files")
 load(":broker-runfiles.bzl", "broker_links_fixture", "broker_runfiles")
 
@@ -1189,6 +1190,8 @@ exports_files(
 )
 
 agentsession_controls()  # keep
+
+answer_controls()  # keep
 
 filegroup(
     name = "pack_scripts",

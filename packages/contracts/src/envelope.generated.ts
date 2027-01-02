@@ -22,6 +22,7 @@ kept_at: z.number().int("must be a whole number of milliseconds since 1970, from
 holder_epoch: z.number().int().min(1).max(9007199254740991).optional(),
 mention_dedupe_keys: z.record(z.string(), z.string()).optional(),
 role: z.string().regex(TEXT).optional(),
+handoff_scope: z.enum(["session"]).optional(),
 payload_summary: z.string().regex(TEXT),
 payload_ref: z.string().optional(),
 payload: z.string().optional(),

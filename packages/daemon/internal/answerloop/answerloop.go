@@ -2,15 +2,20 @@ package answerloop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
+	"mime"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
@@ -31,7 +36,6 @@ import (
 
 type Store interface {
 	AgentConversation(ctx context.Context, session string) (store.AgentConversation, bool, error)
-	RoleConversations(ctx context.Context, token claim.Token) ([]store.AgentConversation, error)
 	ReceiveQuestion(ctx context.Context, q store.AnswerQuestion) (store.AnswerQuestion, bool, error)
 	OpenQuestions(ctx context.Context, project string) ([]store.AnswerQuestion, error)
 	UpdateQuestion(ctx context.Context, q store.AnswerQuestion, from ...store.QuestionState) error
@@ -41,10 +45,15 @@ type Store interface {
 	FinishAnswerToolCall(ctx context.Context, question string, seq int, result string, exit *int, at time.Time) error
 	AnswerSpend(ctx context.Context, project string, at time.Time) (float64, error)
 	AddAnswerSpend(ctx context.Context, project string, at time.Time, usd float64) error
+	BeginAnswerInvocation(context.Context, string) (int64, error)
+	RecordAnswerRunnerExit(context.Context, int64, store.AnswerRunnerExit) error
+	AdmitAnswerCallback(context.Context, string, int, bool) (int64, error)
+	AcknowledgeAnswerCallback(context.Context, int64) error
 }
 
 type Dispatch interface {
 	Reader
+	ReplyWithGrant(ctx context.Context, origin listenerwire.AnswerOrigin, attempt int, session, body string) error
 	ReplyToMessage(ctx context.Context, messageID, target string, attempt int, session, body string) error
 	ReplyToComment(ctx context.Context, commentID, target string, attempt int, session, body string) error
 	ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error
@@ -157,22 +166,28 @@ type Config struct {
 	Store           Store
 	Dispatch        Dispatch
 	Envoy           Envoy
+	SendInterrupted func(context.Context, notify.Message) error
 	Gate            Gate
 	Issues          Issues
 	Tools           Tools
 	PassOn          PassOn
 	Decisions       Decisions
 	Wakes           Wakes
-	DispatchTools   DispatchTools
-	WebSearchTools  WebSearchTools
-	AppID           func(claim.Role) string
-	Answer          func(ctx context.Context, req answer.Request) (answer.Reply, error)
-	Paused          func() bool
-	Now             func() time.Time
-	Sleep           func(ctx context.Context, d time.Duration) error
-	Rand            func() float64
-	Log             *slog.Logger
-	Sweep           time.Duration
+
+	ReplyDispatch func(session string) Dispatch
+	ReplyEnvoy    func(session string) Envoy
+
+	DispatchTools  DispatchTools
+	WebSearchTools WebSearchTools
+	AppID          func(ctx context.Context, issue string, role claim.Role) string
+	Answer         func(ctx context.Context, req answer.Request) (answer.Reply, error)
+	Paused         func() bool
+	PauseStopped   func(context.Context, claim.Token, string) (bool, error)
+	Now            func() time.Time
+	Sleep          func(ctx context.Context, d time.Duration) error
+	Rand           func() float64
+	Log            *slog.Logger
+	Sweep          time.Duration
 }
 
 type Loop struct {
@@ -318,11 +333,29 @@ func (l *Loop) Receive(ctx context.Context, h intake.Handoff, raw []byte) (dropp
 			"targetSession", h.TargetSession, "roleToken", h.RoleToken, "topic", h.OriginalTopic)
 		return true, nil
 	}
+	if outsideAnswerLoop(conv.Role, conv.Token, h) {
+		l.cfg.Log.Info("answers: the controller is outside the answer loop", "session", conv.Session, "event", h.Envelope.EventID)
+		return true, nil
+	}
 	verdict, err := Classify(ctx, h, conv, l.cfg.Dispatch)
 	if err != nil {
 		return false, err
 	}
-	released := l.cfg.Gate.Released(conv.Token, conv.Session)
+	pausedStop := false
+	if l.cfg.PauseStopped != nil && l.paused() {
+		pausedStop, err = l.cfg.PauseStopped(ctx, conv.Token, conv.Session)
+		switch {
+		case errors.Is(err, store.ErrPauseCauseUnknown):
+			// Only a selected, stopped legacy session lacks this witness.
+			// Record its question now. Keep any work for that exact session
+			// in the paused outbox instead of exhausting intake retries.
+			l.cfg.Log.Warn("answers: holding work for a selected legacy session", "session", conv.Session, "error", err)
+			pausedStop = true
+		case err != nil:
+			return false, fmt.Errorf("check the pause stop of %s: %w", conv.Session, err)
+		}
+	}
+	released := pausedStop || l.cfg.Gate.Released(conv.Token, conv.Session)
 	switch {
 	case verdict.Delivery != nil && released:
 		return false, l.wakeAgent(ctx, conv, verdict.Delivery.Identity, wakeMessage(*verdict.Delivery), nil, "the loop's own answer to the agent")
@@ -356,7 +389,7 @@ func (l *Loop) Receive(ctx context.Context, h intake.Handoff, raw []byte) (dropp
 	q, inserted, err := l.cfg.Store.ReceiveQuestion(ctx, store.AnswerQuestion{
 		ID: QuestionID(l.cfg.Project, origin.Identity, string(conv.Token)), Project: l.cfg.Project, Identity: origin.Identity,
 		Session: conv.Session, Token: conv.Token, Issue: conv.Issue, Role: conv.Role, Kind: string(origin.Kind),
-		MayAskNothing: origin.MayAskNothing, Handoff: raw, Wake: held != nil,
+		MayAskNothing: origin.MayAskNothing, Handoff: raw, Wake: pausedStop || held != nil,
 		HoldsDecision: held != nil, DecisionRelayed: held != nil && held.Relayed, ReceivedAt: now,
 	})
 	if err != nil {
@@ -413,19 +446,14 @@ func handoffMessage(h intake.Handoff, followed bool) (identity, text string) {
 	return env.DedupeKey, fmt.Sprintf("%s sent you, in %s, while you were stopped:\n%s", sender, where, words)
 }
 
-func answeredNote(o Origin) string {
-	return fmt.Sprintf("\n\nThe Legion daemon already answered the question in this message for you, from your conversation, which holds the answer, "+
-		"and posted that answer in your name in %s (%s): do not answer it again.", o.Where, o.Ref)
-}
-
 func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.AgentConversation, d Origin) (dropped bool, err error) {
-	err = l.cfg.Envoy.Send(ctx, notify.Message{
+	err = l.replyEnvoy(d.Sender).Send(ctx, notify.Message{
 		Target: conv.Session, SourceSession: d.Sender, Text: d.Text, InReplyTo: h.Envelope.InReplyTo,
 		IdempotencyKey: d.Identity, LiveOnly: true,
 	})
 	switch {
-	case errors.Is(err, notify.ErrRefused):
-		l.cfg.Log.Warn("answers: the loop's own answer is not kept for the asking agent: the listener refused it",
+	case errors.Is(err, notify.ErrRefused) && !errors.Is(err, ErrDelegationRefused):
+		l.cfg.Log.Warn("answers: the loop's own answer is not kept for the asking agent: delivery was refused",
 			"delivery", d.Identity, "session", conv.Session, "error", err)
 		return true, nil
 	case err != nil:
@@ -436,31 +464,38 @@ func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.Ag
 	return false, nil
 }
 
+func (l *Loop) replyEnvoy(session string) Envoy {
+	if l.cfg.ReplyEnvoy != nil {
+		return l.cfg.ReplyEnvoy(session)
+	}
+	return l.cfg.Envoy
+}
+
+func outsideAnswerLoop(role claim.Role, token claim.Token, h intake.Handoff) bool {
+	return role == claim.RoleController || token.IsController() || claim.Token(h.RoleToken).IsController()
+}
+
 func (l *Loop) conversationFor(ctx context.Context, h intake.Handoff) (store.AgentConversation, bool, error) {
-	var conv store.AgentConversation
-	if lane, isRole := strings.CutPrefix(h.OriginalTopic, notify.RoleTopicPrefix); isRole {
+	// The listener resolved the role before it recorded this delivery. A later
+	// registration cannot transfer that attempt or grant access to its history.
+	conv, ok, err := l.cfg.Store.AgentConversation(ctx, h.TargetSession)
+	if err != nil || !ok || conv.Project != l.cfg.Project {
+		return store.AgentConversation{}, false, err
+	}
+	if lane, role := strings.CutPrefix(h.OriginalTopic, notify.RoleTopicPrefix); role {
 		project, token, legacy := subjectforms.CanonicalRole(lane)
 		if !legacy {
 			if named, err := claim.ProjectToken(project); err != nil || named != l.cfg.Project {
 				return store.AgentConversation{}, false, nil
 			}
 		}
-		role, err := l.cfg.Store.RoleConversations(ctx, claim.Token(token))
-		if err != nil {
-			return store.AgentConversation{}, false, err
-		}
-		if len(role) == 0 {
+		if token != h.RoleToken || token != string(conv.Token) {
+			l.cfg.Log.Warn("answers: a role hand-off names a different role than its target's recorded conversation; it is not answered",
+				"session", h.TargetSession, "topic", h.OriginalTopic, "role_token", h.RoleToken, "conversation_token", conv.Token)
 			return store.AgentConversation{}, false, nil
 		}
-		conv = role[0]
-	} else {
-		found, ok, err := l.cfg.Store.AgentConversation(ctx, h.TargetSession)
-		if err != nil || !ok {
-			return store.AgentConversation{}, false, err
-		}
-		conv = found
 	}
-	return conv, conv.Project == l.cfg.Project, nil
+	return conv, true, nil
 }
 
 func (l *Loop) logState(q store.AnswerQuestion, reason Reason) {
@@ -480,4 +515,145 @@ func (l *Loop) move(ctx context.Context, q *store.AnswerQuestion, to store.Quest
 	*q = next
 	l.logState(next, Reason(next.PassReason))
 	return nil
+}
+
+type TerminalReadIdentity struct {
+	Issuer, Subject, Audience string
+}
+
+type terminalReadAccess struct {
+	Reader TerminalReadIdentity
+	Sealer TerminalReadIdentity
+}
+
+// withTerminalAssignment must hold the current assignment or its revision fence while use runs.
+// The authority provides the verified original broker principal and a distinct identity for each operation.
+type withTerminalAssignment func(context.Context, string, func(terminalReadAccess, listenerwire.AnswerTerminalSubject) error) error
+
+type terminalEvidenceStore interface {
+	SealAnswerWithoutCallback(context.Context, string, string, func(store.AnswerQuestion) error) error
+	CheckAnswerTerminalSeal(context.Context, string, string) error
+}
+
+var (
+	errTerminalReader          = errors.New("the verified service identity cannot perform this terminal evidence operation")
+	errStaleTerminalAssignment = errors.New("the requested answer assignment is no longer current")
+)
+
+// terminalReadHandler is left unmounted until the deployment supplies a verifier and a
+// revision-fenced assignment authority for this specific operation.
+func terminalReadHandler(evidence terminalEvidenceStore, verify func(*http.Request) (TerminalReadIdentity, error), withCurrent withTerminalAssignment) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if evidence == nil || verify == nil || withCurrent == nil {
+			http.Error(w, "the terminal evidence authority is unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		r = r.WithContext(ctx)
+		reader, err := verify(r)
+		if err != nil || reader.Issuer == "" || reader.Subject == "" || reader.Audience == "" {
+			http.Error(w, "a verified terminal evidence identity is required", http.StatusUnauthorized)
+			return
+		}
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || media != "application/json" {
+			http.Error(w, "an application/json request is required", http.StatusUnsupportedMediaType)
+			return
+		}
+		var request listenerwire.AnswerTerminalRequest
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, listenerwire.AnswerTerminalWireLimit))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&request); err != nil || dec.Decode(new(any)) != io.EOF || !request.Valid() {
+			http.Error(w, "the terminal evidence request is invalid", http.StatusBadRequest)
+			return
+		}
+		encoded, err := json.Marshal(request.Subject)
+		if err != nil {
+			http.Error(w, "the terminal evidence request is invalid", http.StatusBadRequest)
+			return
+		}
+		sealed := false
+		err = withCurrent(ctx, request.Subject.Assignment, func(access terminalReadAccess, current listenerwire.AnswerTerminalSubject) error {
+			allowed := access.Reader
+			if request.Operation == listenerwire.AnswerTerminalSeal {
+				allowed = access.Sealer
+			}
+			if access.Reader == access.Sealer || reader != allowed {
+				return errTerminalReader
+			}
+			if sealed || current != request.Subject {
+				return errStaleTerminalAssignment
+			}
+			var err error
+			if request.Operation == listenerwire.AnswerTerminalRead {
+				err = evidence.CheckAnswerTerminalSeal(ctx, current.Question, string(encoded))
+			} else {
+				err = evidence.SealAnswerWithoutCallback(ctx, current.Question, string(encoded), func(question store.AnswerQuestion) error {
+					return matchTerminalQuestion(question, current)
+				})
+			}
+			sealed = err == nil
+			return err
+		})
+		switch {
+		case errors.Is(err, errTerminalReader):
+			http.Error(w, "this identity cannot perform the requested terminal evidence operation", http.StatusForbidden)
+		case errors.Is(err, errStaleTerminalAssignment), errors.Is(err, store.ErrAnswerTerminalUnavailable):
+			http.Error(w, "terminal evidence for the exact assignment is unavailable", http.StatusConflict)
+		case err != nil || !sealed || ctx.Err() != nil:
+			http.Error(w, "the terminal evidence authority is unavailable", http.StatusServiceUnavailable)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(listenerwire.AnswerTerminalResponse{Request: request, ExitedWithoutRequest: true})
+		}
+	})
+}
+
+func matchTerminalQuestion(q store.AnswerQuestion, subject listenerwire.AnswerTerminalSubject) error {
+	if q.ID != subject.Question || q.Session != subject.Session || string(q.Token) != subject.Claim {
+		return store.ErrAnswerTerminalUnavailable
+	}
+	handoff, err := intake.DecodeHandoff(q.Handoff)
+	if err != nil || handoff.Envelope.Source != "dispatch" || handoff.TargetSession != q.Session ||
+		handoff.RoleToken != string(q.Token) || handoff.Project != q.Project {
+		return store.ErrAnswerTerminalUnavailable
+	}
+	origin, err := ReadOrigin(handoff)
+	if err != nil || origin.Attempt != subject.Attempt || !matchesRecordedTerminalOrigin(handoff, origin, subject) || origin.Identity != q.Identity ||
+		QuestionID(q.Project, q.Identity, string(q.Token)) != q.ID {
+		return store.ErrAnswerTerminalUnavailable
+	}
+	return nil
+}
+
+func matchesRecordedTerminalOrigin(handoff intake.Handoff, origin Origin, subject listenerwire.AnswerTerminalSubject) bool {
+	if origin.AnswerOrigin != nil {
+		return *origin.AnswerOrigin == subject.Origin
+	}
+	// The old Dispatch publisher kept the same identity in the authenticated Envoy envelope.
+	rolePublish := handoff.OriginalTopic == "notifications.role."+subject.Claim &&
+		handoff.Envelope.DedupeKey == "publish."+subject.Origin.Delivery
+	sessionSend := handoff.OriginalTopic == "notifications.agent."+subject.Session &&
+		handoff.Envelope.DedupeKey == "agent."+subject.Session+"."+subject.Origin.Delivery
+	if !rolePublish && !sessionSend {
+		return false
+	}
+	switch origin.Kind {
+	case KindMessage:
+		event, err := intake.DispatchOf(handoff.Envelope)
+		return err == nil && event.Payload.Target != nil && *event.Payload.Target == subject.Origin.Recipient &&
+			subject.Origin.Route == listenerwire.AnswerMessageReply && origin.MessageID == subject.Origin.Origin
+	case KindMention:
+		return !origin.Direct && origin.Target == subject.Origin.Recipient &&
+			subject.Origin.Route == listenerwire.AnswerCommentReply && origin.CommentID == subject.Origin.Origin
+	default:
+		return false
+	}
 }

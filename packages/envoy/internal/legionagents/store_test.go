@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -274,7 +275,7 @@ func TestARewriteKeepsRecordedAtAndRewritesEveryKey(t *testing.T) {
 		t.Fatalf("rewrite: %v", err)
 	}
 	next.RecordedAt = "2026-10-26T04:00:00Z"
-	if stored != next {
+	if !reflect.DeepEqual(stored, next) {
 		t.Fatalf("rewrite stored %#v, want %#v", stored, next)
 	}
 	value, _ := json.Marshal(next)

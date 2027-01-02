@@ -27,6 +27,7 @@ go_library(
         "issue_suspend.go",
         "issueworkdisk.go",
         "keptlimit.go",
+        "launch_overlays.go",
         "launcher.go",
         "launcher_auth.go",
         "leak_check.go",

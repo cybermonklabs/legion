@@ -547,7 +547,7 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	if m.InReplyTo != "" {
 		send.InReplyTo = &m.InReplyTo
 	}
-	if m.LiveOnly {
+	if m.LiveOnly || m.ConnectedOnly {
 		send.Handoff = new(false)
 	}
 	route := p.baseURL + "/v1/messages/send"
@@ -591,10 +591,68 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		}
 		return err
 	}
-	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit)); err != nil && m.ConnectedOnly {
-		return unreadAnswer("send the message to "+m.Target, response.Status, err)
+	if m.ConnectedOnly {
+		var sent listenerwire.SendResponse
+		if err := json.NewDecoder(io.LimitReader(response.Body, answerBodyLimit)).Decode(&sent); err != nil {
+			return unreadAnswer("send the message to "+m.Target, response.Status, err)
+		}
+		if sent.Recipient != m.Target || sent.State != "connected" || sent.RecipientState != StateLive {
+			return fmt.Errorf("send to %s returned recipient %q in state %q (%s): %w", m.Target, sent.Recipient, sent.State, sent.RecipientState, ErrNoHolder)
+		}
+		return nil
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit))
 	return nil
+}
+
+// SessionWake asks the listener to read or decide a fenced outbox delivery.
+func (p *HTTPPublisher) SessionWake(ctx context.Context, wake listenerwire.SessionWakeRequest) (listenerwire.SessionWakeResponse, error) {
+	var result listenerwire.SessionWakeResponse
+	wake = wake.ForHTTP()
+	body, err := json.Marshal(wake)
+	if err != nil {
+		return result, err
+	}
+	route := p.baseURL + listenerwire.SessionWakeRoute
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
+	if err != nil {
+		return result, redact.RequestError(listenerServer, route, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if p.token != "" {
+		request.Header.Set("Authorization", "Bearer "+p.token)
+	}
+	response, err := p.client.Do(request)
+	if err != nil {
+		return result, redact.RequestError(listenerServer, route, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
+		failure := fmt.Errorf("session wake %s: listener returned %s: %s", wake.Action, response.Status, excerpt(body, cut))
+		var refusal listenerwire.APIError
+		switch {
+		case wake.Action == listenerwire.WakeOriginal && response.StatusCode == http.StatusConflict:
+			return result, fmt.Errorf("%w: %w", failure, ErrNoHolder)
+		case wake.Action == listenerwire.WakeOriginal && response.StatusCode == http.StatusUnprocessableEntity &&
+			json.Unmarshal(body, &refusal) == nil && refusal.Code == listenerwire.CodeWakeRefused:
+			return result, fmt.Errorf("%w: %w", failure, ErrRefused)
+		case wake.Action == listenerwire.WakeOriginal && response.StatusCode == http.StatusRequestEntityTooLarge:
+			return result, fmt.Errorf("%w: %w", failure, ErrRefused)
+		default:
+			return result, failure
+		}
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, answerBodyLimit)).Decode(&result); err != nil {
+		return result, unreadAnswer("read session wake outcome", response.Status, err)
+	}
+	if result.DeliveryDigest != wake.DeliveryDigest || result.Guard.Stream == "" || result.Guard.Sequence == 0 ||
+		(wake.Action != listenerwire.WakePrepare && result.Guard != wake.Guard) ||
+		(result.State != listenerwire.WakeOpen && result.State != listenerwire.WakeOriginal && result.State != listenerwire.WakeFallback) ||
+		(result.EventID != "") != (result.State == listenerwire.WakeOriginal) {
+		return listenerwire.SessionWakeResponse{}, fmt.Errorf("the listener's outcome does not match the original session wake")
+	}
+	return result, nil
 }
 
 var ErrRefused = errors.New("the listener refused the message")

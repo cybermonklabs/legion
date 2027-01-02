@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/internal/dispatch/replies.go b/packages/daemon/internal/dispatch/replies.go
+--- a/packages/daemon/internal/dispatch/replies.go
++++ b/packages/daemon/internal/dispatch/replies.go
+@@ -52,6 +52,6 @@ func (c *HTTPClient) ReplyWithGrant(ctx context.Context, origin listenerwire.AnswerOrigin, attempt int, session, body string) error {
+ 		AnswerKey       string `json:"answer_key"`
+ 	}{
+ 		Actor: sessionActor(session), Attempt: attempt, Body: body, Target: target,
+-		AnswerRecipient: origin.Recipient, AnswerDelivery: origin.Delivery, AnswerKey: origin.Key(),
++		AnswerRecipient: origin.Recipient, AnswerDelivery: origin.Delivery,
+ 	}, nil)
+ }

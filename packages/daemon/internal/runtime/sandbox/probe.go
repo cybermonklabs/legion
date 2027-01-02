@@ -1017,7 +1017,7 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, transcript probeTr
 	if p.RequireResumeInCWD && resumeInCWD != bootprobe.OmpFlagTaken {
 		return imageRefusal(digest, "%s — log tail: %s", resumeInCWDRefusal(name, version, resumeInCWD), logTail)
 	}
-	report := bootprobe.ImageReport{ModelFallback: result.ModelFallback}
+	report := bootprobe.ImageReport{ModelFallback: result.ModelFallback, OmpVersion: version}
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", p.image, "sandbox", name,
 		"daemon-api-version", result.Contract, "session-storage", result.SessionStorage, "extensions-discovered", result.ExtensionsDiscovered,
 		"agent-models", result.AgentModels, "capabilities", result.Capabilities, "vwsd-runnable", result.VwsdRunnable, "model-fallback", report.ModelFallback,

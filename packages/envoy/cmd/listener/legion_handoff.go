@@ -192,8 +192,50 @@ func (e *handoffFailed) Error() string { return e.err.Error() }
 
 func (e *handoffFailed) Unwrap() error { return e.err }
 
+const sessionWakeHandoffScope = "session"
+
+func legionSessionWake(item contracts.Envelope, sessionID string) bool {
+	return item.HandoffScope == sessionWakeHandoffScope && sessionWakeAddress(item, sessionID)
+}
+
+func sessionWakeAddress(item contracts.Envelope, sessionID string) bool {
+	if sessionID == "" || item.Role != "" || item.Source != "agent" || !contracts.IsLegionDaemonSession(item.SourceSession) {
+		return false
+	}
+	key, direct := strings.CutPrefix(item.DedupeKey, contracts.AgentSendDedupeKey(sessionID, ""))
+	return direct && (contracts.IsLegionOutboxKey(key) || strings.HasPrefix(key, "legion-answer:"))
+}
+
+// The role may have changed since the daemon looked it up. Resolve the
+// registered session's own role without marking the mail as transferable.
+func (d *listenerDeps) holdsWakeRole(ctx context.Context, sessionID, sender string) (bool, error) {
+	if d.legionAgents == nil {
+		return false, errLegionRegistryNotOpen
+	}
+	agents := d.legionAgents.store()
+	if agents == nil {
+		return false, errLegionRegistryNotOpen
+	}
+	read, cancel := clock.WithShownTimeout(d.clk(), ctx, legionRegistryReadBound())
+	defer cancel()
+	agent, err := agents.Entry(read, sessionID)
+	if errors.Is(err, legionagents.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	project := strings.TrimPrefix(sender, contracts.LegionDaemonSessionPrefix)
+	if agent.LegionProject != legionclaim.ProjectToken(project) || !workflowRoleToken(agent.RoleToken) {
+		return false, nil
+	}
+	holder, _, err := readRoleClaimHolder(ctx, *d.delivery, agent.RoleToken)
+	return holder == sessionID, err
+}
+
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&
+		!legionSessionWake(target.envelope, target.session) &&
 		(target.roleToken == "" || workflowRoleToken(target.roleToken))
 }
 
@@ -382,6 +424,9 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	if read.err != nil {
 		return nil, false, read.err
+	}
+	if !workflowRoleToken(read.entry.RoleToken) {
+		return read.entry, false, nil
 	}
 	answers, err = legionProjectAnswers(ctx, agents, read.entry.LegionProject)
 	return read.entry, answers, err

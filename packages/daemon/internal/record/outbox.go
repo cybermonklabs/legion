@@ -296,6 +296,11 @@ type FirstPublish struct {
 	Topic            string           `json:"topic,omitempty"`
 	QueuedRole       string           `json:"queued_role,omitempty"`
 	TaskNoticeTarget TaskNoticeTarget `json:"task_notice_target,omitzero"`
+	StreamCreated    string           `json:"stream_created,omitempty"`
+	StreamSeq        uint64           `json:"stream_seq,omitempty"`
+	NoticeRecorded   bool             `json:"notice_recorded,omitempty"`
+	NoticeRecipient  string           `json:"notice_recipient,omitempty"`
+	WakeProtocol     bool             `json:"wake_protocol,omitempty"`
 }
 
 // TaskNoticeTarget keeps an uncertain send tied to the process it addressed.

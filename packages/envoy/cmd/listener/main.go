@@ -63,6 +63,7 @@ type listenerDeps struct {
 	finishedBodyLimit            bool
 	finishedBodyRefused          *metrics.Counter
 	legionKeyPolicy              legionKeyPolicy
+	sessionWakeFencedStream      string
 	ciStore                      *cistore.Store
 	checkWaitShutdown            context.Context
 	checkWaitLimits              *checkWaitLimits
@@ -1570,6 +1571,7 @@ func main() {
 		finishedBodyLimit:            finishedBodyLimit,
 		finishedBodyRefused:          finishedBodyRefused,
 		legionKeyPolicy:              legionKeys,
+		sessionWakeFencedStream:      os.Getenv("ENVOY_SESSION_WAKE_FENCED_STREAM"),
 	}
 	loops := &holderLoops{
 		deps:                         ready,

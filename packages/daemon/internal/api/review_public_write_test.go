@@ -134,7 +134,7 @@ func (rig *reviewWriteRig) retry(t *testing.T, req ReviewSubmitRequest) record.S
 	attempted := time.Now().UTC().Add(-3 * time.Minute)
 	submitted := record.SubmittedReview{Issue: "LEGION-208", Repo: rig.repo, Number: 42, Head: req.Head, Event: req.Event,
 		Claim: rig.reviewer.token, Session: rig.reviewer.session, Entry: 1, RecordedAt: attempted, AttemptedAt: &attempted, Before: []int64{}}
-	submitted.Request = reviewRequestKey(submitted, req)
+	submitted.Request = reviewRequestKey(submitted, req, false)
 	if err := store.TransactScoped(t.Context(), rig.h.store.Pool(), "seed a retried review write", treelock.ForIssues("LEGION-208"), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := record.NewStore().StartSubmittedReview(ctx, tx, submitted); err != nil {
 			return err
