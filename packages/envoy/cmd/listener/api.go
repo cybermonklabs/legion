@@ -2792,34 +2792,17 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	}
 }
 
-func (d *listenerDeps) streamInspector() streamInfoLookup {
+func (d *listenerDeps) repositoryStreamInfo(ctx context.Context, stream, filter string) (*nats.StreamInfo, error) {
+	request := nats.StreamInfoRequest{SubjectsFilter: filter}
+	var info *nats.StreamInfo
+	var err error
 	if d.streamInfo != nil {
-		return d.streamInfo
+		info, err = d.streamInfo.StreamInfo(stream, &request, nats.Context(ctx))
+	} else {
+		info, err = d.client.StreamInfoSync(ctx, stream, request)
 	}
-	return d.client.JS()
-}
-
-func streamInfoWithin(ctx context.Context, inspector streamInfoLookup, streamName, subjectsFilter string) (*nats.StreamInfo, error) {
-	type result struct {
-		info *nats.StreamInfo
-		err  error
-	}
-	resultCh := make(chan result, 1)
-	go func() {
-		info, err := inspector.StreamInfo(
-			streamName,
-			&nats.StreamInfoRequest{SubjectsFilter: subjectsFilter},
-			nats.Context(ctx),
-		)
-		eventline.APIError("streamInfoWithin", "STREAM.INFO", err)
-		resultCh <- result{info: info, err: err}
-	}()
-	select {
-	case result := <-resultCh:
-		return result.info, result.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	eventline.APIError("listenerDeps.repositoryStreamInfo", "STREAM.INFO", err)
+	return info, err
 }
 
 type githubRepositoryTopic struct {
@@ -2937,7 +2920,7 @@ func unwiredRepositoryWarning(ctx context.Context, d *listenerDeps, topic string
 			streamName = bus.Stream
 		}
 		subjectsFilter := "notifications.github." + owner + "." + repo + ".>"
-		info, err := streamInfoWithin(lookupCtx, d.streamInspector(), streamName, subjectsFilter)
+		info, err := d.repositoryStreamInfo(lookupCtx, streamName, subjectsFilter)
 		if err != nil {
 			logger.Warn("listener stream info failed",
 				slog.String("stream", streamName),

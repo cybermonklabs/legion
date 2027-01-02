@@ -1035,7 +1035,7 @@ func (s *SessionConsumers) makeAgain(ctx context.Context, sessionID, name string
 			s.stepRecreates(ctx, info, cause)
 		}
 		if err != nil {
-			if errors.Is(err, errDeleteUnanswered) {
+			if errors.Is(err, errDeleteUnanswered) && !neverServed(err) {
 				s.reportUnansweredDelete(ctx, sessionID, name, dropped)
 			}
 			return SessionConsumerStart{}, err
