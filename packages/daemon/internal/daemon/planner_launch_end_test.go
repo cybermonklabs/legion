@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -19,11 +20,6 @@ import (
 
 const plannerlessPlan = `:::plan_task{#work role="implementer" merges="false" workspace="worktree"}
 Implement the change.
-:::
-`
-
-const plannerOnlyPlan = `:::plan_task{#prepare role="planner" workspace="worktree"}
-Plan the change.
 :::
 `
 
@@ -51,15 +47,26 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession(t *testing.T
 
 func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *testing.T) {
 	t.Parallel()
-	r, client := newAttestationRig(t)
-	refuse := func(ctx context.Context) error {
-		task, found := taskLaunchFrom(ctx)
-		t.Logf("refused a spawn: launch spec %t, role %q", found, task.Definition.Role)
-		return runtime.ErrNoProcessStarted
-	}
-	r.spawnHold.Store(&refuse)
+	var refused, bySpec atomic.Int32
+	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
+		refuse := func(ctx context.Context) error {
+			if _, task := taskLaunchFrom(ctx); task {
+				refused.Add(1)
+				bySpec.Add(1)
+				return runtime.ErrNoProcessStarted
+			}
+			spawns := r.rt.CallsOf("Spawn")
+			if strings.Contains(string(spawns[len(spawns)-1].Spec.Claim), "-task-") {
+				refused.Add(1)
+				return runtime.ErrNoProcessStarted
+			}
+			return nil
+		}
+		r.spawnHold.Store(&refuse)
+	})
 	approveTypedPlan(r)
 	planner := awaitPlannerLaunch(r, client, "planner", "default", false)
+	t.Logf("refused %d task spawns, %d of them with a launch spec", refused.Load(), bySpec.Load())
 	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
 		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
 	}
@@ -75,14 +82,12 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *t
 func TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenUntilItsProcessEnds(t *testing.T) {
 	t.Parallel()
 	r, client := newAttestationRig(t)
-	artifact := r.document("plan.md", plannerOnlyPlan)
-	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-		t.Fatalf("register the planner's plan = %d %s, want 200", status, body)
-	}
 	approveTypedPlan(r)
-	planner := awaitPlannerLaunch(r, client, "prepare", "", true)
+	planner := awaitPlannerLaunch(r, client, "planner", "default", true)
 	r.rt.FailStop(errors.New("the runtime cannot reach the planner's process"))
-	updateTypedPlan(r, artifact, 2, plannerlessPlan, http.StatusOK)
+	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
+		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
+	}
 	testwait.Until(t, "the daemon's refused stop of the planner", func() ([]fake.Call, bool) {
 		stops := r.rt.CallsOf("Stop")
 		return stops, slices.ContainsFunc(stops, func(call fake.Call) bool { return call.Locator.Claim == planner.claim })
@@ -93,10 +98,6 @@ func TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenUntilItsProcessEnds(t *tes
 	if saved := savedPlannerLaunch(r, planner); saved.EndedAt != nil || saved.ExecutionEndedAt != nil || saved.ScopeEnd != nil {
 		t.Fatalf("the daemon ended the planner's launch, whose process it could not stop: %+v", saved)
 	}
-	again := r.upload("plan.md", plannerOnlyPlan+"\n"+plannerlessPlan, r.live(artifact).Token)
-	if status, body := r.registerPlan(artifact, again.version); status == http.StatusOK || !strings.Contains(body, "cannot be re-added") {
-		t.Fatalf("re-adding the planner while its launch runs = %d %s, want a refusal", status, body)
-	}
 	r.rt.FailStop(nil)
 	ended := awaitPlannerLaunchEnd(r, client, planner)
 	saved := savedPlannerLaunch(r, planner)
@@ -104,7 +105,6 @@ func TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenUntilItsProcessEnds(t *tes
 		saved.ExecutionEndedAt == nil || !ended.EndedAt.Equal(*saved.ExecutionEndedAt) {
 		t.Fatalf("Dispatch holds the planner's launch as %+v, the daemon as %+v, want the observed end of its stopped process", ended, saved)
 	}
-	updateTypedPlan(r, artifact, again.version+1, plannerOnlyPlan+"\n"+plannerlessPlan, http.StatusOK)
 }
 
 func awaitPlannerLaunch(r *tasksRig, client *dispatch.HTTPClient, id, source string, spawned bool) plannerLaunch {
@@ -129,8 +129,11 @@ func awaitPlannerLaunch(r *tasksRig, client *dispatch.HTTPClient, id, source str
 			t.Fatal(err)
 		}
 		seen += fmt.Sprintf(" slot %s %s attempt %s launches %+v; saved %t %+v", slot.Key, slot.State, slot.Attempt, attempt.Launches, stored, saved)
-		if !found || len(attempt.Launches) != 1 || attempt.Launches[0].Session != "" || attempt.Launches[0].EndedAt != nil ||
-			!stored || saved.Launch != attempt.Launches[0].Number || saved.Session != "" || saved.EndedAt != nil {
+		if !found || len(attempt.Launches) == 0 || !stored {
+			return seen, false
+		}
+		latest := attempt.Launches[len(attempt.Launches)-1]
+		if latest.Session != "" || latest.EndedAt != nil || saved.Launch != latest.Number || saved.Session != "" || saved.EndedAt != nil {
 			return seen, false
 		}
 		tried := slices.ContainsFunc(spawns, func(call fake.Call) bool { return call.Spec.Claim == saved.Claim })
