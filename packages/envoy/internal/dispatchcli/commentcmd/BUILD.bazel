@@ -4,6 +4,10 @@ go_library(
     name = "commentcmd",
     srcs = [
         "add.go",
+        "comment_create.go",
+        "comment_create_run.go",
+        "comment_reply.go",
+        "comment_reply_run.go",
         "common.go",
         "delete_message.go",
         "delete_message_run.go",
@@ -24,6 +28,7 @@ go_library(
         "//packages/envoy/dispatchwire/posts",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/advice",
+        "//packages/envoy/internal/dispatchcli/docref",
         "//packages/envoy/internal/dispatchcli/postref",
         "//packages/envoy/internal/dispatchcli/recipients",
         "//packages/envoy/internal/dispatchcli/subscribe",
@@ -35,6 +40,7 @@ go_test(
     name = "commentcmd_test",
     srcs = [
         "add_test.go",
+        "comment_test.go",
         "helpers_test.go",
         "message_edits_test.go",
         "message_test.go",

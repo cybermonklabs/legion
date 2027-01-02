@@ -13,4 +13,6 @@ func Add(r dispatchcli.Registrar) {
 	addEditMessage(r)
 	addDeleteMessage(r)
 	addSendToAgent(r)
+	addCommentCreate(r)
+	addCommentReply(r)
 }
