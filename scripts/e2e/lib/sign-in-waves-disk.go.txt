@@ -152,6 +152,13 @@ func (d *wavesDisk) settle(now wavesCommit, measure func(least time.Duration) wa
 // holdCommits makes a commit take the disk's target where the disk is faster, and writes down how long one takes now.
 func (s *wavesServer) holdCommits(t *testing.T, when string) {
 	t.Helper()
+	for _, slow := range []time.Duration{900, 1300, 2000} {
+		if err := s.disk.hold(slow * time.Microsecond); err != nil {
+			t.Fatal(err)
+		}
+		took := s.oneCommit(t)
+		wavesEmit(t, map[string]any{"kind": "control", "when": when, "held_us": int64(slow), "one_commit_us": took.all.Microseconds(), "write_us": took.write.Microseconds(), "beside_us": took.beside.Microseconds()})
+	}
 	before := s.oneCommit(t)
 	least, took, settled := s.disk.settle(before, func(least time.Duration) wavesCommit {
 		if err := s.disk.hold(least); err != nil {
