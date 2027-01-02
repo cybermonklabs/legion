@@ -126,6 +126,16 @@ type IssueTreeDocumentNode struct {
 // the ask and decisions reads supply the option and decision details.
 // Converted and Documents are the issue's, on the issue's own node alone.
 //
+// The read with no view lists each requirement and check (refs.ConversationNodeKinds) under the
+// node its current part_of names, in the same order as the other graph nodes there: by when it was
+// made. It gives such a node the Text, State, Attributes, Rank, Revision, Serves, InformedBy,
+// RejectedBy, RejectedAt, WithdrawnBy and WithdrawnAt the conversation view gives it, and lists a
+// gone one as that view does: rejected always, withdrawn only while a node the read lists, or a
+// comment or ask the reader sees, stands under it, where a deleted comment or a retracted ask
+// counts only while a reply the reader sees or a listed requirement or check stands under it. A
+// reader the node's visibility hides gets no row of it and no count. A deleted comment that holds a listed requirement or check is listed, with
+// State deleted, DeletedAt, DeletedBy and no Text.
+//
 // The conversation view adds, only where they apply: Answer on an answered ask; Revision on a
 // requirement or a check, the revision a write of the node names (graphstore.NodeRevision);
 // WordsRevision on a comment that is not deleted and on an open ask but an approval request, the
