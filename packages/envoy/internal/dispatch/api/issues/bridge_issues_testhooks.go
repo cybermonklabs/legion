@@ -7,6 +7,7 @@ import (
 
 	apicontext "context"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
@@ -50,8 +51,6 @@ func NewIssueTreeTextSourceForTest(f IssueTreeTextSourceFieldsForTest) *IssueTre
 }
 
 type IssueTreeQueryForTest = IssueTreeQuery
-
-const MaxRoleHolderSessionBytesForTest = maxRoleHolderSessionBytes
 
 func NewStatusChangeRunForTest(f StatusChangeRunFieldsForTest) *StatusChangeRun {
 	return &StatusChangeRun{CallerName: f.CallerName, Key: f.Key, Moved: f.Moved, Resumed: f.Resumed}
@@ -105,9 +104,27 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWrit
 	return v.deleteNewIssueSettings
 }
 
-var ServerPublishPendingRankOrderForTest = (*Server).publishPendingRankOrder
+type PendingRankOrderForTest = pendingRankOrder
 
-var ServerPublishPendingRankOrdersForTest = (*Server).publishPendingRankOrders
+var ServerReadPendingRankOrderForTest = (*Server).readPendingRankOrder
+
+var ServerPublishRankOrderForTest = (*Server).publishRankOrder
+
+var ServerPublishOwedRereadForTest = (*Server).publishOwedReread
+
+func ServerPublishRankOrdersForTest(s *Server, ctx apicontext.Context) error {
+	for {
+		waiting, err := s.projectsAwaitingRankOrder(store.WithSystemWork(ctx))
+		if err != nil || len(waiting) == 0 {
+			return err
+		}
+		for _, project := range waiting {
+			if err := s.serveRankOrder(ctx, project); err != nil {
+				return err
+			}
+		}
+	}
+}
 
 type StatusChangeRunFieldsForTest struct {
 	CallerName string

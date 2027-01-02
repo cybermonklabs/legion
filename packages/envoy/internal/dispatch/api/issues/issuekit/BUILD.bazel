@@ -17,6 +17,7 @@ go_library(
         "bridge_issues_testhooks.go",
         "bridge_rest_testhooks.go",
         "bridge_shared_testhooks.go",
+        "close_branches.go",
         "close_checks.go",
         "comment_queries.go",
         "constraint_routes.go",
