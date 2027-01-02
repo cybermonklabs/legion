@@ -65,6 +65,9 @@ type listingRoster struct {
 
 func (s *Server) takeListingRoster(ctx context.Context, routeStatus string) *listingRoster {
 	taken := &listingRoster{orUnknown: routeStatus == "" || routeStatus == model.RouteUnknown}
+	if routeStatus == "" {
+		return taken
+	}
 	roster, err := s.ReadRouteRosterOnArrival(ctx)
 	taken.err = taken.keep(ctx, roster, err)
 	return taken

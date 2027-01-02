@@ -648,10 +648,10 @@ func scanIssuePageV2(ctx context.Context, q core.Queryer, listQuery string, argu
 
 func (s *Server) enrichIssueListV2(ctx context.Context, tx pgx.Tx, items []issueListItemV2, taken *listingRoster) error {
 	shown := routesAndClaimsOf(len(items), func(index int) *displaymodel.IssueSummary { return &items[index].IssueSummary })
-	roster, err := s.SeeAgentsOfIn(ctx, tx, taken.roster, shown)
-	if err := taken.keep(ctx, roster, err); err != nil {
-		return err
+	if !slices.ContainsFunc(shown, core.RouteAndClaim.NamesAgent) {
+		return nil
 	}
+	taken.roster = s.RouteRosterOrUnknown(ctx, shown)
 	now := s.Clock().Now()
 	for i := range items {
 		taken.roster.Judge(&items[i].IssueSummary, now)
