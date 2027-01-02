@@ -3433,7 +3433,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   Only the program of a parent on the native path knows its children's subjects.
   So a message from such a child needs the parent's own access token and no registered subject, and a message to one is stored while the parent runs, whether or not the child exists.
-  A caller without such a token is refused there: it could invent a child, and the answer would tell it that a hidden session exists.
+  A caller without that token cannot send as a child that is not registered: it could invent one, and the answer would tell it that a hidden session exists.
   A child subject confers no subscription to siblings or to a parent that did not register it.
 
 - The two readers of the kept lanes, `NextKeptMessage` and `NewestKeptPosition`, answer by the rule of the notification stream's end readers: not found or zero only where the leader lists no such message, and `bus.ErrUnreadableSubject` for a listed one that cannot be read twice.

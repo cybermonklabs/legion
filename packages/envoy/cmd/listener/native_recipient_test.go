@@ -393,6 +393,11 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	if status, answer := send(insider, hidden); status != http.StatusOK {
 		t.Errorf("a message to the same session from a sender that may see it is answered %d %s, want 200", status, answer)
 	}
+	rig.losesTheLog(t)
+	rig.rebuildRoutes()
+	if answer := sendThroughRoutes(t, rig.mux, taskSubagentOf(staysRuns), nil); answer.status != http.StatusServiceUnavailable {
+		t.Errorf("a message to a subagent of %s, which moved and is still registered, is answered %d %s while the log does not answer, want 503", staysRuns, answer.status, answer.raw)
+	}
 }
 
 func TestAnEdgeListenerAnswersForAHiddenSessionAsForNone(t *testing.T) {

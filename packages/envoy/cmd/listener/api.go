@@ -665,29 +665,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
-		if aliasTarget && !hasEntry && !sought.onNewPath() {
-			_, needsList := sought.withAgent(legionEntryRead{}, hold)
-			switch {
-			case needsList:
-				refuseWithoutList(w, record)
-			case sought.away.path == pathNotKnown:
-				record.refuseBusUnavailable(w, sought.away.err)
-			default:
-				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
-			}
-			return
-		}
-		if aliasTarget && !sought.onNewPath() {
-			registered, interestErr := taskSubagentRegistered(ctx, d.registry, recipientSession, targetSession)
-			if interestErr != nil {
-				record.refuseBusUnavailable(w, interestErr)
-				return
-			}
-			if !registered {
-				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
-				return
-			}
-		}
 		target := sendTarget{soughtSession: sought, sessionID: recipientSession, hasEntry: hasEntry, alias: aliasTarget, repeat: repeat}
 		wakeKey := bus.MsgIDKey(item)
 		if keep.For > 0 && target.repeat == nil && !sessionIsLive(target.state) {
@@ -720,6 +697,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if needsList {
 			refuseWithoutList(w, record)
 			return
+		}
+		if aliasTarget {
+			reached, err := d.reachesSubagent(ctx, target, targetSession)
+			if err != nil {
+				record.refuseBusUnavailable(w, err)
+				return
+			}
+			if !reached {
+				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
+				return
+			}
 		}
 		if item.Role == "" {
 			var answered bool

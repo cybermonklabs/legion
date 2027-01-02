@@ -225,7 +225,7 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 	}
 	shown := map[string][]string{
 		hiddenShownAgent: {"the agent read"},
-		shownHiddenAgent: {"the registration view", "the successors", "the interests", "the send to a task subagent"},
+		shownHiddenAgent: {"the registration view", "the successors", "the interests"},
 	}
 	registryNotOpen := func(_ *testing.T, h *hiddenTargetRig) {
 		h.deps.legionAgents = newLegionAgentRegistry(nil)
@@ -258,7 +258,8 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 	}
 	const unreadableMove, movesSeen, movesSeenThenLost = "a record of moves that does not decode", "every record of moves seen", "every record of moves seen, and then no answer"
 	const runsUnlisted = "an agent that runs on the new path before its first list is stored"
-	readsApart := map[string][]string{runsUnlisted: {shownHiddenAgent}, unreadableMove: {hiddenOnNewPath}, movesSeen: {hiddenOnNewPath, hiddenStopped}, movesSeenThenLost: {hiddenOnNewPath, hiddenStopped}}
+	const runsUnjudged = runsUnlisted + ", the agent registry not open"
+	readsApart := map[string][]string{runsUnlisted: {shownHiddenAgent}, runsUnjudged: {shownHiddenAgent}, unreadableMove: {hiddenOnNewPath}, movesSeen: {hiddenOnNewPath, hiddenStopped}, movesSeenThenLost: {hiddenOnNewPath, hiddenStopped}}
 	type fault = func(*testing.T, *hiddenTargetRig)
 	for _, state := range []struct {
 		name   string
@@ -267,7 +268,7 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		want   statuses
 	}{
 		{"no fault", nil, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
-		{"the agent registry not open", []fault{registryNotOpen}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 503, successors: 200, interests: 404, child: 404}},
+		{"the agent registry not open", []fault{registryNotOpen}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 503, successors: 200, interests: 404, child: 503}},
 		{"the agent registry without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) {
 			url, relays := h.url, []*testnats.UnansweredRelay(nil)
 			for _, id := range append([]string{noTarget}, hiddenTargets...) {
@@ -282,7 +283,7 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 			for _, relay := range relays {
 				relay.Arm(1000)
 			}
-		}}, true, statuses{send: 503, lookup: 404, view: 404, agentRead: 503, successors: 200, interests: 404, child: 404}},
+		}}, true, statuses{send: 503, lookup: 404, view: 404, agentRead: 503, successors: 200, interests: 404, child: 503}},
 		{"the session bucket without an answer", []fault{sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 404, successors: 200, interests: 404, child: 503}},
 		{"the known-session store not open", []fault{knownNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 404, successors: 503, interests: 503, child: 503}},
 		{"agent records that do not decode", []fault{func(t *testing.T, h *hiddenTargetRig) {
@@ -303,6 +304,7 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		{movesSeen, []fault{damagedMove, lookedAtMoves}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{movesSeenThenLost, []fault{damagedMove, lookedAtMoves, movesUnanswered}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{runsUnlisted, []fault{runsWithoutAList}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{runsUnjudged, []fault{runsWithoutAList, registryNotOpen}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 503, successors: 200, interests: 404, child: 503}},
 		{"no list of private projects", []fault{noList}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the agent registry not open", []fault{noList, registryNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the session bucket without an answer", []fault{noList, sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
