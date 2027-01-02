@@ -343,15 +343,26 @@ func (s *tupleStore) endStep(t *testing.T) {
 
 func (s *tupleStore) answers(t *testing.T, earlier int) []string {
 	t.Helper()
+	phase := tupleReaderClock(t, fmt.Sprintf("reader comparison components: %s cut %d", s.name, earlier))
 	labels := s.labels(t)
+	phase("load comparison labels")
 	tuples := labels.lines(s.tuples(t, s.builds.database.Pool, storetest.StatedRowsSQL))
+	phase("read tuples as the owner")
 	apart := labels.lines(s.tuplesApartFromTheirEvents(t))
 	requireTheSameLines(t, "to a reader of the open project's events alone", [2]*tupleStore{s, s}, [2][]string{tuples, apart})
+	phase("read tuples without their event")
 	unheld := labels.lines(s.tuplesApartFromTheHolder(t, storetest.SeenStatedRowsSQL))
 	for index := range unheld {
 		unheld[index] = "to one who may not see the block that holds others: " + unheld[index]
 	}
-	return slices.Concat(tuples, unheld, s.edges(t, labels), s.served(t, labels, -1), s.served(t, labels, earlier))
+	phase("read tuples without the holder")
+	edges := s.edges(t, labels)
+	phase("read reference edges and counts")
+	now := s.served(t, labels, -1)
+	phase("read current served views")
+	past := s.served(t, labels, earlier)
+	phase("read historical served views")
+	return slices.Concat(tuples, unheld, edges, now, past)
 }
 
 type heldTuple struct {
