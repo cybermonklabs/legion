@@ -85,6 +85,7 @@ type idleRigPlan struct {
 	ExitBeforeReady             bool     `json:"exitBeforeReady"`
 	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
 	WithholdRole                bool     `json:"withholdRole,omitempty"`
+	ListenerElsewhere           bool     `json:"listenerElsewhere,omitempty"`
 	ImageContract               int      `json:"imageContract,omitempty"`
 }
 
@@ -636,10 +637,12 @@ func (p *idleRigRoleProcess) run() error {
 	if err != nil {
 		return err
 	}
-	if err := p.subscribe(plan.Topics); err != nil {
-		return err
+	if !plan.ListenerElsewhere {
+		if err := p.subscribe(plan.Topics); err != nil {
+			return err
+		}
 	}
-	if !plan.WithholdRole {
+	if !plan.WithholdRole && !plan.ListenerElsewhere {
 		if err := p.claimRole(); err != nil {
 			return err
 		}
@@ -658,7 +661,9 @@ func (p *idleRigRoleProcess) run() error {
 		return err
 	}
 	go p.watchActivity()
-	end = p.unregister
+	if !plan.ListenerElsewhere {
+		end = p.unregister
+	}
 	if plan.ExitsAsReleasedInProduction {
 		go p.refreshRegistration(plan.Topics)
 		end = p.stopRefreshing
@@ -1068,7 +1073,7 @@ func (p *idleRigRoleProcess) watchActivity() {
 				fmt.Fprintf(os.Stderr, "idle rig role process: report the activity of %s: %v\n", p.session, err)
 			}
 		}
-		if planErr == nil && !plan.WithholdRole && !p.roleHeld {
+		if planErr == nil && !plan.WithholdRole && !plan.ListenerElsewhere && !p.roleHeld {
 			if err := p.claimRole(); err != nil {
 				fmt.Fprintf(os.Stderr, "idle rig role process: take the role topic of %s: %v\n", p.session, err)
 			} else {
