@@ -68,13 +68,9 @@ go_library(
         "item_blocks.go",
         "kept_counts.go",
         "kept_counts_worker.go",
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
-        "moved_items.go",
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-=======
         "link_backlink_counts.go",
         "linked_blocks.go",
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
+        "moved_items.go",
         "node_addresses.go",
         "node_edges.go",
         "node_loaders.go",
@@ -292,19 +288,11 @@ go_test(
         "refs_store_forms_owed_test.go",
         "refs_test.go",
         "refsindex_test.go",
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
         "relationship_priorities_test.go",
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-=======
         "removed_block_links_test.go",
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
         "reply_blocks_cost_test.go",
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
         "repository_use_test.go",
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-=======
         "request_role_indexes_test.go",
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
         "resolver_client_left_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",

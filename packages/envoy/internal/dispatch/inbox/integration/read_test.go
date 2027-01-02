@@ -1018,13 +1018,7 @@ func TestReadTakesAnExactStoredCountWithoutReadingTheAsksLinks(t *testing.T) {
 	linksRead := func(mode string) (rows float64, scans []explaintest.ScanRead) {
 		for _, scan := range explaintest.ScanReads(t, explaintest.ExplainBuffered(t, t.Context(), s.db.Pool, asks, mode, "json")) {
 			switch scan.Relation {
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
-			case "refs", "block_refs", "ask_block_refs", "comment_block_refs":
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-			case "refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs":
-=======
 			case "text_links":
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 				rows, scans = rows+scan.RowsRead, append(scans, scan)
 			}
 		}

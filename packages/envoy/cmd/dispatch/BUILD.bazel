@@ -2322,19 +2322,6 @@ dispatch_planted_migration_builds(
 
 # keep
 _TWOBUILD_PREVIOUS_DEDICATED = [
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-    ["TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore"],
-    ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"],
-    ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"],
-    ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"],
-    ["TestTwoBuildsPassMessagesBothWays"],
-=======
-    ["TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore"],
-    ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"],
-    ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"],
-    ["TestTwoBuildsPassMessagesBothWays"],
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
     [
         "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
         "TestTwoBuildsAnswerQuestionsInTurnAsTheOlderAlone",
@@ -2345,16 +2332,9 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
     ],
     [
         "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
-        "TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole",
-    ],
-    [
-        "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
         "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
     ],
-    [
-        "TestTwoBuildsPassMessagesBothWays",
-        "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
-    ],
+    ["TestTwoBuildsPassMessagesBothWays"],
     ["TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone"],
     [
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",

@@ -613,13 +613,7 @@ func changeRemovalDocument(t *testing.T, run *upkeepRemovalBuilds, writer *dispa
 
 func returnRemovalDocument(t *testing.T, run *upkeepRemovalBuilds, writer *dispatchProcess, document, first, second, incoming string, serving ...*dispatchProcess) {
 	t.Helper()
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
-	waitForRemovalDocument(t, run.database, document, deleteFromExcerptDoc(t, writer, document, []map[string]any{
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-	waitForRemovalDocument(t, run.database, document, editExcerptDoc(t, writer, document, []map[string]any{
-=======
-	waitForRemovalDocument(t, run.database, document, editDoc(t, writer, document, []map[string]any{
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
+	waitForRemovalDocument(t, run.database, document, deleteFromDoc(t, writer, document, []map[string]any{
 		{"op": "delete", "block": second},
 		{"op": "replace", "find": "A newly indexed passage.", "with": "The returned passage."},
 	}, "Return the passage"))
@@ -646,13 +640,7 @@ func deleteRemovalSections(t *testing.T, run *upkeepRemovalBuilds, writer *dispa
 		deletes = append(deletes, map[string]any{"op": "delete", "block": passage}, map[string]any{"op": "delete", "block": heading})
 	}
 	requireRemovalStoredAndQueued(t, run.database, "document_block", windows[0], windows[1])
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
-	waitForRemovalDocument(t, run.database, document, deleteFromExcerptDoc(t, writer, document, deletes, "Delete both sections"))
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-	waitForRemovalDocument(t, run.database, document, editExcerptDoc(t, writer, document, deletes, "Delete both sections"))
-=======
-	waitForRemovalDocument(t, run.database, document, editDoc(t, writer, document, deletes, "Delete both sections"))
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
+	waitForRemovalDocument(t, run.database, document, deleteFromDoc(t, writer, document, deletes, "Delete both sections"))
 	requireNoRemovalWindows(t, run.database, "document_block", windows...)
 	requireRemovalDocumentStates(t, run, document, nil, serving...)
 
