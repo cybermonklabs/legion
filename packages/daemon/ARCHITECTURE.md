@@ -798,9 +798,23 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Its `held` list shows each held outbox row, its kind, issue, claim where present, and the seconds it has waited.
   The `waitsOn` list can show pending stops left by an earlier daemon.
   The daemon logs `pause: the project is paused` with the pause, who paused and the reason.
-  Against a daemon process that has run no release, `legion project release` answers 409 `PROJECT_PAUSED` during Pause, including a dry run, without recording a release or deleting a pod.
-  The refusal names the pause that stands.
-  A daemon process that has already run a release answers with the view of that release instead, paused or not.
+  `legion project release` runs during Pause, and a pause can begin during a release.
+  Neither ends the other, and a pause that begins during a release stops no role that the release waits for.
+
+- A project release holds the project's starts until it finishes, also across a restart of the daemon.
+  A boot that finds the newest release unfinished holds the starts before it restores the first claim, and then goes on with that release under its id, its bound and its recorded result (`carryOn`, `internal/daemon/projectrelease.go`).
+  It stops the claims that still run and takes each Sandbox that stands, those the release had left included.
+  A Sandbox that the result names and the cluster no longer holds counts as deleted, except where the boot read a claim of it as running before the daemon watched the cluster: the result then names it as left, and so does a later boot of the same release.
+  Such a boot makes no image probe, because the probe makes a pod of the project.
+  A boot ends only a release that has finished, or one that a newer release followed.
+  While a release runs, Resume answers 409 `PROJECT_RELEASING` and the pause stands.
+  Neither a release's finish nor a boot ends the pause, so a project that the operator paused before its release finished starts nothing until Resume.
+  `legion project release --pause <id>` starts the release only if that pause is the operator's open pause.
+  Otherwise it answers 409 `PROJECT_PAUSE_MISMATCH` and records, stops and deletes nothing.
+  A controller's pause does not match, because it lets the controller start in the cluster that the release empties.
+  The release's start and Resume each run under the exclusive tree lock, so the one that commits second reads the other.
+  A daemon process runs one release, and answers each later request with that release, paused or not.
+  A request that names a pause under which that release did not finish is answered 409 `PROJECT_RELEASE_ALREADY_RAN` instead, because the agents that the release stopped may run again.
 
 - On upgrade, a pending `pause_stop` row from an earlier daemon is cancelled without stopping the role.
   The daemon logs `outbox pause stop ended its stop row` for such a row, with its cancellation.
