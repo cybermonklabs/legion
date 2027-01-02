@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"testing"
@@ -137,7 +138,7 @@ func sameEndsWithALink(t *testing.T, order string, rest []rootEdit, part int) {
 	t.Helper()
 	turn := slices.Index(slices.Sorted(maps.Keys(readOrders)), order)
 	for i, history := range rootHistories {
-		if i%historyParts != part-1 {
+		if i%historyParts != part-1 || os.Getenv("I1_ROW") != fmt.Sprintf("%d.%d", turn, i) {
 			continue
 		}
 		edits := []rootEdit{linkUnderALiveTree, unlink}

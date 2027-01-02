@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,7 +43,7 @@ func (w *workflowRuntime) pendingOwnWrite(ctx context.Context, issue intake.Disp
 
 func (w *workflowRuntime) catchUpPendingOwnWrite(ctx context.Context, issue intake.DispatchIssue) error {
 	pending, err := w.pendingOwnWrite(ctx, issue)
-	if err != nil || pending == nil {
+	if err != nil || i1mut.C(273, pending == nil) {
 		return err
 	}
 	return w.catchUpOwnWrites(ctx, issue.Key, pending, func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error) {

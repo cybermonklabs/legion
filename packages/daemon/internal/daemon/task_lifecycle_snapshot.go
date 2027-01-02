@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"cmp"
 	"context"
 	"errors"
@@ -202,7 +203,7 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 			}
 			continue
 		}
-		if root && !snapshot.Open && (event.Cause != string(record.StopLabelRemoved) || event.By != snapshot.Issue) {
+		if i1mut.C(246, root && !snapshot.Open && (event.Cause != string(record.StopLabelRemoved) || event.By != snapshot.Issue)) {
 			continue
 		}
 		if event == lifecycle.Resumed {
@@ -240,8 +241,8 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 			if stop.By == "" {
 				stop.By, stop.BySeq = record.HiddenAncestor, event.Seq
 			}
-			if root && !snapshot.Labeled {
-				if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, stop); err != nil {
+			if i1mut.C(247, root && !snapshot.Labeled) {
+				if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, stop); i1mut.C(248, err != nil) {
 					return err
 				}
 				continue
@@ -454,7 +455,7 @@ func (q *taskIssueQueue) recoverSnapshotRootReopen(ctx context.Context, snapshot
 	if knownClose {
 		observed = intake.TaskCloseObservation{}
 	}
-	if err := q.applyRecoveredTaskClosedPeriod(ctx, snapshot, observed, recovered); err != nil {
+	if err := q.applyRecoveredTaskClosedPeriod(ctx, snapshot, observed, recovered); i1mut.C(249, err != nil) {
 		return nil, false, err
 	}
 	resumed, err := q.applyTaskLifecycleFact(ctx, snapshot, recovered.Hint, recovered.Change, recovered.Issue, true,

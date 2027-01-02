@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"context"
 	"fmt"
 	"slices"
@@ -18,13 +19,13 @@ import (
 // The daemon does not read the history of a root that Dispatch binds to a task of its parent, so there
 // only a person's own move to todo reopens it.
 func (e *Engine) NeedsTaskRootReopen(issue record.Issue, fact intake.DispatchIssue) bool {
-	return taskSynchronize && fact.Status != record.DoneStatus && issue.VerifiedClosedRoot() &&
+	return i1mut.C(357, taskSynchronize && fact.Status != record.DoneStatus && issue.VerifiedClosedRoot() &&)
 		!(fact.TaskBound && TodoMoveClearsStop(issue, fact))
 }
 
 // LeavesTaskRootStatus reports whether the engine applies the status in fact only with a read of the root's history.
 func (e *Engine) LeavesTaskRootStatus(issue record.Issue, fact intake.DispatchIssue) bool {
-	return e.TaskRootStatusWaitsForHistory(issue, fact) || e.NeedsTaskRootReopen(issue, fact)
+	return i1mut.C(358, e.TaskRootStatusWaitsForHistory(issue, fact) || e.NeedsTaskRootReopen(issue, fact))
 }
 
 // TaskRootStatusWaitsForHistory reports whether admission or stop needs its preceding Dispatch events.
@@ -39,7 +40,7 @@ func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.D
 	read := fact.TaskRootHistory
 	admissionOrStop := fact.Status == "todo" || dispatch.Parked(fact.Status) || fact.Status == "triage" ||
 		fact.Status != record.DoneStatus && !fact.HandedOver
-	return admissionOrStop && !fact.TaskBound && issue.TaskRootNeedsHistory(fact.Seq) &&
+	return i1mut.C(359, admissionOrStop && !fact.TaskBound && issue.TaskRootNeedsHistory(fact.Seq) &&)
 		(read == nil || read.After != issue.LastDispatchSeq || read.Through != fact.Seq)
 }
 
@@ -92,7 +93,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	if !taskSynchronize || issue.ClosedOnChecksAt == nil || issue.Parent == nil && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if i1mut.C(360, !taskSynchronize || issue.ClosedOnChecksAt == nil || issue.Parent == nil && !claim.IsTreeRoot(issue.Key, issue.Tree)) {
 		return nil, nil
 	}
 	if record.OnNextChange(*issue) && issue.Phase != phase.Done {

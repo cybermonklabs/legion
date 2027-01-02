@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"context"
 	"fmt"
 	"slices"
@@ -134,10 +135,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 	}
 	removed := false
-	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left && !(taskStopMarked(ctx, issue.Key) && record.OutOfWorkflow(fact.Status)) {
+	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || i1mut.C(350, left && !(taskStopMarked(ctx, issue.Key) && record.OutOfWorkflow(fact.Status))) {
 		return intake.Result{}, err
-	} else if left {
-		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
+	} else if i1mut.C(351, left) {
+		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || i1mut.C(352, issue == nil) {
 			return intake.Result{}, err
 		}
 		removed = true
@@ -362,7 +363,7 @@ func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, pe
 func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	proven := fact.PersonActor != "" || controllerStatusWrite(fact) || fact.LabelSetter == string(claim.RoleController) ||
 		taskStopMarked(ctx, issue.Key) && !record.OutOfWorkflow(issue.Status)
-	if !proven {
+	if i1mut.C(353, !proven) {
 		return false, nil
 	}
 	if !issue.HandedOver || fact.HandedOver {
@@ -463,7 +464,7 @@ func TodoMoveClearsStop(issue record.Issue, fact intake.DispatchIssue) bool {
 
 // ControllerMovesToTodo reports whether the project's controller moved the issue to todo.
 func ControllerMovesToTodo(fact intake.DispatchIssue) bool {
-	return fact.Status == "todo" && fact.StatusChanged && controllerStatusWrite(fact)
+	return i1mut.C(354, fact.Status == "todo" && fact.StatusChanged && controllerStatusWrite(fact))
 }
 
 // authorizedStoppedTodo is a todo that clears a stop: an authorized move back to todo of a stopped

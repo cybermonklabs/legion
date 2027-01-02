@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -525,8 +526,8 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		labelledTriageRoot := fact.LabelledTriageRoot()
 		switch {
 		case records[summary.Key] != nil || fact.Status == "todo":
-			if recorded := records[summary.Key]; recorded != nil {
-				if fact, err = w.readTaskBinding(ctx, w.taskSnapshotOnce(fact.Key), fact, *recorded); err != nil {
+			if recorded := records[summary.Key]; i1mut.C(274, recorded != nil) {
+				if fact, err = w.readTaskBinding(ctx, w.taskSnapshotOnce(fact.Key), fact, *recorded); i1mut.C(275, err != nil) {
 					w.log.Warn("could not read whether a task binds the listed root; its status waits for the next read", "issue", fact.Key, "error", err)
 				}
 			}
@@ -546,7 +547,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 				if err != nil {
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
-				if todo.move == 0 && listingReadmits(*recorded, fact) {
+				if i1mut.C(276, todo.move == 0 && listingReadmits(*recorded, fact)) {
 					w.log.Info("workflow: a listing re-admits no issue whose Dispatch event log proves no move back to todo; the retry after the boot reads it again",
 						"issue", summary.Key, "listed", summary.LastSeq, "recorded", recorded.LastDispatchSeq)
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
@@ -642,25 +643,25 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 }
 
 func attributeListedChange(fact *intake.DispatchIssue, change *intake.StatusChange) {
-	if change == nil {
+	if i1mut.C(277, change == nil) {
 		return
 	}
 	fact.DaemonActor = change.DaemonActor
 	fact.CancelledCloseSeq = change.CancelledCloseSeq
 	fact.FoldedCloseSeq = change.FoldedCloseSeq
-	if change.Actor.Person() {
+	if i1mut.C(278, change.Actor.Person()) {
 		fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
 	}
-	if change.Actor.Kind == "session" && !change.DaemonActor {
+	if i1mut.C(279, change.Actor.Kind == "session" && !change.DaemonActor) {
 		fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
-		if change.Parks {
+		if i1mut.C(280, change.Parks) {
 			fact.StatusMoveSeq = change.Seq
 		}
 	}
-	if change.Requester != "" {
+	if i1mut.C(281, change.Requester != "") {
 		fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
 	}
-	if change.Parks {
+	if i1mut.C(282, change.Parks) {
 		fact.ParkSeq = change.Seq
 	}
 }
