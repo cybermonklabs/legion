@@ -56,6 +56,10 @@ LISTENERS = {
     "server_group_move_leader_stops_test": "//packages/envoy/cmd/listener:listener_test_short_session_ack",
 }
 
+OUTAGE_CASES |= {"rstop_%d" % i: "TestAMoveHoldsWhenAReplicaStops" for i in range(1, 8 + 1)}
+
+LISTENERS |= {"rstop_%d" % i: label for target, label in LISTENERS.items() if OUTAGE_CASES[target] == "TestAMoveHoldsWhenAReplicaStops" for i in range(1, 8 + 1)}
+
 # keep
 SIDES_CASES = {
     "server_group_moves_without_a_listener_test": "TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain",
