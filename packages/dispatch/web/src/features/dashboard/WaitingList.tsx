@@ -252,17 +252,32 @@ const WAITING_ITEM = "[data-waiting-item]";
  *  (a take-back reopens it), the focus goes to that question's first option. */
 function useFocusOnReopened(
   shown: readonly WaitingItem[],
-  section: { readonly current: HTMLElement | null }
-): void {
+  section: { readonly current: HTMLElement | null },
+  heading: { readonly current: HTMLHeadingElement | null }
+): (from?: WaitingItem) => void {
   const focusedItem = useRef<string | undefined>(undefined);
+  const waitingForOptions = useRef<MutationObserver | undefined>(undefined);
   useEffect(() => {
+    const stopWaiting = () => {
+      waitingForOptions.current?.disconnect();
+      waitingForOptions.current = undefined;
+    };
     const heard = (event: Event) => {
+      stopWaiting();
       const item =
-        event.target instanceof Element ? event.target.closest<HTMLElement>(WAITING_ITEM) : null;
-      focusedItem.current = item?.dataset.waitingItem;
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>(WAITING_ITEM)?.dataset.waitingItem
+          : undefined;
+      if (event.type === "focusin") focusedItem.current = item;
+      else if (item !== focusedItem.current) focusedItem.current = undefined;
     };
     document.addEventListener("focusin", heard);
-    return () => document.removeEventListener("focusin", heard);
+    document.addEventListener("pointerdown", heard, true);
+    return () => {
+      document.removeEventListener("focusin", heard);
+      document.removeEventListener("pointerdown", heard, true);
+      stopWaiting();
+    };
   }, []);
   useLayoutEffect(() => {
     const was = focusedItem.current;
@@ -270,12 +285,35 @@ function useFocusOnReopened(
     focusedItem.current = undefined;
     const reopened = shown.find((item) => item.kind === "question" && was === `thread-${item.id}`);
     const active = document.activeElement;
-    if (reopened === undefined || (active !== null && active !== document.body)) return;
-    focusFirstOption(
-      section.current?.querySelector(`[data-waiting-item="${CSS.escape(itemKey(reopened))}"]`) ??
-        null
-    );
+    if (
+      reopened?.kind !== "question" ||
+      (active !== null && active !== document.body && active !== heading.current)
+    ) {
+      return;
+    }
+    const region = section.current;
+    const row = region?.querySelector(`[data-waiting-item="${CSS.escape(itemKey(reopened))}"]`);
+    if (region === null || row == null || focusFirstOption(row) || !reopened.ask.options?.length) {
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      if (!region.contains(row) || focusFirstOption(row)) {
+        observer.disconnect();
+        if (waitingForOptions.current === observer) waitingForOptions.current = undefined;
+      }
+    });
+    waitingForOptions.current?.disconnect();
+    waitingForOptions.current = observer;
+    observer.observe(region, { childList: true, subtree: true });
   });
+  return (from) => {
+    const stop = heading.current;
+    if (stop === null) return;
+    stop.focus({ preventScroll: true });
+    if (from?.kind === "thread" && document.activeElement === stop) {
+      focusedItem.current = itemKey(from);
+    }
+  };
 }
 
 export function WaitingList({
@@ -336,7 +374,7 @@ export function WaitingList({
   useLayoutEffect(() => {
     committed.current = shown;
   });
-  useFocusOnReopened(shown, section);
+  const focusWaiting = useFocusOnReopened(shown, section, heading);
   const holdRowsThrough = useEffectEvent(holdThroughPress);
   useLayoutEffect(() => {
     const row = focusedRow.current;
@@ -360,7 +398,6 @@ export function WaitingList({
       stopWatching();
     };
   }, [held]);
-  const focusWaiting = () => heading.current?.focus({ preventScroll: true });
   const releaseReply = (item: WaitingItem) => {
     setEditing((current) =>
       current?.item.id === item.id && current.issue === issue?.key && current.viewer === viewer
@@ -433,7 +470,7 @@ export function WaitingList({
                           ),
                         finish: () => finishReply(item),
                         leave: (focused) => {
-                          if (focused) focusWaiting();
+                          if (focused) focusWaiting(item);
                           releaseReply(item);
                         },
                       }
