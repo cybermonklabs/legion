@@ -1145,7 +1145,6 @@ func main() {
 		store.WithReaperCounters(checkCounters.reaper()),
 		store.WithInterestStaleBound(listenerListStaleBound),
 		store.WithUnreadableSubjects(unreadableSubjects),
-		store.WithHolderMarkers(client),
 		store.WithInterestScanIdleTimeout(listenerInterestScanIdle),
 		store.WithServiceSince(func() time.Time {
 			if l := podLease.Load(); l != nil {
@@ -1153,6 +1152,9 @@ func main() {
 			}
 			return time.Time{}
 		})}
+	if !cfg.HostListener {
+		registryOptions = append(registryOptions, store.WithHolderMarkers(client))
+	}
 	if deliveryLease != nil {
 		registryOptions = append(registryOptions, store.WithSharedRenewalFailures(consumer))
 	}

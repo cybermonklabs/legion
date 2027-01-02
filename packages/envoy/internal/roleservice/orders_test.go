@@ -89,7 +89,9 @@ func firstProblem(t *testing.T, plant planted, part, parts uint64) (seed uint64,
 
 // The bucket of the leases is lost while acts are under way, and it is there again at once. One wrong order is
 // accepted: an act read the lease before the loss and writes after it, so the epoch can be below one that was answered
-// before. An operator who waits 30 seconds before they make the bucket again excludes that too, since no act lasts longer.
+// before. The read of the lease right after the read of the holder's last mark only checks that the lease has the
+// revision that the act read before, and a lost bucket passes that check, so such an act still read before the loss.
+// An operator who waits 30 seconds before they make the bucket again excludes that too, since no act lasts longer.
 func TestTheLeasesAreLostUnderWay(t *testing.T) {
 	const parts = 10
 	var seen lossUnderWay
@@ -383,6 +385,7 @@ type act struct {
 	client  *client
 	receipt *native.RoleReceiptRequest
 	readAt  int
+	last    string
 	ended   func()
 	over    atomic.Bool
 }
@@ -633,9 +636,13 @@ func (r *orders) mailbox() string {
 }
 
 func (r *orders) noting(by *act, call storetest.Call, do func() error) error {
+	last := by.last
+	by.last = call.Name
 	switch call.Name {
 	case "Leases.Read":
-		by.readAt = r.step
+		if last != "Holders.Last" {
+			by.readAt = r.step
+		}
 	case "Leases.Write":
 		return r.notingLease(by, do)
 	case "Outcomes.Write":

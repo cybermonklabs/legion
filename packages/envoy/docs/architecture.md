@@ -3891,6 +3891,10 @@ and the give-up time is 10 s later again, for the clocks.
 A claim write that loses its compare-and-swap stores a settling marker that names the holder that stands.
 A renewal, a hand-back, an epoch raise and a claim by the session that already holds the role
 store no marker.
+A host's listener stores no marker:
+the sessions of its host share its grant, which refuses the marker's subject as it refuses the takeover record.
+So after a change of holder through a host's listener the last marker can name another session than the holder,
+and a review send answers as below until that marker's give-up time has passed.
 A review send (`ReviewSendPath`) reads the role's last marker before it looks up the holder,
 for a role the listener serves and for one the role service serves.
 When a marker exists and names another session than the holder the lookup found,

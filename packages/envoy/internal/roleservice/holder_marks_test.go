@@ -111,6 +111,7 @@ func holderChanges() []holderChange {
 		{"the end of a lease whose holder went 30 days ago", func(s *passScene) uint64 {
 			epoch := claimed(s)
 			s.world.Gone(sessionA, "p")
+			s.world.Pass(2 * time.Minute)
 			s.pass()
 			s.world.Pass(30 * day)
 			return epoch
@@ -188,6 +189,7 @@ func TestAWriteThatKeepsTheHolderIsNotMarked(t *testing.T) {
 		}, func(s *passScene, e *roleservice.Engine) string { return fmt.Sprint(e.Pass(s.Context())) }, "<nil>"},
 		{"the time at which the holder went", func(s *passScene) {
 			s.world.Gone(sessionA, "p")
+			s.world.Pass(2 * time.Minute)
 		}, func(s *passScene, e *roleservice.Engine) string { return fmt.Sprint(e.Pass(s.Context())) }, "<nil>"},
 	} {
 		t.Run(row.what, func(t *testing.T) {
