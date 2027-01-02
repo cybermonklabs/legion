@@ -17,6 +17,7 @@ export function composerFirst(order: ThreadOrder): boolean {
 export interface ThreadLayoutOptions<Reply> {
   readonly collapse: boolean;
   readonly keepFrom?: string | undefined;
+  readonly open?: string | undefined;
   readonly order: ThreadOrder;
   readonly replies: readonly Reply[];
   readonly unread?: ReadonlySet<string>;
@@ -33,6 +34,7 @@ const NOTHING: readonly never[] = [];
 export function threadLayout<Reply extends { readonly id: string }>({
   collapse,
   keepFrom,
+  open,
   order,
   replies,
   unread,
@@ -42,7 +44,8 @@ export function threadLayout<Reply extends { readonly id: string }>({
   while (
     foldedCount < foldable &&
     unread?.has(replies[foldedCount].id) !== true &&
-    replies[foldedCount].id !== keepFrom
+    replies[foldedCount].id !== keepFrom &&
+    replies[foldedCount].id !== open
   ) {
     foldedCount += 1;
   }

@@ -513,7 +513,7 @@ describe("the boxes and the send (R9, R11)", () => {
         };
         await stopSend(
           client,
-          ["threads-comment-edit", id],
+          ["comment-edit", id],
           sentRequest(BODY, null, { edit, owner: { issueKey: KEY, kind: "issue" } }),
           [saveCommentBody]
         );

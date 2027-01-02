@@ -1,7 +1,8 @@
 import type { CommentWithTrees, IssueDetails } from "@legion/contracts";
-import { type MutationKey, type QueryKey, useQuery } from "@tanstack/react-query";
+import { type MutationKey, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { readAfterOwnEdit } from "../../../api/corrected-post";
 import { askThreadQuery, whoAmIQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { takesText } from "../../../hooks/keymap";
@@ -10,6 +11,7 @@ import { useSending } from "../../../hooks/useSending";
 import { placeInView } from "../../../lib/readers-place";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
+import { CommentEditor } from "../../conversation/CommentEdit";
 import { agentThreadOf, type ReplyTarget } from "../../conversation/composer-model";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
 import { threadMentionFailures } from "../../inbox/ThreadMentionFailures";
@@ -22,7 +24,7 @@ import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
-import { CommentBox, CommentEditBox } from "./CommentBox";
+import { CommentBox } from "./CommentBox";
 import { depthStyle, ENTRY_INDENT, EntryActs, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { nodeLink, type ThreadRecord } from "./thread-records";
@@ -91,6 +93,7 @@ export function OpenedRecord({
 }): ReactNode {
   const names = useRowNames(issue.project, [record]);
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState<OpenBox>();
   const article = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -191,12 +194,20 @@ export function OpenedRecord({
           ? {
               edit: (
                 <div {...authorText} data-thread-edit={post.id} ref={editBoxLeft}>
-                  <CommentEditBox
+                  <CommentEditor
                     body={post.body}
+                    box="threads-comment-edit"
                     id={post.id}
-                    inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}
-                    issueKey={issue.key}
                     onLeave={leaveEdit}
+                    owner={{ issueKey: issue.key, kind: "issue" }}
+                    palette="page"
+                    saveEdit={async (comment, save) => {
+                      const saved = await save();
+                      await readAfterOwnEdit(queryClient, ["comments", issue.key], comment);
+                      if (record.kind === "ask" || ("ask_id" in post && post.ask_id !== null))
+                        await queryClient.invalidateQueries({ queryKey: ["asks", issue.key] });
+                      return saved;
+                    }}
                   />
                 </div>
               ),

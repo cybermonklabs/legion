@@ -57,22 +57,6 @@ export function composerOwner(owner: MarginOwner): ComposerOwner {
     : { artifactId: owner.artifactId, kind: "artifact", project: owner.project };
 }
 
-export function useMarginCommentEdit(editComment: SaveCommentEdit) {
-  const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
-  const onEdit = useCallback<SaveCommentEdit>(
-    async (id, save) => {
-      setSavingCommentEditId(id);
-      try {
-        return await editComment(id, save);
-      } finally {
-        setSavingCommentEditId(undefined);
-      }
-    },
-    [editComment]
-  );
-  return { onEdit, savingCommentEditId };
-}
-
 export function useMarginOwner(): MarginOwner | undefined {
   const { pathname, search } = useLocation();
   const newPage = useIssuePageChoice()[0] === "outline";
