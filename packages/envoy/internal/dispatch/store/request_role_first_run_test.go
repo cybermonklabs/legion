@@ -74,7 +74,8 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_search_items(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table ", "public.dispatch_person_words_event_keys(", "public.table_copies"}, func(made string) bool {
 				return strings.Contains(migration.SQL, made)
 			})
-			if migration.Version > lastOfOpenRole && !rests && !strings.Contains(migration.Name, "_direct_post_") && !strings.Contains(migration.Name, "_direct_posts_fill") {
+			if migration.Version > lastOfOpenRole && !rests && !strings.Contains(migration.Name, "_direct_post_") && !strings.Contains(migration.Name, "_direct_posts_fill") &&
+				!strings.Contains(migration.Name, "_comments_keep_message_rules") {
 				others = append(others, migration.Version)
 			}
 		}

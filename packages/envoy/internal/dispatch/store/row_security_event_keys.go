@@ -28,7 +28,7 @@ var eventKeyReads = []eventKeyRead{
           jsonb_path_query_array(t.payload, '$.approval.artifact_id')) ?| document_ids`)},
 	{"dispatch_comment_created_event_keys", "comment_ids text[]", "text[]", eventsWhere(`t.type = 'comment.created'
      and t.payload->>'id' = any(comment_ids)`)},
-	{"dispatch_comment_state_event_keys", "comment_ids text[]", "text[]", eventsWhere(`t.type in ('comment.created', 'comment.answered', 'comment.edited', 'comment.deleted', 'comment.resolved', 'comment.reopened', 'comment.anchor_refreshed', 'suggestion.accepted', 'suggestion.rejected')
+	{"dispatch_comment_state_event_keys", "comment_ids text[]", "text[]", eventsWhere(`t.type in ` + eventsWithAComment + `
      and t.payload->>'id' = any(comment_ids)`)},
 	{"dispatch_comment_receipt_event_keys", "comment_ids text[]", "text[]", eventsWhere(`t.type = 'comment.delivery'
      and t.payload->>'comment_id' = any(comment_ids)`)},

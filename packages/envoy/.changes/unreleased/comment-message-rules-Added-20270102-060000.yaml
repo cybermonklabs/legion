@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A comment that Dispatch writes itself keeps the rule of the message it replaces, and so does the event of an
+  answer in a conversation with an agent: it is for who reads the post that it answers.
+  The key fill gives both to the rows from before. Only if it has begun and there is such a row, it waits until an operator lets it go on.
+time: 2027-01-02T02:25:00Z
+custom:
+  Issue: INFRA-10019

@@ -171,7 +171,8 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 // A row that keeps a key on purpose is not owed, so a count of 0 says nothing of these:
 //   - A row that its writer places keeps the placement that it stored: what an agent wrote before its session had a
 //     project stays the agent's own, though the session has one now.
-//   - Copied text keeps the projects of the text at the time of the copy, and of the agent that wrote it.
+//   - Copied text keeps the projects of the text at the time of the copy, and of the agent that wrote it. Only the mark for
+//     readers of every project is owed to it where the text got that mark later.
 //   - A row whose source is missing keeps its mark, and so does a row of the command bar that nobody can place.
 func (l RowSecurityList) KeysOwedSQL(name string) (string, error) {
 	table, found := l[name]

@@ -38,6 +38,11 @@ type keyFill struct {
 	writes     []string
 	render     func(RowSecurityList) (string, error)
 	waitsFor   func(*Store, context.Context) (string, error)
+
+	// twice runs the statement of a step again in the transaction of its batch. A row whose keys were whole gets a further
+	// source there. Where that source is closed, the stamp leaves the row without keys, which every full member reads, and
+	// closes a row without keys. So the second run closes the row before anybody sees it.
+	twice bool
 }
 
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
@@ -711,6 +716,11 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			}
 			if !followed {
 				err = tx.QueryRow(ctx, statement, first, past).Scan(&stale, &guard.changed, &guard.strayed)
+				if err == nil && fill.twice && guard.changed != 0 {
+					var owed, written, strayed int64
+					err = tx.QueryRow(ctx, statement, first, past).Scan(&owed, &written, &strayed)
+					guard.changed, guard.strayed = guard.changed+written, guard.strayed+strayed
+				}
 				return stale, err
 			}
 			passed = past

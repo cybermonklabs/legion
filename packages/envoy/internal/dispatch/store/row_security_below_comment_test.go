@@ -16,19 +16,22 @@ var belowAComment = map[string]struct {
 	post   string
 	where  string
 }{
-	"comment_block_state":     {nil, "comment_id", ofComment},
-	"comment_block_texts":     {nil, "comment_id", ofComment},
-	"comment_blocks":          {map[string]any{"position": 1}, "comment_id", ofComment},
-	"comment_deliveries":      {map[string]any{"target": "role:tester", "attempt": 1, "delivery": "btw", "state": "sent"}, "comment_id", ofComment},
-	"comment_fallback_copies": {map[string]any{"target": "role:tester"}, "comment_id", ofComment},
-	"comment_mentions":        {map[string]any{"delivery": "btw"}, "comment_id", ofComment},
-	"comment_thread_follows":  {nil, "comment_id", ofComment},
-	"item_person_mentions":    {map[string]any{"login": "dave"}, "comment_id", ofComment},
-	"post_body_history":       {nil, "comment_id", ofComment},
-	"delivery_intents":        {map[string]any{"post_kind": "comment", "reason": "mention", "state": "sent", "delivery": "btw"}, "post_id", ofPost},
-	"kept_delivery_expiries":  {map[string]any{"post_kind": "comment"}, "post_id", ofPost},
-	"search_text_versions":    {map[string]any{"kind": "comment", "body_from": "event"}, "id", ofKind},
-	"user_threads":            {map[string]any{"kind": "comment", "login": "dave"}, "thread_id", "thread_id = $1::uuid"},
+	"comment_acceptances":                 {nil, "comment_id", ofComment},
+	"comment_block_state":                 {nil, "comment_id", ofComment},
+	"comment_block_texts":                 {nil, "comment_id", ofComment},
+	"comment_blocks":                      {map[string]any{"position": 1}, "comment_id", ofComment},
+	"comment_deliveries":                  {map[string]any{"target": "role:tester", "attempt": 1, "delivery": "btw", "state": "sent"}, "comment_id", ofComment},
+	"comment_fallback_copies":             {map[string]any{"target": "role:tester"}, "comment_id", ofComment},
+	"comment_mentions":                    {map[string]any{"delivery": "btw"}, "comment_id", ofComment},
+	"comment_send_request_keys":           {nil, "comment_id", ofComment},
+	"comment_thread_follows":              {nil, "comment_id", ofComment},
+	"user_agent_comment_thread_dismissed": {nil, "comment_id", ofComment},
+	"item_person_mentions":                {map[string]any{"login": "dave"}, "comment_id", ofComment},
+	"post_body_history":                   {nil, "comment_id", ofComment},
+	"delivery_intents":                    {map[string]any{"post_kind": "comment", "reason": "mention", "state": "sent", "delivery": "btw"}, "post_id", ofPost},
+	"kept_delivery_expiries":              {map[string]any{"post_kind": "comment"}, "post_id", ofPost},
+	"search_text_versions":                {map[string]any{"kind": "comment", "body_from": "event"}, "id", ofKind},
+	"user_threads":                        {map[string]any{"kind": "comment", "login": "dave"}, "thread_id", "thread_id = $1::uuid"},
 }
 
 // plantBelowAComment stores the table's row below the comment, stamped as the schema of that moment stamps it. project is the

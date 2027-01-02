@@ -55,7 +55,8 @@ type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Durati
 //
 // keyFills lists the steps of the key fill in the order in which they run. A migration that opens a step again, which sets
 // the step's done_at back or changes what the step writes, sets paused = true in key_fill_control if the fill has begun,
-// because a server of the release before would walk the step by its old rule. A migration that only adds a step pauses
+// because a server of the release before would walk the step by its old rule. One that finds a stored row which such a walk
+// would pass by pauses the fill wherever it is, and leaves a pause that stands. A migration that only adds a step pauses
 // nothing. It inserts the step's row in key_fills, with the name alone, so that no server takes the fill for done before
 // that step has ended. After the fill has ended key_fill_control is not paused, because the walk of later session tuple
 // marks needs that, so the servers of a release that adds a step can begin it without supervision. A release that takes a
