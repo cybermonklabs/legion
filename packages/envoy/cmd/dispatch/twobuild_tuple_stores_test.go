@@ -154,7 +154,6 @@ func openTupleStores(t *testing.T) tupleStores {
 	t.Helper()
 	build := openPreviousBuild(t)
 	current := twoBuildCurrentBeside(t, build)
-	dispatchSlots.reserve(t, 2)
 	open, closed := uniqueProjectKey(t, "TUP"), uniqueProjectKey(t, "TUQ")
 	var stores tupleStores
 	for index, binary := range []twoBuildExecutable{build.executable(), current} {
@@ -162,6 +161,7 @@ func openTupleStores(t *testing.T) tupleStores {
 		requireEarlierBuildFirst(t, builds.database, build.commit)
 		stores[index] = &tupleStore{builds: builds, open: open, closed: closed}
 	}
+	dispatchSlots.reserve(t, 2)
 	settings := map[string]string{blockIndexWakeSetting: "1", "DISPATCH_TEST_SETTLE_DELAY": "100ms"}
 	stores[0].process = stores[0].builds.launchPrevious(t, maps.Clone(settings))
 	stores[1].builds.b = stores[1].builds.launchCurrent(t, stores[1].builds.databaseURL(t), maps.Clone(settings))
@@ -219,21 +219,36 @@ func (s tupleStores) settledStep(t *testing.T, what string, write func(*tupleSto
 func (s tupleStores) compare(t *testing.T, what string) {
 	t.Helper()
 	var answers [2][]string
-	for index, held := range s {
+	s.readBoth(t, "after the step "+what, func(t *testing.T, index int, held *tupleStore) {
 		held.endStep(t)
 		answers[index] = held.answers(t, len(held.cuts)-2)
-	}
+	})
 	requireTheSameLines(t, "after the step "+what, s, answers)
+}
+
+func (s tupleStores) readBoth(t *testing.T, when string, read func(t *testing.T, index int, held *tupleStore)) {
+	t.Helper()
+	var both sync.WaitGroup
+	for index, held := range s {
+		both.Go(func() {
+			// Not parallel: a parallel subtest gives this test's place under -test.parallel to a test that waits for one.
+			t.Run(when+", the store of the "+held.name, func(t *testing.T) { read(t, index, held) })
+		})
+	}
+	both.Wait()
+	if t.Failed() {
+		t.FailNow()
+	}
 }
 
 func (s tupleStores) requireOnePast(t *testing.T) {
 	t.Helper()
 	var past [2][]string
-	for index, held := range s {
+	s.readBoth(t, "at the end of each step", func(t *testing.T, index int, held *tupleStore) {
 		for cut := range held.cuts {
 			past[index] = append(past[index], held.served(t, held.labels(t), cut)...)
 		}
-	}
+	})
 	requireTheSameLines(t, "at the end of each step, read after the last", s, past)
 }
 

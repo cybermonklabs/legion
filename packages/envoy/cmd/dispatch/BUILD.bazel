@@ -2312,28 +2312,50 @@ dispatch_planted_migration_builds(
 
 # keep
 _TWOBUILD_PREVIOUS_DEDICATED = [
-    ["TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore"],
-    ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"],
-    ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"],
-    ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"],
-    ["TestTwoBuildsPassMessagesBothWays"],
     [
-        "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
-        "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
+        "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
+        "TestTwoBuildsAnswerQuestionsInTurnAsTheOlderAlone",
     ],
     [
-        "TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone",
+        "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+        "TestTwoBuildsAnswerQuestionsAtOnceAsTheOlderAlone",
+    ],
+    [
+        "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
+        "TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole",
+    ],
+    [
+        "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
+        "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
+    ],
+    [
+        "TestTwoBuildsPassMessagesBothWays",
+        "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
+    ],
+    ["TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone"],
+    [
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+        "TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce",
+        "TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks",
     ],
-    ["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated"],
+    [
+        "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
+        "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
+        "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
+    ],
     [
         "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
         "TestTwoBuildsKeepEachPostThroughTheMigrations",
     ],
-    ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
+    [
+        "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
+        "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
+        "TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold",
+    ],
     [
         "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
         "TestTwoBuildsRoomWritersExcludeEachOther",
+        "TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile",
     ],
 ]
 
@@ -2353,7 +2375,10 @@ _RELEASE_ONE_MOVED = [
 
 # keep
 _TWOBUILD_SAME_DEDICATED = [
-    ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
+    [
+        "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
+        "TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks",
+    ],
     ["TestTwoBuildsRoomWritersExcludeEachOther"],
     ["TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt"],
     [
@@ -2399,7 +2424,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 23,
+    shard_count = 35,
     tag = "twobuild",
     tags = [
         "cpu:5",
@@ -2622,7 +2647,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 19,
+    shard_count = 27,
     tag = "twobuild",
     tags = [
         "cpu:2",
