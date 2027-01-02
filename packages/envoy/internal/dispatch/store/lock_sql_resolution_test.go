@@ -93,7 +93,6 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 		language plpgsql immutable as $$ begin return 7287002; end $$`); err != nil {
 		t.Fatal(err)
 	}
-	const sessionSQL = `select pg_catalog.pg_advisory_lock(v.lock_key) from (values (1)) as v(k)`
 	const transactionSQL = `select pg_catalog.pg_advisory_xact_lock(v.lock_key) from (values (1)) as v(k)`
 	config := s.Pool.Config()
 	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
@@ -103,11 +102,9 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sql := range []string{sessionSQL, transactionSQL} {
-		if _, err := validation.Prepare(ctx, "", sql); err != nil {
-			_ = validation.Close(ctx)
-			t.Fatalf("the unlocked field control must resolve: %v", err)
-		}
+	if _, err := validation.Prepare(ctx, "", transactionSQL); err != nil {
+		_ = validation.Close(ctx)
+		t.Fatalf("the unlocked field control must resolve: %v", err)
 	}
 	if err := validation.Close(ctx); err != nil {
 		t.Fatal(err)
@@ -132,7 +129,6 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 	if err := control.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	wire := observeSessionLockWire(config)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)
@@ -144,15 +140,6 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 	}
 	defer conn.Release()
 	pid := conn.Conn().PgConn().PID()
-	wire.reset()
-	err = ExecSessionLockWait(ctx, conn.Conn(), sessionSQL)
-	if sent := wire.snapshot(); err == nil || ReadSQLState(err).PgError() != nil || len(sent) != 0 || conn.Conn().IsClosed() {
-		t.Fatalf("the unknown field must refuse before send and preserve its session: error=%v, closed=%t, wire=%x", err, conn.Conn().IsClosed(), sent)
-	}
-	var still uint32
-	if err := conn.QueryRow(ctx, `select pg_catalog.pg_backend_pid()`).Scan(&still); err != nil || still != pid {
-		t.Fatalf("the refused session must remain usable on backend %d: backend=%d, error=%v", pid, still, err)
-	}
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

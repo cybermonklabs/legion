@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -559,8 +560,13 @@ func TestAStoppedEndOfAStepEndsItsHoldsAtItsClose(t *testing.T) {
 	if err := testwait.Receive(t, "the process that cancelled the step to stop", first); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the process that cancelled the step and stopped answers %v, want %v", err, context.Canceled)
 	}
-	if holds := leaseSamples("envoy_dispatch_advisory_lock_hold_seconds"); holds != 0 {
-		t.Fatalf("while the stopped process's session waits for the step, %d duty-lease holds ended, want none", holds)
+	const holds = "envoy_dispatch_advisory_lock_hold_seconds"
+	if ended := leaseSamples(holds); ended != 0 {
+		t.Fatalf("while the stopped process's session waits for the step, %d duty-lease holds ended, want none", ended)
+	}
+	var session int64
+	if err := s.Pool.QueryRow(ctx, `select pid from pg_locks l where `+duty.LeaseHeldCondition("l", QuoteLiteral(searchIndexStepEndLease))).Scan(&session); err != nil {
+		t.Fatalf("find the stopped process's session, which holds the lease of the cancels: %v", err)
 	}
 	letGo()
 	if err := testwait.Receive(t, "the step to end", ended); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
@@ -569,10 +575,10 @@ func TestAStoppedEndOfAStepEndsItsHoldsAtItsClose(t *testing.T) {
 	if err := testwait.Receive(t, "the build to end", built); err != nil {
 		t.Errorf("the build beside the step: %v", err)
 	}
-	testwait.Until(t, "the stopped process's two duty-lease holds to end at its close", func() (int, bool) {
-		holds := leaseSamples("envoy_dispatch_advisory_lock_hold_seconds")
-		return holds, holds == 2
-	})
+	aborttest.RequireBackendGone(t, s.Pool, uint32(session))
+	if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool { return leaseSamples(holds) == 2 }) {
+		t.Errorf("once the stopped process's session ended, %d duty-lease holds had ended, want 2: the lease of the cancels and the lease of the steps", leaseSamples(holds))
+	}
 	if waits := leaseSamples("envoy_dispatch_advisory_lock_wait_seconds"); waits != 2 {
 		t.Errorf("the stopped process recorded %d duty-lease waits, want its try of the lease of the cancels and its wait for the lease of the steps", waits)
 	}
