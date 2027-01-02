@@ -144,7 +144,7 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(bus.ControllerDeliveryPermits + ">"),
 		listenerWritten(bus.ControllerDeliveryDuplicates + ">"),
 		listenerWritten(bus.ControllerDeliveryServicePrefix + "*"),
-		listenerWritten(bus.ControllerDeliveryReplyPrefix + "*"),
+		family(bus.ControllerDeliveryReplyPrefix+"*", "Dispatch", "static:dispatch", "static:dispatch-stg"),
 		listenerWritten(bus.EdgeControllerClaimPrefix+"*.*", edge...),
 		listenerWritten(bus.EdgeControllerClaimReplyPrefix + ">"),
 		listenerWritten(bus.ControllerFeedIntakePrefix+"*.*", edge...),

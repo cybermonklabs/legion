@@ -154,8 +154,10 @@ func TestTheTopologyServiceMakesTheControllerStreams(t *testing.T) {
 // runs, writes a marked notice: the listener beside Dispatch runs it too, as a dispatch entry on
 // production and as a dispatch-listener entry (DispatchListener) elsewhere. A
 // receipt is written by a listener that relays a session or takes the feed intake, which the listener
-// beside Dispatch does not. So each family's writers, level 9's exemption and the builders whose grant
-// publishes the subject (a dispatch entry's for Dispatch) are one set.
+// beside Dispatch does not. An answer of the controller delivery service is written by Dispatch alone,
+// which serves that service: the listeners call it and hear the answers. So each family's writers,
+// level 9's exemption and the builders whose grant publishes the subject (a dispatch entry's for
+// Dispatch) are one set.
 func TestTheControllerNoticeWritersAreTheLoginsThatWriteThem(t *testing.T) {
 	t.Parallel()
 	dispatchEntry, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, "m", storeWords, true, nil)
@@ -172,6 +174,7 @@ func TestTheControllerNoticeWritersAreTheLoginsThatWriteThem(t *testing.T) {
 	}{
 		{topology.MarkedExpirySubject, []string{"Dispatch", "DispatchListener", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}},
 		{topology.ControllerFeedReceiptSubjects, []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}},
+		{"envoy.dispatch.controller-delivery-reply.*", []string{"Dispatch"}},
 	} {
 		t.Run(row.subject, func(t *testing.T) {
 			var writers []string
