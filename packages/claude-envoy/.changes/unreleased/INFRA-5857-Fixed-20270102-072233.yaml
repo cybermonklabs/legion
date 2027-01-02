@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `scripts/smoke-codex-shared.sh` keeps the Codex login, and its copy of `CODEX_SMOKE_CONFIG`, in a private folder
+  in `/dev/shm`. Before, both lay below `$TMPDIR` while it ran, and stayed there after a `KILL`.
+  Without a writable `/dev/shm`, it stops before any login.
+time: 2027-01-02T07:22:33Z
+custom:
+    Issue: INFRA-5857

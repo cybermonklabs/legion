@@ -107,9 +107,9 @@ cleanup() {
   mux kill-server 2>/dev/null || true
   codex app-server daemon stop >/dev/null 2>&1 || true
   if stop_updater; then
-    rm -rf -- "$work"
+    rm -rf -- "$private" "$work"
   else
-    printf 'FAIL cleanup kept temporary Codex home at %s\n' "$CODEX_HOME" >&2
+    printf 'FAIL cleanup kept temporary Codex home at %s, with its login and config in %s\n' "$CODEX_HOME" "$private" >&2
     (( status != 0 )) || status=1
   fi
   exit "$status"
@@ -245,9 +245,11 @@ done
 [[ "$(uname -s)" == Linux && -r /proc/self/stat && -r /proc/self/cmdline && -r /proc/self/environ ]] ||
   unknown "Linux with readable /proc process files is required to read the shared app server and for updater cleanup"
 
+private="$(mktemp -d -p /dev/shm)" || unknown "Could not make a folder in /dev/shm for the Codex login and config"
 work="$(mktemp -d)"
 export CODEX_HOME="$work/codex"
 mkdir -p "$CODEX_HOME" "$work"/{first,second,overview}
+ln -s -- "$private/auth.json" "$private/config.toml" "$CODEX_HOME"
 socket="envoy-smoke-${work##*.}"
 trap cleanup EXIT
 trap 'exit 2' INT TERM
@@ -260,7 +262,7 @@ fi
 if [[ -n "${CODEX_SMOKE_CONFIG+x}" ]]; then
   [[ -f "$CODEX_SMOKE_CONFIG" && -r "$CODEX_SMOKE_CONFIG" ]] ||
     unknown "CODEX_SMOKE_CONFIG must name a readable file"
-  cp -- "$CODEX_SMOKE_CONFIG" "$CODEX_HOME/config.toml" 2>/dev/null ||
+  cp -- "$CODEX_SMOKE_CONFIG" "$private/config.toml" 2>/dev/null ||
     unknown "Could not copy CODEX_SMOKE_CONFIG into the temporary Codex home"
   codex features list >/dev/null 2>&1 ||
     unknown "Could not load CODEX_SMOKE_CONFIG as a Codex config.toml"

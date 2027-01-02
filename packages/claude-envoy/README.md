@@ -917,6 +917,8 @@ The smoke accepts six environment inputs:
 - `CODEX_SMOKE_NO_HOLD`: default `0`. Set `1` to leave Codex's automatic app-server updates on. This negative control, run past the updater's switch to a newer release, must read UNKNOWN at the next row and name the new version. Any other value reads UNKNOWN.
 
 The smoke copies the supplied config into its fresh `CODEX_HOME` before plugin installation, without changing the source file.
+The Codex login and that copy lie in a private folder in `/dev/shm`, so no disk holds them: `auth.json` and `config.toml` in `CODEX_HOME` are links to it, and Codex writes through them.
+When the smoke cannot make that folder, it stops before any login.
 With a supplied config, it runs no `codex login` command, including `login status`.
 An unreadable or invalid config stops the smoke without a login attempt.
 Without this input, the smoke retains its interactive Codex login behavior.
@@ -958,13 +960,13 @@ The command center can start that task in the directory of the task selected in 
 It takes the one thread that has an answer in its rollout and had no rollout before the window opened.
 No such thread, or more than one, reads UNKNOWN.
 
-The smoke requires Linux with readable `/proc` process files, plus `codex`, `dispatch`, `jq` and `tmux`.
+The smoke requires Linux with readable `/proc` process files and a writable `/dev/shm`, plus `codex`, `dispatch`, `jq` and `tmux`.
 Installing a specific plugin release also requires `npm` and `tar`.
 On exit, it stops its tmux server and runs native daemon stop.
 It then reads the native updater's PID record and verifies its command, exact `CODEX_HOME` and process start time through `/proc`.
 Only that verified updater receives SIGTERM, followed by SIGKILL if it remains alive after five seconds.
 Both waits are bounded to five seconds. An exited updater, including a zombie, needs no signal.
-If ownership cannot be verified or the updater does not stop, cleanup reports failure and retains the temporary home.
+If ownership cannot be verified or the updater does not stop, cleanup reports failure and retains the temporary home and the folder in `/dev/shm`, and names both.
 Cleanup failure changes a successful smoke's exit status to 1 and preserves an existing failure or unknown status.
 
 ```bash
