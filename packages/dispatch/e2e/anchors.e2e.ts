@@ -29,6 +29,7 @@ import {
   placeCaret,
   selectEditorText,
 } from "./editor";
+import { groundOf } from "./row-grounds";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -604,10 +605,6 @@ function cellAt(table: Locator, row: number, column: number): Locator {
   return table.locator("tr").nth(row).locator("th, td").nth(column);
 }
 
-function backgroundOf(cell: Locator): Promise<string> {
-  return cell.evaluate((element) => getComputedStyle(element).backgroundColor);
-}
-
 async function dragOver(page: Page, { columns, rows }: CellArea, backwards = false) {
   const table = documentEditor(page).locator("table");
   const first = cellAt(table, rows[0], columns[0]);
@@ -616,13 +613,13 @@ async function dragOver(page: Page, { columns, rows }: CellArea, backwards = fal
   await expect(table.locator(".selectedCell"), "the drag selected other cells").toHaveCount(
     wordsOf(gridOf({ columns, rows })).length
   );
-  const unselected = await backgroundOf(table.locator("td:not(.selectedCell)").first());
+  const unselected = await groundOf(table.locator("td:not(.selectedCell)").first());
   await expect
     .soft(last, "a selected cell looks as one that is not selected")
     .not.toHaveCSS("background-color", unselected, { timeout: 1_000 });
   await expect
     .soft(first, "two selected cells look different")
-    .toHaveCSS("background-color", await backgroundOf(last), { timeout: 1_000 });
+    .toHaveCSS("background-color", await groundOf(last), { timeout: 1_000 });
 }
 
 async function openChecks(browser: Browser, title: string, closed = false) {

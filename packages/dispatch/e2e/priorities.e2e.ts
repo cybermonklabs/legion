@@ -24,6 +24,7 @@ import {
   patchIssue,
   patchPriority,
 } from "./api";
+import { pressFaults } from "./design-audits";
 import { actionBar, expectParagraphReadings, placeCaretAtEnd, placeCaretIn } from "./editor";
 import { barAction, controlRow } from "./filters";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
@@ -1075,6 +1076,52 @@ test("another person's rename and delete of a priority redraw an open page with 
     expect(await reader.evaluate(() => document.documentElement.dataset.heldOpen)).toBe("yes");
   } finally {
     await Promise.all([alice.close(), bob.close()]);
+  }
+});
+
+// SLOW(>=2s): seed ten projects, then load one priority's page with a mouse and by touch.
+test("a priority's page shows every link to a project whole, on more lines where one is too short, and by touch each takes its own press", async ({
+  browser,
+}) => {
+  const { id } = await createPriority({ owner: "alice", title: "Work in many projects" });
+  const projects = Array.from({ length: 10 }, (_unused, at) => `LONGNAME${at}`);
+  for (const key of projects) {
+    await createProject({ key, name: key });
+    await createIssue({ advances: [id], force: true, project: key, title: `Work in ${key}` });
+  }
+  for (const [what, options] of [
+    ["with a mouse", { viewport: DESKTOP }],
+    ["by touch", { hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } }],
+    ["by touch on a wide screen", { hasTouch: true, viewport: DESKTOP }],
+  ] as const) {
+    const context = await asUser(browser, "alice", options);
+    try {
+      const page = await context.newPage();
+      await page.goto(`/priorities/${id}`);
+      const line = page.getByTestId("priority-work-links");
+      const links = line.getByRole("link");
+      await expect(links).toHaveText(projects.map((key) => `Open in ${key}`));
+      const { lines, ...cut } = await line.evaluate((box) => {
+        const edge = box.getBoundingClientRect();
+        const parts = [...box.querySelectorAll("*")];
+        return {
+          lines: new Set(parts.map((part) => part.getBoundingClientRect().top)).size,
+          outside: parts
+            .filter((part) => part.getBoundingClientRect().right > edge.right + 0.5)
+            .map((part) => part.textContent),
+          short: parts
+            .filter((part) => part.scrollWidth > part.clientWidth)
+            .map((part) => part.textContent),
+        };
+      });
+      expect(cut, `words cut short ${what}`).toEqual({ outside: [], short: [] });
+      expect(lines, `lines of links ${what}`).toBeGreaterThan(1);
+      if (what === "with a mouse") continue;
+      for (const link of await links.all())
+        expect.soft(await pressFaults(link, "main :is(a, button, input)"), what).toEqual([]);
+    } finally {
+      await context.close();
+    }
   }
 });
 

@@ -28,7 +28,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { readPresses } from "./press-areas";
-import { expectClear, expectClearByTouch, rowGround, themeGround } from "./row-grounds";
+import { expectClear, expectClearByTouch, groundOf, themeGround } from "./row-grounds";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -302,17 +302,17 @@ test("the Inbox row under the mouse is grey and the open one is light blue, and 
     const blue = await themeGround(page, "--color-callout-info");
     expect(grey, `${colorScheme}: two grounds`).not.toBe(blue);
     await page.mouse.move(0, 0);
-    expect(await rowGround(row(page, seeded.ask)), `${colorScheme}: the open row`).toBe(blue);
+    expect(await groundOf(row(page, seeded.ask)), `${colorScheme}: the open row`).toBe(blue);
     for (const id of [seeded.thread, ...seeded.unowned]) {
       const other = row(page, id);
       await expectClear(other, `${colorScheme}: ${id} at rest`);
       await other.hover({ position: { x: 4, y: 4 } });
-      expect(await rowGround(other), `${colorScheme}: ${id} under the mouse`).toBe(grey);
+      expect(await groundOf(other), `${colorScheme}: ${id} under the mouse`).toBe(grey);
       await expectReadable(other, `under the mouse in ${colorScheme}, ${id}`);
     }
     await row(page, seeded.ask).hover({ position: { x: 4, y: 4 } });
     expect(
-      await rowGround(row(page, seeded.ask)),
+      await groundOf(row(page, seeded.ask)),
       `${colorScheme}: the open row under the mouse`
     ).toBe(blue);
     await expectReadable(row(page, seeded.ask), `open and under the mouse in ${colorScheme}`);
@@ -320,7 +320,7 @@ test("the Inbox row under the mouse is grey and the open one is light blue, and 
       await row(page, id).locator('time[data-list-part="age"]').first().click();
       await expect(row(page, id)).toHaveAttribute("data-inbox-selected", "true");
       await page.mouse.move(0, 0);
-      expect(await rowGround(row(page, id)), `${colorScheme}: ${id} open`).toBe(blue);
+      expect(await groundOf(row(page, id)), `${colorScheme}: ${id} open`).toBe(blue);
       await expectReadable(row(page, id), `open in ${colorScheme}, ${id}`);
     }
   }
@@ -341,7 +341,7 @@ test("by touch an Inbox row takes no grey, and the open one is light blue", asyn
     const [open, pointed] = [row(page, seeded.ask), row(page, seeded.thread)];
     await open.locator('time[data-list-part="age"]').first().tap();
     await expect(open).toHaveAttribute("data-inbox-selected", "true");
-    expect(await rowGround(open), "the open row").toBe(
+    expect(await groundOf(open), "the open row").toBe(
       await themeGround(page, "--color-callout-info")
     );
     await expectClearByTouch(pointed, "a row that is pointed at on a touch screen");

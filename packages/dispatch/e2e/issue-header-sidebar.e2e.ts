@@ -53,6 +53,7 @@ import {
 } from "./issue-page-p";
 import { readPresses } from "./press-areas";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
+import { groundOf } from "./row-grounds";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -391,10 +392,6 @@ async function expectFirstLineInPlace(
 }
 
 const NO_GROUND = "rgba(0, 0, 0, 0)";
-
-function groundOf(control: Locator): Promise<string> {
-  return control.evaluate((element) => getComputedStyle(element).backgroundColor);
-}
 
 async function expectOpenGrounds(page: Page, at: string): Promise<void> {
   await page.mouse.move(0, 0);

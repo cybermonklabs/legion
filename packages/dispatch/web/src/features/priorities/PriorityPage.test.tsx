@@ -673,12 +673,11 @@ test("the links out of the scope land in the line the page drew while the work's
   await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
   expect(within(work).getByText(/Loading the rest of the issues… 200 of 450 in\./)).toBeDefined();
   expect(line.textContent).toBe("");
-  expect(line.className).toContain("h-5");
-  expect(line.className).toContain("touch-floor:h-11");
+  expect(line.className).toContain("min-h-5");
+  expect(line.className).toContain("any-pointer-coarse:min-h-11");
   await act(async () => release());
-  const out = await within(line).findByRole("link", { name: "Open in CORE" });
+  expect(await within(line).findByRole("link", { name: "Open in CORE" })).toBeDefined();
   expect(linksLine(work)).toBe(line);
-  expect(out.getAttribute("title")).toBe("Open in CORE");
   await description();
 });
 

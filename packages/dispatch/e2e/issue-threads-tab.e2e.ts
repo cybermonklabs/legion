@@ -65,7 +65,7 @@ import {
 import { expectView } from "./issue-views";
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
-import { rowGround, themeGround } from "./row-grounds";
+import { groundOf, themeGround } from "./row-grounds";
 import { sqlLiteral } from "./seed";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
@@ -2954,12 +2954,12 @@ test("a handoff's row in the Threads tab is grey under the mouse and light blue 
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
       await page.goto(`${threadsAt(seeded.key, seeded.first)}&section=agents`);
       await expect(open).toHaveAttribute("data-inbox-selected", "true");
-      expect(await rowGround(open), `the open handoff in ${colorScheme}`).toBe(
+      expect(await groundOf(open), `the open handoff in ${colorScheme}`).toBe(
         await themeGround(page, "--color-callout-info")
       );
       await expectReadable(open, `on the open handoff in ${colorScheme}`);
       await pointed.hover({ position: { x: 4, y: 4 } });
-      expect(await rowGround(pointed), `the handoff under the mouse in ${colorScheme}`).toBe(
+      expect(await groundOf(pointed), `the handoff under the mouse in ${colorScheme}`).toBe(
         await themeGround(page, "--color-surface-muted")
       );
       await expectReadable(pointed, `on the handoff under the mouse in ${colorScheme}`);

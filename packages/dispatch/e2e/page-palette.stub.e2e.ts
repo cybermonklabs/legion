@@ -164,6 +164,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       expect(issue[role], `the page's ${role} is the app's`).not.toBe(app[role]);
     }
     const paper = page.getByRole("button", { exact: true, name: "Issue action" }).locator("..");
+    expect(issue.bg, "the issue paper is opaque").not.toMatch(/^rgba\(|\//);
     expect(await contrastOf(paper, appChoice), "the app's choice outline shows").toBeGreaterThan(1);
     for (const [place, { colours, ink }] of Object.entries(places)) {
       for (const part of PARTS) {
