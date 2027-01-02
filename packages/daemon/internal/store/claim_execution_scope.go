@@ -91,15 +91,18 @@ func recordScopedTaskEnds(ctx context.Context, tx pgx.Tx, scope runtime.Executio
 	if err != nil {
 		return err
 	}
+	workerIssue, issueWorker := scope.Claim.Issue()
 	for _, launch := range launches {
 		if !sameScopeLocator(launch.ProcessLocator, scope.Locator) {
 			continue
 		}
-		_, err := tx.Exec(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $5)
-			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid`,
-			launch.Issue, launch.Attempt, launch.Launch, launch.BindingID, proof.At)
-		if err != nil {
-			return err
+		if !launch.Settled || issueWorker && workerIssue != launch.Issue {
+			_, err := tx.Exec(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $5)
+				where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid`,
+				launch.Issue, launch.Attempt, launch.Launch, launch.BindingID, proof.At)
+			if err != nil {
+				return err
+			}
 		}
 		if err := recordTaskExecutionEnd(ctx, tx, scope.Claim, launch.Session, scope.Generation, scope.Locator.Incarnation, proof.At); err != nil {
 			return err

@@ -1331,8 +1331,13 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 			block := r.schedulingBlock(view.pod)
 			if block.kind == schedulingCapacity {
 				if block.waitingForRoom(r.now(), r.bootTimeout) {
-					return false, &fault.Error{Boundary: fault.KubernetesBoundary, Op: fault.LaunchWorker, Class: fault.Transient,
-						Code: "Unschedulable", Err: clusterRoomWait(block.roomDetail(view.pod))}
+					if err := r.recordPodFailure(ctx, view.sandbox, view.pod, runtime.PodFailure{
+						Claim: loc.Claim, WaitingForCapacity: true,
+					}, errors.New(block.message)); err != nil {
+						r.log.Warn("sandbox runtime: could not record the wait for cluster room",
+							"pod", view.pod.Name, "uid", view.pod.UID, "error", err)
+					}
+					return false, clusterRoomWait(block.roomDetail(view.pod))
 				}
 				waitingToSchedule = true
 				return false, nil

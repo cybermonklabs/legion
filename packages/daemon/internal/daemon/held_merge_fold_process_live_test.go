@@ -513,16 +513,24 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 	if before.EndedAt != nil || oldExecution == nil || !reflect.DeepEqual(before, bound) {
 		t.Fatalf("need an observed old process end and a still-unreleased binding of the settled task: old launch %+v, execution end %v", before, oldExecution)
 	}
+	scope, found, err := st.ReadExecutionScope(ctx, old.launch.Claim, generation)
+	if err != nil || !found || scope.Claim != old.launch.Claim || scope.Generation != generation ||
+		!reflect.DeepEqual(scope.Locator, old.launch.ProcessLocator) || scope.EndKind != runtime.ScopeLocalEnded ||
+		!scope.EndedAt.Equal(*oldExecution) {
+		t.Fatalf("old worker's scope = %+v, found %t, error %v, want its exact process end at %v", scope, found, err, oldExecution)
+	}
 	if err := replacement.running(); err != nil {
 		t.Fatalf("replacement was not running before old custody release: %v", err)
 	}
 	probes, stops, releases := len(r.rt.CallsOf("Probe")), len(r.rt.CallsOf("Stop")), len(r.rt.CallsOf("Release"))
+	rt.beforeStop = func(_ context.Context, loc runtime.Locator) {
+		t.Errorf("release asked to stop %+v after the old worker's scope ended", loc)
+	}
 	if err := w.releaseSelectedTask(ctx, snapshot, slots[0]); err != nil {
 		t.Fatalf("release the old task while its claim serves the replacement: %v", err)
 	}
-	afterProbes := r.rt.CallsOf("Probe")[probes:]
-	if len(afterProbes) != 1 || !reflect.DeepEqual(afterProbes[0].Locator, *old.launch.ProcessLocator) {
-		t.Fatalf("stale release probed %+v, want only the old locator %+v", afterProbes, old.launch.ProcessLocator)
+	if len(r.rt.CallsOf("Probe")) != probes || len(r.rt.CallsOf("Stop")) != stops || len(r.rt.CallsOf("Release")) != releases {
+		t.Fatal("release called the runtime despite the old worker's recorded scope end")
 	}
 	ended := read(slots[0])
 	if client.closed.ClosedAt == nil || ended.EndedAt == nil || ended.EndedAt.Before(client.closed.ClosedAt.Truncate(time.Microsecond)) {
@@ -541,7 +549,7 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 	if repeated := read(slots[0]); !reflect.DeepEqual(ended, repeated) || client.closes != 1 {
 		t.Fatalf("replay changed the ended launch or made another close: first %+v, repeated %+v, closes %d", ended, repeated, client.closes)
 	}
-	if len(r.rt.CallsOf("Probe")) != probes+1 || len(r.rt.CallsOf("Release")) != releases {
+	if len(r.rt.CallsOf("Probe")) != probes || len(r.rt.CallsOf("Stop")) != stops || len(r.rt.CallsOf("Release")) != releases {
 		t.Fatal("replaying a completed release called the runtime again")
 	}
 	machine, unpin, found, err := r.sup.MachineOf(ctx, replacement.launch.Claim)

@@ -1129,12 +1129,16 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.
 
 - When Kubernetes cannot schedule an issue pod for lack of room past its boot timeout, the launch waits without using its retry budget.
+  The daemon keeps the pod and tells the controller once for that issue and pod UID.
   While any such pod waits in this project, the daemon holds new update rounds before they use an opening slot.
   The daemon checks for room again under the pod's launch turn before replacing it, both on a sweep and at launch.
   A round that would otherwise replace the pod withdraws, tells its roles and releases held tasks on the working pod.
   The next eligible sweep can open a new round as soon as room returns.
   Each pod's capacity hold expires three hours after its first hold, excluding project pauses.
-  The first hold and the count of withdrawn rounds survive a restart, so a late answer or ask cannot apply to the next round on the same pod.
+  When the cluster's room cannot be read, the daemon starts or reads the same hold and waits until room returns or that hold expires.
+  The first hold and the round's packet epoch survive a restart.
+  Every round for the pod uses `pod:<uid>` in the claim so a rolled-back daemon still recognizes that pod.
+  A round that reopens after a withdrawal uses a new name in packets, so a late answer or ask cannot apply to it.
 
 - An issue pod is built with sixteen free places, `place-1` and up (`claim.PodPlace`, `freePodPlaces` in `internal/daemon/task_pod_place.go`), beside the slots of the agents that are known then.
   An agent of the plan that the live pod has no slot for, as after a change of the plan, starts at once in the first place that no agent has had.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -67,10 +68,11 @@ func TestALaunchGivesUpAtTheBootTimeoutOnAPodWhoseRepositoryCacheIsFailing(t *te
 	g.stepTo(fc, l.began.Add(g.r.bootTimeout+recheckInterval), l.ended)
 	err := testwait.Receive(t, "the launch", l.result)
 	want := "; its workspace-init is still running; the repository cache of " + spec.Repository.String() + ", which workspace-init fills the clone from, is "
-	if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after "+g.r.bootTimeout.String()) || !strings.Contains(err.Error(), want) {
+	detail := requireLauncherTimeout(t, err, spec.Claim, g.r.bootTimeout)
+	if !strings.Contains(detail, want) {
 		t.Fatalf("Spawn = %v, want the launcher wait's timeout at the boot timeout naming workspace-init and %q", err, want)
 	}
-	if !strings.Contains(err.Error(), "seen failing") {
+	if !strings.Contains(detail, "seen failing") {
 		t.Errorf("Spawn = %v, want it to say the wait stopped once the cache was seen failing", err)
 	}
 }
@@ -112,10 +114,10 @@ func TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound(t
 	spec := workerSpec(t)
 	const round = supervise.PodRoundPrefix + "uid-pod-before"
 	opened := rigNow
-	machine, _, _ := loggedSandboxMachine(t, g, spec, supervise.Claim{
+	machine, retry := sandboxRelaunchMachine(t, g, spec, supervise.Claim{
 		Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
 		UpdateRound: round, UpdateOpenedAt: &opened,
-	}, io.Discard)
+	}, time.Minute)
 	launched := make(chan error, 1)
 	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
 	stopped := func() bool { return len(launched) > 0 }
@@ -126,14 +128,61 @@ func TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound(t
 	ended := make(chan error, 1)
 	go func() { ended <- machine.Handle(g.ctx, supervise.PodUpdateEnded{Claim: spec.Claim, Round: round}) }()
 
-	g.stepTo(fc, began.Add(3*(g.r.bootTimeout+2*recheckInterval)), stopped)
-	testwait.Receive(t, "the claim's launch", launched)
+	g.stepTo(fc, began.Add(g.r.bootTimeout+recheckInterval), stopped)
+	err := testwait.Receive(t, "the claim's launch", launched)
+	detail := requireLauncherTimeout(t, err, spec.Claim, g.r.bootTimeout)
+	if !strings.Contains(detail, "the repository cache of "+spec.Repository.String()) || !strings.Contains(detail, "seen failing") {
+		t.Fatalf("launch = %v, want the failure of the claim's repository cache", err)
+	}
 	if err := testwait.Receive(t, "the end of the round", ended); err != nil {
 		t.Fatalf("PodUpdateEnded = %v, want the round's end taken", err)
 	}
+	for attempt, delay := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+		if attempt > 0 {
+			fired := make(chan struct{}, 1)
+			go func() {
+				retry.fire()
+				fired <- struct{}{}
+			}()
+			began := g.launcherWaitBegun(fc, g.r.bootTimeout)
+			g.stepTo(fc, began.Add(g.r.bootTimeout+recheckInterval), func() bool { return len(fired) > 0 })
+			testwait.Receive(t, "the retry", fired)
+		}
+		got := machine.Claim()
+		if got.State != supervise.StateLaunching || got.UpdateRound != "" || got.UpdateOpenedAt != nil ||
+			got.Generation != uint64(attempt+1) || got.Locator != nil || got.Budgets != (supervise.Budgets{}) {
+			t.Fatalf("attempt %d left state %s, round %q opened %v, generation %d, locator %v, budgets %+v, want an uncharged retry outside the round",
+				attempt+1, got.State, got.UpdateRound, got.UpdateOpenedAt, got.Generation, got.Locator, got.Budgets)
+		}
+		f := got.InfrastructureFailure
+		if f == nil || f.Stage != fault.RegisterWorker || f.Boundary != fault.WorkerRuntimeBoundary ||
+			f.Class != fault.Transient.String() || f.Code != "RegistrationTimeout" || f.Cause != supervise.CauseNeverRegistered ||
+			f.Detail != detail || f.Retry != attempt {
+			t.Fatalf("infrastructure failure = %+v, want registration timeout %q at retry %d", f, detail, attempt)
+		}
+		if retry.fire == nil || retry.delay != delay {
+			t.Fatalf("retry scheduled = %t, delay = %s, want a retry after %s", retry.fire != nil, retry.delay, delay)
+		}
+	}
+
+	g.update(g.pod(CacheSandboxName(testProject, spec.Repository)), readyCacheSince(*g.now.Load()))
+	g.eventually("the recovered repository cache", func() bool {
+		status, _ := g.r.RepositoryCache(spec.Repository)
+		return status.Ready
+	})
+	g.launcherConnects(spec.Claim, name)
+	if sent := commandsOf(g.sent(spec.Claim)); sent != "" {
+		t.Fatalf("sent %q before the scheduled retry", sent)
+	}
+	retry.fire()
 	got := machine.Claim()
-	if got.State != supervise.StateExhausted || got.UpdateRound != "" {
-		t.Fatalf("claim = state %s, round %q; want exhausted, its launch failures run out, and in no round", got.State, got.UpdateRound)
+	if got.Generation != 4 || got.Locator == nil || got.Locator.Sandbox == nil || got.Locator.Sandbox.Generation != 4 ||
+		got.Locator.Sandbox.PodUID != string(g.pod(name).UID) || got.Budgets != (supervise.Budgets{}) || got.UpdateRound != "" {
+		t.Fatalf("after recovery, generation %d, locator %+v, budgets %+v, round %q, want generation 4 started without charge outside the round",
+			got.Generation, got.Locator, got.Budgets, got.UpdateRound)
+	}
+	if sent := commandsOf(g.sent(spec.Claim)); sent != "start 4" {
+		t.Fatalf("sent %q after recovery, want only the start of generation 4", sent)
 	}
 }
 
@@ -317,7 +366,7 @@ func TestALaunchGivesUpOnAPodWhoseRepositoryCacheStaysStarting(t *testing.T) {
 				g.stepTo(fc, l.began.Add(g.r.bootTimeout+recheckInterval), l.ended)
 				err := testwait.Receive(t, "the launch", l.result)
 				want := "; the wait gave the pod no more time once that cache had been starting for " + g.r.cacheStartBound.String()
-				if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") || !strings.Contains(err.Error(), want) {
+				if !strings.Contains(requireLauncherTimeout(t, err, spec.Claim, g.r.bootTimeout), want) {
 					t.Fatalf("Spawn = %v, want the launcher wait's timeout saying %q", err, want)
 				}
 				return
@@ -488,7 +537,8 @@ func TestALaunchReplacesAPodStillInWorkspaceInitForAnotherRepository(t *testing.
 				l := g.launchOnFakeClock(fc, spec, g.r.bootTimeout)
 				g.provisions(l.name, initializing)
 				g.stepTo(fc, l.began.Add(g.r.bootTimeout+g.r.provisionBound+recheckInterval), l.ended)
-				if err := testwait.Receive(t, "the first try", l.result); err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") {
+				err := testwait.Receive(t, "the first try", l.result)
+				if !strings.Contains(requireLauncherTimeout(t, err, spec.Claim, 0), "its workspace-init is still running") {
 					t.Fatalf("Spawn = %v, want the launcher wait's timeout on a pod still in workspace-init", err)
 				}
 				g.r.clock = clock.Real()

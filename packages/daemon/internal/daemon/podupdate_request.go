@@ -57,7 +57,8 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	now := s.plan.clock.Now()
 	sweep := s.readPodUpdateSweep(now, byIssue)
-	if ended := sweep.ended[issue]; ended != "" {
+	if len(sweep.ended[issue]) != 0 {
+		ended := wireRoundOf(group, openPodRound(group))
 		group = sweep.asEnded(issue, group)
 		if openPodRound(group) == "" {
 			return refusePodUpdate(api.PodUpdatePodChanging,
@@ -67,7 +68,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	pod, split := groupPod(group)
 	open := openPodRound(group)
 	if open != "" {
-		withdrawn, err := s.recoverRoomWithdrawal(ctx, issue, open)
+		withdrawn, err := s.recoverRoomWithdrawal(ctx, issue, open, group)
 		if err != nil {
 			return api.PodUpdateResponse{}, nil, err
 		}
@@ -126,8 +127,8 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		if reason := s.podUpdateVolumeBlock(issue, checkedPod, group, checkedRound, now); reason != "" {
 			if open == checkedRound {
 				s.settleBlockedPodRound(ctx, issue, group, checkedRound, podDeparture{diskBlocked: reason})
-			} else {
-				s.forgetPodUpdateOpening(issue, checkedRound)
+			} else if opening := sweep.inFlight[issue]; supervise.PodOfRound(opening.round) == checkedPod {
+				s.forgetPodUpdateOpening(issue, opening.round)
 			}
 			return refusePodUpdateDisk(issue, checkedPod, reason)
 		}

@@ -182,6 +182,7 @@ func TestPodUpdateGoesThroughAProcessASecondClaimStartsWhileTheFirstWaits(t *tes
 	rig.drifts(podUpdateExchangeDrift)
 	rig.refuseUntilReplaced(claim.RoleImplementer)
 	rig.diesRefused(claim.RoleImplementer)
+	testerProcess := rig.nextPodUpdateLocator(claim.RoleTester, podUpdatePod)
 	rig.startInPod(claim.RoleTester, podUpdatePod)
 
 	rig.awaitInRound(claim.RoleTester, podUpdateRound)
@@ -197,7 +198,7 @@ func TestPodUpdateGoesThroughAProcessASecondClaimStartsWhileTheFirstWaits(t *tes
 
 	rig.signal(claim.RoleTester, "c0ffee")
 	replaced := rig.awaitReplacement(1, "once the tester answered")
-	if got := replaced[0].Pod; got.Claim != tester || got.Locator == nil || !reflect.DeepEqual(*got.Locator, *podUpdateLocator(tester, podUpdateIssue, podUpdatePod)) {
+	if got := replaced[0].Pod; got.Claim != tester || got.Locator == nil || !reflect.DeepEqual(*got.Locator, *testerProcess) {
 		t.Fatalf("ReplacePod was asked %+v, want the tester's process in pod %s", got, podUpdatePod)
 	}
 	if asked := len(rig.asks()); asked != 0 {

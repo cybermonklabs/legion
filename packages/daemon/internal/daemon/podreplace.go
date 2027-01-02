@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 
 type replacementRecord struct {
 	Round      string      `json:"round,omitempty"`
+	WireRound  string      `json:"wireRound,omitempty"`
 	Reasons    string      `json:"reasons,omitempty"`
 	By         string      `json:"by,omitempty"`
 	Claim      claim.Token `json:"claim,omitempty"`
@@ -28,7 +30,7 @@ type replacementRecord struct {
 }
 
 func roundRecordOf(replace podReplacement) (store.PodReplacement, error) {
-	encoded, err := json.Marshal(replacementRecord{Round: replace.round, Reasons: replace.reasons, By: replace.by.String(),
+	encoded, err := json.Marshal(replacementRecord{Round: replace.round, WireRound: replace.wireRound, Reasons: replace.reasons, By: replace.by.String(),
 		OpenedAt: replace.openedAt, Repository: replace.repository.StringOrEmpty()})
 	if err != nil {
 		return store.PodReplacement{}, err
@@ -122,7 +124,7 @@ func (s *supervision) endTakenRounds(issue string, took []store.PodReplacement) 
 
 func (s *supervision) endRecordedRound(ctx context.Context, group []supervise.Claim, r store.PodReplacement, rec replacementRecord) (store.PodReplacementFinish, bool) {
 	repo, _ := ghrepo.Parse("repository of the replaced pod", rec.Repository)
-	replace := podReplacement{issue: r.Issue, round: rec.Round, pod: r.PodUID, reasons: rec.Reasons, openedAt: rec.OpenedAt, repository: repo}
+	replace := podReplacement{issue: r.Issue, round: rec.Round, wireRound: rec.WireRound, pod: r.PodUID, reasons: rec.Reasons, openedAt: rec.OpenedAt, repository: repo}
 	switch rec.By {
 	case viaIssue.String():
 		replace.by = viaIssue
@@ -134,13 +136,14 @@ func (s *supervision) endRecordedRound(ctx context.Context, group []supervise.Cl
 
 func (s *supervision) endTakenRound(group []supervise.Claim, r store.PodReplacement, rec replacementRecord) {
 	attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "round", rec.Round}
-	if s.roundOver(r.Issue, group, rec.Round) {
+	wire := cmp.Or(rec.WireRound, rec.Round)
+	if s.roundOver(r.Issue, group, wire) {
 		s.log.Info("supervise: the finish of a launch's act took this record of a replacement of the issue's pod, whose update round is over already", attrs...)
 		return
 	}
 	s.log.Info("supervise: a launch removed the pod of this update round; the round is over",
 		append(attrs, "inPod", namesOf(roundWorkers(group, rec.Round)))...)
-	s.endPodUpdates(r.Issue, rec.Round)
+	s.endPodUpdates(r.Issue, wire)
 }
 
 func (s *supervision) finishReplacements(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
@@ -162,7 +165,8 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 			continue
 		}
 		ofRound := rec.Round != ""
-		holds := ofRound && !s.roundOver(r.Issue, claimsOf(claims, r.Issue), rec.Round)
+		wire := cmp.Or(rec.WireRound, rec.Round)
+		holds := ofRound && !s.roundOver(r.Issue, claimsOf(claims, r.Issue), wire)
 		attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "round", rec.Round}
 		if went[r.Operation] {
 			s.log.Info("supervise: the finish of a record decided at this sweep took this record of a replacement of the issue's pod with it", attrs...)
@@ -181,7 +185,7 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 			}
 		}
 		if ofRound && rec.By == viaLaunch.String() {
-			if _, replaced := s.launchReplaced(r.Issue, rec.Round); replaced {
+			if _, replaced := s.launchReplaced(r.Issue, wire); replaced {
 				decide(decided, keys, targetDecided{walk: true})
 				continue
 			}

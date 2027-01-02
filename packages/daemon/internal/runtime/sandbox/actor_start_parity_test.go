@@ -123,6 +123,9 @@ func TestAnActorsStartIsAPodsStartButForTheNamedDifferences(t *testing.T) {
 			if err != nil {
 				t.Fatalf("actorstart.Frame = %v", err)
 			}
+			if !pod.TaskScope || !actor.TaskScope {
+				t.Errorf("start must request process scope tracking for both launchers, got pod %t, actor %t", pod.TaskScope, actor.TaskScope)
+			}
 			for _, difference := range startDifferences(pod, actor) {
 				seen[difference.name] = true
 				if _, named := actorStartDifferences[difference.name]; !named {

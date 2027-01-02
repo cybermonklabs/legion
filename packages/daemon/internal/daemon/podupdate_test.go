@@ -276,6 +276,15 @@ func podUpdateLocator(token claim.Token, issue, pod string) *runtime.Locator {
 	}
 }
 
+func (r *podUpdateRig) nextPodUpdateLocator(role claim.Role, pod string) *runtime.Locator {
+	r.t.Helper()
+	c := r.claimOf(role)
+	loc := podUpdateLocator(c.Token, c.Issue, pod)
+	loc.Sandbox.Generation = c.Generation + 1
+	loc.Incarnation = runtime.SandboxIncarnation(pod, loc.Sandbox.Generation)
+	return loc
+}
+
 func (r *podUpdateRig) drifts(texts ...string) {
 	r.t.Helper()
 	r.driftsBy(breaking(texts...)...)
@@ -510,14 +519,21 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 			r.t.Fatalf("release the %s's unfinished launch: %v", role, err)
 		}
 	}
-	r.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, pod)})
+	r.rt.ScriptSpawn(fake.SpawnResult{Locator: *r.nextPodUpdateLocator(role, pod)})
 	r.handle(role, supervise.RequestSpawn{Claim: token})
 	r.registerInto(role, pod)
 }
 
 func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
 	r.t.Helper()
-	r.displacedFor(role, podUpdateLocator(r.tokens[role], podUpdateIssue, pod))
+	ended := r.claimOf(role).Locator
+	if ended == nil {
+		r.t.Fatalf("the %s records no process to end with its pod", role)
+	}
+	if err := r.rt.Stop(r.ctx, *ended); err != nil {
+		r.t.Fatal(err)
+	}
+	r.displacedFor(role, r.nextPodUpdateLocator(role, pod))
 	r.registerInto(role, pod)
 }
 
@@ -1208,7 +1224,7 @@ func (r *podUpdateRig) resumeInPod(role claim.Role) {
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
-	r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdatePod)})
+	r.rt.ScriptResume(fake.SpawnResult{Locator: *r.nextPodUpdateLocator(role, podUpdatePod)})
 	r.handle(role, supervise.RequestSpawn{Claim: token, Exempt: true})
 	generation := r.claimOf(role).Generation
 	for _, ev := range []supervise.Event{
@@ -1893,7 +1909,7 @@ func TestPodUpdateHoldsThePodWhileAMachineOfTheIssueDecides(t *testing.T) {
 	read := make(chan roundHolds, 1)
 	rig.rt.HoldResume(func() {
 		rig.rt.HoldResume(nil)
-		read <- rig.s.readRoundHolds(rig.snapshot(), podUpdateRound, rig.s.roundClockNow())
+		read <- rig.s.readRoundHolds(rig.ctx, rig.snapshot(), podUpdateRound, rig.s.roundClockNow())
 		<-released
 	})
 	relaunching := rig.tokens[claim.RoleTester]
@@ -1913,7 +1929,7 @@ func TestPodUpdateHoldsThePodWhileAMachineOfTheIssueDecides(t *testing.T) {
 		t.Fatalf("the round's holds name %v deciding, hold=%t; want %v: a machine in a decision keeps the pod", holds.deciding, holds.hold(), want)
 	}
 	rig.settleAll()
-	if holds := rig.s.readRoundHolds(rig.snapshot(), podUpdateRound, rig.s.roundClockNow()); len(holds.deciding) != 0 {
+	if holds := rig.s.readRoundHolds(rig.ctx, rig.snapshot(), podUpdateRound, rig.s.roundClockNow()); len(holds.deciding) != 0 {
 		t.Fatalf("the round's holds name %v deciding once every machine has decided, want none", holds.deciding)
 	}
 }
@@ -2199,7 +2215,7 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	conn := fake.NewConn()
 	rig.conns.Register(token, conn)
 	rig.workers[claim.RoleImplementer] = conn
-	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
+	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *rig.nextPodUpdateLocator(claim.RoleImplementer, podUpdateReplacementPod)})
 	rig.handle(claim.RoleImplementer, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator})
 	generation := rig.claimOf(claim.RoleImplementer).Generation
 	for _, ev := range []supervise.Event{

@@ -657,10 +657,10 @@ func schedulingBlockOf(pod *corev1.Pod, volumes []corev1.Volume) schedulingBlock
 	return block
 }
 
-var schedulerCapacityReason = regexp.MustCompile(`(?:^|, )[1-9][0-9]* (?:Insufficient (?:cpu|memory|ephemeral-storage)|Too many pods)(?:, |\.?$)`)
+var schedulerCapacityReason = regexp.MustCompile(`(?:^|, )[1-9][0-9]* (?:Insufficient (?:cpu|memory|ephemeral-storage)|Too many pods)(?:, |\.(?: |$)|$)`)
 
 func schedulerLacksCapacity(message string) bool {
-	reasons, _, _ := strings.Cut(message, ". preemption: ")
+	reasons, _, _ := strings.Cut(message, "preemption: ")
 	if _, aggregate, ok := strings.Cut(reasons, " nodes are available: "); ok {
 		reasons = aggregate
 	}

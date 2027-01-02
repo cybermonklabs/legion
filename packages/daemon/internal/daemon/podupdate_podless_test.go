@@ -286,7 +286,7 @@ func (r *podUpdateRig) intoPod(role claim.Role, pod string) {
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
-	r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, pod)})
+	r.rt.ScriptResume(fake.SpawnResult{Locator: *r.nextPodUpdateLocator(role, pod)})
 }
 
 func (r *podUpdateRig) holdNextResume(role claim.Role, pod string) (reached <-chan struct{}, release func()) {

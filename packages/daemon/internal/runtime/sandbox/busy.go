@@ -18,20 +18,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
-type launchKey struct{}
+type apiRetryKey struct{}
 
 func launching(ctx context.Context) context.Context {
-	return context.WithValue(ctx, launchKey{}, true)
+	return context.WithValue(ctx, apiRetryKey{}, "launch")
 }
 
 func isLaunch(ctx context.Context) bool {
-	marked, _ := ctx.Value(launchKey{}).(bool)
-	return marked
+	return ctx.Value(apiRetryKey{}) == "launch"
 }
 
 func resend[T any](ctx context.Context, r *Runtime, what string, send func() (T, error)) (T, error) {
 	answer, err := send()
-	if !fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() || !isLaunch(ctx) {
+	operation, _ := ctx.Value(apiRetryKey{}).(string)
+	if operation == "" || !fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() {
 		return answer, err
 	}
 	start := time.Now()
@@ -39,22 +39,22 @@ func resend[T any](ctx context.Context, r *Runtime, what string, send func() (T,
 	if bound, ok := ctx.Deadline(); ok && bound.Before(deadline) {
 		deadline = bound
 	}
-	r.log.Warn("sandbox runtime: the API server answered a launch's request overloaded; sending it again after a backoff",
+	r.log.Warn(fmt.Sprintf("sandbox runtime: the API server answered a %s's request overloaded; sending it again after a backoff", operation),
 		"request", what, "error", err, "deadline", deadline)
 	for overloaded := 1; ; overloaded++ {
 		wait := backoff.Wait(r.busyBackoff, overloaded)
 		stopped := ""
 		if !time.Now().Add(wait).Before(deadline) {
-			stopped = "until the launch's deadline for it"
+			stopped = fmt.Sprintf("until the %s's deadline for it", operation)
 		} else if ended := backoff.Sleep(ctx, wait); ended != nil {
-			stopped = "until the launch's context ended: " + ended.Error()
+			stopped = fmt.Sprintf("until the %s's context ended: %s", operation, ended)
 		}
 		if stopped != "" {
 			return answer, fmt.Errorf("%w (the API server answered %s overloaded %d times in %s, %s)",
 				err, what, overloaded, time.Since(start).Round(time.Millisecond), stopped)
 		}
 		if answer, err = send(); !fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() {
-			r.log.Info("sandbox runtime: the API server answered a launch's request it had answered overloaded",
+			r.log.Info(fmt.Sprintf("sandbox runtime: the API server answered a %s's request it had answered overloaded", operation),
 				"request", what, "overloaded", overloaded, "after", time.Since(start).Round(time.Millisecond), "error", err)
 			return answer, err
 		}

@@ -99,9 +99,11 @@ func adoptedAndObserved(t *testing.T, g *rig, r *Runtime, locs ...runtime.Locato
 
 func replacedByItsRound(t *testing.T, g *rig, r *Runtime, observations <-chan runtime.Observation, loc runtime.Locator) {
 	t.Helper()
-	if err := r.ReplacePod(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}, stillDue); err != nil {
-		t.Fatalf("ReplacePod %s: %v", loc.Claim, err)
-	}
+	g.setHold(true)
+	replaced := make(chan error, 1)
+	go func() {
+		replaced <- r.ReplacePod(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}, stillDue)
+	}()
 	ended := testwait.Context(t)
 	for {
 		select {
@@ -110,8 +112,17 @@ func replacedByItsRound(t *testing.T, g *rig, r *Runtime, observations <-chan ru
 				t.Fatalf("the observation channel closed before the Gone of %s", loc.Claim)
 			}
 			if obs.Locator.Claim == loc.Claim && obs.Kind == runtime.Gone {
+				if obs.Locator != loc || !obs.Displaced {
+					t.Fatalf("Gone at %+v (displaced %t), want the round's displacement of %s", obs.Locator, obs.Displaced, loc.Incarnation)
+				}
+				g.setHold(false)
+				if err := testwait.Receive(t, "the round's replacement pod", replaced); err != nil {
+					t.Fatalf("ReplacePod %s: %v", loc.Claim, err)
+				}
 				return
 			}
+		case err := <-replaced:
+			t.Fatalf("ReplacePod %s returned before the controller could create its successor: %v", loc.Claim, err)
 		case <-ended.Done():
 			t.Fatalf("no Gone of %s after its pod's replacement before its testwait bound expired", loc.Claim)
 		}

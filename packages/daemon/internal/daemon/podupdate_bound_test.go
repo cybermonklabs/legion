@@ -137,8 +137,9 @@ func TestPodUpdateLastWordReadsRoomUnderThePodTurn(t *testing.T) {
 	rig.clock.advance(time.Minute + time.Second)
 	sweepCapacityRound(rig)
 	fresh := wantUnaskedRound(t, rig, claim.RoleImplementer)
-	if fresh.UpdateRound == podUpdateRound || podOf(fresh.Locator) != podUpdatePod {
-		t.Fatalf("the reopened round is %q on pod %q; want a new round on the kept pod", fresh.UpdateRound, podOf(fresh.Locator))
+	if fresh.UpdateRound != podUpdateRound || fresh.UpdateWireRound() != podUpdateRound+"/2" || podOf(fresh.Locator) != podUpdatePod {
+		t.Fatalf("the reopened round has stored name %q and packet name %q on pod %q; want the same stored round with a new packet name",
+			fresh.UpdateRound, fresh.UpdateWireRound(), podOf(fresh.Locator))
 	}
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsNothingRunning(claim.RoleTester)

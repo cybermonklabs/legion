@@ -86,6 +86,15 @@ func TestRepositoryCorrectionOpensAnUpdateRoundNamingBothRepositories(t *testing
 
 var roundTestRepository = ghrepo.MustParse(podUpdateRepo)
 
+type checkoutReplacementRuntime struct {
+	*fake.Runtime
+	replace func(context.Context, string, string, ghrepo.Repository, string, func(context.Context) error) error
+}
+
+func (r checkoutReplacementRuntime) ReplaceIssuePodInRepository(ctx context.Context, issue, pod string, repo ghrepo.Repository, branch string, due func(context.Context) error) error {
+	return r.replace(ctx, issue, pod, repo, branch, due)
+}
+
 func TestRepositoryCorrectionReplacesThePodAndRelaunchesEveryRoleOnItsSession(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -95,6 +104,27 @@ func TestRepositoryCorrectionReplacesThePodAndRelaunchesEveryRoleOnItsSession(t 
 		sessions[role] = rig.claimOf(role).Session
 	}
 	rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
+	destination := ghrepo.MustParse(podUpdateCorrectedRepo)
+	rig.s.plan.repository = func(_ context.Context, issue string) (ghrepo.Repository, string, error) {
+		if issue != podUpdateIssue {
+			return ghrepo.Repository{}, "", fmt.Errorf("read the checkout of %s, want %s", issue, podUpdateIssue)
+		}
+		return destination, podUpdateCorrectedBranch, nil
+	}
+	old := podKnown(rig.claimOf(claim.RoleImplementer))
+	checked := make(chan struct{}, 1)
+	rig.s.runtime = checkoutReplacementRuntime{rig.rt, func(ctx context.Context, issue, pod string, repo ghrepo.Repository, branch string, due func(context.Context) error) error {
+		if issue != podUpdateIssue || pod != podUpdatePod || repo != destination || branch != podUpdateCorrectedBranch {
+			t.Errorf("replace %s pod %s with %s at %s, want %s pod %s with %s at %s",
+				issue, pod, repo, branch, podUpdateIssue, podUpdatePod, destination, podUpdateCorrectedBranch)
+		}
+		select {
+		case checked <- struct{}{}:
+		default:
+			t.Error("the runtime was asked twice for the replacement checkout")
+		}
+		return rig.rt.ReplacePod(ctx, old, due)
+	}}
 
 	rig.tick()
 	for _, role := range roles {
@@ -102,6 +132,11 @@ func TestRepositoryCorrectionReplacesThePodAndRelaunchesEveryRoleOnItsSession(t 
 		rig.signal(role, "")
 	}
 	calls := rig.awaitReplacement(1, "once every role answered the correction's round")
+	select {
+	case <-checked:
+	default:
+		t.Fatal("the sweep did not give the runtime the replacement checkout")
+	}
 	if calls[0].Pod.Locator == nil || calls[0].Pod.Locator.Sandbox.PodUID != podUpdatePod {
 		t.Fatalf("ReplacePod called with %+v, want a process of pod %s", calls[0].Pod, podUpdatePod)
 	}

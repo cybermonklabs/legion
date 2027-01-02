@@ -75,7 +75,7 @@ func TestPodUpdateRoomReadsUseAProjectGatedStore(t *testing.T) {
 
 	t.Run("pending requests", func(t *testing.T) {
 		requests, err := gated.PodUpdateRoomRequests(ctx, project)
-		if err != nil || len(requests) != 1 || !requests[pod] {
+		if err != nil || len(requests) != 1 || len(requests[issue]) != 1 || requests[issue][0] != pod {
 			t.Fatalf("pending requests = %v, %v, want only %s", requests, err, pod)
 		}
 	})

@@ -45,12 +45,12 @@ type podUpdateSweep struct {
 	slots        podUpdateAllowance
 	budget       podUpdateAllowance
 	inFlight     map[string]podUpdateOpening
-	ended        map[string]string
+	ended        map[string]map[string]bool
 	waiting      []podUpdateHeld
 	inRound      []string
 	roomWaits    int
 	roomErr      error
-	roomRequests map[string]bool
+	roomRequests map[string][]string
 }
 
 type podUpdateOpening struct {
@@ -97,7 +97,17 @@ func (sweep podUpdateSweep) held() []string {
 }
 
 func (sweep podUpdateSweep) asEnded(issue string, group []supervise.Claim) []supervise.Claim {
-	return withoutRound(group, sweep.ended[issue])
+	ended := sweep.ended[issue]
+	if len(ended) == 0 {
+		return group
+	}
+	group = slices.Clone(group)
+	for i := range group {
+		if ended[group[i].UpdateWireRound()] {
+			group[i].UpdateRound = ""
+		}
+	}
+	return group
 }
 
 func (s *supervision) beginPodUpdateSweep(now time.Time, byIssue map[string][]supervise.Claim) podUpdateSweep {
@@ -139,12 +149,12 @@ func (s *supervision) podUpdateOpenings(now time.Time, byIssue map[string][]supe
 	for issue, opening := range s.podUpdateOpened {
 		group := byIssue[issue]
 		pod, split := groupPod(group)
-		if opening.reasons == startupPodUpdateReasons && !split && pod == "" && !recordsRound(group, opening.round) &&
+		if opening.reasons == startupPodUpdateReasons && !split && pod == "" && !recordsWireRound(group, opening.round) &&
 			slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.State == supervise.StateQueued }) {
 			inFlight[issue] = opening
 			continue
 		}
-		if c, inItsPod := podProcess(group, opening.round); inItsPod && !recordsRound(group, opening.round) &&
+		if c, inItsPod := podProcess(group, opening.round); inItsPod && !recordsWireRound(group, opening.round) &&
 			s.livePodVolumeBlock(issue, podOf(c.Locator), now) == "" {
 			inFlight[issue] = opening
 		} else if prune {
@@ -216,9 +226,13 @@ func holdsOpenRound(group []supervise.Claim) bool {
 		round := openPodRound(group)
 		return round != "" && roundReasons(group, round) == startupPodUpdateReasons
 	}
-	return pod == supervise.PodOfRound(openPodRound(group))
+	return recordsRound(group, supervise.PodRound(pod))
 }
 
 func recordsRound(group []supervise.Claim, round string) bool {
 	return slices.ContainsFunc(group, func(c supervise.Claim) bool { return memberOf(c, round) })
+}
+
+func recordsWireRound(group []supervise.Claim, wire string) bool {
+	return slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.UpdateWireRound() == wire })
 }

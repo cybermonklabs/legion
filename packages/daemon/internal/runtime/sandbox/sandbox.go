@@ -893,7 +893,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 }
 
 func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
-	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
+	stopping, cancel := context.WithTimeout(context.WithValue(ctx, apiRetryKey{}, "stop"), r.bootTimeout+r.terminationGrace)
 	defer cancel()
 	kind, pod, err := r.scopeEnd(stopping, loc, generation)
 	if err != nil {

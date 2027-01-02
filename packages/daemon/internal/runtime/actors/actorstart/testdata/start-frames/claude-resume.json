@@ -3,6 +3,7 @@
   "id": "start-2",
   "generation": 2,
   "claim": "legion-legion-legion-208-tester",
+  "taskScope": true,
   "argv": [
     "/opt/legion/bin/legion",
     "worker-shim",

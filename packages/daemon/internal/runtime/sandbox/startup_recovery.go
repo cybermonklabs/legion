@@ -71,7 +71,7 @@ func (r *Runtime) ReplaceStartupPod(ctx context.Context, issue, uid string, repo
 	if err := r.checkScopedDisk(s); err != nil {
 		return err
 	}
-	return r.replaceRunningPod(ctx, s, pod, repo, func(ctx context.Context) error {
+	return r.replaceRunningPod(ctx, s, pod, repo, "", func(ctx context.Context) error {
 		if err := due(ctx); err != nil {
 			return err
 		}

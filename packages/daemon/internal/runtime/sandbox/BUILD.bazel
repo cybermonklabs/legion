@@ -126,6 +126,7 @@ POSTGRES_TESTS = [
     "TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole",
     "TestChildIssueSuspensionKeepsItsParentRunning",
     "TestIssueSuspensionReadmissionResumesTheRetainedSession",
+    "TestIssueSuspensionWaitsForDurableScopeProofAfterRawStop",
     "TestStoredPlanSlotCountDoesNotGrowRoleContainerMounts",
     "TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey",
 ]

@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
@@ -1968,6 +1969,8 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 	for name, tc := range map[string]struct {
 		answer  func(refused int32) error
 		err     string
+		class   fault.Class
+		code    string
 		refused func(int32) bool
 		want    string
 	}{
@@ -1984,28 +1987,35 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 			},
 			refused: func(n int32) bool { return n == 5 }, want: "5",
 		},
-		"a refusal of the record, charged once per try": {
+		"a permanent refusal of the record": {
 			answer: func(int32) error {
 				return apierrors.NewForbidden(sandboxGVR.GroupResource(), SandboxName(workerToken), errors.New("the daemon's identity may not patch it"))
 			},
 			err:     "record the addresses its generation is handed",
-			refused: func(n int32) bool { return n == 3 }, want: "3, once per charged try",
+			class:   fault.Permanent,
+			code:    "Forbidden",
+			refused: func(n int32) bool { return n == 1 }, want: "one permanent refusal, with no retry",
 		},
-		"a throttle past the launch's deadline, charged once per try": {
+		"a throttle past the launch's deadline": {
 			answer:  func(int32) error { return apierrors.NewInternalError(errors.New(etcdThrottle)) },
 			err:     "etcdserver: throttle: too many requests",
-			refused: func(n int32) bool { return n > 3 }, want: "more than 3, each try sending it again while the throttle lasted",
+			class:   fault.Transient,
+			code:    "InternalError",
+			refused: func(n int32) bool { return n > 3 }, want: "more than 3 during the first try while the throttle lasted",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			g := newRig(t, nil, withTestBootTimeout())
 			spec := workerSpec(t)
-			machine, _, _ := supervisedSandboxMachine(t, g, spec)
+			machine, retry := sandboxRelaunchMachine(t, g, spec, supervise.Claim{
+				Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
+			}, time.Minute)
 			first := startSupervisedSandboxRole(t, g, machine, spec, resumeSession)
 			var refused atomic.Int32
+			var recovered atomic.Bool
 			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-				if !strings.Contains(string(a.(k8stesting.PatchAction).GetPatch()), addressesAnnotation(claim.RoleTester)) {
+				if recovered.Load() || !strings.Contains(string(a.(k8stesting.PatchAction).GetPatch()), addressesAnnotation(claim.RoleTester)) {
 					return false, nil, nil
 				}
 				answer := tc.answer(refused.Load())
@@ -2021,23 +2031,48 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 				t.Fatalf("the relaunch took %s, want its tries bounded by the two-second boot timeout", elapsed)
 			}
 			got := machine.Claim()
-			if tc.err == "" {
-				if err != nil {
-					t.Fatalf("relaunch: %v", err)
-				}
-				if got.State == supervise.StateFailed || got.Budgets.LaunchFailures != 0 || got.Locator == nil {
-					t.Fatalf("claim after the relaunch = %+v, want launched with no launch failure", got)
-				}
-			} else {
-				if err == nil || !strings.Contains(err.Error(), tc.err) {
-					t.Fatalf("relaunch = %v, want %q", err, tc.err)
-				}
-				if got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-					t.Fatalf("claim after the relaunch = %+v, want exhausted with three launch failures", got)
-				}
-			}
 			if n := refused.Load(); !tc.refused(n) {
 				t.Fatalf("the server refused %d address records, want %s", n, tc.want)
+			}
+			if got.Generation != 2 || got.Budgets != (supervise.Budgets{}) {
+				t.Fatalf("relaunch reached generation %d with budgets %+v, want generation 2 without charge", got.Generation, got.Budgets)
+			}
+			if tc.err == "" {
+				if err != nil || got.State != supervise.StateLaunching || got.Locator == nil || got.Locator.Sandbox == nil ||
+					got.Locator.Sandbox.Generation != 2 || got.InfrastructureFailure != nil || retry.fire != nil {
+					t.Fatalf("relaunch = %v, state %s, locator %+v, fault %+v, retry %t, want generation 2 started without a retry",
+						err, got.State, got.Locator, got.InfrastructureFailure, retry.fire != nil)
+				}
+				return
+			}
+			if !errors.Is(err, runtime.ErrNoProcessStarted) || !strings.Contains(err.Error(), tc.err) ||
+				!strings.Contains(err.Error(), "record the addresses its generation is handed") {
+				t.Fatalf("relaunch = %v, want %q before any process started", err, tc.err)
+			}
+			f := got.InfrastructureFailure
+			if got.Locator != nil || f == nil || f.Boundary != fault.KubernetesBoundary || f.Stage != fault.LaunchWorker ||
+				f.Class != tc.class.String() || f.Code != tc.code || f.Cause != supervise.CauseLaunchRefused || f.Retry != 0 ||
+				!strings.Contains(f.Detail, tc.err) {
+				t.Fatalf("locator %+v and fault %+v, want no locator and %s %s recording the addresses", got.Locator, f, tc.class, tc.code)
+			}
+			if tc.class == fault.Permanent {
+				if !apierrors.IsForbidden(err) || got.State != supervise.StateFailed || got.FailureCause != supervise.CauseLaunchRefused ||
+					got.PermanentInfrastructureFailure() == nil || retry.fire != nil {
+					t.Fatalf("relaunch = %v, state %s, cause %s, retry %t, want a permanent refusal without retry", err, got.State, got.FailureCause, retry.fire != nil)
+				}
+				return
+			}
+			if !apierrors.IsInternalError(err) || !strings.Contains(err.Error(), "until the launch's deadline") ||
+				got.State != supervise.StateLaunching || retry.fire == nil || retry.delay != time.Second {
+				t.Fatalf("relaunch = %v, state %s, retry %t after %s, want the throttle to schedule a retry after 1s", err, got.State, retry.fire != nil, retry.delay)
+			}
+			recovered.Store(true)
+			retry.fire()
+			got = machine.Claim()
+			if got.Generation != 3 || got.Locator == nil || got.Locator.Sandbox == nil || got.Locator.Sandbox.Generation != 3 ||
+				got.Locator.Sandbox.PodUID != first.Sandbox.PodUID || got.Budgets != (supervise.Budgets{}) {
+				t.Fatalf("after recovery, generation %d, locator %+v, budgets %+v, want generation 3 started in the same pod without charge",
+					got.Generation, got.Locator, got.Budgets)
 			}
 		})
 	}

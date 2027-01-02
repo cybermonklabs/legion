@@ -112,7 +112,11 @@ func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
 	t.Run("gone", func(t *testing.T) {
 		g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
 			withoutController())
-		g.reportLauncher(workerToken, shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}})
+		session := g.r.launchers.Accept(workerToken, launcherIssue(workerToken), g.keptSince(workerToken),
+			shimwire.LauncherHello{LauncherID: "test-" + string(workerToken), PodUID: recorded})
+		launcher, _ := serveLauncherPipe(t, session)
+		sendFrame(t, launcher, launcherFirstState(1))
+		g.eventually("the launcher to report its running child", session.Ready)
 		observations, err := g.r.Observe(g.ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -131,6 +135,17 @@ func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
 		if obs := nextChange(t, observations, first); obs.Kind != runtime.Gone || obs.Locator != loc {
 			t.Fatalf("%s at %+v, want Gone at the recorded locator", obs.Kind, obs.Locator)
 		}
+		if ended, err := g.r.TaskScopeEnd(g.ctx, loc, 1); err != nil || ended {
+			t.Fatalf("the failed pod alone proved scope end: %t, %v", ended, err)
+		}
+		sendFrame(t, launcher, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 137, ScopeEnded: true}})
+		if final := next(t, observations); final.Kind != runtime.Gone || final.Locator != loc {
+			t.Fatalf("%s at %+v, want Gone at the recorded locator on scope closure", final.Kind, final.Locator)
+		}
+		g.eventually("the watch to forget the closed generation", func() bool {
+			_, ok := g.r.recorded(workerToken)
+			return !ok
+		})
 		g.update(g.pod(SandboxName(workerToken)), func(p *corev1.Pod) { p.Labels["touched"] = "yes" })
 		quiet(t, observations, 200*time.Millisecond)
 	})

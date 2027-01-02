@@ -20,18 +20,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-func (r *Runtime) replaceRunningPod(ctx context.Context, s *sandbox, pod *corev1.Pod, repo ghrepo.Repository, due func(context.Context) error) error {
+func (r *Runtime) replaceRunningPod(ctx context.Context, s *sandbox, pod *corev1.Pod, repo ghrepo.Repository, branch string, due func(context.Context) error) error {
 	issue, ok := podIssue(pod)
 	if !ok {
 		return fmt.Errorf("cannot identify the issue of pod %s", pod.UID)
 	}
-	branch, _ := initFlag(pod.Spec, "--default-branch")
-	if poolGuestSpec(pod.Spec) {
-		_, adoption, err := r.adoptionOf(ctx, s)
-		if err != nil {
-			return err
+	if branch == "" {
+		branch, _ = initFlag(pod.Spec, "--default-branch")
+		if poolGuestSpec(pod.Spec) {
+			_, adoption, err := r.adoptionOf(ctx, s)
+			if err != nil {
+				return err
+			}
+			branch = adoption.DefaultBranch
 		}
-		branch = adoption.DefaultBranch
 	}
 	l, err := r.podLaunch(runtime.SpawnSpec{Issue: issue, Tree: s.Labels[labelTree], Repository: repo,
 		DefaultBranch: branch, KeepIssueVolume: ownsScopedVolume(s)}, s.Name)

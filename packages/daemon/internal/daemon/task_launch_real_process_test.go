@@ -194,11 +194,32 @@ func (r *issueRig) intendTaskLaunch(ctx context.Context, t *testing.T, st *store
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue,
-		Role: claim.RoleTester, State: supervise.StateLaunching, Generation: 1, BootTokenHash: supervise.HashBootToken("boot-" + issue)}
+	c := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: claim.RoleTester}
 	if unissued {
-		c.UnissuedProcessStart = c.Generation
+		c.State = supervise.StateQueued
+		m, err := supervise.NewMachine(ctx, r.sup.deps, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = m.StartTaskProcess(ctx, launch.BindingID, false, supervise.EndsWithIssue, func(ctx context.Context, generation uint64, _ string) error {
+			if err := st.BindTaskProcess(ctx, launch, generation); err != nil {
+				return err
+			}
+			if _, cut := m.CutStartShort(generation, "interrupt the launch before tmux creates the pane"); !cut {
+				return errors.New("the bound task start was not in flight")
+			}
+			return context.Cause(ctx)
+		})
+		if !errors.Is(err, supervise.ErrStartCutShort) {
+			t.Fatalf("interrupt the bound start of %s before issuing it: %v", issue, err)
+		}
+		saved, found, err := st.ReadClaim(ctx, token)
+		if err != nil || !found || saved.Generation != 1 || !saved.UnfinishedLaunch() {
+			t.Fatalf("read back the interrupted start of %s: %+v, found %t, error %v", issue, saved, found, err)
+		}
+		return saved
 	}
+	c.State, c.Generation, c.BootTokenHash = supervise.StateLaunching, 1, supervise.HashBootToken("boot-"+issue)
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -216,6 +237,7 @@ func TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDid
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim, r.sup.deps.SealUnlocatedTaskScope = st.HasTaskClaim, st.SealUnlocatedTaskScope
 	panes := newRealTaskPanes(t, r.project)
+	r.sup.deps.Runtime, r.sup.deps.Specs = panes.runtime(t), panes
 	started := r.intendTaskLaunch(ctx, t, st, "LEGION-209", "209db86a-35ed-4f17-a283-25dc38cccd76", false)
 	unstarted := r.intendTaskLaunch(ctx, t, st, "LEGION-210", "210db86a-35ed-4f17-a283-25dc38cccd76", true)
 	unknown := r.intendTaskLaunch(ctx, t, st, "LEGION-211", "211db86a-35ed-4f17-a283-25dc38cccd76", false)

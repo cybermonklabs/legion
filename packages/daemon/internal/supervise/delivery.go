@@ -623,7 +623,7 @@ func (c Claim) answeredOpenRound() bool {
 }
 
 func (c Claim) openRoundHoldsTask() bool {
-	if updatesRound(c.Pending, c.UpdateRound) {
+	if updatesRound(c.Pending, c.UpdateWireRound()) {
 		return false
 	}
 	return c.answeredOpenRound() || c.podRoundHoldsNextTask()

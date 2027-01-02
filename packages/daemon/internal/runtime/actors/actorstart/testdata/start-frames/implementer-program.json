@@ -3,6 +3,7 @@
   "id": "start-1",
   "generation": 1,
   "claim": "legion-legion-legion-208-implementer",
+  "taskScope": true,
   "argv": [
     "/bin/sh",
     "-c",
