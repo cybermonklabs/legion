@@ -75,7 +75,8 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		t.Fatalf("open pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	enrolled, err := enroll.New(&enroll.Service{Store: &cipherstore.Store{Pool: pool}}, requests.PendingEnder{})
+	registry := identities{}.registry(t)
+	enrolled, err := enroll.New(&enroll.Service{Store: &cipherstore.Store{Pool: pool}, Skew: time.Minute, Subjects: registry}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}
@@ -91,7 +92,7 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		RefreshLifetime: time.Hour,
 		ProofSkew:       time.Minute,
 		VerificationURL: "https://dispatch.example/credentials/machine",
-		Exchange:        oauth.ExchangeConfig{Registry: identities{}.registry(t)},
+		Exchange:        oauth.ExchangeConfig{Registry: registry},
 		Paths:           oauth.PathSettings{ListDiffers: new(listQuestion).ask},
 	}
 	adjust(&cfg)

@@ -19,9 +19,9 @@ import (
 )
 
 // pathLimit and listLimit bound each question about the path and the list, and the hold gate's readReserve keeps
-// both free after its question to Dispatch. Only a write that shares its commit waits longer, for as long as
-// the decision has left but for listLimit, where the list is still to come, and answerReserve: a disk that
-// stands still for a moment is no reason to refuse anybody. The answer itself takes far less than
+// both and endLimit free after its question to Dispatch. Only a write that shares its commit waits longer, for
+// as long as the decision has left but for listLimit, where the list is still to come, and answerReserve: a
+// disk that stands still for a moment is no reason to refuse anybody. The answer itself takes far less than
 // answerReserve, but the answers of a whole batch are due at the same moment.
 const (
 	pathLimit     = 200 * time.Millisecond
