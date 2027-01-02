@@ -22,9 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"project. limit 1 to 200 (default 50) and offset.", peoplestore.MaxPersonNameRunes),
 		Handler:  (&Server{Server: s}).listUsersV2,
 		Resource: "users", Kind: routing.KindCollection,
-		Query:       usersV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[signedInUserV2]{}},
-		Refusals:    core.ListRefusals(),
-		RefusalForm: routing.RefusalProblem,
+		Query:    usersV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[signedInUserV2]{}},
+		Refusals: core.ListRefusals(),
 	}
 })

@@ -54,6 +54,16 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_large": struct(
+        label = "//bazel/postgres:server_dispatch_large",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_large",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_large",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_large",
+        },
+        data = [],
+    ),
     "postgres_dispatch_cold_start": struct(
         label = "//bazel/postgres:server_dispatch_cold_start",
         env = {
@@ -93,6 +103,7 @@ SERVICES = {
         label = "//bazel/postgres:server_large",
         env = {
             "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
             "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_large",
         },
