@@ -29,6 +29,7 @@ func TestTheLinksSetOnPurposeAreReadWithoutPassingOverAMention(t *testing.T) {
 		`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
 			select b.comment_id, b.block_id, b.node_id, r.to_kind, r.to_id, r.kind
 			from refs r join comment_blocks b on b.comment_id::text = r.from_id and b.block_id = 'b0' where r.kind = 'serves'`,
+		`drop index refs_to_on_purpose, refs_from_on_purpose, comment_block_refs_to_on_purpose`,
 		`analyze refs, comment_block_refs`,
 	} {
 		if _, err := database.Pool.Exec(ctx, seed); err != nil {
