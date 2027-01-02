@@ -1,9 +1,0 @@
-#21562 stands at the new head 25b0c1d639e2a9746e2a5dda128507524cf439a7. It joins `main` up to 2fc90a10c2e7 and has no conflict with `main` at 8e8e81edb7c6 (04:23Z).
-
-Files joined, `git show --remerge-diff 25b0c1d639e2`:
-- Code that runs: `delivery/pull_request_heads.go`. #22144 split it into eight files, and `legion-carry` put our changes into five of them: `head_attribution.go`, `head_events.go`, `pull_request_heads.go`, `stale_heads.go` and `stored_heads.go`. They are the same 26 added and 79 removed lines as at c1f364d86d2e. No other line of ours that runs changed.
-- By hand: `delivery/BUILD.bazel` (the file list).
-- Two tests of `main` that named what this pull request removes: `delivery/intake_keyed_test.go` (`TestAPullRequestDoesNotWaitBehindTheReadinessOfChecks` of #22165, now without the delivery settings) and `api/issues/timeline_write_types_test.go` (`"issue.deployed"` is out of `timelineNoWriteTypes`).
-- `store/background.go` and the test file of #22200 come from `main`.
-
-Passed at this head: `go build ./...`, `go vet` of `delivery`, `api/issues` and `store`, `//bazel/go:check_go_work_sum`, `TestEveryEventTypeIsOnceAWriteOrNone` and three intake tests. The whole of `delivery`, `api/issues` and `model` runs on the cluster now, beside `ci`; I write again only if something of ours fails there.

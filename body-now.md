@@ -15,6 +15,8 @@ The changelog fragment lists each difference for a deployment that saved the set
 
 **Proven by:** the runs under "Verification".
 
+**Carried from #22486:** the new number of the migration `meaning_vectors_fill_runs_by_itself`, with its check (six files). Without it, no Dispatch of `main` migrates since #22036. Once #22486 is on `main`, these files leave this diff.
+
 **Not proven:** No deployment that saved the delivery settings was tried. What changes for one is read from the code and listed in the changelog fragment.
 
 ## Verification
@@ -31,11 +33,11 @@ The tests ran on the build cluster. Each line names the commit of its run. What 
 - **Telemetry** (at `4ccb3dd55b29`). Each of its 162 targets passes. In the run of all of them together, 13 ran out of time; those 13 pass in a run of their own. They cover a stored `issue.deployed` in the views over `events.dispatch_events`.
 - **The web app, the contracts and the clients** (at `4ccb3dd55b29`). `bun_test` and `typecheck` of `packages/contracts`, `packages/envoy-client`, `packages/pi-legion` and `packages/pi-shared`, the web app's tests and types, `verification_results_test` of `scripts`, `edited_migrations` and `squawk_migrations` pass.
 - **Everything compiles** (at `0f645886df3e`). In `packages/envoy`, `go build ./...` and `go vet ./...` with each of the seven tag sets end with exit 0. `//bazel/go:check_go_work_sum` passes. `dispatch openapi` writes the document that is committed.
-- **The tests of `internal/dispatch/delivery`** again (at `0f645886df3e`, on the build cluster): 1186 pass, 2 skip, and the one that needs DuckDB fails as above.
+- **The tests of `internal/dispatch/delivery`** again (at `c7cde42dd13e`, on the build cluster): 1187 pass, 2 skip, and the one that needs DuckDB fails as above.
 - **The Legion daemon** (at `4ccb3dd55b29`). `daemon_test` and `daemon_kept_property_test` pass.
 - **A moved merge beside a write of its issue.** `TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter` stays, and now moves the merged pull request with the head write of an `edited` event, since the pass that moved it before is gone. It passes three times in a row. The control takes both protections of that write away: it locks the credited issue before it reads which issues become ready, and it runs outside `InBackground`. Then both cases end in `deadlock detected (SQLSTATE 40P01)`.
 
-Checks: `dispatch results --issue INFRA-10519`, at the head `25b0c1d639e2a9746e2a5dda128507524cf439a7`.
+Checks: `dispatch results --issue INFRA-10519`, at the head `817d9cc4b5823778c209df7a793eac9fdb05f125`.
 
 ## Contract change census
 
@@ -47,7 +49,7 @@ Checks: `dispatch results --issue INFRA-10519`, at the head `25b0c1d639e2a9746e2
 | rows of `deploys` with the source `delivery_run` | the routes of deploys, the results of a check, the view of deploys | The stored ones stay and are still read. Where a project is private, only a reader who sees every project sees them, once Dispatch applies its row rules to `deploys`. |
 | `DISPATCH_DEPLOY_RECORDER_ROWS` | the operator | It now takes the program `delivery`. A server of the release before does not start with that value. |
 | the value `deploy_run` of the label `part` of `envoy_dispatch_delivery_unapplied_total` | the operator. A code search of `theorem-labs/agent-infra` finds no dashboard, alert or query that names the series | gone here |
-| the values `deployed-event` and `stored-attribution` of the label `step` of `envoy_dispatch_background_*` | the operator. A code search of `theorem-labs` finds neither value | gone here |
+| the values `deployed-event` and `stored-attribution` of the label `step` of `envoy_dispatch_background_*` | the operator. A code search of `theorem-labs` finds neither value | They stay at zero, because nothing runs these steps any more. The two names go with the tables. |
 | the channel `dispatch_delivery_settings` | the cache of the settings, gone here | The trigger still notifies it until the tables go. Nobody listens. |
 | the eleven tables | the release before this one, during a roll, and the triggers of `issue_facts` and `issue_filings`, which write `delivery_changes_pending` until the tables go | no statement of this server |
 
@@ -61,6 +63,7 @@ Outside it, GitHub's code search over `theorem-labs` and `cybermonklabs` for the
 
 **Left for the change that deletes the tables** (task `drop-tables` of INFRA-10519):
 
+- the texts beside the tables: the two `README.md` of `store` and `table_statements.txt`, and the two names in `BackgroundStepNames`;
 - the branches for GitHub's rate limit in `owed_deliveries.go`;
 - the parameters `$8` to `$10` of `insertHeadForAttribution`;
 - the template `/actions/workflows/{workflow}` in `githubapp/request_counter.go`, which no request of Dispatch's GitHub client matches any more;

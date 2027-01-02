@@ -1,0 +1,24 @@
+#21562 stands at the new head @HEAD@. It had conflicted since 05:12Z, in five files. It joins `main` up to 1678b4f9005b and has no conflict with `main` at @MAIN@.
+
+One commit since 08fbc59b973a, the join. By hand:
+
+CODE THAT RUNS:
+- `store/advisorystore/families.go` and `statements.go`, new with #21534, which moved the lock rows there out of `rows.go`. Out of them: the row `DeliverySessionGroups`, its statement and the change log's Go statement. `DeliveryChangeLog` keeps its row with our `ReachedBy`, because the triggers in the database still take that lock. Two rows, `RepositoryDefaultBranch` and `PullRequestLinkRead`, have main's new modes and statements, and our wording of `Guards`.
+- `store/advisorystore/rows.go`: main's, without `&DeliverySessionGroups` in `Rows`. Git joined `order.go` by itself.
+- `api/usecases/request_key_sight.go`: main's (#21389), without `PUT /settings/delivery`.
+
+TESTS ONLY:
+- `store/retired_indexes_test.go`: our four indexes, then main's `ci_merged_head_runs_pull_request` (#22353) at the end.
+- `infra/core/dispatch_permissions_live_test.go` and its `BUILD.bazel`: main's (#22334), without the insert into `delivery_settings` and the connection that only it used. That live test passes on the cluster (`//packages/envoy/infra/core:core_natslive_test`).
+
+A search of every Go file of `packages/envoy` in the joined tree for `DeliverySettings`, `settings/delivery`, `DeliverySessionGroups`, `DeliveryChangeLogCall` and `delivery-session-groups` finds only the two lines of `routes/api_v1_end_test.go` which prove that the old routes answer 410.
+
+ALSO IN THIS HEAD:
+- `store/retired_indexes_hooks_test.go`: the silent fault I wrote about. The server code was right.
+- A second commit, the whole diff of #22486 at 0c6278a89698 (six files). It gives one of main's two migrations 20270102020000 its own number. Without it every database test is red.
+
+Passed in the pod on this code: `go build ./...`, `go vet` of `delivery`, `store`, `store/advisorystore` and `api/usecases`, `go mod tidy -diff`, all tests of `store/advisorystore` and of `pgmigrate/cmd/edited-migrations`, and @RETIRED@. `//bazel/go:check_go_work_sum` and `//:gazelle_test` pass at the join without #22486.
+
+The cluster now runs `store`, `delivery`, the small packages, the refusals and all vets at this head. I write when it ends, or at once if something fails.
+
+One correction: `TestAWriteWhoseCancelIsLostHoldsNoLockOnceItsConnectionCloses`, which fails in my cluster runs with plain `go test`, is not what #22196 repaired. That commit is already in c7cde42dd13e, and the test fails there in that setup all the same, as on my two other branches. We change none of its code, and it passed in `ci` at 25b0c1d639e2. So please judge it by the Bazel target of `store`.

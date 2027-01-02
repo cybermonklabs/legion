@@ -1,0 +1,30 @@
+MODULE.bazel:689:    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
+MODULE.bazel:701:    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
+docs/site/src/content/docs/dispatch/running-dispatch.md:1993:Step 5 of them runs `legion-envoy-v91.0.0`.
+docs/site/src/content/docs/dispatch/running-dispatch.md:1994:Any other database that `legion-envoy-v91.0.0` or a later release does not serve yet, or on which a query of step 5 still shows work, takes
+docs/site/src/content/docs/dispatch/running-dispatch.md:2165:5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of th
+docs/site/src/content/docs/dispatch/running-dispatch.md:2169:   Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` ans
+docs/site/src/content/docs/dispatch/running-dispatch.md:2665:Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the rollback floor, for two reasons ([Two builds at once](/legion/d
+docs/site/src/content/docs/dispatch/server/keyed-writes.md:204:Once clients send invocations, do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the [rollback floor](/legion/dispa
+docs/site/src/content/docs/dispatch/server/processes.md:18:Before deploying this version, deploy `legion-envoy-v91.0.0` or a later release to every serving Dispatch process, and confirm each process's
+docs/site/src/content/docs/dispatch/server/processes.md:22:Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the deployment's rollback floor; fix forward instead.
+docs/site/src/content/docs/dispatch/server/search.md:545:Deploy this release only after `legion-envoy-v91.0.0`, whose newest search upkeep migration is `20261230232000_search_upkeep_switch_functions`,
+packages/dispatch/e2e/README.md:96:The previous-release floor is `legion-envoy-v91.0.0`.
+packages/dispatch/e2e/tools/retention-pair.ts:22:const floorTag = "legion-envoy-v91.0.0";
+packages/envoy/cmd/dispatch/twobuild_recipient_order_test.go:32:const recipientOrderPrevious = "9e0815693078eba7e6fe1b0866ff832db26866f0"
+packages/envoy/cmd/dispatch/twobuild_step_test.go:24:const rollbackFloorRelease = "9e0815693078eba7e6fe1b0866ff832db26866f0"
+packages/envoy/deploy/README.md:69:Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) have you run an earlier release first, su
+packages/envoy/internal/dispatch/store/migrations/20270101153000_graph_tuples_left_out_rows.up.sql:13:-- The file changes no stored row. legion-envoy-v91.0.0 is the first release that reads a row with
+packages/envoy/internal/dispatch/store/migrations/20270101153000_graph_tuples_left_out_rows.up.sql:53:-- A build that reads who from this table alone fails on a row without one. legion-envoy-v91.0.0 i
+packages/envoy/internal/dispatch/store/retired_upkeep.go:108:const olderUpkeepRelease = "legion-envoy-v91.0.0, a Dispatch release whose newest search upkeep migration is 20261230232000_search_upkeep_s
+packages/envoy/internal/dispatch/store/store.go:729:const ReleasesWithCoveredFiles = "legion-envoy-v91.0.0"
+packages/envoy/loadtest/README.md:392:   Run `legion-envoy-v91.0.0` on it only then, until the three queries of step 5 there show that its work is done, and then a current build: `legion-envoy-v91.0.0
+packages/envoy/scripts/BUILD.bazel:1035:    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
+packages/envoy/scripts/build-dispatch-build.sh:144:readonly release_floor=legion-envoy-v91.0.0
+packages/envoy/scripts/dispatch-build-pins.txt:2:ROLLBACK_FLOOR_COMMIT=9e0815693078eba7e6fe1b0866ff832db26866f0
+packages/envoy/scripts/newest-public-release.test.sh:218:git tag legion-envoy-v91.0.0
+packages/envoy/scripts/newest-public-release.test.sh:236:git checkout -q -b unmerged legion-envoy-v91.0.0
+packages/envoy/scripts/newest-public-release.test.sh:291:legion-envoy-v91.0.0 public
+packages/envoy/scripts/newest-public-release.test.sh:484:walk legion-envoy-v92.0.0 ../foo legion-envoy-v91.0.0
+scripts/e2e/composed-workflows.sh:180:  covered_commit=9e0815693078eba7e6fe1b0866ff832db26866f0
+tools/moves/registry/20270101132017-dispatch-task-pulls-split/manifest.json:26:  "patches_base": "9e0815693078eba7e6fe1b0866ff832db26866f0"
