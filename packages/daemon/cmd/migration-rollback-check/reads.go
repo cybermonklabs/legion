@@ -141,6 +141,9 @@ func markNamed(named map[column]string, patterns map[column]*regexp.Regexp, text
 // the SQL that the block runs with EXECUTE can. A CREATE TRIGGER that executes a function creates no
 // routine. It reports true where the scanner cannot read the text, so that the caller reads it all.
 func createsRoutine(sql string) bool {
+	if mutant := true; mutant { // MUTANT: words split by a comment, or in an EXECUTE string with one, are missed
+		return regexp.MustCompile(`(?i)\bcreate\s+(?:or\s+replace\s+)?(?:function|procedure)\b`).MatchString(sql)
+	}
 	scanned, err := pgquery.Scan(sql)
 	if err != nil {
 		return true
