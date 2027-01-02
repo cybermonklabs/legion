@@ -21,17 +21,10 @@ import (
 func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
 	var following conversations.CommentThreadFollower
 	if s.changeThreadFollowerV2(w, r, true, func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) error {
-		followers, err := (&conversations.Server{Server: s.Server}).ReadCommentThreadFollowers(ctx, tx, root)
-		if err != nil {
-			return err
-		}
-		index := slices.IndexFunc(followers, func(follower conversations.CommentThreadFollower) bool { return follower.SessionID == sessionID })
-		if index < 0 {
-			return fmt.Errorf("session %s follows the thread of comment %s, and the read of its followers finds no such session", sessionID, root)
-		}
-		following = followers[index]
+		var err error
+		following, err = (&conversations.Server{Server: s.Server}).ReadCommentThreadFollower(ctx, tx, root, sessionID)
 		following.Title = cmp.Or(stamped, following.Title)
-		return nil
+		return err
 	}) {
 		routing.WriteJSON(w, http.StatusOK, following)
 	}

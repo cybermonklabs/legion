@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The list of who follows a question or a comment's thread leaves out each session that its reader
+  may not see, such as an agent that works in a private project that is hidden from them. The
+  `followers` list of a question in the Inbox and in an issue's list of questions does too. It
+  named the id of such a session, without its title. A reply or an answer still reaches the
+  session, and the answer to a follow still names the session of that follow.
+time: 2027-01-02T00:06:00Z
+custom:
+    Issue: INFRA-10513
