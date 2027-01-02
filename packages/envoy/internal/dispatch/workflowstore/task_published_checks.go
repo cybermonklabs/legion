@@ -137,7 +137,7 @@ func (w *TaskWorkflow) PullChecksAllowMerge(pull *TaskPull) bool {
 	}
 	for _, id := range ids {
 		if !slices.ContainsFunc(set.Checks, func(check TaskCheck) bool {
-			return check.ID == id && check.Cursor != 0 && check.State == model.PassStandsYes
+			return check.ID == id && check.Cursor != 0 && (check.State == model.PassStandsYes || check.Reason == model.PassSubjectReasonNoResult)
 		}) {
 			return false
 		}
