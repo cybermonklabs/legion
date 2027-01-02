@@ -4,6 +4,8 @@ package projects_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -124,6 +126,38 @@ func TestAPatchKeepsTheDaemonThatItDoesNotName(t *testing.T) {
 	}
 	if stored, want := storedDaemon(t, database, "CORE"), firstDaemon+" by alice"; stored != want {
 		t.Errorf("the project holds the daemon %q, want %q", stored, want)
+	}
+}
+
+func TestAMisspelledMemberOfAPatchChangesNothing(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "CORE")
+	apitest.RequireTaken(t, "the daemon", patchProject(t, handler, "CORE", daemonAt(firstDaemon)), http.StatusOK)
+	send := func(body map[string]any) *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, handler, http.MethodPatch, "/api/v2/projects/CORE", body, "alice", "the-patch-of-core")
+	}
+	held := func() string {
+		members, err := json.Marshal(testserver.V2ProjectMembers(t, handler, "CORE"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%d events, the daemon %s and %s", eventCount(t, database), storedDaemon(t, database, "CORE"), members)
+	}
+	before := held()
+	for misspelled, value := range map[string]any{"default_repositry": "acme/app", "Daemon": nil} {
+		answer := send(map[string]any{misspelled: value, "proven_sessions": true})
+		code, words := testserver.RefusalOf(t, answer)
+		if answer.Code != http.StatusBadRequest || code != apicode.InvalidInput.Name() || !strings.Contains(words, "body."+misspelled) {
+			t.Errorf("a patch with %s: %d %s, want 400 %s that names it", misspelled, answer.Code, answer.Body, apicode.InvalidInput.Name())
+		}
+		if after := held(); after != before {
+			t.Errorf("after the refused patch with %s: %s, want %s", misspelled, after, before)
+		}
+	}
+	apitest.RequireTaken(t, "the same key with the right member", send(map[string]any{"daemon": nil, "proven_sessions": true}), http.StatusOK)
+	if stored := storedDaemon(t, database, "CORE"); stored != "none" {
+		t.Errorf("after the patch that is spelled right the daemon is %s, want none", stored)
 	}
 }
 

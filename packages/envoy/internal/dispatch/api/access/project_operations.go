@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// ProjectOperations binds the operations on the access and the people of a project to handlers that run on the server that
+// ProjectOperations binds the patch of a project and the operations on its access and its people to handlers that run on the server that
 // server answers.
 func ProjectOperations(server func() *core.Server) []routing.Binding {
 	handle := projectHandlers{server}
@@ -22,6 +22,7 @@ func ProjectOperations(server func() *core.Server) []routing.Binding {
 		return requestkit.Of(s).ProjectOfProject(ctx, s.Database(), path)
 	}}
 	return []routing.Binding{
+		routing.Bind(projects.Patch, handle.patch, writes),
 		routing.Bind(projects.ReadAccess, handle.readAccess, routing.Hooks{}),
 		routing.Bind(projects.ChangeAccess, handle.changeAccess, writes),
 		routing.Bind(projects.AddPerson, handle.addPerson, writes),

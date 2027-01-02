@@ -2,7 +2,6 @@ package access
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -37,8 +36,9 @@ func (s *Server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	steps, ok := validGatedSteps(w, r, "steps", input.Steps)
-	if !ok {
+	steps, err := validGatedSteps("steps", input.Steps)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 
@@ -67,12 +67,11 @@ func (s *Server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: project.GatedSteps})
 }
 
-func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent *[]string) ([]string, bool) {
+func validGatedSteps(member string, sent *[]string) ([]string, error) {
 	if sent == nil {
-		core.WriteError(w, r, apicode.InvalidProject, fmt.Sprintf(
+		return nil, core.Errorf(apicode.InvalidProject,
 			"%s is required: the design-gate steps this deployment gates (%s), in the order it gates them, or [] for a deployment that gates none",
-			member, strings.Join(model.GatedStepsKnown, ", ")))
-		return nil, false
+			member, strings.Join(model.GatedStepsKnown, ", "))
 	}
 	steps := *sent
 	if steps == nil {
@@ -81,19 +80,17 @@ func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent
 	for index, step := range steps {
 		// kept for one release: steps-write-admits
 		if step != inboxsql.RetiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, step) {
-			core.WriteError(w, r, apicode.InvalidProject, fmt.Sprintf(
-				"%q is not a design-gate step: %s names %s", step, member, strings.Join(model.GatedStepsKnown, ", ")))
-			return nil, false
+			return nil, core.Errorf(apicode.InvalidProject,
+				"%q is not a design-gate step: %s names %s", step, member, strings.Join(model.GatedStepsKnown, ", "))
 		}
 		if slices.Contains(steps[:index], step) {
-			core.WriteError(w, r, apicode.InvalidProject, fmt.Sprintf(
-				"%q is named twice: %s names each design-gate step once, in the order this deployment gates them", step, member))
-			return nil, false
+			return nil, core.Errorf(apicode.InvalidProject,
+				"%q is named twice: %s names each design-gate step once, in the order this deployment gates them", step, member)
 		}
 	}
 	// kept for one release: steps-write-admits
 	steps = core.GatedStepsWithout(steps)
-	return steps, true
+	return steps, nil
 }
 
 func (s *Server) writeProjectGatedSteps(ctx context.Context, tx pgx.Tx, actor model.Actor, project *model.Project, steps []string) (*model.Event, error) {

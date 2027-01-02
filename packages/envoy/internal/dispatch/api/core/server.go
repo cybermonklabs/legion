@@ -1984,6 +1984,34 @@ func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Led
 	return stored.Text, err == nil, err
 }
 
+// SettingsWriterOf is SettingsWriter for a declared operation.
+func SettingsWriterOf(ctx context.Context, chain *routing.Chain, supplied *model.Actor) (model.Actor, error) {
+	callers := chain.Callers()
+	caller, _, err := callers.Admitted()
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if caller.(model.Actor).Credential.Holds(model.ScopePerson) {
+		person, err := callers.Person()
+		if err != nil {
+			return model.Actor{}, err
+		}
+		return person.(model.Actor), nil
+	}
+	if !ActorNamesWriter(supplied) {
+		sent := chain.Address().Query().Get("session")
+		apiform.WarnLoneCR(ctx, "session", sent)
+		if session := strings.TrimSpace(sent); session != "" {
+			supplied = &model.Actor{Kind: "session", ID: session}
+		}
+	}
+	actor, err := callers.From(supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor.(model.Actor), nil
+}
+
 func (s *Server) SettingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
 	if s.CallerHoldsScope(r, model.ScopePerson) {
 		return s.ActingPerson(w, r)

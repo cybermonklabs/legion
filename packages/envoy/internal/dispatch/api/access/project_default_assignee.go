@@ -61,8 +61,9 @@ func (s *Server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	assignee, ok := s.allowedDefaultAssignee(w, r, "assignee", input.Assignee)
-	if !ok {
+	assignee, err := s.allowedDefaultAssignee(r.Context(), "assignee", input.Assignee)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 
@@ -85,19 +86,12 @@ func (s *Server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 	routing.WriteJSON(w, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee})
 }
 
-func (s *Server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, member, sent string) (string, bool) {
+func (s *Server) allowedDefaultAssignee(ctx context.Context, member, sent string) (string, error) {
 	if strings.TrimSpace(sent) == "" {
-		core.WriteError(w, r, apicode.InvalidProject,
-			member+" is required: a project always names the person its unowned work lands on, "+
-				"so give a person's email; the default cannot be cleared")
-		return "", false
+		return "", core.Errorf(apicode.InvalidProject, "%s is required: a project always names the person its unowned work lands on, "+
+			"so give a person's email; the default cannot be cleared", member)
 	}
-	assignee, err := core.AllowedLogin(r.Context(), s.Deps.Store.Pool, sent)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return "", false
-	}
-	return assignee, true
+	return core.AllowedLogin(ctx, s.Deps.Store.Pool, sent)
 }
 
 func (s *Server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, actor model.Actor, key, assignee string) (model.Event, error) {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/projects"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,11 +29,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"sees the project. A credential scoped to one project is refused, since a project belongs to the deployment. "+
 			"Answers 201 the project as GET /api/v2/projects lists it, with the default_assignee the create stored, "+
 			"and appends project.created.",
-			projectDefaultAssigneeText, contracts.ProjectNameMax),
+			projects.DefaultAssigneeText, contracts.ProjectNameMax),
 		Handler:  (&Server{Server: s}).createProjectV2,
 		Resource: "projects", Kind: routing.KindCollection, Key: "{key}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: CreateProjectInput{}},
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: projectV2{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: projects.ProjectV2{}},
 		Scope: routing.ScopeDeployment,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectInputRefusal, defaultAssigneeRefusal,
 			core.ValuePastBoundRefusal, projectKeyHeldRefusal, core.ProjectMissingRefusal},

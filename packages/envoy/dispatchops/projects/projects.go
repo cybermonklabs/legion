@@ -1,6 +1,6 @@
 // Package projects declares the operations on one project of Dispatch, on its access and its people, and on its sources, the
 // repositories that it reads its architecture and its spec from. In internal/dispatch/api package access holds the
-// handlers of the access and the people, package checks those of the sources and package usecases the read of the project, each
+// handlers of the patch, the access and the people, package checks those of the sources and package usecases the read of the project, each
 // under ProjectOperations.
 package projects
 
@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	projectwire "github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,6 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
+
+// DefaultAssigneeText and DefaultRepositoryText are the words of each description that names these fields.
+const DefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
+	"unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, " +
+	"and who a question without an explicit recipient on an unassigned issue reaches"
+
+const DefaultRepositoryText = "the repository, owner/name, an issue of the project resolves to when neither " +
+	"the issue nor an issue above it names one"
 
 // Operations is the module's set.
 var Operations = routing.NewSet("projects", routing.Policy{Versions: routing.OnlyV2})
@@ -66,6 +75,70 @@ var RemoveSource = routing.Declare(Operations, routing.Operation[RemoveSourceInp
 			"A bearer names its session in actor or in the key session. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 	},
 	Policy: sourceWrite(projectMissing, sourceMissing, sessionMismatch),
+})
+
+var Patch = routing.Declare(Operations, routing.Operation[PatchInput, PatchedAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodPatch,
+		Path:   "/projects/{key}",
+		Description: "Change a project, a " +
+			"bearer naming its session in actor; a patch naming default_assignee or proven_sessions false from a " +
+			"credential that holds the person scope is written as the person the credential acts for instead, with " +
+			"the session that credential proved or the session query parameter names, and its actor is ignored. " +
+			"default_assignee, default_repository, proven_sessions and daemon " +
+			"are settings, so a body naming any of them at all, null included, needs the settings scope (403 " +
+			"OAUTH_SCOPE_REQUIRED otherwise). Where the project's daemon runs under dispatch_token_broker with controller_p0 on, " +
+			"which binds the controller for P0 and settings writes, the project's registered Legion controller writes default_assignee and " +
+			"proven_sessions without the settings scope, on a broker credential that proves the controller's session, " +
+			"for its own project alone; a controller replaced or cleared before the write commits is refused 403 " +
+			"OAUTH_SCOPE_REQUIRED and nothing is written. default_assignee moves " + DefaultAssigneeText + " to another " +
+			"person, the email of a person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), and appends " +
+			"settings.project_default_assignee.updated naming the people; since a project always names a " +
+			"person, the default cannot be cleared (null leaves it as it stands). gated_steps publishes the " +
+			"design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and " +
+			"spec in the order it gates them or [] for none, which needs no scope: the deployment's daemon writes it at " +
+			"every boot. default_repository sets " + DefaultRepositoryText + ": \"owner/name\" sets it, read " +
+			"lowercase with one trailing .git trimmed, and null clears it. daemon names the Legion daemon that the " +
+			"project's state is read from: {state_url} sets it, an absolute http(s) URL with a host, no path and no user, " +
+			"password, query or fragment (400 INVALID_INPUT otherwise), and null takes it away and keeps what was " +
+			"already read. A write of daemon appends no event, and the address that the project already has is a " +
+			"write too: it sets updated_at, and the daemon's state is read whole again, unless a message already " +
+			"holds that read. So it asks for a new read, as PUT /projects/{key}/legion/daemon does. " +
+			"proven_sessions turns the project's " +
+			"proven-sessions setting on (true) or off (false): with it on, a role-holder publication passes only on " +
+			"a credential that proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
+			"broker token that names P (403 ROLE_HOLDER_NOT_PROVEN otherwise). Where the child-status rule applies, " +
+			"setting a child to todo as architect requires both the architect's own credential and a holder published " +
+			"with the daemon's proof. The same proof is needed for the architect exception when a child inherits " +
+			"priority zero, and to record a result with a role. " +
+			"After every Dispatch replica runs this release, restart the project's Legion daemon with its own " +
+			"broker token. Wait for its boot publications to record proof for each issue with a live role claim " +
+			"before enabling the setting. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
+			"does not exist and for a private project that it does not name or that the person it acts for does not see. The event of proven_sessions false names " +
+			"its writer. A list, a default repository or a setting other than daemon that the project already holds changes " +
+			"nothing and appends no event; another appends project.updated. A body that names none of the " +
+			"fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null " +
+			"default_repository or daemon clears it), a blank default_assignee, a step that is named twice and a " +
+			"default_repository that is not a repository GitHub could hold are 400 INVALID_PROJECT. A field of another name, and a " +
+			"value of another type or outside its list, are 400 INVALID_INPUT, which names the field. Every field is " +
+			"written in one transaction. Answers the project as GET /api/v2/projects lists it, with default_assignee " +
+			"and daemon each where the patch named it, daemon null where the project has none. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+	},
+	Policy: routing.Policy{
+		Resource: "projects",
+		Kind:     routing.KindItem,
+		Key:      "{key}",
+		Caller:   routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:    routing.SightProjectSettings,
+		Authorities: append(routing.AnyoneChanges("gated_steps"),
+			setting("default_assignee", routing.ControllerRule),
+			setting("default_repository", routing.NoScopeRule),
+			setting("proven_sessions", routing.ControllerRule),
+			setting("daemon", routing.NoScopeRule)),
+		Scope:     routing.ScopeProject,
+		ProjectOf: routing.ProjectPathProject,
+		Refusals:  []apicode.Refusal{inputInvalid, ownerBusy, projectMissing, projectInvalid, assigneeNotSignedIn},
+	},
 })
 
 var ReadAccess = routing.Declare(Operations, routing.Operation[AccessInput, AccessAnswer]{
@@ -205,16 +278,18 @@ var RemovePerson = routing.Declare(Operations, routing.Operation[PersonInput, Ac
 })
 
 var (
-	inputInvalid     = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
-	ownerBusy        = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
-	projectMissing   = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
-	sourceMissing    = apicode.Refusal{Condition: apicode.SourceMissing, Code: apicode.SourceNotFound}
-	githubUnanswered = apicode.Refusal{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable}
-	sourceUnreadable = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
-	sessionMismatch  = apicode.Refusal{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch}
-	accessNotOwned   = apicode.Refusal{Condition: apicode.AccessNotOwned, Code: apicode.ProjectOwnerRequired}
-	accessListFull   = apicode.Refusal{Condition: apicode.AccessListAtCapacity, Code: apicode.AccessListFull}
-	approvalInFlight = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
+	inputInvalid        = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
+	ownerBusy           = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
+	projectInvalid      = apicode.Refusal{Condition: apicode.ProjectInputInvalid, Code: apicode.InvalidProject}
+	assigneeNotSignedIn = apicode.Refusal{Condition: apicode.AssigneeNotSignedIn, Code: apicode.AssigneeNotAllowed}
+	projectMissing      = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
+	sourceMissing       = apicode.Refusal{Condition: apicode.SourceMissing, Code: apicode.SourceNotFound}
+	githubUnanswered    = apicode.Refusal{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable}
+	sourceUnreadable    = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
+	sessionMismatch     = apicode.Refusal{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch}
+	accessNotOwned      = apicode.Refusal{Condition: apicode.AccessNotOwned, Code: apicode.ProjectOwnerRequired}
+	accessListFull      = apicode.Refusal{Condition: apicode.AccessListAtCapacity, Code: apicode.AccessListFull}
+	approvalInFlight    = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
 
 	syncInvalid        = apicode.Refusal{Condition: apicode.SourceInputInvalid, Code: apicode.SourceInput}
 	projectHasNoSource = apicode.Refusal{Condition: apicode.ProjectHasNoSource, Code: apicode.SourceNotFound}
@@ -224,6 +299,12 @@ var (
 	switchUnavailable = apicode.Refusal{Condition: apicode.PrivateSwitchOff, Code: apicode.PrivateSwitchUnavailable}
 	privateListBehind = apicode.Refusal{Condition: apicode.PrivateListPending, Code: apicode.PrivateListBehind}
 )
+
+func setting(member string, alternative routing.ScopeRule) routing.AuthorityRule {
+	return routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartBody, Name: member}, Scopes: routing.Scopes{model.ScopeSettings}, Alternative: alternative,
+	}
+}
 
 func sourceWrite(refusals ...apicode.Refusal) routing.Policy {
 	return routing.Policy{
@@ -262,6 +343,12 @@ type ReadInput struct {
 	routing.Chain
 	Key     string   `path:"key"`
 	Include []string `query:"include" enum:"sources,labels,daemon,controller" doc:"Adds each member that it names."`
+}
+
+type PatchInput struct {
+	routing.Chain
+	Key  string `path:"key"`
+	Body PatchProjectV2Input
 }
 
 type SetSourceInput struct {
@@ -310,6 +397,8 @@ type PersonInput struct {
 
 type Answer struct{ Body Project }
 
+type PatchedAnswer struct{ Body PatchedProjectV2 }
+
 type SourceAnswer struct{ Body Source }
 
 type AccessAnswer struct{ Body model.ProjectAccess }
@@ -348,6 +437,40 @@ type ProjectAccessInput struct {
 	_          struct{} `json:"-" additionalProperties:"false"`
 	Owner      *string  `json:"owner,omitempty" doc:"The email of the full member, signed in, to give the project to."`
 	Visibility *string  `json:"visibility,omitempty" enum:"public,private" doc:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE unless DISPATCH_PRIVATE_SWITCH names the project."`
+}
+
+type PatchProjectV2Input struct {
+	// A misspelled field would be lost beside another one that is written.
+	_ struct{} `json:"-" additionalProperties:"false"`
+	projectwire.Patch
+	DefaultAssignee   *string             `json:"default_assignee"`
+	DefaultRepository *string             `json:"default_repository" doc:"A GitHub repository as \"owner/name\", or null for none."`
+	ProvenSessions    *bool               `json:"proven_sessions"`
+	Daemon            *ProjectDaemonInput `json:"daemon" ornull:"true" doc:"The Legion daemon that the project's state is read from, or null for none."`
+	Actor             *model.Actor        `json:"actor"`
+}
+
+// ProjectDaemonInput is the Legion daemon that a patch of a project names.
+type ProjectDaemonInput struct {
+	StateURL string `json:"state_url" required:"true"`
+}
+
+// PatchedProjectV2 is a project after a patch, with its daemon where the patch names it.
+type PatchedProjectV2 struct {
+	ProjectV2
+	*DaemonPart
+}
+
+// ProjectV2 is a project in the list of them.
+type ProjectV2 struct {
+	Key               string    `json:"key"`
+	Name              string    `json:"name"`
+	OpenAsks          int       `json:"open_asks"`
+	GatedSteps        []string  `json:"gated_steps"`
+	DefaultRepository *string   `json:"default_repository,omitempty"`
+	ProvenSessions    bool      `json:"proven_sessions"`
+	CreatedAt         time.Time `json:"created_at"`
+	DefaultAssignee   *string   `json:"default_assignee,omitempty"`
 }
 
 type SourceChange struct {

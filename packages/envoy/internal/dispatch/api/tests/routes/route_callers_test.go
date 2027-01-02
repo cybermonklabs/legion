@@ -185,7 +185,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"a keyed write that admits no credential", "POST /going-requests", []string{"/api/v2"}, func(row *core.RouteRowForTest) {
 			row.Caller = routing.Caller{Kind: routing.CallerNone}
 		}},
-		{"a row that admits no credential and states an authority rule", "PATCH /projects/{key}", []string{"/api/v2"}, func(row *core.RouteRowForTest) { row.Caller = routing.Caller{Kind: routing.CallerNone} }},
+		{"a row that admits no credential and states an authority rule", "PATCH /asks/{id}", []string{"/api/v2"}, func(row *core.RouteRowForTest) { row.Caller = routing.Caller{Kind: routing.CallerNone} }},
 		{"a project repositories' reader's rule naming a code", "GET " + access.ProjectRepositoriesPatternForTest, []string{"/api/v2"}, func(row *core.RouteRowForTest) {
 			row.Caller.Refusal = apicode.ProjectRepositoryReaderRequired
 		}},

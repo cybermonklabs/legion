@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `PUT /api/v2/projects/{key}/access`, `POST /api/v2/projects/{key}/architecture-syncs` and `PATCH /api/v2/projects/{key}` refuse a field that they do not declare, or that is in another letter case, with `400 INVALID_INPUT`. The refusal names the field, and nothing is written. Before, such a field was ignored or read: `{"visibilty": "private", "owner": "..."}` changed the owner and left the project public.
+  Three wrong values have another code. The status stays 400, and the refusal names the field and its allowed values. A `visibility` that is not `public` or `private` is `INVALID_INPUT`, not `PROJECT_ACCESS_INPUT`. A step in `gated_steps` that is not a step of the design gate, and a `default_repository` that is not a string or null, are `INVALID_INPUT`, not `INVALID_PROJECT`.
+time: 2027-01-02T13:45:00Z
+custom:
+  Issue: INFRA-10470

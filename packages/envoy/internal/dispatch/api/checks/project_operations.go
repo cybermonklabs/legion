@@ -2,7 +2,6 @@ package checks
 
 import (
 	"context"
-	"strings"
 
 	"github.com/sjawhar/envoy/dispatchops/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -77,36 +76,18 @@ func (h projectHandlers) setSource(ctx context.Context, in *projects.SetSourceIn
 }
 
 func (h projectHandlers) removeSource(ctx context.Context, in *projects.RemoveSourceInput) (*struct{}, error) {
-	actor, err := sourceRemover(in)
+	actor, err := sourceRemover(ctx, in)
 	if err != nil {
 		return nil, err
 	}
 	return nil, (&Server{Server: h.server()}).removeProjectSource(ctx, actor, in.Key, in.Owner, in.Repo)
 }
 
-func sourceRemover(in *projects.RemoveSourceInput) (model.Actor, error) {
-	callers := in.Callers()
-	var named *model.Actor
-	if in.Body != nil {
-		named = in.Body.Actor
+func sourceRemover(ctx context.Context, in *projects.RemoveSourceInput) (model.Actor, error) {
+	if in.Body == nil || !core.ActorNamesWriter(in.Body.Actor) {
+		return core.SettingsWriterOf(ctx, &in.Chain, nil)
 	}
-	if !core.ActorNamesWriter(named) {
-		caller, _, err := callers.Admitted()
-		if err != nil {
-			return model.Actor{}, err
-		}
-		if core.RouteScopeRefusal(caller.(model.Actor).Credential, core.V2PersonScope) == nil {
-			person, err := callers.Person()
-			if err != nil {
-				return model.Actor{}, err
-			}
-			return person.(model.Actor), nil
-		}
-		if session := strings.TrimSpace(in.Address().Query().Get("session")); session != "" {
-			named = &model.Actor{Kind: "session", ID: session}
-		}
-	}
-	actor, err := callers.From(named)
+	actor, err := in.Callers().From(in.Body.Actor)
 	if err != nil {
 		return model.Actor{}, err
 	}

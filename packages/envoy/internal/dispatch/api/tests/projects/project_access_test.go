@@ -220,6 +220,32 @@ func TestAMisspelledMemberChangesNothingOfAProjectsAccess(t *testing.T) {
 	}
 }
 
+func TestAValueOutsideItsListIsRefusedWithTheList(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	f.Project(t, "OWNED")
+	before := apitest.CountRows(t, f.Database, `select count(*) from events`)
+	for _, refused := range []struct {
+		method, path, member string
+		body                 map[string]any
+		allowed              []string
+	}{
+		{http.MethodPut, "/api/v2/projects/OWNED/access", "body.visibility", map[string]any{"visibility": "secret"}, []string{"public", "private"}},
+		{http.MethodPatch, "/api/v2/projects/OWNED", "body.gated_steps", map[string]any{"gated_steps": []string{"spec", "plan"}}, []string{"decisions", "criteria", "spec"}},
+	} {
+		answer := f.Send(t, refused.method, refused.path, refused.body, apitest.AccessOwner)
+		apitest.WantAccess(t, refused.member, answer, http.StatusBadRequest, apicode.InvalidInput)
+		for _, named := range append(refused.allowed, refused.member) {
+			if !strings.Contains(answer.Body.String(), named) {
+				t.Errorf("%s: the refusal is %s, want it to name %s", refused.member, answer.Body, named)
+			}
+		}
+	}
+	if after := apitest.CountRows(t, f.Database, `select count(*) from events`); after != before {
+		t.Errorf("the refusals left %d events, want %d", after, before)
+	}
+}
+
 // A create makes the project's default assignee its owner (the insert trigger
 // projects_owner_from_default), so a full member's create that names a restricted member as the
 // default is refused at both versions and creates nothing: no project, no event, and the

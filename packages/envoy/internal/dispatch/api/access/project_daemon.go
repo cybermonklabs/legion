@@ -2,7 +2,6 @@ package access
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 
@@ -17,34 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type patchedProjectV2 struct {
-	projectV2
-	*projects.DaemonPart
-}
-
-// ProjectDaemonInput is the Legion daemon that a patch of a project names.
-type ProjectDaemonInput struct {
-	StateURL string `json:"state_url" required:"true"`
-}
-
 type daemonPatch struct {
 	stateURL string
 	written  *legion.Settings
 	changed  bool
 }
 
-func daemonPatchOf(sent json.RawMessage) (*daemonPatch, error) {
-	if len(sent) == 0 {
-		return nil, nil
-	}
-	if string(sent) == "null" {
+func daemonPatchOf(named *projects.ProjectDaemonInput) (*daemonPatch, error) {
+	if named == nil {
 		return &daemonPatch{}, nil
 	}
-	var input ProjectDaemonInput
-	if err := json.Unmarshal(sent, &input); err != nil {
-		return nil, apicode.RefuseInput("daemon", apicode.InvalidInput, `body.daemon: it is {"state_url": "<URL>"}, or null for no daemon`)
-	}
-	stateURL, refusal := dispatchsettings.StateURL(input.StateURL)
+	stateURL, refusal := dispatchsettings.StateURL(named.StateURL)
 	if refusal != "" {
 		return nil, apicode.RefuseInput("daemon", apicode.InvalidInput, "body.daemon.state_url: the daemon's address %s", refusal)
 	}
