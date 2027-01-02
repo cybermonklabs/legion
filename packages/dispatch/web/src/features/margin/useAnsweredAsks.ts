@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { usePageRead } from "../../api/page-error";
+import { useKeptRead } from "../../api/page-error";
 import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AskWithTrees } from "../../api/types";
@@ -69,11 +69,10 @@ export function useAnsweredAsks(
     ...freshness,
     notifyOnChangeProps: "all",
   });
-  const scopedState = usePageRead(scoped?.queryKey ?? ["asks", undefined], query);
-  const everyState = usePageRead(pinnedRead?.queryKey ?? ["asks", undefined], every);
-  const scopedData = scopedState.replaced ? undefined : query.data;
-  const scopedAsks = scopedData ?? NO_ASKS;
-  const everyAsk = pinnedRead === undefined || everyState.replaced ? undefined : every.data;
+  const scopedState = useKeptRead(scoped?.queryKey ?? ["asks", undefined], query);
+  const everyState = useKeptRead(pinnedRead?.queryKey ?? ["asks", undefined], every);
+  const scopedAsks = query.data ?? NO_ASKS;
+  const everyAsk = pinnedRead === undefined ? undefined : every.data;
   const readTime = (read: AsksRead | undefined) =>
     client instanceof DispatchQueryClient && read !== undefined
       ? client.askListReadTime(read.queryKey)
@@ -90,7 +89,7 @@ export function useAnsweredAsks(
     everyTime !== undefined && scopedTime !== undefined
       ? everyTime.startedOrder > scopedTime.startedOrder
       : everyAt > scopedAt;
-  const preferEvery = everyAsk !== undefined && (scopedData === undefined || everyStartedLater);
+  const preferEvery = everyAsk !== undefined && (query.data === undefined || everyStartedLater);
   const preferred = preferEvery ? everyAsk : scopedAsks;
   const alternate = preferEvery ? scopedAsks : everyAsk;
   const preferredAt = preferEvery ? everyAt : scopedAt;
@@ -105,18 +104,11 @@ export function useAnsweredAsks(
       : preferredAt <= alternateLandedAt;
   const preferredAnswers = answers(preferEvery ? pinnedRead : scoped);
   const alternateAnswers = answers(preferEvery ? scoped : pinnedRead);
-  const [hidden, hiddenState] = preferEvery ? [query, scopedState] : [every, everyState];
-  const refused = overlapping && hiddenState.replaced ? hidden.data : undefined;
   const { all, listed, listedReadAt, listedAnswered } = useMemo(() => {
-    const answeredInRefused = new Set(
-      refused?.flatMap((ask) => (ask.state === "answered" && ask.answer !== null ? [ask.id] : []))
-    );
-    const unanswered = (asks: readonly AskWithTrees[]) =>
-      asks.filter(({ id }) => !answeredInRefused.has(id));
     if (alternate === undefined) {
       return {
         all: preferred,
-        listed: unanswered(preferred),
+        listed: preferred,
         listedReadAt: () => preferredAt,
         listedAnswered: (id: string) => preferredAnswers?.has(id) === true,
       };
@@ -136,7 +128,7 @@ export function useAnsweredAsks(
     const all = fromAlternate.size === 0 ? preferred : [...byId.values()];
     return {
       all,
-      listed: unanswered(overlapping ? all : preferred),
+      listed: overlapping ? all : preferred,
       listedReadAt: (id: string) => (fromAlternate.has(id) ? alternateAt : preferredAt),
       listedAnswered: (id: string) =>
         (fromAlternate.has(id) ? alternateAnswers : preferredAnswers)?.has(id) === true,
@@ -149,7 +141,6 @@ export function useAnsweredAsks(
     preferred,
     preferredAnswers,
     preferredAt,
-    refused,
   ]);
   const asks = useMemo(
     () =>

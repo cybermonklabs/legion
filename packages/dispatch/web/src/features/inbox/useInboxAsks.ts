@@ -42,6 +42,7 @@ export function useInboxAsks(assignees: readonly string[] | undefined, login: st
     anyListEnded: lists.some(({ kind }) => kind !== "loading"),
     askCounts,
     asks: inboxRead.replaced ? undefined : inbox.data,
+    counted: inboxRead.replaced ? inbox.data : undefined,
     choosing: inboxRead.kind === "loading" || (inbox.isPlaceholderData && !inboxRead.replaced),
     inboxRead,
     ownAsks,

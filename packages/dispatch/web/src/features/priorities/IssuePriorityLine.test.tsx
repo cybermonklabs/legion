@@ -131,7 +131,7 @@ test("the line names the priority an issue advances, by its order and title, and
   }
 });
 
-test("the line says that the priorities could not be loaded only once Dispatch refuses them, not when a later read gets no answer", async () => {
+test("the line says that the priorities could not be loaded only once Dispatch refuses them, and keeps the priority's name and place", async () => {
   const view = renderLine([{ id: "rocq-lean", inherited: false }]);
   const chip = () => view.q.queryByRole("link", { name: "#2 Rocq and Lean speed work restarted" });
   const readAgain = (error: Error) => {
@@ -145,7 +145,7 @@ test("the line says that the priorities could not be loaded only once Dispatch r
     expect(view.q.queryByRole("alert")).toBeNull();
 
     await readAgain(refusal());
-    expect(chip()).toBeNull();
+    expect(chip()).toBeVisible();
     expect(view.q.getByRole("alert")).toHaveTextContent("Could not load the priorities.");
   } finally {
     view.unmountAll();

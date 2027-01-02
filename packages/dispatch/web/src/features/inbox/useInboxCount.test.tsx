@@ -53,7 +53,7 @@ test("a render of a read the Inbox number does not read looks up none of the Inb
   }
 });
 
-test("a refused read of the number leaves no number until an answer brings one", async () => {
+test("the number stays when a later read of it gets no answer or is refused, until an answer brings a new one", async () => {
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { enabled: false, retry: false } },
   });
@@ -86,7 +86,7 @@ test("a refused read of the number leaves no number until an answer brings one",
   await answer(() => Promise.reject(new ApiError(503, { error: "down" })));
   expect(view.getByRole("status")).toHaveTextContent("3");
   await answer(() => Promise.reject(new ApiError(403, { error: "no" })));
-  expect(view.getByRole("status")).toHaveTextContent("none");
+  expect(view.getByRole("status")).toHaveTextContent("3");
   await answer(counts(2));
   expect(view.getByRole("status")).toHaveTextContent("2");
 });

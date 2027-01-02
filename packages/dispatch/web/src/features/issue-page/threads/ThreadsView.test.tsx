@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
-import { noAnswer } from "../../../__tests__/kept-page";
+import { noAnswer, refusal } from "../../../__tests__/kept-page";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
@@ -325,6 +325,50 @@ describe("load, failure, an older build and empty", () => {
       await waitFor(() => expect(line()).toBeNull());
       expect(asked.slice(before)).toEqual([undefined, first.before ?? undefined]);
       expect(rows().length).toBeGreaterThan(20);
+    } finally {
+      drawn.done();
+      client.clear();
+      read.mockRestore();
+      window.restore();
+    }
+  });
+
+  test("a refused Show the next 20 keeps the threads on screen, and its Retry reads only the next page", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    const user = userEvent.setup();
+    const asked: (string | undefined)[] = [];
+    let refused = true;
+    const first = commentsInBody as unknown as CommentThreadPage;
+    const next = commentsInBeforeBody as unknown as CommentThreadPage;
+    const read = spyOn(api, "listCommentThreads").mockImplementation(async (_key, page) => {
+      asked.push(page?.before);
+      if (page?.before === undefined) return first;
+      if (refused) throw refusal();
+      return next;
+    });
+    answerThreads({
+      asks: () => ({ ...asksThreadBody, before: null, remaining: 0, threads: [] }),
+      messages: () => ({ ...messagesInBody, before: null, remaining: 0, threads: [] }),
+    });
+    const client = signedInAsReader(
+      new DispatchQueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
+    );
+    const drawn = drawThreads(listPath, { client });
+    try {
+      await waitFor(() => expect(rows().length).toBe(20));
+      const before = rows();
+      await user.click(
+        screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) })
+      );
+      const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
+      expect(rows()).toEqual(before);
+      await act(() => client.refetchQueries({ queryKey: commentThreadsQuery(KEY).queryKey }));
+      expect(rows()).toEqual(before);
+      refused = false;
+      const reads = asked.length;
+      if (retry.isConnected) await user.click(retry);
+      await waitFor(() => expect(rows().length).toBeGreaterThan(20));
+      expect(asked.slice(reads)).toEqual([first.before ?? undefined]);
     } finally {
       drawn.done();
       client.clear();

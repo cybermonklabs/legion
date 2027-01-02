@@ -1,3 +1,4 @@
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -180,11 +181,16 @@ test("the selected pinned agent's row marks the current page once", async () => 
   expect(within(row).getByRole("link")).toHaveAttribute("aria-current", "page");
 });
 
-test("a refresh of the pinned agents that fails keeps the rows and the count, says so, and puts Retry above them", async () => {
+test.each([
+  { ending: "gets no answer", failure: noAnswer() },
+  { ending: "is refused", failure: refusal() },
+])("a refresh of the pinned agents that $ending keeps the rows and the count, says so, and puts Retry above them", async ({
+  failure,
+}) => {
   const { getMyAgentState, queryClient } = renderRail({ agentState: pins });
 
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  getMyAgentState.mockRejectedValue(new Error("the read failed"));
+  getMyAgentState.mockRejectedValue(failure);
   await act(() => queryClient.refetchQueries({ type: "active" }).then(() => undefined));
 
   const region = screen.getByRole("region", { name: "Pinned agents" });

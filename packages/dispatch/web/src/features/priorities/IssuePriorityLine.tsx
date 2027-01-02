@@ -80,10 +80,7 @@ export function IssuePriorityLine({
     enabled: open || advances.length > 0,
   });
   const { replaced } = usePageRead(prioritiesQuery().queryKey, priorities);
-  const rows = useMemo(
-    () => (replaced ? [] : (priorities.data?.items ?? [])),
-    [priorities.data, replaced]
-  );
+  const rows = useMemo(() => priorities.data?.items ?? [], [priorities.data]);
   const places = useMemo(() => priorityPlaces(rows), [rows]);
   const labelOf = (id: string) => {
     const known = places.get(id);
@@ -109,8 +106,7 @@ export function IssuePriorityLine({
   const live = rows
     .map((row) => row.id)
     .filter((id) => !advances.some((entry) => entry.inherited && entry.id === id));
-  const chosen = new Set([...own, ...(draft?.ids ?? [])]);
-  const options = [...live, ...[...chosen].filter((id) => !live.includes(id))];
+  const options = [...live, ...own.filter((id) => !live.includes(id))];
 
   const setOpen = (next: boolean) => {
     if (next) {

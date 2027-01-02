@@ -199,22 +199,22 @@ test.each([
     down,
   ],
   [
-    "a next-page refusal keeps an earlier refresh failure until a first-page answer",
+    "a next-page refusal leaves an earlier refresh failure until a first-page answer",
     [
       ["refresh", down],
       ["next", refused],
       ["next", undefined],
     ],
-    refused,
+    down,
   ],
   [
-    "a failed refresh after a next-page refusal still needs a first-page answer",
+    "a failed refresh after a next-page refusal needs a first-page answer, and is no refusal",
     [
       ["next", refused],
       ["refresh", down],
       ["next", undefined],
     ],
-    refused,
+    down,
   ],
   [
     "a next-page-only refusal recovers on a next-page answer",

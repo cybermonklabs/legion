@@ -1469,6 +1469,26 @@ test("the failure of a next page ends with that page, and gives way to the failu
   expect(list.failed()).toEqual({ error: refresh, nextPage: false, refused: false });
 });
 
+test("a refused next page is not a refusal of the list, whatever its refreshes did before and do after", async () => {
+  const list = pagedRead(
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  const refused = new ApiError(403, { error: "no" });
+  const refresh = new Error("the refresh failed");
+  await list.read("whole list");
+  await list.read("next page", refused);
+  expect(list.failed()).toEqual({ error: refused, nextPage: true, refused: true });
+  await list.read("whole list", refresh);
+  expect(list.failed()).toEqual({ error: refresh, nextPage: false, refused: false });
+  await list.read("next page", refused);
+  expect(list.failed()).toEqual({ error: refresh, nextPage: false, refused: false });
+  await list.read("whole list", refused);
+  await list.read("next page", refresh);
+  await list.read("whole list", refresh);
+  expect(list.failed()).toEqual({ error: refused, nextPage: false, refused: true });
+  expect(list.pages()).toEqual([0]);
+});
+
 test("a read asked afresh is judged by the answer of a read that started after it, not by the one already out, a write, or a read with no answer", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["afresh"];

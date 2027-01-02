@@ -6,8 +6,11 @@ function wordsOf(element: Element): string {
   return `${element.tagName.toLowerCase()} "${named.trim()}"${held ? " held" : ""}`;
 }
 
-export function drawnOutside(...views: readonly (Element | null)[]): readonly string[] {
-  if (views.includes(null)) throw new Error("the page draws no view");
+export function drawnIn(
+  place: Element | null,
+  ...views: readonly (Element | null)[]
+): readonly string[] {
+  if (place === null || views.includes(null)) throw new Error("the page draws no view");
   const drawn: string[] = [];
   const walk = (node: Node) => {
     if (node instanceof Element && views.includes(node)) return;
@@ -15,8 +18,12 @@ export function drawnOutside(...views: readonly (Element | null)[]): readonly st
     if (node instanceof Element && node.matches(CONTROLS)) drawn.push(wordsOf(node));
     for (const child of node.childNodes) walk(child);
   };
-  walk(document.body);
+  walk(place);
   return drawn;
+}
+
+export function drawnOutside(...views: readonly (Element | null)[]): readonly string[] {
+  return drawnIn(document.body, ...views);
 }
 
 export function changedLines(before: readonly string[], now: readonly string[]) {

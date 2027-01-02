@@ -6,7 +6,7 @@ import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { changedLines, drawnOutside } from "../../__tests__/drawn-outside";
+import { changedLines, drawnIn, drawnOutside } from "../../__tests__/drawn-outside";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
@@ -34,6 +34,7 @@ import type {
   Ask,
   Comment,
   CommentRead,
+  DispatchEvent,
   HandoffSummary,
   IssueDetails,
   MessageRead,
@@ -45,7 +46,7 @@ import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import planning from "../dashboard/fixtures/legion-issue/planning.json";
 import { decision } from "../decision-card/decision-fixture";
-import { conversationItemId, pinnedItemMarker } from "../issue/pins";
+import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
 import { Margin } from "../margin/Margin";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -985,10 +986,22 @@ const REQUESTED_CHANGE: Comment = {
   id: "change-tile",
 };
 
+const RENAMED = {
+  actor: { id: "alice", kind: "user" },
+  created_at: "2026-12-02T09:00:00Z",
+  id: 7,
+  issue_key: "CORE-1",
+  notify: false,
+  payload: { changed: ["title"], title: "Lanterns on the quay" },
+  seq: 7,
+  type: "issue.updated",
+} as unknown as DispatchEvent;
+
 const ROW_ANSWERS: Partial<Record<keyof typeof api, (id: string) => unknown>> = {
   getArtifactBlocks: (id) => (id === PLAN.id ? [planTask] : []),
   getAsk: (id) => ofIssue(asksOpenBody).find((ask) => ask.id === id),
   getIssueCoverage: () => coverageRead(["lanterns"]),
+  getIssueEvents: () => [RENAMED],
   getIssueDecisions: () =>
     decisionsRead([decision("tile", { links: [shaped(specRef("lanterns"))] })]),
   getIssueResults: () => ({
@@ -1036,6 +1049,7 @@ const ROW_ANSWERS: Partial<Record<keyof typeof api, (id: string) => unknown>> = 
     } satisfies MessageRead,
   ],
   listMessageThreads: () => noThreads,
+  listPriorities: () => prioritiesAnswer([EVALS]),
   listSteps: () => ({
     issue: "CORE-1",
     tasks: [
@@ -1055,6 +1069,7 @@ const PINNED: UserState = {
       conversationItemId("comment", "head-a"),
       conversationItemId("message", "message-a"),
       conversationItemId("ask", asksOpenBody[1]?.id ?? ""),
+      eventItemId(RENAMED),
     ].map(pinnedItemMarker),
     last_read_seq: 0,
     pinned: false,
@@ -1064,16 +1079,14 @@ const PINNED: UserState = {
 
 const ASKS_APPROVAL: IssueDetails = {
   ...WITH_DOCUMENTS,
+  advances: [{ id: EVALS.id, inherited: false }],
   artifacts: [
     {
       ...SPEC_DOCUMENT,
       approval: {
-        at: "2026-11-25T10:00:00Z",
-        by: { id: "alice", kind: "user" },
         carries_version: null,
         latest_version: 2,
-        state: "stale",
-        version: 1,
+        state: "awaiting",
       },
     },
     PLAN,
@@ -1285,6 +1298,8 @@ const ROW_LISTS: ReadonlySet<unknown> = new Set([
   "issue",
   "issue-messages",
   "me",
+  "priorities",
+  "projects",
 ]);
 
 const readAlone = (query: Query, queryFn: Query["options"]["queryFn"]) =>
@@ -1309,6 +1324,9 @@ test.each(OWN_VIEWS)(
       });
       await act(afterFrameAndTasks);
       const before = outside();
+      const column = () => drawnIn(screen.getByTestId("issue-column").firstElementChild);
+      const rowsBefore = column();
+      const inside: Record<string, readonly string[]> = {};
       const reads = page.queryClient.getQueryCache().findAll({
         predicate: ({ observers, queryKey: [list, , part], state }) =>
           ROW_LISTS.has(list) &&
@@ -1322,10 +1340,19 @@ test.each(OWN_VIEWS)(
         await readAlone(read, () => Promise.reject(refusal()));
         const lines = changedLines(before, outside());
         if (lines.length > 0) changed[read.queryHash] = lines;
+        const own = changedLines(rowsBefore, column());
+        if (own.length > 0) inside[read.queryHash] = own;
         await readAlone(read, queryFn);
         const left = changedLines(before, outside());
         if (left.length > 0) changed[`${read.queryHash} answered`] = left;
       }
+      console.log(
+        "INSIDE",
+        at,
+        JSON.stringify(inside, null, 1),
+        before.join(" | "),
+        reads.map((r) => r.queryHash).join(" ")
+      );
       expect(changed).toEqual({});
     } finally {
       page.restore();
@@ -1336,33 +1363,17 @@ test.each(OWN_VIEWS)(
 const CHANGE_REQUESTED = NODE_STATE_WORDS.decision.change_requested;
 
 test.each([
-  {
-    method: "listComments",
-    queryKey: ["comments", "CORE-1"],
-    standing: false,
-    unread: STATE_LINES.comments_unreadable,
-  },
-  {
-    method: "getArtifactBlocks",
-    queryKey: ["artifact", SPEC_DOCUMENT.id, "blocks"],
-    standing: true,
-    unread: STATE_LINES.spec_unreadable,
-  },
+  { method: "listComments", queryKey: ["comments", "CORE-1"] },
+  { method: "getArtifactBlocks", queryKey: ["artifact", SPEC_DOCUMENT.id, "blocks"] },
 ] as const)(
-  "decisions says so while the $method that places a requested change is refused, and shows the change as the page opened it once Retry reads it",
-  async ({ method, queryKey, standing, unread }) => {
-    const user = userEvent.setup();
+  "decisions keeps a requested change and shows no line while the $method that places it is refused",
+  async ({ method, queryKey }) => {
     const page = openWithRows("decisions");
     try {
       await waitFor(() => expect(shown()).toContain(CHANGE_REQUESTED));
       readOf(method).mockRejectedValue(refusal());
       await page.readAgain(queryKey);
-      expect(said()).toEqual([unread]);
-      expect(shown().includes(CHANGE_REQUESTED)).toBe(standing);
-
-      answerAgain(method);
-      await user.click(screen.getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect(said()).toEqual([]));
+      expect(said()).toEqual([]);
       expect(shown()).toContain(CHANGE_REQUESTED);
     } finally {
       page.restore();
