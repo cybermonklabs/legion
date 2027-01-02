@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-const legacyStepEndReaders = 8
+const legacyStepEndReaders = 1
 
 func (w *workflowRuntime) recoverLateCounts(ctx context.Context, budget time.Duration) error {
 	if w.engine == nil {
