@@ -26,6 +26,7 @@ import {
   setGatedSteps,
 } from "./api";
 import { setDefaultFont } from "./default-font";
+import type { PageReading } from "./editor";
 import { listOf, pickFromList } from "./filters";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {
@@ -119,10 +120,10 @@ function writesField(request: Request, key: string, field: string): boolean {
   return typeof body === "object" && body !== null && field in body;
 }
 
-function reviewActions(scope: Locator): Locator {
+function reviewActions(scope: Locator, { behindDialog = false }: PageReading = {}): Locator {
   const sources = Object.values(ACTION_WORDS).map((pattern) => pattern.source);
   return scope
-    .getByRole("button", { includeHidden: true })
+    .getByRole("button", { includeHidden: behindDialog })
     .filter({ hasText: new RegExp(sources.join("|")) })
     .and(scope.locator(':not([role="dialog"] *)'));
 }
@@ -421,6 +422,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
     await patchIssue(seeded.key, { labels: ["dispatch"] });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
+    await expect(issueHeader(page).getByTestId("issue-route-unreachable")).toHaveCount(0);
     await openDetails(page);
     await expect(detailsLabels(page)).toHaveText(["dispatch"]);
     await expect(assigneeTrigger(page, seeded.key), "Details draws no assignee").toBeVisible();
@@ -443,6 +445,14 @@ test("the header shows issue properties and opens its controls @phone", async ({
     await patchIssue(seeded.parentKey, { labels: ["dispatch"] });
     await gotoIssue(page, `/issues/${seeded.parentKey}/conversation`);
     await expectHeaderDrawn(page);
+    await closeDetails(page);
+    const headerWarning = issueHeader(page).getByTestId("issue-route-unreachable");
+    await expect(headerWarning).toHaveCount(1);
+    await expect(
+      headerWarning,
+      "with Details shut, the header does not say that the route reaches nobody"
+    ).toBeVisible();
+    await expect(headerWarning).toContainText("Nobody holds it right now");
     const review = await openReview(page);
     await expect(
       detailsGroup(page, "people").getByTestId("issue-details-route-unreachable")
@@ -3403,7 +3413,7 @@ test("a change request sent after an answer elsewhere took Approve away leaves t
 
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
     await expect(
-      reviewActions(group),
+      reviewActions(group, { behindDialog: true }),
       "Details' Review does not keep only Request changes once bob answered the request"
     ).toHaveText(["Request changes"]);
     await expect(dialog, "bob's answer shut the Request changes dialog").toBeVisible();
