@@ -78,6 +78,8 @@ type boundChild struct {
 	closeRequest             string
 	census                   boundChildCensus
 	bound                    string
+	refusals                 []string
+	launches                 map[string][]string
 }
 
 func newBoundChild(t *testing.T) *boundChild {
@@ -426,17 +428,41 @@ func (s *boundChild) holdPending() {
 		return slices.ContainsFunc(s.closeRequests(), func(r boundChildCloseRequest) bool { return r.Code == "CLOSE_CHECK_PENDING" })
 	})
 	time.Sleep(time.Second)
-	s.distinctCloses("the pending check")
-	for _, r := range s.closeRequests() {
-		if r.Outcome == "closed" {
-			t.Fatalf("a close request of %s closed it while %s was pending: %+v", s.child.Key, boundChildCheck, r)
-		}
-	}
+	s.refusals = s.refusedByCheck("the pending check")
 	slot := boundSlot(t, s.view("parent-wait-pending", s.parent.Key), "wait")
 	if slot.Ready || slot.Attempt != "" || len(slot.DependencyInputs) != 0 {
 		t.Fatalf("the parent's waiting task left its wait before the child's verified close: %+v", slot)
 	}
 	s.noParentCopy("the pending check")
+	s.launches = s.launchLines()
+}
+
+func (s *boundChild) refusedByCheck(stage string) []string {
+	t := s.t
+	t.Helper()
+	daemon := dispatch.DaemonSession(s.f.home.cfg.Project)
+	var ids []string
+	for _, r := range s.closeRequests() {
+		if r.Actor != daemon || r.Outcome == "closed" || r.Code != "CLOSE_CHECK_PENDING" || !strings.Contains(r.Reason, boundChildCheck) {
+			t.Fatalf("at %s the close request %+v of %s is not the daemon's request refused by its pending check %s alone", stage, r, s.child.Key, boundChildCheck)
+		}
+		if !slices.Contains(ids, r.RequestID) {
+			ids = append(ids, r.RequestID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (s *boundChild) launchLines() map[string][]string {
+	lines := map[string][]string{}
+	for _, issue := range []string{s.parent.Key, s.child.Key} {
+		for _, launch := range s.f.workerRuntimes[s.f.home].launchesFor(issue) {
+			lines[issue] = append(lines[issue], fmt.Sprintf("%s %s %s %s", launch.spec.Role, launch.spec.Claim, launch.task, launch.attempt))
+		}
+		slices.Sort(lines[issue])
+	}
+	return lines
 }
 
 type boundChildCloseRequest struct {
@@ -445,6 +471,8 @@ type boundChildCloseRequest struct {
 	Actor            string
 	Outcome          string
 	Code             string
+	Reason           string
+	Revision         int64
 }
 
 func (s *boundChild) closeRequests() []boundChildCloseRequest {
@@ -457,7 +485,7 @@ func (s *boundChild) closeRequests() []boundChildCloseRequest {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	rows, err := pool.Query(ctx, `select request_id::text, expected_revision, coalesce(actor->>'id', ''), outcome, coalesce(code, '')
+	rows, err := pool.Query(ctx, `select request_id::text, expected_revision, coalesce(actor->>'id', ''), outcome, coalesce(code, ''), reason, revision
 		from issue_close_requests where issue_key = $1 order by answered_at, request_id`, s.child.Key)
 	if err != nil {
 		t.Fatal(err)
@@ -466,7 +494,7 @@ func (s *boundChild) closeRequests() []boundChildCloseRequest {
 	var requests []boundChildCloseRequest
 	for rows.Next() {
 		var r boundChildCloseRequest
-		if err := rows.Scan(&r.RequestID, &r.ExpectedRevision, &r.Actor, &r.Outcome, &r.Code); err != nil {
+		if err := rows.Scan(&r.RequestID, &r.ExpectedRevision, &r.Actor, &r.Outcome, &r.Code, &r.Reason, &r.Revision); err != nil {
 			t.Fatal(err)
 		}
 		requests = append(requests, r)
@@ -598,7 +626,50 @@ func (s *boundChild) closeOnce() {
 	if closed != 1 {
 		t.Fatalf("Dispatch recorded %d close requests of %s that closed it, want one: %+v", closed, s.child.Key, s.closeRequests())
 	}
+	s.obligations(waiter)
 	s.census = s.count("the child's close")
+}
+
+func (s *boundChild) obligations(waiter composedWorker) {
+	t := s.t
+	t.Helper()
+	check, body := s.checkRead("the obligations of the pass")
+	if !slices.ContainsFunc(check.ComparedWith, func(b boundChildBasis) bool {
+		return b.Kind == "branch" && b.Branch == "main" && b.MergeCommit == s.landed.Merge
+	}) || len(check.Results) != 1 || check.Results[0].ID != s.result || check.PassStands.Answer != "yes" || !slices.Equal(check.PassStands.Results, []string{s.result}) {
+		t.Fatalf("after the pass the child's check %s does not hold the one delivery %s and the one pass %s: %s", boundChildCheck, s.landed.Merge, s.result, body)
+	}
+	daemon := dispatch.DaemonSession(s.f.home.cfg.Project)
+	requests := s.closeRequests()
+	closing := slices.IndexFunc(requests, func(r boundChildCloseRequest) bool { return r.RequestID == s.closeRequest })
+	if closing < 0 || requests[closing].Outcome != "closed" {
+		t.Fatalf("after the pass Dispatch holds no closed request %s of %s: %+v", s.closeRequest, s.child.Key, requests)
+	}
+	for _, r := range requests {
+		switch {
+		case r.Actor != daemon:
+			t.Fatalf("after the pass Dispatch holds a close request of %s by %s, want only the daemon %s: %+v", s.child.Key, r.Actor, daemon, r)
+		case r.Outcome == "closed" || r.Outcome == "already_closed":
+			if r.ExpectedRevision != requests[closing].ExpectedRevision {
+				t.Fatalf("the close request %+v of %s is answered by another close than %s at revision %d", r, s.child.Key, s.closeRequest, requests[closing].ExpectedRevision)
+			}
+		case r.Code == "CLOSE_CHECK_PENDING" && strings.Contains(r.Reason, boundChildCheck) && r.ExpectedRevision < requests[closing].ExpectedRevision:
+		default:
+			t.Fatalf("the close request %+v of %s is answered neither by its pending check %s nor by the close after the pass %s", r, s.child.Key, boundChildCheck, s.result)
+		}
+	}
+	for _, id := range s.refusals {
+		if !slices.ContainsFunc(requests, func(r boundChildCloseRequest) bool { return r.RequestID == id }) {
+			t.Fatalf("the close request %s refused at the pending check of %s left Dispatch's record after the pass: %+v", id, s.child.Key, requests)
+		}
+	}
+	now := s.launchLines()
+	want := append(slices.Clone(s.launches[s.parent.Key]), fmt.Sprintf("%s %s %s %s", claim.RoleImplementer, waiter.start.Claim, boundSlot(t, s.view("parent-obligations", s.parent.Key), "wait").Key, waiter.start.Attempt))
+	slices.Sort(want)
+	if !slices.Equal(now[s.child.Key], s.launches[s.child.Key]) || !slices.Equal(now[s.parent.Key], want) {
+		t.Fatalf("between the pending check and the close the runtime started %v, want only the parent's waiting task beside %v", now, s.launches)
+	}
+	s.distinctCloses("the architect's pass")
 }
 
 func (s *boundChild) noBoundTake(stage string) {
@@ -606,23 +677,31 @@ func (s *boundChild) noBoundTake(stage string) {
 	t.Helper()
 	delegate := boundSlot(t, s.view("parent-delegate-key", s.parent.Key), "delegate")
 	var asked []string
+	granted := false
 	for _, r := range s.f.proxy.landedSince(0) {
 		if r.Method == http.MethodPost && strings.Contains(r.Route, "/api/v2/issues/"+s.parent.Key+"/tasks/") && strings.HasSuffix(r.Route, "/take") &&
 			(strings.Contains(r.Route, delegate.Key) || strings.Contains(r.Route, strings.ReplaceAll(delegate.Key, "/", "%2F"))) {
 			asked = append(asked, fmt.Sprintf("%s %s %d", r.Method, r.Route, r.Status))
+			granted = granted || r.Status == http.StatusOK
 		}
+	}
+	executions := func() []string {
+		var started []string
+		for _, launch := range s.f.workerRuntimes[s.f.home].launchesFor(s.parent.Key) {
+			if launch.task == delegate.Key {
+				started = append(started, fmt.Sprintf("%s %s %s", launch.spec.Claim, launch.task, launch.attempt))
+			}
+		}
+		return started
+	}
+	if granted {
+		testwait.Holds(30*time.Second, testwait.Poll, func() bool { return len(executions()) != 0 })
+	}
+	if started := executions(); len(started) != 0 {
+		t.Fatalf("at %s the runtime started %v for the task bound to %s; want its work run only as the child's own attempts", stage, started, s.child.Key)
 	}
 	if len(asked) != 0 {
 		t.Fatalf("at %s the parent daemon asked for the task bound to %s: %v; want no take of %s", stage, s.child.Key, asked, delegate.Key)
-	}
-	var executions []string
-	for _, launch := range s.f.workerRuntimes[s.f.home].launchesFor(s.parent.Key) {
-		if launch.task == delegate.Key {
-			executions = append(executions, fmt.Sprintf("%s %s %s", launch.spec.Claim, launch.task, launch.attempt))
-		}
-	}
-	if len(executions) != 0 {
-		t.Fatalf("at %s the runtime started %v for the task bound to %s; want its work run only as the child's own attempts", stage, executions, s.child.Key)
 	}
 }
 
