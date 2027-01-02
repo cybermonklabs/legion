@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { AuthenticatedUser, Project } from "@legion/contracts";
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
+import type { PageOfDashboardBuildV2, ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { http } from "msw";
@@ -72,7 +72,10 @@ function answerLists(): { asked: string[]; signIn: PromiseWithResolvers<Authenti
       return pageOf(query, issuesFor(query));
     }),
     http.get("/api/v1/projects/:key/architecture-sources", () => Response.json([])),
-    http.get("/api/v1/me/state", () => Response.json({}))
+    http.get("/api/v1/me/state", () => Response.json({})),
+    http.get("/api/v2/dashboard-builds", () =>
+      Response.json({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)
+    )
   );
   return { asked, signIn };
 }
