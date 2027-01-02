@@ -620,7 +620,6 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 		settings = allOf(settings, unloggedPublishRefusals(func(*nats.Conn, error) {}))
 	}
 	lines := newCallbackLines(opts.logger, name)
-	lines.credentialRefusalsUnlogged = opts.credentialRefusalsUnlogged
 	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil, firstRound: opts.firstRound}
 	dial := func(first nats.Option) (*nats.Conn, error) {
 		conn, err := connectWithContext(ctx, lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, callbacks, opts.reconnectErrClock)
@@ -802,7 +801,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.retention.interest = opts.interestRetention
 	}
 	lines := newCallbackLines(c.log(), c.name)
-	lines.credentialRefusalsUnlogged = opts.credentialRefusalsUnlogged
 	callbacks := c.callbacks()
 	callbacks.firstRound = opts.firstRound
 	dial := func(first nats.Option) (*nats.Conn, error) {
