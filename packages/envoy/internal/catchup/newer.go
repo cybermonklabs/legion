@@ -32,7 +32,7 @@ func (s *Service) newerProcess(p *logins, sid string, request native.HeartbeatRe
 		heard <- newerWord{}
 		return heard
 	}
-	since := s.clock.Now().Add(-session.GoneHorizon)
+	since := s.clock.Now().Add(-session.LiveWindow)
 	go func() {
 		ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), mailLimit)
 		defer cancel()

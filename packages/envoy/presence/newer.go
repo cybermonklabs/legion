@@ -16,7 +16,8 @@ import (
 // NewerProcess is the process of the session sid that started last of those that started after own: the
 // greatest id among the processes whose id native.OrderedInstanceID takes, is greater than own, and whose
 // record was stored at since or later. It is empty where there is none. A record that does not decode counts
-// by its time all the same. It reads the keys and the records at the stream's leader, the greatest id first.
+// by its time all the same. It reads the keys and the records at the stream's leader, the greatest id first,
+// and a record that the leader lists and cannot read is an Outage.
 //
 // ctx alone does not bound it, for the reason that ReadSession gives.
 func NewerProcess(ctx context.Context, js jetstream.JetStream, sid, own string, since time.Time) (string, error) {
@@ -52,9 +53,9 @@ func NewerProcess(ctx context.Context, js jetstream.JetStream, sid, own string, 
 		if err != nil {
 			return "", failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
 		}
-		for _, message := range messages {
+		for i, message := range messages {
 			if message == nil {
-				continue
+				return "", listedUnread(op, some[i])
 			}
 			if entry, ok := entryOf(message); ok && !entry.StoredAt.Before(since) {
 				return entry.ClientInstanceID, nil

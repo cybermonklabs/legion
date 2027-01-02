@@ -6,7 +6,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -65,9 +64,9 @@ func TestTheOlderOfTwoCopiesHearsOfTheNewerWhileItIsThere(t *testing.T) {
 	require.Equal(t, native.HeartbeatPresenceEnded, b.sends(t, native.HeartbeatRequest{End: thirdCopy}).Presence)
 	b.hears(t, firstCopy, secondCopy)
 
-	b.clock.Advance(session.GoneHorizon - 30*time.Second)
+	b.clock.Advance(270 * time.Second)
 	b.hears(t, firstCopy, secondCopy)
-	b.clock.Advance(31 * time.Second)
+	b.clock.Advance(90 * time.Second)
 	b.hears(t, firstCopy, "")
 }
 
