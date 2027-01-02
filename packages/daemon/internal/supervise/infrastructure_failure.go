@@ -141,6 +141,16 @@ func observeInfrastructureStop(m *Machine, ctx context.Context, ev Event) error 
 	if loc == nil || !confirmsTaskProcessEnd(*loc, o) {
 		return nil
 	}
+	if loc.Sandbox != nil {
+		reader, ok := m.deps.Runtime.(runtime.TaskScopeEndReader)
+		if !ok {
+			return nil
+		}
+		ended, err := reader.TaskScopeEnd(ctx, *loc, loc.Sandbox.Generation)
+		if err != nil || !ended {
+			return err
+		}
+	}
 	if current := m.claim.Locator; current != nil && observesProcess(*current, o) {
 		m.markObservedProcessEnd(o)
 	}

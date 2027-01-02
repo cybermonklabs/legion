@@ -1064,7 +1064,7 @@ func (s *Store) ConfirmLaunch(ctx context.Context, token claim.Token, generation
 	return confirmed, nil
 }
 
-const claimMayRun = `(infrastructure_failure ? 'pendingStop' or state not in ('queued', 'failed') or (locator is not null and (
+const claimMayRun = `((infrastructure_failure ? 'pendingStop') is true or state not in ('queued', 'failed') or (locator is not null and (
 	process_ended_at is null or process_ended_generation <> generation
 	or nullif(locator->>'incarnation', '') is distinct from process_ended_incarnation
 )))`
