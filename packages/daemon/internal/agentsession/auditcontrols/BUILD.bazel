@@ -306,6 +306,20 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "TestWritesRespectWorkspaceModes",
             "the write did not respect workspace permissions",
         ),
+        (
+            "mcp-run-skips-workspace-check",
+            _HARNESS + "executor",
+            "executor_core",
+            "TestMCPRefusesUnclaimedWorkspace",
+            "an MCP run in an unclaimed directory was not refused",
+        ),
+        (
+            "mcp-list-skips-workspace-check",
+            _HARNESS + "executor",
+            "executor_core",
+            "TestMCPRefusesUnclaimedWorkspace",
+            "an MCP tool listing in an unclaimed directory was not refused",
+        ),
     ]
 ]
 
@@ -440,6 +454,15 @@ audit_control(
     library = _HARNESS + "toolwrap",
     message = "the tool's supplementary groups are",
     run_line = "=== RUN   TestToolIdentity/the_tool_user",
+    test = "executor_identity",
+)
+
+audit_control(
+    name = "control_audit_hook_uses_tool_user",
+    filter = "TestHookCredential",
+    library = _HARNESS + "executor",
+    message = "the executor hook could not read its credential",
+    run_line = "=== RUN   TestHookCredential/the_hook_reads_the_credential_the_tool_cannot",
     test = "executor_identity",
 )
 

@@ -54,6 +54,7 @@ _TESTS = {
         },
         images = CREDENTIAL_IMAGES,
     ),
+    "executor_core": struct(label = _HARNESS + "executor:executor_core_test_shard_1", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "executor_recovery": struct(label = _HARNESS + "executor:executor_recovery_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),

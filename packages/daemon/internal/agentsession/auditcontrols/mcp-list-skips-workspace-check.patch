@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/executor/mcp.go
++++ b/packages/daemon/internal/agentsession/executor/mcp.go
+@@ -54,9 +54,6 @@
+ 	s := e.session(l.Session)
+ 	err := e.checkIdentity()
+ 	if err == nil {
+-		err = e.checkWorkdir(ctx, l.Session, l.Workspace)
+-	}
+-	if err == nil {
+ 		err = e.observe(s, l.Session, l.Epoch)
+ 	}
+ 	s.unlock()
