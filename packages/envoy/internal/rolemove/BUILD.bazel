@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "rolemove",
+    srcs = [
+        "side_options.go",
+        "stores.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/rolemove",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/rolelease",
+    ],
+)
