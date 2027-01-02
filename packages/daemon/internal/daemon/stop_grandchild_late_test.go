@@ -100,12 +100,8 @@ func TestARecoveryWalkAfterTheGrandchildResumesDoesNotStopItAgain(t *testing.T) 
 // move. Two writers stop the grandchild again here: the custody write marks what Dispatch shows below
 // gcStopped (task_reconcile.go), and the workflow's walk marks and ends each tree root beneath it that
 // stands in the workflow unmarked (linger.go ApplyStop). The custody write reads the grandchild's stop
-// fence, which its notice claimed, and skips it. The walk leaves the fenced grandchild out of the
-// seeds it takes from Dispatch's children (record.WithDispatchDescendants), which is the only way it
-// reaches the grandchild beneath an unrecorded intermediate or an unrecorded parent. Beneath a
-// recorded intermediate, the walk reaches it through the records (rootsBeneathSQL, parent = gcStopped)
-// and needs E6's claim of the same fence on the local route (FixReview3 item 4): those shapes stay red
-// until that lands.
+// fence, which its notice claimed, and skips it. The walk reaches the grandchild, recorded beneath its
+// parent or not, and loses the claim of the same fence, so it leaves the grandchild as it runs.
 func TestALateFirstMoveAfterTheGrandchildResumesDoesNotStopItAgain(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []gcLocalCause{gcLocalBacklog, gcLocalPark} {
