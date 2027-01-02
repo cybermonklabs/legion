@@ -28,6 +28,26 @@ describe("the bundle's entry", () => {
     });
   });
 
+  test("reads pieces, and writes the blocks that it gave", () => {
+    const markdown = '- one\n\n:::callout{#c1 kind="note" title}\nword[^a]\n:::\n';
+    const context = { place: "inside", footnotes: ["a"] };
+    const pieces = [
+      { ...context, markdown, source: "sent" },
+      { ...context, markdown: "<div>", source: "sent" },
+    ];
+    const { readings, error } = call({ op: "read-pieces", pieces });
+    expect(error).toBeUndefined();
+    expect(readings).toMatchObject([
+      { kind: "answered", starts: [0, 7] },
+      { kind: "refused", refused: { kind: "html" } },
+    ]);
+    const { blocks } = readings[0];
+    const run = { ...context, blocks, before: [{ type: "paragraph" }], readBack: true };
+    expect(call({ op: "write-runs", runs: [run] })).toMatchObject({
+      writings: [{ kind: "written", markdown, same: true, read: blocks }],
+    });
+  });
+
   test.each(["nothing", "toString", undefined])("names an op that no module has: %p", (op) => {
     expect(call({ op })).toMatchObject({ error: { message: `the engine has no op ${op}` } });
   });
@@ -54,7 +74,7 @@ describe("the bundle's entry", () => {
 });
 
 describe("the built file", () => {
-  test("edits a block in an engine that has no browser's and no Node's globals", async () => {
+  test("edits a block and reads a text in an engine that has no browser's and no Node's globals", async () => {
     const engine = createContext({ schemaJSON: JSON.stringify(serverBlockSchema) });
     for (const name of ["console", "crypto", "TextEncoder", "TextDecoder", "process", "window"]) {
       expect(runInContext(`delete globalThis.${name}; typeof ${name}`, engine)).toBe("undefined");
@@ -68,5 +88,11 @@ describe("the built file", () => {
     const request = JSON.stringify({ op: "edit blocks", blocks: [given] });
     const answer = runInContext(`dispatchEngine.call(${JSON.stringify(request)})`, engine);
     expect(JSON.parse(answer)).toMatchObject({ parts: [{ same: true }] });
+    const pieces = [{ markdown: "- **a**\n", place: "whole", source: "sent", writeBack: true }];
+    const reading = JSON.stringify({ op: "read-pieces", pieces });
+    const readings = runInContext(`dispatchEngine.call(${JSON.stringify(reading)})`, engine);
+    expect(JSON.parse(readings)).toMatchObject({
+      readings: [{ kind: "answered", written: { markdown: "- **a**\n", same: true } }],
+    });
   });
 });

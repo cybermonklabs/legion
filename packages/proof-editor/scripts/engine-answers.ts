@@ -26,6 +26,18 @@ interface Given {
   readonly pm_json?: TreeNode;
 }
 
+interface Piece {
+  readonly markdown: string;
+  readonly source: string;
+  readonly place: string;
+  readonly footnotes?: readonly string[];
+}
+
+interface ServerTexts {
+  readonly texts: readonly { readonly markdown: string; readonly written?: Partial<Given> }[];
+  readonly pieces: readonly Piece[];
+}
+
 const FIXED_TEXT = `# The fixed text
 
 A *first* paragraph with **bold**, \`code\` and [a link](https://example.com/a_b), and an end.
@@ -84,24 +96,40 @@ if (!engine.ready()) throw new Error("the engine waits for more than its own pro
 
 const exchanges: Exchange[] = [];
 
-function ask(request: Readonly<Record<string, unknown>>): Answer {
-  const text = JSON.stringify(request);
-  const ids = Array.from(
-    { length: text.split(":::").length - 1 },
-    (_, index) => `b-${String(index + 1).padStart(6, "0")}`
-  );
-  const json = JSON.stringify({ ...request, ids });
+function exchange(request: Readonly<Record<string, unknown>>): Answer {
+  const json = JSON.stringify(request);
   const answer = JSON.parse(engine.call(json)) as Answer;
   const kept = answer.error === undefined ? answer : { error: { message: answer.error.message } };
   exchanges.push({ request: json, answer: JSON.stringify(kept) });
   return answer;
 }
 
+function ask(request: Readonly<Record<string, unknown>>): Answer {
+  const text = JSON.stringify(request);
+  const ids = Array.from(
+    { length: text.split(":::").length - 1 },
+    (_, index) => `b-${String(index + 1).padStart(6, "0")}`
+  );
+  return exchange({ ...request, ids });
+}
+
+function readPiece({ markdown, source, place, footnotes }: Piece): void {
+  const piece = { markdown, source, place, footnotes, writeBack: true };
+  exchange({ op: "read-pieces", pieces: [piece] });
+}
+
+function readWhole(markdown: string): void {
+  for (const source of ["sent", "stored"]) readPiece({ markdown, source, place: "whole" });
+}
+
 function exercise({ markdown, pm_json: given }: Given): void {
+  readWhole(markdown);
   const tree = ask({ op: "read", markdown }).doc ?? given;
   if (given !== undefined) ask({ op: "write", doc: given });
   if (tree === undefined) return;
   ask({ op: "write", doc: tree });
+  const runs = [{ blocks: tree.content, place: "whole", readBack: true }];
+  exchange({ op: "write-runs", runs });
   const paragraph = tree.content?.find(
     ({ type, content }) => type === "paragraph" && content?.[0]?.text !== undefined
   );
@@ -126,8 +154,19 @@ if (positionals.length === 0) {
   }
 }
 for (const path of positionals) {
-  const file = (await Bun.file(path).json()) as readonly Given[] | { readonly cases: readonly Given[] };
-  for (const given of "cases" in file ? file.cases : file) exercise(given);
+  const file = (await Bun.file(path).json()) as
+    | readonly Given[]
+    | { readonly cases: readonly Given[] }
+    | ServerTexts;
+  if ("pieces" in file) {
+    for (const { markdown, written } of file.texts) {
+      readWhole(markdown);
+      if (written?.markdown !== undefined) readWhole(written.markdown);
+    }
+    for (const piece of file.pieces) readPiece(piece);
+  } else {
+    for (const given of "cases" in file ? file.cases : file) exercise(given);
+  }
 }
 await Bun.write(values.out, `${JSON.stringify(exchanges)}\n`);
 console.log(`wrote ${exchanges.length} requests and their answers to ${values.out}`);

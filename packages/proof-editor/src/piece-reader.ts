@@ -1,89 +1,50 @@
-import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
+import type {
+  BrokenBlock,
+  SourceBlock,
+  TextContext,
+  TextCounts,
+  TextPiece,
+  TextPlace,
+  TextReading,
+  TextRefusal,
+} from "@legion/contracts/dispatch-editor-text";
+import type { Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
 import type { RemarkParser } from "@milkdown/transformer";
 import type { BlockSchema } from "./block-schema.js";
 import { Lines } from "./block-seats.js";
 import type { HeadlessProofEditor } from "./lib-headless.js";
 import { lineFeedText } from "./line-feeds.js";
-import { type Counts, MarkdownCount } from "./markdown-counts.js";
+import { MarkdownCount } from "./markdown-counts.js";
 import { withEvenRows } from "./part-reading.js";
 import type { MarkdownParsedSpec } from "./proof-schema.js";
 import { BlockRecord, type ReadBlock } from "./read-blocks.js";
 import { definitionsIn, spellDefinitionsInline } from "./server-definitions.js";
 import {
   opensHtmlBeforeDefinitions,
-  type RefusalKind,
-  type RefusedTypedBlock,
   refusedBlocks,
   refusedNesting,
   refusedReference,
   refusedSize,
   refusedSpacing,
   ServerRefusal,
-  type WideRow,
 } from "./server-refusals.js";
-import { closingFenceOf, type MdastNode, openingLineOf } from "./typed-block-drawing.js";
+import {
+  closingFenceOf,
+  fitsContentRule,
+  type MdastNode,
+  openingLineOf,
+} from "./typed-block-drawing.js";
 import { contentBreak } from "./typed-content.js";
 import { utf8Offsets } from "./utf8-offsets.js";
 
-export type Place = "whole" | "opening" | "inside";
-
-export interface Context {
-  readonly place: Place;
-  readonly footnotes?: readonly string[];
-}
-
-export interface PieceOfText extends Context {
-  readonly markdown: string;
-  readonly source: "sent" | "stored";
-}
-
-export interface SourceBlock {
-  readonly path: string;
-  readonly type: string;
-  readonly id: string | null;
-  readonly from: number;
-  readonly to: number;
-  readonly attributes?: Readonly<Record<string, string>>;
-}
-
-export interface BrokenBlock {
-  readonly type: string;
-  readonly id: string | null;
-  readonly line: number;
-  readonly rule: string;
-  readonly broke: string;
-}
-
 interface TreeFacts {
   readonly links: boolean;
-  readonly counts: Counts;
+  readonly counts: TextCounts;
   readonly broken: readonly BrokenBlock[];
 }
 
-interface ReadText extends TreeFacts {
-  readonly blocks: readonly ProseMirrorNode[];
-  readonly starts: readonly number[];
-  readonly source: readonly SourceBlock[];
-}
-
-export interface RefusedBlock {
-  readonly index: number;
-  readonly from: number;
-  readonly to: number;
-}
-
-export interface TextRefusal {
-  readonly kind: RefusalKind;
-  readonly reason: string;
-  readonly row?: WideRow;
-  readonly typed?: RefusedTypedBlock;
-  readonly block?: RefusedBlock;
-}
-
-export type PieceReading =
-  | (ReadText & { readonly kind: "answered" })
-  | (ReadText & { readonly kind: "open"; readonly refused?: TextRefusal })
-  | (ReadText & { readonly kind: "refused"; readonly refused: TextRefusal });
+type PieceReading = TextReading<ProseMirrorNode>;
+type ReadText = Omit<Extract<PieceReading, { kind: "answered" }>, "kind" | "written">;
 
 export const STAND_IN = "x";
 
@@ -152,11 +113,11 @@ class TextOfAPiece {
   readonly lead: readonly string[];
   readonly #given: string;
   readonly #mark: number;
-  readonly #source: PieceOfText["source"];
+  readonly #source: TextPiece["source"];
   readonly #sourceAt: (offset: number) => number;
   #bytes: ((offset: number) => number) | undefined;
 
-  constructor({ markdown, place, source }: PieceOfText) {
+  constructor({ markdown, place, source }: TextPiece) {
     const dropsMark = place === "whole" || (place === "opening" && source === "stored");
     this.#given = markdown;
     this.#source = source;
@@ -268,6 +229,10 @@ function linesOf(within: Within): Lines {
   );
 }
 
+function isDrawnAsText(schema: Schema, { type, name = "", children = [] }: MdastNode): boolean {
+  return type === "containerDirective" && !fitsContentRule(schema, name, children);
+}
+
 interface ReadApart {
   readonly block: ProseMirrorNode;
   readonly read: readonly ReadBlock[];
@@ -285,7 +250,7 @@ export class PieceReader {
   readonly #schema: BlockSchema;
   readonly #record: BlockRecord;
   #within: Within | undefined;
-  #origin: PieceOfText["source"] | "old" = "stored";
+  #origin: TextPiece["source"] | "old" = "stored";
   #facts: TreeFacts = UNREAD;
   #endsOpen = false;
   #swallowed = false;
@@ -300,31 +265,36 @@ export class PieceReader {
 
   readonly wrapRemark = (remark: RemarkParser): RemarkParser => this.#record.wrapRemark(remark);
 
-  countsOf(markdown: string, place: Place): Counts {
+  countsOf(markdown: string, place: TextPlace): TextCounts {
     const piece = new TextOfAPiece({ markdown, place, source: "stored" });
     const within = { piece, lead: piece.lead, text: piece.text, notes: [] };
     const tree = this.#record.treeOf(composed(within));
     return this.#factsOf(ownBlocksOf(tree, within), within).counts;
   }
 
-  blocksOf(editor: HeadlessProofEditor, piece: PieceOfText): readonly ProseMirrorNode[] {
+  blocksOf(
+    editor: HeadlessProofEditor,
+    piece: TextPiece
+  ): { readonly blocks: readonly ProseMirrorNode[]; readonly counts: TextCounts } {
     const text = new TextOfAPiece(piece);
     try {
-      const blocks = this.#parse(editor, this.#withinItsDocument(text, piece), piece.source);
-      return blocks.length > 0 ? blocks : [editor.schema.nodes.paragraph.create()];
+      const read = this.#parse(editor, this.#withinItsDocument(text, piece), piece.source);
+      const blocks = read.length > 0 ? read : [editor.schema.nodes.paragraph.create()];
+      return { blocks, counts: this.#facts.counts };
     } finally {
       this.#within = undefined;
     }
   }
 
-  read(editor: HeadlessProofEditor, piece: PieceOfText): PieceReading {
+  read(editor: HeadlessProofEditor, piece: TextPiece): PieceReading {
     const text = new TextOfAPiece(piece);
     const within = this.#withinItsDocument(text, piece);
     const unclosed = piece.place === "opening" && opensFrontMatterAlone(text.text);
     const isOpen = () => piece.place !== "whole" && (unclosed || this.#endsOpen);
     try {
       const blocks = this.#parse(editor, within, piece.source);
-      const read = blocks.length > 0 ? this.#readText(text, blocks) : this.#emptyText(editor);
+      const read =
+        blocks.length > 0 ? this.#readText(editor, text, blocks) : this.#emptyText(editor);
       return { kind: isOpen() ? "open" : "answered", ...read };
     } catch (error) {
       const refused = refusalOf(error);
@@ -375,7 +345,7 @@ export class PieceReader {
     return this.#swallowed || (notes.length > 0 && this.#endsOpen);
   }
 
-  #withinItsDocument(piece: TextOfAPiece, { place, footnotes = [] }: Context): Within {
+  #withinItsDocument(piece: TextOfAPiece, { place, footnotes = [] }: TextContext): Within {
     const { lead, text } = piece;
     if (place === "whole") return { piece, lead, text, notes: [] };
     return { piece, lead, text, notes: [...this.#definitionsFor(text, footnotes), STAND_IN] };
@@ -399,7 +369,7 @@ export class PieceReader {
   #parse(
     editor: HeadlessProofEditor,
     piece: Within,
-    source: PieceOfText["source"] | "old"
+    source: TextPiece["source"] | "old"
   ): readonly ProseMirrorNode[] {
     this.#origin = source;
     const parse = (within: Within) => {
@@ -426,10 +396,40 @@ export class PieceReader {
     };
   }
 
-  #readText(piece: TextOfAPiece, blocks: readonly ProseMirrorNode[]): ReadText {
+  #readText(
+    editor: HeadlessProofEditor,
+    piece: TextOfAPiece,
+    blocks: readonly ProseMirrorNode[]
+  ): ReadText {
+    const facts = this.#facts;
     const source = this.#placesOf(piece, this.#record.blocksOf(blocks, this.#own().lead.length));
     const starts = source.filter(({ path }) => !path.includes(".")).map(({ from }) => from);
-    return { ...this.#facts, blocks, starts, source };
+    const written = facts.broken.length > 0 ? this.#blocksAsWritten(editor) : undefined;
+    return {
+      ...facts,
+      blocks,
+      starts,
+      source: written === undefined ? source : this.#placesOf(piece, written),
+    };
+  }
+
+  #blocksAsWritten(editor: HeadlessProofEditor): readonly ReadBlock[] | undefined {
+    const { own, readable } = this.#apart(editor);
+    const drawn = new Set(nodesIn(own).filter((node) => isDrawnAsText(editor.schema, node)));
+    if (drawn.size === 0) return undefined;
+    const listed = (node: MdastNode): (readonly ReadBlock[])[] => {
+      if (!nodesIn([node]).some((inside) => drawn.has(inside))) {
+        return readable(node).map(({ read }) => read);
+      }
+      const inside = (node.children ?? []).flatMap(listed);
+      if (node.type === "listItem" && inside[0]?.[0].type !== "paragraph") {
+        inside.unshift([{ path: "0", type: "paragraph", id: null, node: undefined }]);
+      }
+      const type = blockTypeOf(node) as string;
+      const block = { path: "0", type, id: node.attributes?.id ?? null, node };
+      return [[block, ...inside.flatMap((read, index) => underPath(`0.${index}`, read))]];
+    };
+    return own.flatMap(listed).flatMap((read, index) => underPath(`${index}`, read));
   }
 
   #placesOf(piece: TextOfAPiece, read: readonly ReadBlock[]): SourceBlock[] {
@@ -452,10 +452,31 @@ export class PieceReader {
   #readRefused(
     editor: HeadlessProofEditor,
     piece: TextOfAPiece,
-    { source: origin }: PieceOfText,
+    { source: origin }: TextPiece,
     given: TextRefusal
   ): ReadText & { readonly refused: TextRefusal } {
     const facts = this.#facts;
+    const { own, alone, readable } = this.#apart(editor);
+    const index = own.findIndex((node) => alone(node) === undefined);
+    const block = own[index] && { index, ...this.#bytesOf(piece, own[index]) };
+    const refused = block === undefined ? given : { ...given, block };
+    if (origin === "sent") return { ...facts, refused, blocks: [], starts: [], source: [] };
+    const blocks: ProseMirrorNode[] = [];
+    const starts: number[] = [];
+    const read: ReadBlock[] = [];
+    for (const node of own) {
+      const { from } = this.#bytesOf(piece, node);
+      for (const apart of readable(node)) {
+        read.push(...underPath(`${blocks.length}`, apart.read));
+        blocks.push(apart.block);
+        starts.push(from);
+      }
+    }
+    const source = this.#sourceOfAnOldText(editor, piece) ?? this.#placesOf(piece, read);
+    return { ...facts, refused, blocks, starts, source };
+  }
+
+  #apart(editor: HeadlessProofEditor) {
     const within = this.#own();
     const text = composed(within);
     const tree = this.#record.treeOf(text);
@@ -531,23 +552,7 @@ export class PieceReader {
       }
       return [];
     };
-    const index = own.findIndex((node) => alone(node) === undefined);
-    const block = own[index] && { index, ...this.#bytesOf(piece, own[index]) };
-    const refused = block === undefined ? given : { ...given, block };
-    if (origin === "sent") return { ...facts, refused, blocks: [], starts: [], source: [] };
-    const blocks: ProseMirrorNode[] = [];
-    const starts: number[] = [];
-    const read: ReadBlock[] = [];
-    for (const node of own) {
-      const { from } = this.#bytesOf(piece, node);
-      for (const apart of readable(node)) {
-        read.push(...underPath(`${blocks.length}`, apart.read));
-        blocks.push(apart.block);
-        starts.push(from);
-      }
-    }
-    const source = this.#sourceOfAnOldText(editor, piece) ?? this.#placesOf(piece, read);
-    return { ...facts, refused, blocks, starts, source };
+    return { own, alone, readable };
   }
 
   #sourceOfAnOldText(
@@ -555,7 +560,7 @@ export class PieceReader {
     piece: TextOfAPiece
   ): readonly SourceBlock[] | undefined {
     try {
-      return this.#readText(piece, this.#parse(editor, this.#own(), "old")).source;
+      return this.#readText(editor, piece, this.#parse(editor, this.#own(), "old")).source;
     } catch (error) {
       refusalOf(error);
       return undefined;
