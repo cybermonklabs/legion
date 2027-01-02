@@ -259,7 +259,8 @@ test.each(["\u007f", "\u0085", "\u0092", "\u000b", "\ufdd0", "\u{1fffe}"])(
 
 test("a paragraph that reads back in neither spelling keeps its escapes", async () => {
   await onThePage((written) => {
-    const text = "a \\[^a&b] **c** [^a&b]\n\n[^a&b]: k";
-    expect(written(parsed(text))).toStartWith("a \\[^a");
+    const text = "a \\[^b] **c** [^b] `x y`\n\n[^b]: k";
+    const document = JSON.parse(JSON.stringify(parsed(text)).replace("x y", "x\\ny"));
+    expect(written(document)).toStartWith("a \\[^b");
   });
 });

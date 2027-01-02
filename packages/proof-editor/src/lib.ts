@@ -153,6 +153,7 @@ import {
   blockSchemaPlugins,
   codeBlockSchemaExt,
   configureDispatchLinks,
+  coveredCellsWrittenSchema,
   dispatchMarkPlugins,
   frontmatterSchema,
   linkedImagePastePlugin,
@@ -612,6 +613,7 @@ async function theConstruction(
     .use(transfersPlugin)
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
+    .use(coveredCellsWrittenSchema)
     .use(liveTableCellSchemas)
     .use(noneInHeaderCells)
     .use(history)

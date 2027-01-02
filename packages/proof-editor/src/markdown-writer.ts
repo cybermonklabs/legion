@@ -4,8 +4,15 @@ import { holdCodedNeighbours } from "./coded-neighbours.js";
 import { directiveLikeLineHandlers } from "./directive-like-lines.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
+import {
+  footnoteHandlers,
+  noteFootnoteReferences,
+  noteFootnotesThatSpaceItems,
+  withFootnoteListsOpened,
+} from "./footnote-writer.js";
 import { forgetWrittenHtml, hardBreakHandlers } from "./hard-break-before-html.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
+import { tableHandlers } from "./table-writer.js";
 import { asHeld, footnotesOf, noteFootnotes, readInPlace, sameWords } from "./trial-reading.js";
 import { wholeCharacterHandlers } from "./whole-characters.js";
 import { withoutEmptyTexts } from "./without-empty-texts.js";
@@ -82,9 +89,14 @@ function plainWhereItReadsRight(handle: Handle): Handle {
 
 export function preparedRoot(write: Handle): Handle {
   return (node: Root, parent, state, info) => {
-    const document = withoutEmptyTexts(node);
+    const document = withFootnoteListsOpened(withoutEmptyTexts(node), state);
+    const { bulletLastUsed } = state;
+    noteFootnoteReferences(document, state);
     holdCodedNeighbours(state);
     noteFootnotes(document, state, info);
+    noteFootnotesThatSpaceItems(document, (part) => write(part, parent, state, info));
+    state.bulletLastUsed = bulletLastUsed;
+    forgetWrittenHtml(state);
     return write(document, parent, state, info).replace(/^\uFEFF/, "&#xFEFF;");
   };
 }
@@ -96,6 +108,8 @@ export const markdownWriterSettings = {
     ...hardBreakHandlers,
     ...autolinkHandlers,
     ...wholeCharacterHandlers,
+    ...footnoteHandlers,
+    ...tableHandlers,
     root: preparedRoot(hardBreakHandlers.root),
     paragraph: plainWhereItReadsRight(directiveLikeLineHandlers.paragraph),
     heading: plainWhereItReadsRight(directiveLikeLineHandlers.heading),

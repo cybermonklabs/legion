@@ -39,7 +39,7 @@ function interruptsParagraph(html: string, alone: boolean): boolean {
   );
 }
 
-function indexIn(parent: Parent, node: Break | Html, state: State): number {
+export function indexIn(parent: Parent, node: unknown, state: State): number {
   const index = state.indexStack[state.indexStack.length - 1] ?? -1;
   return parent.children[index] === node
     ? index
@@ -160,7 +160,7 @@ function goReadsAsDirective(line: string): boolean {
   return /^::[A-Za-z0-9_-]/.test(read) || (/^:[A-Za-z0-9_-]/.test(read) && read.includes("{"));
 }
 
-function engineKeepsLine(above: string, line: string): boolean {
+export function engineKeepsLine(above: string, line: string): boolean {
   const [paragraph, ...rest] = engineReader.parse(`|\n${above}\n${line}`).children;
   return rest.length === 0 && paragraph?.type === "paragraph" && paragraph.position?.end.line === 3;
 }
