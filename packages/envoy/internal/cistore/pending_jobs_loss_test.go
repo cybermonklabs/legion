@@ -130,22 +130,22 @@ func TestAReRunHeadWhoseRecordLostItsPendingJobsWithTheConnectionIsReadyAfterIts
 		t.Fatalf("note the re-run job before its commit has a record: %v", err)
 	}
 	locked := bus.WithLockHeld(r.ctx)
-	workflowRuns := func(w *Writer) error {
+	workflowRuns := func(w *Writer, ended string) error {
 		_, err := w.RecordWorkflowRuns(locked, ciHead, []contracts.SuiteEventObservation{{
 			Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: suite, Event: "pull_request",
-			Path: ".github/workflows/ci.yaml", RunID: "4866812969001", Attempt: 2, RunStartedAt: "2026-11-19T16:00:00Z",
+			Path: ".github/workflows/ci.yaml", RunID: "4866812969001", Attempt: 2, RunStartedAt: "2026-11-19T16:00:00Z", RunEndedAt: ended,
 		}}, []string{suite})
 		return err
 	}
 	first := dispatchWriter(t, r.conn)
 	requireLost(t, "the write that made the record, whose read of the pending jobs the drop lost",
-		r.loseArmed(t, ciLeaderRead, holdAfterCreate(r, first.store, ciLeaderRead), func() error { return workflowRuns(first) }))
+		r.loseArmed(t, ciLeaderRead, holdAfterCreate(r, first.store, ciLeaderRead), func() error { return workflowRuns(first, "") }))
 	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); len(st.SuiteFacts[suite].Attempts) == 0 || len(st.JobAttempts) != 0 {
 		t.Fatalf("the head's record is %+v, want attempt 2 of its suite, which landed before the drop, and no job placed", st)
 	}
 
 	restarted := dispatchWriter(t, r.conn)
-	if err := workflowRuns(restarted); err != nil {
+	if err := workflowRuns(restarted, "2026-11-19T16:06:00Z"); err != nil {
 		t.Fatalf("the next read's workflow runs: %v", err)
 	}
 	if _, err := restarted.RecordHeadRuns(locked, ciHead, HeadListing{
