@@ -12,7 +12,6 @@ _PENDING = [
     "internal/dispatch/rank",
     # keep: dead-only-legion
     "internal/dispatch/legion",
-    "dispatchsettings/roles",
     "internal/dispatch/rolesend",
     # keep: dead-only-search
     "internal/dispatch/graphstore",

@@ -31,6 +31,7 @@ paths:
   - packages/envoy/internal/runnerlog
   - packages/envoy/internal/stacktest
   - packages/envoy/internal/testbaseline
+  - packages/envoy/dispatchsettings
   - packages/envoy/dispatchwire
   - packages/envoy/dispatchwire/events
   - packages/envoy/dispatchwire/report
