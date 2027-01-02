@@ -127,7 +127,13 @@ var retiredIndexes = []retiredIndex{{
 	olderUpkeep: true,
 }}
 
-var indexesOfDroppedTables = []IndexName{{"public", "ci_merged_head_runs_pull_request"}}
+var indexesOfDroppedTables = []retiredIndex{{
+	schema: "public",
+	table:  "ci_merged_head_runs",
+	name:   "ci_merged_head_runs_pull_request",
+}}
+
+func allRetiredIndexes() []retiredIndex { return slices.Concat(retiredIndexes, indexesOfDroppedTables) }
 
 type retiredPartitionIndex struct {
 	schema, parent, suffix string
@@ -180,12 +186,10 @@ func (r retiredIndex) qualifiedTable() string {
 }
 
 func RetiredIndexes() []string {
-	names := make([]string, len(retiredIndexes))
-	for i, index := range retiredIndexes {
+	all := allRetiredIndexes()
+	names := make([]string, len(all))
+	for i, index := range all {
 		names[i] = index.qualified(index.name)
-	}
-	for _, index := range indexesOfDroppedTables {
-		names = append(names, index.String())
 	}
 	return names
 }
@@ -227,7 +231,7 @@ const deleteRetiredDeclarationsSQL = `delete from public.index_build_declaration
 	using unnest($1::text[], $2::text[]) r (schema, index_name)
 	where d.schema = r.schema and d.index_name = r.index_name`
 
-func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(slices.Clone(retiredIndexes)) }
+func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(allRetiredIndexes()) }
 
 // RetireIndexes deletes the rows of index_build_declarations of the indexes the store retires
 // (RetiredIndexes), keyed by each one's schema and name, and then drops each of
@@ -242,9 +246,6 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	schemas, names := make([]string, len(retired)), make([]string, len(retired))
 	for i, index := range retired {
 		schemas[i], names[i] = index.schema, index.name
-	}
-	for _, index := range indexesOfDroppedTables {
-		schemas, names = append(schemas, index.Schema), append(names, index.Index)
 	}
 	if _, err := s.Pool.Exec(ctx, deleteRetiredDeclarationsSQL, schemas, names); err != nil {
 		return nil, fmt.Errorf("delete the declarations of the retired indexes: %w", err)

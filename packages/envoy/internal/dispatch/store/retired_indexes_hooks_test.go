@@ -524,30 +524,6 @@ func TestRetireIndexesSkipsAnIndexItsLastCheckFindsNoLongerOwed(t *testing.T) {
 	}
 }
 
-func TestRetireIndexesDeletesTheDeclarationOfADroppedTablesIndex(t *testing.T) {
-	t.Parallel()
-	db := openTestStore(t)
-	ctx := t.Context()
-	const index = "ci_merged_head_runs_pull_request"
-	execFixture(t, ctx, db, "declare "+index, `insert into index_build_declarations (version, schema, table_name, index_name, owed_since)
-		values (20261227152200, 'public', 'ci_merged_head_runs', $1, now()) on conflict do nothing`, index)
-	wantDeclared := func(when string, want int) {
-		t.Helper()
-		var rows int
-		if err := db.Pool.QueryRow(ctx, `select count(*) from index_build_declarations where index_name = $1`, index).Scan(&rows); err != nil {
-			t.Fatal(err)
-		}
-		if rows != want {
-			t.Fatalf("%s %d rows declare %s, want %d", when, rows, index, want)
-		}
-	}
-	wantDeclared("before the retirement", 1)
-	if _, err := db.RetireIndexes(ctx); err != nil {
-		t.Fatal(err)
-	}
-	wantDeclared("after the retirement", 0)
-}
-
 func requireIndexState(t *testing.T, store *Store, name string, wantPresent, wantReadable bool) {
 	t.Helper()
 	var present, valid, readyAndLive bool

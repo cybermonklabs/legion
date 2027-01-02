@@ -5,7 +5,6 @@ The store's owable set (`Store.OwableIndexes`) is each marked build of its migra
 In a build with `-tags testhooks`, `store.WithExtraMigrations` adds files to that set and `store.WithRetiredIndexes` retires more indexes.
 Retirement takes an index out of that set ([Retired indexes](README.md#retired-indexes)), and so does a newest baseline that covers its migration: the job no longer builds such an index where it is absent or INVALID, so build it by hand by its definition in the baseline.
 The store reads no later migration's SQL to find a drop, and the owed set has no filter on whether an index's table stands.
-So a change that drops the table of a marked build adds the index to `indexesOfDroppedTables` in [`retired_indexes.go`](retired_indexes.go): `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails without it.
 The owed set (`Store.OwedIndexes`) is each owable index whose version `schema_migrations` records and of whose name the catalog reads no index on its table (`pg_index.indrelid`) as built: valid, ready, live and, for a unique build, unique (`pgmigrate.BuiltIndexSQL`, the test by which the runner's build skips an index).
 So neither a valid index of the name on another table nor a valid index of a unique build's name that is not unique hides an owed build, and the job's build refuses each (`*pgmigrate.IndexNameTakenError`).
 Each is owed since its version's `applied_at`, and its age is read on the database's clock, so a host whose clock is off neither hides nor invents one.
@@ -185,6 +184,7 @@ A later migration names an index of such a build only through `if exists`, and t
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` (`owed_set_migrations_test.go`) migrates an empty database, which starts from the set's baseline, and holds back every marked build that the baseline does not cover.
 A later migration that relies on a held build fails to apply there, as it would in production (`TestALaterMigrationThatReliesOnAHeldBuildFails`): a foreign key, `using index` or `on conflict` on a held unique build's key, or an `alter index` of a held index.
 The test then builds the whole owed set, and every index of that set has to be valid, so a later migration that renames or drops a table or a column that a build names fails there.
+A change that drops such a table names the index in `indexesOfDroppedTables` ([`retired_indexes.go`](retired_indexes.go)), which retires it.
 On a second database the step builds everything, and the owed set has to be empty, so a drop of the index of a build that the baseline does not cover, without its retirement, fails there.
 The test cannot see a function body, or a branch of a `do` body, that no migration runs on an empty database, so the rule of [Migration guardrails](README.md#migration-guardrails), "A unique index on a large table is built concurrently too", covers only those.
 In a deployment, a build whose table or column a later migration took away writes the failed line (above).
