@@ -46,3 +46,44 @@ func TestManyCallsLeaveNothingInAnInstance(t *testing.T) {
 		}
 	}
 }
+
+func TestARefusedDocumentLeavesNothingInTheNextAnswer(t *testing.T) {
+	engine := limited(t, Config{Instances: 1})
+	ask := func(request string) (answer string, refused bool) {
+		got, err := engine.Call(context.Background(), []byte(request))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got, strings.Contains(got, `"error":{`)
+	}
+	other := `{"type":"paragraph","content":[{"type":"text","text":"of another document"}]}`
+	own := `{"type":"paragraph","content":[{"type":"text","text":"as ever"}]}`
+	item := `{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false,"checked":null},"content":[` + own + `]}`
+	next := []string{
+		`{"op":"write","doc":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[` + item + `]},` + own + `]}}`,
+		`{"op":"upload","parts":[{"markdown":"- as ever\n\n> **as** ever","whole":true}]}`,
+		`{"op":"edit blocks","blocks":[{"block":` + own + `,"changes":[{"from":3,"to":3,"with":" new"}]}]}`,
+	}
+	before := make([]string, len(next))
+	for index, request := range next {
+		answer, refused := ask(request)
+		if refused {
+			t.Fatalf("a right request answers %.300s", answer)
+		}
+		before[index] = answer
+	}
+	for name, request := range map[string]string{
+		"write a typed block without an id":     `{"op":"write","doc":{"type":"doc","content":[` + other + `,{"type":"blockquote","content":[` + other + `,{"type":"callout","attrs":{"kind":"note","blockId":null},"content":[` + other + `]}]}]}}`,
+		"read a typed block of an unknown kind": `{"op":"upload","parts":[{"markdown":"> of another document\n>\n> :::nothing{#c1}\n> of another document\n> :::","whole":true}]}`,
+		"read a typed block without an id":      `{"op":"read","markdown":"> of another document\n>\n> :::callout{kind=\"note\"}\n> of another document\n> :::"}`,
+	} {
+		for index, right := range next {
+			if answer, refused := ask(request); !refused {
+				t.Errorf("%s is not refused: %.300s", name, answer)
+			}
+			if answer, _ := ask(right); answer != before[index] {
+				t.Errorf("after the refusal to %s the next answer is\n%s\nwant\n%s", name, answer, before[index])
+			}
+		}
+	}
+}
