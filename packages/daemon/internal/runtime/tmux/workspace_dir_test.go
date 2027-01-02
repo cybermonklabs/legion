@@ -4,8 +4,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
@@ -33,12 +35,12 @@ func TestTheWorkspaceDirIsThePanesStartDirectory(t *testing.T) {
 			if err != nil || got != want {
 				t.Fatalf("the pane's workspace = %q, %v; want the WorkspaceDir %q", got, err, want)
 			}
-			command := shimShellCommand(shimCommand{
+			command := launcherShellCommand(launcherCommand{
 				tmux: "/usr/bin/tmux", socket: "socket", workspace: got, legion: "legion",
-				streamAddress: "unix:///stream", bootTokenFile: "/token", inner: "omp",
-			})
-			if enter := " --dir " + shellprefix.Word(want) + " "; !strings.Contains(command, enter) {
-				t.Fatalf("the pane's shell command %q does not tell the worker shim %q", command, enter)
+				streamAddress: "unix:///stream", bootTokenFile: "/token",
+			}, runtime.Locator{Claim: spec.Claim, Tmux: &runtime.TmuxLocator{Generation: 1}}, spec.Role, time.Second)
+			if enter := "cd " + shellprefix.Word(want) + " && "; !strings.HasPrefix(command, enter) {
+				t.Fatalf("the pane's shell command %q does not begin with %q", command, enter)
 			}
 		})
 	}

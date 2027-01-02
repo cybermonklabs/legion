@@ -323,7 +323,10 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 			s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
 		})
 
-		reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+		reviewer, err := g.spawnPastTheWaitForReports(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+		if err != nil {
+			t.Fatal(err)
+		}
 
 		if reviewer.Sandbox.PodUID == tester.Sandbox.PodUID {
 			t.Fatal("the reviewer's start kept the pod; this case is about the launch that replaces one")
@@ -351,7 +354,9 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		spec := testSpec(t, orphan, claim.RoleArchitect, "LEGION-209")
 		spec.Tree = "LEGION-209"
 
-		g.spawn(spec)
+		if _, err := g.spawnPastTheWaitForReports(spec); err != nil {
+			t.Fatal(err)
+		}
 
 		end := g.awaitEndReadingRecord(old)
 		if end.reading != runtime.PodEndOurs || !strings.Contains(end.words, "relabel") {

@@ -539,7 +539,6 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 		t.Fatalf("read issue: %v", err)
 	}
 	if issue.Key != "LEGION-8" || issue.Project != "LEGION" || issue.Title != "Ship Dispatch client" || issue.Status != "in_progress" || issue.PrimaryArtifactID != "artifact-8" || issue.LastSeq != 47 ||
-		issue.VerificationArtifactID != "artifact-9" ||
 		issue.Rank != "opaque-rank" || !issue.HandedOver || len(issue.Labels) != 2 || issue.Labels[0] != "repo:x" || issue.Labels[1] != "LEGION" {
 		t.Fatalf("issue = %#v, want workflow fields from Dispatch", issue)
 	}

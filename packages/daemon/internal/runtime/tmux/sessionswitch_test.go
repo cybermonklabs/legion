@@ -193,8 +193,8 @@ func TestAResumeUnderAPaneUserSearchesThroughTheSwitch(t *testing.T) {
 		if paths := searchedPaths(asked.Dirs); !slices.Equal(paths, []string{p.paneSessions()}) {
 			t.Errorf("the search was given the directories %q, want the pane's own %s", paths, p.paneSessions())
 		}
-		if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+carried) {
-			t.Errorf("the pane's command = %q, want it to resume %s", command, carried)
+		if got := resumedConversation(p.fakeServerRuntime); got != conversationOf(carried) {
+			t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, carried)
 		}
 	})
 
@@ -214,8 +214,8 @@ func TestAResumeUnderAPaneUserSearchesThroughTheSwitch(t *testing.T) {
 		if asked := host.searches[0]; asked.ID != resumeSessionID || asked.Recorded != "" {
 			t.Errorf("the search asked for %+v, want the id %s and no recorded path", asked, resumeSessionID)
 		}
-		if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+file) {
-			t.Errorf("the pane's command = %q, want it to resume %s", command, file)
+		if got := resumedConversation(p.fakeServerRuntime); got != conversationOf(file) {
+			t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, file)
 		}
 	})
 
@@ -363,8 +363,8 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 		if !slices.Equal(p.host.ops, []string{paneuser.OpCarrySession}) {
 			t.Fatalf("the launch sent the ops %q, want the carry alone", p.host.ops)
 		}
-		if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+copied) {
-			t.Errorf("the pane's command = %q, want it to resume the copy %s", command, copied)
+		if got := resumedConversation(p.fakeServerRuntime); got != conversationOf(copied) {
+			t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, copied)
 		}
 		lines := logLines(logs.String(), warning)
 		if len(lines) != 1 || !strings.Contains(lines[0], mine) || !strings.Contains(lines[0], copied) {
@@ -633,8 +633,8 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 					if err != nil {
 						t.Fatalf("Resume of session %s, which the pane's own %s holds = %v; want it resumed from %s", resumeSessionID, sessions, err, theirs)
 					}
-					if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+theirs) {
-						t.Errorf("the pane's command = %q, want it to resume %s", command, theirs)
+					if got := resumedConversation(p.fakeServerRuntime); got != conversationOf(theirs) {
+						t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, theirs)
 					}
 				})
 			}

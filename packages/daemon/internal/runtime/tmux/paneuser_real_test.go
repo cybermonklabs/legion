@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -78,28 +79,19 @@ func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 		t.Fatalf("prepare the state directory under the pane user: %v", err)
 	}
 	if err := modes.Apply(filepath.Join(r.dir, "stream.sock"), modes.Socket()); err != nil {
-		t.Fatalf("give the worker stream socket to the pane user's group: %v", err)
+		t.Fatalf("give the launchers' socket to the pane user's group: %v", err)
 	}
 	openToThePaneUser(t, r.dir)
-	openToThePaneUser(t, filepath.Dir(r.omp))
+	openTheAgentToThePaneUser(t)
 
 	spec := r.spec("LEGION-8", "LEGION-8", claim.RoleTester)
 	loc, err := r.rt.Spawn(testwait.Context(t), spec)
 	if err != nil {
 		t.Fatalf("Spawn under the pane user %s: %v", account.Name, err)
 	}
-	omp := descendant(t, panePid(t, loc), "omp")
-	report := readReport(t, r.workspace(spec.Issue), omp)
-	written := filepath.Join(r.workspace(spec.Issue), fmt.Sprintf("standin-%d.json", omp))
-	info, err := os.Stat(written)
-	if err != nil {
-		t.Fatalf("the agent's own report: %v", err)
-	}
-	if uid := int(info.Sys().(*syscall.Stat_t).Uid); uid != account.UID {
-		t.Errorf("the agent wrote %s as uid %d, want the pane user %s (uid %d): the pane did not switch user", written, uid, account.Name, account.UID)
-	}
-	if got := report["claimToken"]; got != string(spec.Claim) {
-		t.Errorf("the agent registered as %v, want the claim %s", got, spec.Claim)
+	r.awaitAgent(t, spec.Claim)
+	if uid := procUID(t, agentPid(t, loc)); uid != account.UID {
+		t.Errorf("the agent runs as uid %d, want the pane user %s (uid %d): the pane did not switch user", uid, account.Name, account.UID)
 	}
 	if err := r.rt.Release(context.Background(), runtime.Known{Claim: loc.Claim, Locator: &loc}); err != nil {
 		t.Errorf("Release the pane: %v", err)
@@ -127,14 +119,14 @@ func TestRealTmuxPaneUserCutoverReplacesADaemonUserPane(t *testing.T) {
 	ctx := testwait.Context(t)
 	r := newRig(t, func(o *Options) { o.Executable = func() (string, error) { return legion, nil } })
 	old := r.spec("LEGION-9", "LEGION-9", claim.RoleTester)
-	work := r.workspace(old.Issue)
 	before, err := r.rt.Spawn(ctx, old)
 	if err != nil {
 		t.Fatalf("Spawn as the daemon's own user: %v", err)
 	}
-	registration := r.daemon.awaitReady(t, old.BootToken)
-	if uid := reportOwner(t, work, descendant(t, panePid(t, before), "omp")); uid != os.Getuid() {
-		t.Fatalf("the agent before the cutover wrote its report as uid %d, want the daemon's own uid %d", uid, os.Getuid())
+	conversation := r.awaitAgent(t, old.Claim)
+	(&agentruntest.Agent{ConfigDir: ClaudeConfigDir(r.stateDir, old.Claim)}).Put(conversation, "a message")
+	if uid := procUID(t, agentPid(t, before)); uid != os.Getuid() {
+		t.Fatalf("the agent before the cutover runs as uid %d, want the daemon's own uid %d", uid, os.Getuid())
 	}
 	recorded, err := parseIncarnation(before.Incarnation)
 	if err != nil {
@@ -146,23 +138,11 @@ func TestRealTmuxPaneUserCutoverReplacesADaemonUserPane(t *testing.T) {
 		t.Fatalf("prepare the state directory under the pane user: %v", err)
 	}
 	if err := modes.Apply(filepath.Join(r.dir, "stream.sock"), modes.Socket()); err != nil {
-		t.Fatalf("give the worker stream socket to the pane user's group: %v", err)
+		t.Fatalf("give the launchers' socket to the pane user's group: %v", err)
 	}
 	openToThePaneUser(t, r.dir)
-	openToThePaneUser(t, filepath.Dir(r.omp))
+	openTheAgentToThePaneUser(t)
 	cutover := r.newRuntime(livePaneUser(t, account, sudo, legion))
-
-	daemons, err := cutover.sessionsOfTheDaemonsOwnPanes(old.Claim, work)
-	if err != nil || len(daemons) == 0 {
-		t.Fatalf("this daemon's own panes' sessions directories = (%v, %v), want at least one", daemons, err)
-	}
-	session := filepath.Join(daemons[len(daemons)-1].Dir, "--legion-cutover--", "2026-12-12T06-00-00-000Z_"+registration.SessionID+".jsonl")
-	if err := os.MkdirAll(filepath.Dir(session), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(session, []byte(registration.SessionID+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	if err := cutover.ReconcileOrphans(ctx, []runtime.Known{{Claim: before.Claim, Locator: &before}}, 0); err != nil {
 		t.Fatalf("the reconciliation under the pane user over the daemon-user pane: %v", err)
@@ -188,8 +168,9 @@ func TestRealTmuxPaneUserCutoverReplacesADaemonUserPane(t *testing.T) {
 		t.Fatalf("the sweep after the cutover reported %+v, want the daemon-user pane Gone and Displaced once", reported)
 	}
 
-	resumed := r.spec("LEGION-9", "LEGION-9", claim.RoleTester)
-	resumed.ResumeSessionFile, resumed.ResumeSessionID = session, registration.SessionID
+	r.runs.forget()
+	resumed := r.ofGeneration(r.spec("LEGION-9", "LEGION-9", claim.RoleTester), 2)
+	resumed.ResumeSession = conversation
 	after, err := cutover.Resume(ctx, &before, resumed)
 	if err != nil {
 		t.Fatalf("Resume of the replaced claim on its recorded session under the pane user %s: %v", account.Name, err)
@@ -197,19 +178,11 @@ func TestRealTmuxPaneUserCutoverReplacesADaemonUserPane(t *testing.T) {
 	if after.Claim != before.Claim || after.Incarnation == before.Incarnation {
 		t.Fatalf("the resume answered %+v, want a new incarnation of the claim %s", after, before.Claim)
 	}
-	if again := r.daemon.awaitReady(t, resumed.BootToken); again.SessionID != registration.SessionID {
-		t.Errorf("the resumed agent registered as session %s, want the daemon-user agent's %s", again.SessionID, registration.SessionID)
+	if again := r.awaitAgent(t, resumed.Claim); again != conversation {
+		t.Errorf("the resumed agent has the conversation %s, want the daemon-user agent's %s", again, conversation)
 	}
-	omp := descendant(t, panePid(t, after), "omp")
-	report := readReport(t, work, omp)
-	if report["resumed"] != true || report["claimToken"] != string(before.Claim) {
-		t.Errorf("the agent after the cutover reported resumed %v as claim %v, want resumed as %s", report["resumed"], report["claimToken"], before.Claim)
-	}
-	if carried, _ := report["sessionFile"].(string); carried == session || !strings.HasSuffix(carried, filepath.Base(session)) {
-		t.Errorf("the agent after the cutover resumed %q, want the copy of %s carried into the pane user's own sessions directory", carried, session)
-	}
-	if uid := reportOwner(t, work, omp); uid != account.UID {
-		t.Errorf("the agent after the cutover wrote its report as uid %d, want the pane user %s (uid %d)", uid, account.Name, account.UID)
+	if uid := procUID(t, agentPid(t, after)); uid != account.UID {
+		t.Errorf("the agent after the cutover runs as uid %d, want the pane user %s (uid %d)", uid, account.Name, account.UID)
 	}
 	if err := cutover.CheckPaneUserHello(after.Claim); err != nil {
 		t.Errorf("the hello of the claim this runtime resumed under the pane user = %v, want it accepted", err)
@@ -239,15 +212,13 @@ func TestRealTmuxPaneUserCutoverReplacesADaemonUserPane(t *testing.T) {
 	}
 }
 
-func reportOwner(t *testing.T, work string, pid int) int {
+func openTheAgentToThePaneUser(t *testing.T) {
 	t.Helper()
-	readReport(t, work, pid)
-	written := filepath.Join(work, fmt.Sprintf("standin-%d.json", pid))
-	info, err := os.Stat(written)
+	self, err := os.Executable()
 	if err != nil {
-		t.Fatalf("the agent's own report: %v", err)
+		t.Fatal(err)
 	}
-	return int(info.Sys().(*syscall.Stat_t).Uid)
+	openToThePaneUser(t, filepath.Dir(self))
 }
 
 func openToThePaneUser(t *testing.T, dir string) {
@@ -257,8 +228,7 @@ func openToThePaneUser(t *testing.T, dir string) {
 	}
 }
 
-// The pane of a role that the daemon's acp_roles names runs the role's launcher. Under runtime.tmux.pane_user the
-// launcher runs as the pane user under the operator's sudo rule and makes its private directory below /tmp as that
+// Under runtime.tmux.pane_user the launcher of a pane runs as the pane user under the operator's sudo rule and makes its private directory below /tmp as that
 // user, since the pane gives it no --private-dir and the pane user's environment has no TMPDIR. A stop
 // ends the launcher, its agent and the agent's background job in a session of its own, and the launcher removes
 // that directory. The daemon's environment names Go and bun caches in a directory that only the daemon user may

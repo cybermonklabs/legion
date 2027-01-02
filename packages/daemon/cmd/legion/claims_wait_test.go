@@ -51,12 +51,11 @@ func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
 	t.Parallel()
 	port := slowDaemon(t)
 	for name, args := range map[string][]string{
-		"stop":    {"stop", "--claim", string(architectClaim)},
-		"close":   {"close", "--claim", string(architectClaim)},
-		"retry":   {"retry", "--claim", string(architectClaim)},
-		"deliver": {"deliver", "--claim", string(architectClaim), "--task", "carry on"},
-		"list":    {"list"},
-		"spawn":   {"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect"},
+		"stop":  {"stop", "--claim", string(architectClaim)},
+		"close": {"close", "--claim", string(architectClaim)},
+		"retry": {"retry", "--claim", string(architectClaim)},
+		"list":  {"list"},
+		"spawn": {"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			full := append([]string{"legion", "claims"}, args...)

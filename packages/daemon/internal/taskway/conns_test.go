@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 )
 
 const (
@@ -145,9 +144,6 @@ func TestTheLayerSendsNoTaskAndCompactsNothing(t *testing.T) {
 	if err := conn.Compact(context.Background(), "", time.Minute); err == nil {
 		t.Error("the layer took a compaction; want it refused")
 	}
-	if err := conn.Shutdown(context.Background()); err == nil {
-		t.Error("the layer took a shutdown; want it refused")
-	}
 }
 
 func TestTheLayerReadsTheTurnOfTheLaunchersAgent(t *testing.T) {
@@ -187,7 +183,7 @@ func TestTheLayerCountsNoModels(t *testing.T) {
 	t.Parallel()
 	conns := layer(t, &fakeLauncher{sequence: 9})
 	conn := agentConnOf(t, conns)
-	if _, err := conn.ModelTotals(context.Background()); !errors.Is(err, stream.ErrNoModelTotals) {
+	if _, err := conn.ModelTotals(context.Background()); !errors.Is(err, ErrNoModelTotals) {
 		t.Errorf("ModelTotals = %v, want ErrNoModelTotals, which the workflow reads as a run that is not counted", err)
 	}
 }

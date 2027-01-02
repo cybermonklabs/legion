@@ -8,11 +8,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const actorStartFramesVariable = "LEGION_TEST_ACTOR_START_FRAMES"
@@ -25,44 +23,20 @@ func frameShapes() []struct {
 		name string
 		spec func(*testing.T) runtime.SpawnSpec
 	}{
-		{"omp-fresh", func(t *testing.T) runtime.SpawnSpec { return issueSpec(t, claim.RoleTester, runtime.BackendOmp) }},
-		{"omp-resume", func(t *testing.T) runtime.SpawnSpec {
-			spec := issueSpec(t, claim.RoleTester, runtime.BackendOmp)
+		{"fresh", func(t *testing.T) runtime.SpawnSpec { return issueSpec(t, claim.RoleTester) }},
+		{"resume", func(t *testing.T) runtime.SpawnSpec {
+			spec := issueSpec(t, claim.RoleTester)
 			spec.Generation, spec.BootToken = 2, "boot-g2"
-			spec.ResumeSessionFile = launcher.RoleStateHome("tester") + "/omp/sessions/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + testSession + ".jsonl"
+			spec.ResumeSessionFile = rolestart.ClaudeConfigDir("tester") + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + testTranscript + ".jsonl"
 			spec.ResumeSessionID = testSession
-			return spec
-		}},
-		{"claude-fresh", func(t *testing.T) runtime.SpawnSpec { return issueSpec(t, claim.RoleTester, runtime.BackendClaude) }},
-		{"claude-resume", func(t *testing.T) runtime.SpawnSpec {
-			spec := issueSpec(t, claim.RoleTester, runtime.BackendClaude)
-			spec.Generation, spec.BootToken = 2, "boot-g2"
-			spec.ResumeSessionFile = rolestart.ClaudeConfigDir("tester") + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + testCodexID + ".jsonl"
-			spec.ResumeSessionID = testSession
-			return spec
-		}},
-		{"codex-fresh", func(t *testing.T) runtime.SpawnSpec {
-			return issueSpec(t, claim.RoleImplementer, runtime.BackendCodex)
-		}},
-		{"codex-resume", func(t *testing.T) runtime.SpawnSpec {
-			spec := issueSpec(t, claim.RoleImplementer, runtime.BackendCodex)
-			spec.Generation, spec.BootToken = 2, "boot-g2"
-			spec.ResumeSessionFile = launcher.RoleStateHome("implementer") + "/codex/" + string(spec.Claim) +
-				"/1/sessions/2026/12/31/rollout-2026-12-31T10-00-00-" + testCodexID + ".jsonl"
-			spec.ResumeSessionID = testCodexID
-			return spec
-		}},
-		{"implementer-program", func(t *testing.T) runtime.SpawnSpec {
-			spec := issueSpec(t, claim.RoleImplementer, runtime.BackendClaude)
-			spec.AgentProgram = shimwire.AgentProgramClaudeCode
 			return spec
 		}},
 		{"controller", controllerSpec},
 	}
 }
 
-// TestAnActorsStartFramesAreTheCommittedOnes renders the whole start frame of each backend's fresh
-// and resumed start in an actor, of an agent program and of the controller, and holds each to the
+// TestAnActorsStartFramesAreTheCommittedOnes renders the whole start frame of a role's fresh
+// and resumed start in an actor and of the controller, and holds each to the
 // bytes in testdata/start-frames. A change to what an actor's role starts with shows there as a
 // change of a file. With LEGION_TEST_ACTOR_START_FRAMES naming a directory it writes the frames
 // there instead of comparing; the committed files were written that way.

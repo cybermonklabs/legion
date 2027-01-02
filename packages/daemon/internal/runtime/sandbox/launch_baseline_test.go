@@ -1,9 +1,8 @@
 package sandbox
 
 import (
-	"maps"
-	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -51,24 +50,17 @@ type launchBaseline struct {
 	SystemPrompt       string `json:"system-prompt.md"`
 }
 
-func systemPromptOf(t *testing.T, role claim.Role, start shimwire.LauncherStart) (path, text string) {
+func systemPromptOf(t *testing.T, role claim.Role, start shimwire.LauncherStart) (path, prompt string) {
 	t.Helper()
-	i := slices.IndexFunc(start.Argv, func(word string) bool {
-		return word == "--append-system-prompt" || word == "--append-system-prompt-file"
-	})
-	if i < 0 || i+1 >= len(start.Argv) {
-		t.Fatalf("the %s's start command names no system prompt file: %q", role, start.Argv)
+	if start.Agent == nil || start.Agent.RoleTextFile == "" {
+		t.Fatalf("the %s's order names no text of its role: %+v", role, start.Agent)
 	}
-	path = start.Argv[i+1]
-	if filepath.Dir(path) != generationDir(start.Generation) {
-		t.Fatalf("the %s's %s names %s, want a file of its generation's directory %s", role, start.Argv[i], path, generationDir(start.Generation))
+	path = start.Agent.RoleTextFile
+	prompt, ok := start.Files[strings.TrimPrefix(path, generationDir(start.Generation)+"/")]
+	if !ok {
+		t.Fatalf("the %s's order names %s, and the start carries no such file", role, path)
 	}
-	text, carried := start.Files[filepath.Base(path)]
-	if !carried {
-		t.Fatalf("the %s's start command names %s and carries the files %v, none of them %s",
-			role, path, slices.Sorted(maps.Keys(start.Files)), filepath.Base(path))
-	}
-	return path, text
+	return path, prompt
 }
 
 func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {

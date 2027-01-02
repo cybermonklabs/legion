@@ -547,17 +547,14 @@ const (
 
 const (
 	treeTesterInit = 100 + iota
-	treeTesterShim
 	treeTesterOmp
-	treeTesterRenewer
 	treeTesterHelper
 	treeTesterEval
 	treeTesterKernel
 	treeTesterCommand
 	treeTesterTest
 	treeTesterFakeOmp
-	treeTesterFakeShim
-	treeTesterOrphanShim
+	treeTesterOrphan
 	treeTesterSandbox
 	treeTesterSandboxChild
 	treeTesterReparented
@@ -566,8 +563,7 @@ const (
 
 const (
 	treeReviewerInit = 200 + iota
-	treeReviewerShim
-	treeReviewerBridge
+	treeReviewerAdapter
 	treeReviewerClaude
 	treeReviewerMCP
 	treeReviewerCommand
@@ -595,33 +591,29 @@ func podTree(t *testing.T) (*guardPod, *podClassifier) {
 		guardProcess{pid: treeExecChild, ppid: treeExecShell, exe: "/usr/bin/python3.13", args: []string{"python3", "big.py"}},
 
 		guardProcess{pid: treeTesterInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
-		guardProcess{pid: treeTesterShim, ppid: treeTesterInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
-		guardProcess{pid: treeTesterOmp, ppid: treeTesterShim, exe: omp, args: []string{"omp", "--mode", "rpc"}, ns: testerNamespace, anon: 2 * guardGiB},
-		guardProcess{pid: treeTesterRenewer, ppid: treeTesterShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
+		guardProcess{pid: treeTesterOmp, ppid: treeTesterInit, exe: omp, args: []string{"omp", "acp"}, ns: testerNamespace, anon: 2 * guardGiB},
 		guardProcess{pid: treeTesterHelper, ppid: treeTesterOmp, exe: omp, args: []string{"omp", "__omp_worker_broker"}, ns: testerNamespace},
 		guardProcess{pid: treeTesterEval, ppid: treeTesterOmp, exe: omp, args: []string{"omp", ompEvalKernel}, ns: testerNamespace},
 		guardProcess{pid: treeTesterKernel, ppid: treeTesterOmp, exe: "/usr/bin/python3.13", args: []string{"python3", "-m", "ipykernel_launcher"}, ns: testerNamespace},
 		guardProcess{pid: treeTesterCommand, ppid: treeTesterOmp, exe: "/usr/bin/bash", args: []string{"bash", "-c", "go test ./..."}, ns: testerNamespace},
 		guardProcess{pid: treeTesterTest, ppid: treeTesterCommand, exe: "/tmp/go-build1/b001/launcher.test", args: []string{"/tmp/go-build1/b001/launcher.test", "-test.v"}, ns: testerNamespace},
 		guardProcess{pid: treeTesterFakeOmp, ppid: treeTesterCommand, exe: omp, args: []string{"omp", "__omp_worker_broker"}, ns: testerNamespace},
-		guardProcess{pid: treeTesterFakeShim, ppid: treeTesterCommand, exe: exe, args: []string{"legion", "worker-shim"}, ns: testerNamespace},
-		guardProcess{pid: treeTesterOrphanShim, ppid: treeTesterInit, exe: exe, args: []string{"legion", "worker-shim"}, ns: testerNamespace},
+		guardProcess{pid: treeTesterOrphan, ppid: treeTesterInit, exe: omp, args: []string{"omp", "acp"}, ns: testerNamespace},
 		guardProcess{pid: treeTesterSandbox, ppid: treeTesterCommand, exe: "/opt/chrome/chrome", args: []string{"chrome", "--type=zygote"}, ns: sandboxNamespace},
 		guardProcess{pid: treeTesterSandboxChild, ppid: treeTesterSandbox, exe: "/opt/chrome/chrome", args: []string{"chrome", "--type=renderer"}, ns: sandboxNamespace},
 		guardProcess{pid: treeTesterReparented, ppid: launcher, exe: "/usr/bin/sleep", args: []string{"sleep", "600"}, ns: testerNamespace},
 		guardProcess{pid: treeTesterPostgres, ppid: treeTesterCommand, exe: postgres, args: []string{postgres, "-D", data}, cwd: data, ns: testerNamespace},
 
 		guardProcess{pid: treeReviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "reviewer"}, ns: reviewerNamespace},
-		guardProcess{pid: treeReviewerShim, ppid: treeReviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: reviewerNamespace},
-		guardProcess{pid: treeReviewerBridge, ppid: treeReviewerShim, exe: exe, args: []string{"legion", "claude-bridge", "--", "/usr/local/bin/claude", "-p"}, ns: reviewerNamespace},
-		guardProcess{pid: treeReviewerClaude, ppid: treeReviewerBridge, exe: "/usr/local/bin/claude", args: []string{"/usr/local/bin/claude", "-p", "--input-format", "stream-json"}, ns: reviewerNamespace, anon: guardGiB},
+		guardProcess{pid: treeReviewerAdapter, ppid: treeReviewerInit, exe: "/usr/local/bin/node", args: []string{"/usr/local/bin/node", "/opt/legion/claude-code-acp/index.js"}, ns: reviewerNamespace},
+		guardProcess{pid: treeReviewerClaude, ppid: treeReviewerAdapter, exe: "/usr/local/bin/claude", args: []string{"/usr/local/bin/claude", "-p", "--input-format", "stream-json"}, ns: reviewerNamespace, anon: guardGiB},
 		guardProcess{pid: treeReviewerMCP, ppid: treeReviewerClaude, exe: "/usr/local/bin/bun", args: []string{"/usr/local/bin/bun", "/opt/legion/claude-envoy/dist/envoy-channel.js"}, ns: reviewerNamespace},
 		guardProcess{pid: treeReviewerCommand, ppid: treeReviewerClaude, exe: "/usr/bin/bash", args: []string{"bash", "-c", "npm test"}, ns: reviewerNamespace},
 		guardProcess{pid: treeReviewerFakeMCP, ppid: treeReviewerCommand, exe: "/usr/local/bin/bun", args: []string{"bun", "/work/claude-envoy/dist/envoy-channel.js"}, ns: reviewerNamespace},
 		guardProcess{pid: treeReviewerCrossed, ppid: treeReviewerCommand, exe: "/usr/bin/sleep", args: []string{"sleep", "600"}, ns: testerNamespace},
 	)
 	managers := []*manager{
-		{role: "tester", child: &child{pid: treeTesterInit}},
+		{role: "tester", child: &child{pid: treeTesterInit, agent: omp}},
 		{role: "reviewer", child: &child{pid: treeReviewerInit}},
 		{role: "planner"},
 	}
@@ -647,24 +639,20 @@ func TestMemoryGuardSparesTheLaunchersAndTheAgentsOwnProcessesByTheirPlaceInTheT
 		{treeExecShell, false, false, "a shell a kubectl exec started"},
 		{treeExecChild, false, false, "what that shell ran"},
 		{treeTesterInit, true, true, "the Oh My Pi role's role-init"},
-		{treeTesterShim, true, true, "the Oh My Pi role's shim"},
 		{treeTesterOmp, true, true, "Oh My Pi, the role-init's child"},
-		{treeTesterRenewer, true, true, "the secrets renewer, the shim's child, which no place in the tree tells from the agent"},
 		{treeTesterHelper, true, false, "an Oh My Pi helper"},
 		{treeTesterEval, false, false, "Oh My Pi's JavaScript eval kernel"},
 		{treeTesterKernel, false, false, "a Python kernel"},
 		{treeTesterCommand, false, false, "a command Oh My Pi started"},
 		{treeTesterTest, false, false, "what that command ran"},
 		{treeTesterFakeOmp, false, false, "an omp helper's name under the agent's command"},
-		{treeTesterFakeShim, false, false, "a worker-shim under the agent's command"},
-		{treeTesterOrphanShim, false, false, "a worker-shim the role-init adopted after its shim"},
+		{treeTesterOrphan, false, false, "an Oh My Pi the role-init adopted after its agent"},
 		{treeTesterSandbox, false, false, "a sandbox in a PID namespace of its own"},
 		{treeTesterReparented, false, false, "a role's process reparented out of its role-init's subtree"},
 		{treeTesterPostgres, false, false, "a postgres the agent started in the test database's directory"},
 		{treeReviewerInit, true, true, "the Claude Code role's role-init"},
-		{treeReviewerShim, true, true, "the Claude Code role's shim"},
-		{treeReviewerBridge, true, true, "the Claude Code bridge, the shim's child"},
-		{treeReviewerClaude, true, false, "claude, the bridge's child"},
+		{treeReviewerAdapter, true, true, "the adapter of Claude Code, the role-init's child"},
+		{treeReviewerClaude, true, false, "claude, the adapter's child"},
 		{treeReviewerMCP, true, false, "claude's MCP server"},
 		{treeReviewerCommand, false, false, "a command claude started"},
 		{treeReviewerFakeMCP, false, false, "an MCP server's arguments under claude's command"},
@@ -758,13 +746,12 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 	exe := launcherExe(t)
 	launcher := guardSelf
 	const omp = "/opt/omp/bin/omp"
-	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = 710, 711, 712, 713, 714, 715, 716, 717, 718
+	const roleInit, agent, broker, mux, gopls, eval, command, fakeMux = 710, 712, 713, 714, 715, 716, 717, 718
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
 		guardProcess{pid: roleInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
-		guardProcess{pid: shim, ppid: roleInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
-		guardProcess{pid: agent, ppid: shim, exe: omp, args: []string{omp, "--extension", "/opt/legion/pi-envoy"}, ns: testerNamespace, anon: 2 * guardGiB},
+		guardProcess{pid: agent, ppid: roleInit, exe: omp, args: []string{omp, "--extension", "/opt/legion/pi-envoy"}, ns: testerNamespace, anon: 2 * guardGiB},
 		guardProcess{pid: broker, ppid: agent, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
 		guardProcess{pid: mux, ppid: broker, exe: omp, args: []string{omp, "__omp_worker_lsp_mux"}, ns: testerNamespace},
 		guardProcess{pid: gopls, ppid: mux, exe: "/usr/local/bin/gopls", args: []string{"/usr/local/bin/gopls", "serve"}, ns: testerNamespace},
@@ -772,7 +759,7 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 		guardProcess{pid: command, ppid: agent, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make"}, ns: testerNamespace},
 		guardProcess{pid: fakeMux, ppid: command, exe: omp, args: []string{omp, "__omp_worker_lsp_mux"}, ns: testerNamespace},
 	)
-	classifier := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: &child{pid: roleInit}}}, &pidGuard{}, guardSelf)
+	classifier := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: &child{pid: roleInit, agent: omp}}}, &pidGuard{}, guardSelf)
 	classes := classifier.classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid       int
@@ -831,50 +818,43 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	const lockHelper = "/opt/codegraph/libexec/codegraph-build-lock.py"
 	const cli = "/opt/codegraph/libexec/codegraph"
 	const (
-		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit  = 730, 731, 732, 733, 734, 735
-		testerRenewer, warmUpGitChild, agentCodegraph, agentCodegraphNode     = 736, 737, 738, 739
-		reviewerInit, reviewerShim, reviewerAgent, warmUpShell                = 740, 741, 742, 743
-		copyBuild, copyBuildNode, copyBuildGit, workingCopy, startingBuild    = 744, 745, 746, 747, 748
-		checkerInit, checkerShim, checkerAgent                                = 750, 751, 752
-		lockedWarmUp, lockedWarmUpNode, agentLocked, shimPython, scriptPython = 753, 754, 755, 756, 757
-		checkerNamespace                                                      = "pid:[4026532300]"
+		testerInit, testerAgent, testerHelper                                    = 730, 732, 733
+		agentCodegraph, agentCodegraphNode, agentLocked                          = 738, 739, 755
+		reviewerInit, reviewerAgent                                              = 740, 742
+		copyBuild, copyBuildNode, copyBuildGit, workingCopy, startingBuild       = 744, 745, 746, 747, 748
+		checkerInit, checkerAgent                                                = 750, 752
+		buildInit, warmUp, lockedWarmUp, lockedWarmUpNode, warmUpGit, warmUpFile = 760, 761, 762, 763, 764, 765
+		checkerNamespace, buildNamespace                                         = "pid:[4026532300]", "pid:[4026532301]"
 	)
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
 		guardProcess{pid: testerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
-		guardProcess{pid: testerShim, ppid: testerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
-		guardProcess{pid: testerAgent, ppid: testerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/node_modules/@bopstack/pi-codegraph"}, ns: testerNamespace, anon: 3 * guardGiB},
+		guardProcess{pid: testerAgent, ppid: testerInit, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/node_modules/@bopstack/pi-codegraph"}, ns: testerNamespace, anon: 3 * guardGiB},
 		guardProcess{pid: testerHelper, ppid: testerAgent, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
-		guardProcess{pid: testerRenewer, ppid: testerShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
-		guardProcess{pid: warmUp, ppid: testerShim, exe: node, args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", codegraphJS, "index"}, ns: testerNamespace, anon: 523 * guardMiB},
-		guardProcess{pid: warmUpGit, ppid: warmUp, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: testerNamespace},
-		guardProcess{pid: warmUpGitChild, ppid: warmUpGit, exe: "/usr/bin/git", args: []string{"git", "submodule--helper"}, ns: testerNamespace},
-		// The image's codegraph execs its lock helper for init and index, and the helper runs the CLI as its child.
-		guardProcess{pid: lockedWarmUp, ppid: testerShim, exe: python, args: []string{"python3", "-I", lockHelper, cli, "init", "-i"}, ns: testerNamespace},
-		guardProcess{pid: lockedWarmUpNode, ppid: lockedWarmUp, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "init", "-i"}, ns: testerNamespace, anon: 400 * guardMiB},
 		guardProcess{pid: agentLocked, ppid: testerAgent, exe: python, args: []string{"python3", "-I", lockHelper, cli, "index"}, ns: testerNamespace},
-		// CONTROL: a python program of the shim's that names the helper only as a later argument.
-		guardProcess{pid: shimPython, ppid: testerShim, exe: python, args: []string{"python3", "-I", "/opt/legion/bin/tool.py", lockHelper}, ns: testerNamespace},
-		// CONTROL: a python program that names the helper right after its own script, with no -I.
-		guardProcess{pid: scriptPython, ppid: testerShim, exe: python, args: []string{"python3", "/opt/legion/bin/tool.py", lockHelper}, ns: testerNamespace},
+		// The launcher runs the warm-up beside the agent, under a role-init of its own. The image's codegraph execs its lock
+		// helper for init and index, and the helper runs the CLI as its child.
+		guardProcess{pid: buildInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: buildNamespace},
+		guardProcess{pid: warmUp, ppid: buildInit, exe: exe, args: []string{exe, paneHostArgument, "warm-codegraph-pod-run", "/legion/workspaces/acme/widgets/legion-209"}, ns: buildNamespace},
+		guardProcess{pid: lockedWarmUp, ppid: warmUp, exe: python, args: []string{"python3", "-I", lockHelper, cli, "init", "-i"}, ns: buildNamespace},
+		guardProcess{pid: lockedWarmUpNode, ppid: lockedWarmUp, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "init", "-i"}, ns: buildNamespace, anon: 400 * guardMiB},
+		guardProcess{pid: warmUpGit, ppid: lockedWarmUpNode, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: buildNamespace},
+		guardProcess{pid: warmUpFile, ppid: buildInit, exe: "/usr/bin/git", args: []string{"git", "submodule--helper"}, ns: buildNamespace},
 		guardProcess{pid: agentCodegraph, ppid: testerAgent, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "query", "Guard"}, ns: testerNamespace},
 		guardProcess{pid: agentCodegraphNode, ppid: testerAgent, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "query", "Guard"}, ns: testerNamespace, anon: 200 * guardMiB},
 		guardProcess{pid: reviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "reviewer"}, ns: reviewerNamespace},
-		guardProcess{pid: reviewerShim, ppid: reviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: reviewerNamespace},
-		guardProcess{pid: reviewerAgent, ppid: reviewerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, ns: reviewerNamespace, anon: guardGiB},
-		guardProcess{pid: warmUpShell, ppid: reviewerShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "init", "-i"}, ns: reviewerNamespace},
+		guardProcess{pid: reviewerAgent, ppid: reviewerInit, exe: omp, args: []string{omp, "--mode", "rpc"}, ns: reviewerNamespace, anon: guardGiB},
 		guardProcess{pid: copyBuild, ppid: reviewerInit, exe: exe, args: []string{exe, paneHostArgument, "warm-codegraph-pod-run", "/legion/workspaces/acme/widgets/legion-209.d"}, ns: reviewerNamespace},
 		guardProcess{pid: copyBuildNode, ppid: copyBuild, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "init", "-i"}, ns: reviewerNamespace, anon: 300 * guardMiB},
 		guardProcess{pid: copyBuildGit, ppid: copyBuildNode, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: reviewerNamespace},
 		guardProcess{pid: workingCopy, ppid: testerAgent, exe: exe, args: []string{"legion", "working-copy", "--branch", "legion/LEGION-209.e"}, ns: testerNamespace},
 		guardProcess{pid: startingBuild, ppid: workingCopy, exe: exe, args: []string{exe, paneHostArgument, "warm-codegraph-pod-run", "/legion/workspaces/acme/widgets/legion-209.e"}, ns: testerNamespace},
 		guardProcess{pid: checkerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "checker"}, ns: checkerNamespace},
-		guardProcess{pid: checkerShim, ppid: checkerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: checkerNamespace},
-		guardProcess{pid: checkerAgent, ppid: checkerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/envoy", "--extension", "/opt/omp-plugins/legion", "--model", "x/codegraph.js", "--mode", "rpc"}, ns: checkerNamespace, anon: guardGiB},
+		guardProcess{pid: checkerAgent, ppid: checkerInit, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/envoy", "--extension", "/opt/omp-plugins/legion", "--model", "x/codegraph.js", "--mode", "rpc"}, ns: checkerNamespace, anon: guardGiB},
 	)
-	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}, {role: "checker", child: &child{pid: checkerInit}}}
-	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
+	managers := []*manager{{role: "tester", child: &child{pid: testerInit, agent: omp}}, {role: "reviewer", child: &child{pid: reviewerInit, agent: omp}}, {role: "checker", child: &child{pid: checkerInit, agent: omp}}}
+	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{pids: map[int]bool{buildInit: true}}, guardSelf).classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid  int
 		want memoryguard.Class
@@ -882,19 +862,15 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	}{
 		{testerAgent, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "Oh My Pi, whose arguments name the CodeGraph plugin"},
 		{testerHelper, memoryguard.Class{Role: "tester", Protected: true}, "an Oh My Pi helper"},
-		{testerRenewer, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "the secrets renewer, the shim's child"},
-		{warmUp, memoryguard.Class{Role: "tester", Session: true, WarmUp: warmUp}, "the warm-up, node on codegraph.js"},
-		{warmUpGit, memoryguard.Class{Role: "tester", WarmUp: warmUp}, "a process the warm-up started"},
-		{warmUpGitChild, memoryguard.Class{Role: "tester", WarmUp: warmUp}, "a grandchild of the warm-up"},
+		{buildInit, memoryguard.Class{Role: "tester", Protected: true}, "the role-init of the warm-up"},
+		{warmUp, memoryguard.Class{Role: "tester", Protected: true}, "the launcher's own program that runs the warm-up and writes its record"},
+		{lockedWarmUp, memoryguard.Class{Role: "tester", WarmUp: lockedWarmUp}, "the warm-up, the image's codegraph lock helper"},
+		{lockedWarmUpNode, memoryguard.Class{Role: "tester", WarmUp: lockedWarmUp}, "the CLI that the warm-up's lock helper runs"},
+		{warmUpGit, memoryguard.Class{Role: "tester", WarmUp: lockedWarmUp}, "a process the warm-up started"},
 		{agentCodegraph, memoryguard.Class{Role: "tester"}, "the agent's own codegraph command"},
 		{agentCodegraphNode, memoryguard.Class{Role: "tester"}, "the agent's own node command on codegraph.js"},
-		{lockedWarmUp, memoryguard.Class{Role: "tester", Session: true, WarmUp: lockedWarmUp}, "the warm-up, the image's codegraph lock helper"},
-		{lockedWarmUpNode, memoryguard.Class{Role: "tester", WarmUp: lockedWarmUp}, "the CLI that the warm-up's lock helper runs"},
 		{agentLocked, memoryguard.Class{Role: "tester"}, "the agent's own codegraph index, through the lock helper"},
-		{shimPython, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "CONTROL: a python program that names the helper only after its own script"},
-		{scriptPython, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "CONTROL: a python program that names the helper right after its own script"},
 		{reviewerAgent, memoryguard.Class{Role: "reviewer", Protected: true, Session: true}, "the reviewer's Oh My Pi"},
-		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true, WarmUp: warmUpShell}, "the warm-up, the codegraph script under its shell"},
 		{copyBuild, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "a task's working copy's build that the reviewer's role-init took over, a set of its own"},
 		{copyBuildNode, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "that build's codegraph"},
 		{copyBuildGit, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "a process that build's codegraph started"},
@@ -924,7 +900,7 @@ func TestMemoryGuardGivesEachProcessItsRoleByAncestorThenByNamespace(t *testing.
 		{treeTesterInit, "tester", "the tester's role-init"},
 		{treeTesterOmp, "tester", "the tester's agent"},
 		{treeTesterTest, "tester", "a command under the tester's agent"},
-		{treeTesterOrphanShim, "tester", "an orphan the tester's role-init adopted"},
+		{treeTesterOrphan, "tester", "an orphan the tester's role-init adopted"},
 		{treeTesterSandbox, "tester", "a PID namespace of its own under the tester's role-init, by its ancestor"},
 		{treeTesterSandboxChild, "tester", "a process in that namespace, by its ancestor"},
 		{treeTesterReparented, "tester", "a process reparented out of the tester's subtree, by its namespace"},
@@ -945,27 +921,25 @@ func TestMemoryGuardGivesNoRoleByAPIDNamespaceTheLauncherShares(t *testing.T) {
 	launcher := guardSelf
 	const omp = "/opt/omp/bin/omp"
 	const (
-		testerInit, testerShim, testerAgent, testerCommand, testerSandbox = 860, 861, 862, 863, 864
-		reviewerInit, reviewerShim, reviewerAgent, reviewerCommand        = 870, 871, 872, 873
-		execShell, execChild, adopted                                     = 880, 881, 882
+		testerInit, testerAgent, testerCommand, testerSandbox = 860, 862, 863, 864
+		reviewerInit, reviewerAgent, reviewerCommand          = 870, 872, 873
+		execShell, execChild, adopted                         = 880, 881, 882
 	)
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
 		guardProcess{pid: testerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--microvm", "--role", "tester"}},
-		guardProcess{pid: testerShim, ppid: testerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}},
-		guardProcess{pid: testerAgent, ppid: testerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, anon: 2 * guardGiB},
+		guardProcess{pid: testerAgent, ppid: testerInit, exe: omp, args: []string{omp, "acp"}, anon: 2 * guardGiB},
 		guardProcess{pid: testerCommand, ppid: testerAgent, exe: "/usr/bin/bash", args: []string{"bash", "-c", "go test ./..."}},
 		guardProcess{pid: testerSandbox, ppid: testerCommand, exe: "/opt/chrome/chrome", args: []string{"chrome", "--type=zygote"}, ns: sandboxNamespace},
 		guardProcess{pid: reviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--microvm", "--role", "reviewer"}},
-		guardProcess{pid: reviewerShim, ppid: reviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}},
-		guardProcess{pid: reviewerAgent, ppid: reviewerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, anon: guardGiB},
+		guardProcess{pid: reviewerAgent, ppid: reviewerInit, exe: omp, args: []string{omp, "acp"}, anon: guardGiB},
 		guardProcess{pid: reviewerCommand, ppid: reviewerAgent, exe: "/usr/bin/bash", args: []string{"bash", "-c", "npm test"}},
 		guardProcess{pid: execShell, ppid: launcher, exe: "/usr/bin/bash", args: []string{"bash"}},
 		guardProcess{pid: execChild, ppid: execShell, exe: "/usr/bin/python3.13", args: []string{"python3", "big.py"}},
 		guardProcess{pid: adopted, ppid: launcher, exe: "/usr/bin/sleep", args: []string{"sleep", "600"}},
 	)
-	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}}
+	managers := []*manager{{role: "tester", child: &child{pid: testerInit, agent: omp}}, {role: "reviewer", child: &child{pid: reviewerInit, agent: omp}}}
 	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid  int
@@ -993,13 +967,13 @@ func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
 	launcher := guardSelf
-	const roleInit, shim, agent, command, test = 300, 301, 302, 303, 304
+	const roleInit, agent, command, test = 300, 302, 303, 304
+	const omp = "/usr/local/bin/omp"
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 50*guardMiB)
 	pod.add(
 		guardProcess{pid: roleInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init"}, ns: testerNamespace},
-		guardProcess{pid: shim, ppid: roleInit, exe: exe, args: []string{"legion", "worker-shim"}, ns: testerNamespace, anon: 30 * guardMiB},
-		guardProcess{pid: agent, ppid: shim, exe: "/usr/local/bin/omp", args: []string{"omp", "--mode", "rpc"}, ns: testerNamespace, anon: 2 * guardGiB},
+		guardProcess{pid: agent, ppid: roleInit, exe: omp, args: []string{"omp", "acp"}, ns: testerNamespace, anon: 2 * guardGiB},
 		guardProcess{pid: command, ppid: agent, exe: "/usr/bin/bash", args: []string{"bash", "-c", "go test ./..."}, ns: testerNamespace, anon: 8 * guardMiB},
 		guardProcess{pid: test, ppid: command, exe: "/tmp/go-build1/b001/x.test", args: []string{"/tmp/go-build1/b001/x.test", "-test.v"}, ns: testerNamespace, anon: 600 * guardMiB},
 	)
@@ -1007,7 +981,7 @@ func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
 	rig := useGuardPod(t, pod, nil)
 	log := &roleLog{stderr: &lockedBuffer{}}
 	_, own := log.writers("tester")
-	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}
+	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit, agent: omp}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), selfPID: guardSelf}), []*manager{tester}, &pidGuard{})
 	t.Cleanup(func() {
@@ -3554,7 +3528,7 @@ func TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSetting
 		pod.setAnon(guardLimit / 100 * 75)
 		rig.tick()
 		if kills := rig.signal.kills(); !slices.Equal(kills, want) {
-			t.Fatalf("at 75%% of the limit the guard killed %v, want %v and never the role-init, the shim or Oh My Pi; its log:\n%s", kills, want, rig.log())
+			t.Fatalf("at 75%% of the limit the guard killed %v, want %v and never the role-init or Oh My Pi; its log:\n%s", kills, want, rig.log())
 		}
 		pod.setAnon(guardLow)
 		rig.tick()
@@ -3747,13 +3721,12 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 	launcher := guardSelf
 	const omp = "/opt/omp/bin/omp"
 	const start = 200
-	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = 730, 731, 732, 733, 734, 735, 736, 737, 738
+	const roleInit, agent, broker, mux, gopls, eval, command, fakeMux = 730, 732, 733, 734, 735, 736, 737, 738
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
 		guardProcess{pid: roleInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
-		guardProcess{pid: shim, ppid: roleInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
-		guardProcess{pid: agent, ppid: shim, exe: omp, args: []string{omp, "--extension", "/opt/legion/pi-envoy"}, ns: testerNamespace, anon: 2 * guardGiB},
+		guardProcess{pid: agent, ppid: roleInit, exe: omp, args: []string{omp, "--extension", "/opt/legion/pi-envoy"}, ns: testerNamespace, anon: 2 * guardGiB},
 		guardProcess{pid: broker, ppid: agent, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
 		guardProcess{pid: mux, ppid: broker, exe: omp, args: []string{omp, "__omp_worker_lsp_mux"}, ns: testerNamespace},
 		guardProcess{pid: gopls, ppid: mux, exe: "/usr/local/bin/gopls", args: []string{"/usr/local/bin/gopls", "serve"}, ns: testerNamespace},
@@ -3762,14 +3735,14 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 		guardProcess{pid: fakeMux, ppid: command, exe: omp, args: []string{omp, "__omp_worker_lsp_mux"}, ns: testerNamespace},
 	)
 	pod.setSelfScore(start)
-	for _, pid := range []int{launcher, roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux} {
+	for _, pid := range []int{launcher, roleInit, agent, broker, mux, gopls, eval, command, fakeMux} {
 		pod.setScore(pid, start, 0)
 	}
 	noGuard(t, "a microVM pod's launcher built a memory guard")
 	rig := useGuestPod(t, pod, nil)
 	log := &roleLog{stderr: &lockedBuffer{}}
 	_, own := log.writers("tester")
-	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}
+	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit, agent: omp}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), MicroVM: true, selfPID: guardSelf}), []*manager{tester}, &pidGuard{})
 	t.Cleanup(func() {
@@ -3791,7 +3764,6 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 		{fakeMux, 1000, "a helper's name under the agent's command"},
 		{launcher, start, "the launcher"},
 		{roleInit, start, "the role-init"},
-		{shim, start, "the shim"},
 		{agent, start, "Oh My Pi, the role-init's child"},
 		{broker, start, "the broker helper the agent started"},
 		{mux, start, "the LSP multiplexer helper the broker started"},

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -26,77 +25,69 @@ func startsSent(g *rig, token claim.Token, from int) []shimwire.LauncherStart {
 	return starts
 }
 
-func resumesIn(argv []string) []string {
-	var resumes []string
-	for _, arg := range argv {
-		if arg == "--resume" || strings.HasPrefix(arg, "--resume=") {
-			resumes = append(resumes, arg)
-		}
-	}
-	return resumes
-}
-
 func byIDSpec(t *testing.T) runtime.SpawnSpec {
 	spec := workerSpec(t)
 	spec.Generation, spec.BootToken, spec.ResumeSession = 2, "boot-tester-g2", resumeSessionID
 	return spec
 }
 
-func TestAResumeByARecordedFileNamesTheClaimsSessionBesideIt(t *testing.T) {
+func TestAResumeByARecordedFileGoesOnWithTheSessionOfTheClaim(t *testing.T) {
 	t.Parallel()
-	const file = ompSessionsDir + "/--legion--/current.jsonl"
 	g := newRig(t, nil)
-	for _, id := range []string{resumeSessionID, ""} {
-		start := launcherCommand(launchOf(t, g.r, resumeAt(workerSpec(t), file, id)), g.r)
-		if start.ResumeFile != file || start.ResumeSessionID != id || start.ResumeSession != "" {
-			t.Errorf("the start of a claim that records %s and the session %q names the file %q, its session %q and the session to look up %q; want the file and its session alone",
-				file, id, start.ResumeFile, start.ResumeSessionID, start.ResumeSession)
-		}
-		if resumes := resumesIn(start.Argv); !slices.Equal(resumes, []string{"--resume=" + file}) || slices.ContainsFunc(start.Argv, func(arg string) bool { return strings.HasPrefix(arg, "--resumed-session") }) {
-			t.Errorf("the command is %q; want --resume=%s and no --resumed-session, which a pod's older shim refuses", start.Argv, file)
+	for id, want := range map[string]string{resumeSessionID: resumeSessionID, "": sessionOf(resumeSession)} {
+		start := launcherCommand(launchOf(t, g.r, resumeAt(workerSpec(t), resumeSession, id)), g.r)
+		if want == "" || start.Agent.Conversation != want {
+			t.Errorf("the start of a claim that records %s and the session %q goes on with %q, want %q", resumeSession, id, start.Agent.Conversation, want)
 		}
 	}
 
 	transcript := claudeTranscript(claim.RoleTester)
 	start := launcherCommand(launchOf(t, g.r, resumeAt(claudeWorkerSpec(t), transcript, claudeTranscriptID)), g.r)
-	if start.ResumeFile != transcript || start.ResumeSessionID != "" {
-		t.Errorf("the start of a Claude Code claim names the file %q and the session %q beside it; want %s and no session, since its command holds the id of the transcript",
-			start.ResumeFile, start.ResumeSessionID, transcript)
+	if start.Agent.Conversation != claudeTranscriptID {
+		t.Errorf("the start of a Claude Code claim goes on with %q, want the session %s of %s", start.Agent.Conversation, claudeTranscriptID, transcript)
 	}
 }
 
-func TestAResumeByIDNamesTheSessionToALauncherThatCanLookItUp(t *testing.T) {
+func TestAResumeByIDGoesOnWithTheSessionThroughEachLauncher(t *testing.T) {
 	t.Parallel()
-	t.Run("a session the launcher finds", func(t *testing.T) {
-		g := newRig(t, nil, withResumesBySession())
-		first := g.spawn(workerSpec(t))
-		before := len(g.sent(workerToken))
-		if _, err := g.r.Resume(g.ctx, &first, byIDSpec(t)); err != nil {
-			t.Fatalf("Resume of session %s by its id: %v", resumeSessionID, err)
-		}
-		starts := startsSent(g, workerToken, before)
-		if len(starts) != 1 {
-			t.Fatalf("the Resume sent %d start commands, want one", len(starts))
-		}
-		start := starts[0]
-		if start.Generation != 2 || start.ResumeSession != resumeSessionID || start.ResumeFile != "" {
-			t.Errorf("the start command is generation %d resuming session %q and file %q, want generation 2 resuming session %s and no file",
-				start.Generation, start.ResumeSession, start.ResumeFile, resumeSessionID)
-		}
-		if resumes := resumesIn(start.Argv); !slices.Equal(resumes, []string{"--resume=" + resumeSessionID}) {
-			t.Errorf("the agent command resumes %q, want --resume=%s once", resumes, resumeSessionID)
-		}
-		wantHeldToItsSession(t, start)
-		if err := start.Validate(); err != nil {
-			t.Errorf("the launcher refuses the start command: %v", err)
-		}
-	})
+	for _, tc := range []struct {
+		name    string
+		options []rigOption
+		byAgent bool
+	}{
+		{"a launcher that looks a session up by its id", []rigOption{withResumesBySession()}, false},
+		{"a launcher that does not", nil, false},
+		{"the agent's own lookup", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil, tc.options...)
+			first := g.spawn(workerSpec(t))
+			before := len(g.sent(workerToken))
+			spec := byIDSpec(t)
+			spec.ResumeByAgent = tc.byAgent
+			if _, err := g.r.Resume(g.ctx, &first, spec); err != nil {
+				t.Fatalf("Resume of session %s by its id: %v", resumeSessionID, err)
+			}
+			starts := startsSent(g, workerToken, before)
+			if len(starts) != 1 {
+				t.Fatalf("the Resume sent %d start commands, want one", len(starts))
+			}
+			if start := starts[0]; start.Generation != 2 || start.Agent.Conversation != resumeSessionID {
+				t.Errorf("the start command is generation %d going on with %q, want generation 2 and session %s",
+					start.Generation, start.Agent.Conversation, resumeSessionID)
+			}
+			wantHeldToItsSession(t, starts[0])
+			if err := starts[0].Validate(); err != nil {
+				t.Errorf("the launcher refuses the start command: %v", err)
+			}
+		})
+	}
 
-	t.Run("a session the launcher's table does not hold", func(t *testing.T) {
+	t.Run("a session the launcher does not find", func(t *testing.T) {
 		g := newRig(t, nil, withResumesBySession())
 		first := g.spawn(workerSpec(t))
-		refusing := g.scriptedStartLauncher(workerToken, 1, func(start shimwire.LauncherStart) *shimwire.LauncherStartResult {
-			return &shimwire.LauncherStartResult{ID: start.ID, Error: "resume session " + start.ResumeSession + ": the session table holds no such session",
+		g.scriptedStartLauncher(workerToken, 1, func(start shimwire.LauncherStart) *shimwire.LauncherStartResult {
+			return &shimwire.LauncherStartResult{ID: start.ID, Error: "resume session " + start.Agent.Conversation + ": the session table holds no such session",
 				Session: shimwire.SessionGone}
 		})
 		if _, err := g.r.Resume(g.ctx, &first, byIDSpec(t)); !errors.Is(err, runtime.ErrSessionFileMissing) {
@@ -113,9 +104,9 @@ func TestNativeTaskResumeAndFreshStartHaveDistinctLauncherRequestIDs(t *testing.
 	resume := launcherCommand(launchOf(t, g.r, spec), g.r)
 	spec.ResumeSession = ""
 	fresh := launcherCommand(launchOf(t, g.r, spec), g.r)
-	if resume.Generation != fresh.Generation || resume.ResumeSession != resumeSessionID || fresh.ResumeSession != "" {
+	if resume.Generation != fresh.Generation || resume.Agent.Conversation != resumeSessionID || fresh.Agent.Conversation != "" {
 		t.Fatalf("want a saved-session resume and a fresh start for one generation, got generation %d and %d with sessions %q and %q",
-			resume.Generation, fresh.Generation, resume.ResumeSession, fresh.ResumeSession)
+			resume.Generation, fresh.Generation, resume.Agent.Conversation, fresh.Agent.Conversation)
 	}
 	if resume.ID == fresh.ID {
 		t.Fatalf("the native resume and fresh start reuse launcher request %q with different payloads", resume.ID)
@@ -130,7 +121,7 @@ func TestNativeTaskCanStartFreshAfterTheLauncherRefusesItsSavedSession(t *testin
 	launcher := g.scriptedStartLauncher(workerToken, 1, func(start shimwire.LauncherStart) *shimwire.LauncherStartResult {
 		result := &shimwire.LauncherStartResult{ID: start.ID}
 		switch {
-		case start.ResumeSession != "":
+		case start.Agent.Conversation != "":
 			refused = start.ID
 			result.Session = shimwire.SessionGone
 			result.Disposition = shimwire.StartNotStarted
@@ -154,52 +145,11 @@ func TestNativeTaskCanStartFreshAfterTheLauncherRefusesItsSavedSession(t *testin
 		t.Fatalf("fresh start after the launcher refused the saved session: %v", err)
 	}
 	start := launcher.start(t, spec.Generation)
-	if resume.ID == start.ID || start.ResumeSession != "" || fresh.Sandbox == nil ||
+	if resume.ID == start.ID || start.Agent.Conversation != "" || fresh.Sandbox == nil ||
 		fresh.Sandbox.PodUID != original.Sandbox.PodUID || fresh.Sandbox.Generation != spec.Generation {
 		t.Fatalf("fresh start lost its prepared pod or reused its saved session request: resume ID %q, fresh ID %q, fresh session %q, locator %+v",
-			resume.ID, start.ID, start.ResumeSession, fresh.Sandbox)
+			resume.ID, start.ID, start.Agent.Conversation, fresh.Sandbox)
 	}
-}
-
-func TestAResumeByIDThroughALauncherWithoutTheLookupStartsOhMyPiWithTheSessionID(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	first := g.spawn(workerSpec(t))
-	before := len(g.sent(workerToken))
-	spec := byIDSpec(t)
-	_, err := g.r.Resume(g.ctx, &first, spec)
-	if !errors.Is(err, runtime.ErrSessionLookupUnavailable) {
-		t.Fatalf("Resume of session %s by its id through a launcher that cannot look it up = %v, want runtime.ErrSessionLookupUnavailable",
-			resumeSessionID, err)
-	}
-	for what, named := range map[string]string{
-		"claim": string(workerToken), "Sandbox": "sandbox " + first.Sandbox.Name, "pod": first.Sandbox.PodUID,
-	} {
-		if !strings.Contains(strings.ToLower(err.Error()), named) {
-			t.Errorf("the refusal %q does not name its %s, %s", err, what, named)
-		}
-	}
-	if sent := g.sent(workerToken)[before:]; len(sent) != 0 {
-		t.Fatalf("the refused Resume sent its launcher %#v, want nothing: no generation starts, and generation 1 runs on", sent)
-	}
-
-	spec.ResumeByAgent = true
-	if _, err := g.r.Resume(g.ctx, &first, spec); err != nil {
-		t.Fatalf("Resume of session %s by the agent's own lookup: %v", resumeSessionID, err)
-	}
-	starts := startsSent(g, workerToken, before)
-	if len(starts) != 1 {
-		t.Fatalf("the two Resumes sent %d start commands, want one", len(starts))
-	}
-	start := starts[0]
-	if start.Generation != 2 || start.ResumeSession != "" || start.ResumeFile != "" {
-		t.Errorf("the start command is generation %d resuming session %q and file %q, want generation 2 naming neither",
-			start.Generation, start.ResumeSession, start.ResumeFile)
-	}
-	if resumes := resumesIn(start.Argv); !slices.Equal(resumes, []string{"--resume=" + resumeSessionID}) {
-		t.Errorf("the agent command resumes %q, want --resume=%s once", resumes, resumeSessionID)
-	}
-	wantHeldToItsSession(t, start)
 }
 
 func wantHeldToItsSession(t *testing.T, start shimwire.LauncherStart) {
@@ -275,17 +225,12 @@ func claudeByIDSpec(t *testing.T) runtime.SpawnSpec {
 	return spec
 }
 
-func TestAClaudeCodeResumeByIDNamesTheTranscriptOfItsWorkspace(t *testing.T) {
+func TestAClaudeCodeResumeByIDGoesOnWithTheSession(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	transcript := claudeConfigOf(t, workerToken) + "/projects/-legion-workspaces-sjawhar-legion-smoke-legion-208/" + claudeTranscriptID + ".jsonl"
 	start := launcherCommand(launchOf(t, g.r, claudeByIDSpec(t)), g.r)
-	if start.ResumeFile != transcript || start.ResumeSession != "" || start.ResumeSessionID != "" {
-		t.Errorf("the start of a Claude Code claim that records session %s alone names the file %q, the session %q to look up and %q beside the file; want %s alone",
-			claudeTranscriptID, start.ResumeFile, start.ResumeSession, start.ResumeSessionID, transcript)
-	}
-	if at := slices.Index(start.Argv, "--resume"); at < 0 || at+1 == len(start.Argv) || start.Argv[at+1] != claudeTranscriptID || slices.Contains(start.Argv, "--session-id") {
-		t.Errorf("the command is %q; want --resume %s and no --session-id", start.Argv, claudeTranscriptID)
+	if start.Agent.Conversation != claudeTranscriptID {
+		t.Errorf("the start of a Claude Code claim that records session %s alone goes on with %q", claudeTranscriptID, start.Agent.Conversation)
 	}
 	if session := shimwire.EnvValue(start.Env, claudelaunch.SessionVariable); session != claudeTranscriptID {
 		t.Errorf("the start names the Claude Code session %q, want %s", session, claudeTranscriptID)
@@ -295,21 +240,8 @@ func TestAClaudeCodeResumeByIDNamesTheTranscriptOfItsWorkspace(t *testing.T) {
 	}
 }
 
-func TestAClaudeCodeResumeByIDGoesToALauncherThatCannotLookASessionUp(t *testing.T) {
+func TestAClaudeCodeResumeByIDTellsWhyTheLauncherDidNotStartIt(t *testing.T) {
 	t.Parallel()
-	t.Run("a transcript the launcher finds", func(t *testing.T) {
-		t.Parallel()
-		g := newRig(t, nil)
-		first := g.spawn(claudeWorkerSpec(t))
-		before := len(g.sent(workerToken))
-		if _, err := g.r.Resume(g.ctx, &first, claudeByIDSpec(t)); err != nil {
-			t.Fatalf("Resume of Claude Code session %s by its id through a launcher without the lookup = %v, want it started", claudeTranscriptID, err)
-		}
-		starts := startsSent(g, workerToken, before)
-		if want := claudeTranscriptPath(t); len(starts) != 1 || starts[0].ResumeFile != want || starts[0].ResumeSession != "" {
-			t.Fatalf("the Resume sent the starts %#v, want one that resumes %s alone", starts, want)
-		}
-	})
 	for _, tc := range []struct {
 		name    string
 		refusal shimwire.SessionRefusal
@@ -323,13 +255,13 @@ func TestAClaudeCodeResumeByIDGoesToALauncherThatCannotLookASessionUp(t *testing
 			g := newRig(t, nil)
 			first := g.spawn(claudeWorkerSpec(t))
 			launcher := g.scriptedStartLauncher(workerToken, 1, func(start shimwire.LauncherStart) *shimwire.LauncherStartResult {
-				return &shimwire.LauncherStartResult{ID: start.ID, Error: "resume session " + start.ResumeFile + ": " + tc.refusal.Error(), Session: tc.refusal}
+				return &shimwire.LauncherStartResult{ID: start.ID, Error: "resume session " + start.Agent.Conversation + ": " + tc.refusal.Error(), Session: tc.refusal}
 			})
 			if _, err := g.r.Resume(g.ctx, &first, claudeByIDSpec(t)); !errors.Is(err, tc.want) {
 				t.Fatalf("Resume of Claude Code session %s whose launcher answered %q = %v, want %v", claudeTranscriptID, tc.refusal, err, tc.want)
 			}
-			if start, want := launcher.start(t, 2), claudeTranscriptPath(t); start.ResumeFile != want || start.ResumeSession != "" {
-				t.Errorf("the start resumes the file %q and the session %q, want the file %s alone", start.ResumeFile, start.ResumeSession, want)
+			if start := launcher.start(t, 2); start.Agent.Conversation != claudeTranscriptID {
+				t.Errorf("the start goes on with %q, want %s", start.Agent.Conversation, claudeTranscriptID)
 			}
 		})
 	}
@@ -342,34 +274,4 @@ func claudeConfigOf(t *testing.T, token claim.Token) string {
 		t.Fatalf("the claim %s names no role slot", token)
 	}
 	return rolestart.ClaudeConfigDir(slot)
-}
-
-func claudeTranscriptPath(t *testing.T) string {
-	t.Helper()
-	return claudelaunch.TranscriptPath(claudeConfigOf(t, workerToken), "/legion/workspaces/sjawhar/legion-smoke/legion-208", claudeTranscriptID)
-}
-
-func TestAClaudeCodeRoleThatRanUnderTheLauncherStartsTheOldWayInItsPodAndKeepsItsConversation(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil, func(g *rig, _ *Options) { g.agentPrograms = []string{shimwire.AgentProgramClaudeCode} })
-	g.r.launchers.AgentRuns = orderedTaskAgentRuns{}
-	first := g.spawn(agentOrderSpec(t))
-	spec := nextGeneration(childSpec(t), 2)
-	spec.Backend, spec.ResumeSession = runtime.BackendClaude, claudeTranscriptID
-	before := len(g.sent(childToken))
-	next, err := g.r.Resume(g.ctx, &first, spec)
-	if err != nil {
-		t.Fatalf("the old way's start of the conversation %s that the launcher ran = %v", claudeTranscriptID, err)
-	}
-	if next.Sandbox == nil || next.Sandbox.PodUID != first.Sandbox.PodUID {
-		t.Errorf("the old way's start runs in %+v, want the pod %s of the launcher's run", next.Sandbox, first.Sandbox.PodUID)
-	}
-	want := claudelaunch.TranscriptPath(claudeConfigOf(t, childToken), "/legion/workspaces/sjawhar/legion-smoke/legion-209", claudeTranscriptID)
-	starts := startsSent(g, childToken, before)
-	if len(starts) != 1 || starts[0].Agent != nil || starts[0].ResumeFile != want || starts[0].ResumeSession != "" {
-		t.Fatalf("the old way's start sent the starts %#v, want one with no agent order that resumes %s alone", starts, want)
-	}
-	if at := slices.Index(starts[0].Argv, "--resume"); at < 0 || at+1 == len(starts[0].Argv) || starts[0].Argv[at+1] != claudeTranscriptID {
-		t.Errorf("the command is %q; want --resume %s", starts[0].Argv, claudeTranscriptID)
-	}
 }

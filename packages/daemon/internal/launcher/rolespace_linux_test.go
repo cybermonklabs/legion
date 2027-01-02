@@ -22,6 +22,7 @@ import (
 // A spaceRig is a launcher that runs its role as in a microVM: in a user namespace, which is all that
 // leads to the processes of the role. The program itself stands in for role-init.
 type spaceRig struct {
+	t   *testing.T
 	m   *manager
 	log *lockedBuffer
 }
@@ -41,11 +42,11 @@ func newSpaceRig(t *testing.T) *spaceRig {
 		cfg: Config{RolesDir: t.TempDir(), MicroVM: true, StopGrace: time.Second,
 			roleInitLaunch: func(cfg RoleInitConfig) ([]string, []string, error) { return cfg.Argv, nil, nil }}}
 	_, m.stderr = m.log.writers("tester")
-	return &spaceRig{m: m, log: log}
+	return &spaceRig{t: t, m: m, log: log}
 }
 
 func (r *spaceRig) start(generation uint64, argv ...string) shimwire.LauncherStartResult {
-	return r.m.start(context.Background(), shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
+	return startCommand(context.Background(), r.t, r.m, shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
 		TaskScope: true, Argv: argv}, startMark{received: time.Now()})
 }
 

@@ -1249,7 +1249,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	env = metadataEnv(env, m.metadataAddress)
 	env = watchmanEnv(env, m.watchmanSock)
-	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
+	env, err = m.check.installedEnv(bytecodeCheckerEnv(env, m.check.bytecodeChecker()))
+	if err != nil {
+		return abandon(err)
+	}
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	agent, err := agentExecutable(*command.Agent)
 	if err != nil {

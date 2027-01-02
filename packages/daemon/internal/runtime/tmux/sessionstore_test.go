@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -47,7 +48,7 @@ func TestAResumeUnderASessionDatabaseIsHeldToTheSessionTable(t *testing.T) {
 	spec := testSpec()
 	spec.Prompt.RolePromptPaths = []string{prompt}
 	sessions := filepath.Join(stateDir, "home", ".omp", "agent", "sessions")
-	held, lacked := filepath.Join(sessions, "held.jsonl"), filepath.Join(sessions, "lacked.jsonl")
+	held, lacked := filepath.Join(sessions, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl"), filepath.Join(sessions, "2026-11-19T22-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e17edd4.jsonl")
 	if err := os.MkdirAll(sessions, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func TestAResumeUnderASessionDatabaseIsHeldToTheSessionTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	if _, err := ompsessions.Import(ctx, conn, held, []byte(`{"type":"session","version":3,"id":"held"}`+"\n"), time.Now()); err != nil {
+	if _, err := ompsessions.Import(ctx, conn, held, []byte(`{"type":"session","version":3,"id":"`+resumeSessionID+`"}`+"\n"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := resume(lacked); err == nil || err.Error() != refusal(lacked) {
@@ -130,8 +131,8 @@ func TestAResumeByIDUnderASessionDatabaseReadsTheSessionTable(t *testing.T) {
 	if _, err := f.Resume(ctx, nil, spec); err != nil {
 		t.Fatalf("Resume by the id of a session the table holds: %v", err)
 	}
-	if command := openedCommand(f); !strings.Contains(command, "--resume="+newest) || strings.Contains(command, onHost) {
-		t.Errorf("the pane's command = %q, want it to resume the table's newest row %s", command, newest)
+	if got := resumedConversation(f); got != conversationOf(newest) {
+		t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, newest)
 	}
 	resumed := logLines(logs.String(), "tmux runtime: resuming a OMP session the claim recorded no file of, from the session table's row found by its id")
 	if len(resumed) != 1 || !strings.Contains(resumed[0], "sessionFile="+newest) {
@@ -158,13 +159,13 @@ func TestAResumeByIDUnderASessionDatabaseReadsTheSessionTable(t *testing.T) {
 		if _, err := f.Resume(ctx, nil, spec); err != nil {
 			t.Fatal(err)
 		}
-		return openedCommand(f), logs.String()
+		return resumedConversation(f), logs.String()
 	}
 	byID := func(spec *runtime.SpawnSpec) { spec.ResumeSession = resumeSessionID }
 
 	t.Run("a session that only its name leads to is resumed with a warning", func(t *testing.T) {
 		command, logged := resume(t, byID)
-		if !strings.Contains(command, "--resume="+newest) {
+		if command != conversationOf(newest) {
 			t.Errorf("the pane's command = %q, want it to resume %s", command, newest)
 		}
 		warned := logLines(logged, "tmux runtime: the id table leads to no file of the session, which was found by its name")
@@ -191,7 +192,7 @@ func TestAResumeByIDUnderASessionDatabaseReadsTheSessionTable(t *testing.T) {
 			{"control: by its recorded file alone", recorded(""), false},
 		} {
 			command, _ := resume(t, tc.name)
-			if !strings.Contains(command, "--resume="+current) || strings.Contains(command, " --resumed-session "+resumeSessionID+" ") != tc.told {
+			if command != conversationOf(current) {
 				t.Errorf("%s: the pane's command = %q, want it to resume %s and to tell the shim its id: %t", tc.launch, command, current, tc.told)
 			}
 		}

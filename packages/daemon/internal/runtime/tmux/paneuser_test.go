@@ -162,7 +162,10 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		}
 		want := "export PATH=" + shellprefix.Word(path) + " && exec " +
 			shellprefix.Word(sudo) + " -n -E -H -u " + shellprefix.Word(account.Name) + " -- " +
-			shellprefix.Word(f.legion) + " worker-shim --path " + shellprefix.Word(path) + " --dir "
+			shellprefix.Word(f.legion) + " pane-host launcher --connect "
+		if directory, rest, cut := strings.Cut(after, " && "); cut && strings.HasPrefix(directory, "cd ") {
+			after = rest
+		}
 		if !strings.HasPrefix(after, want) {
 			t.Errorf("the pane runs\n%s\nwant it to begin\n%s", after, want)
 		}

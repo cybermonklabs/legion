@@ -199,7 +199,7 @@ func TestReplacingALivePodNamesItBesideEveryOtherAnnotation(t *testing.T) {
 		return false, nil, nil
 	})
 
-	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	reviewerLoc := g.spawnReplacing(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
 		t.Fatalf("the reviewer's launch kept pod %s, whose reviewer Secret is gone", testerLoc.Sandbox.PodUID)
 	}

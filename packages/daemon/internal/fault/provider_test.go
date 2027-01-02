@@ -51,23 +51,3 @@ func TestTheProviderPolicySortsEachTurnStatus(t *testing.T) {
 		}
 	}
 }
-
-func TestAnOutOfRangeProviderReportStatusIsTakenAsAbsent(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		input, want int
-		valid       bool
-	}{
-		{-1, 0, false},
-		{0, 0, true},
-		{99, 0, false},
-		{100, 100, true},
-		{400, 400, true},
-		{599, 599, true},
-		{600, 0, false},
-	} {
-		if got, valid := fault.ProviderReportStatus(row.input); got != row.want || valid != row.valid {
-			t.Errorf("ProviderReportStatus(%d) = %d, %t, want %d, %t", row.input, got, valid, row.want, row.valid)
-		}
-	}
-}

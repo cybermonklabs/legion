@@ -205,7 +205,7 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 			lines := strings.Split(text, "\n")
 			for _, at := range words.FindAllStringIndex(text, -1) {
 				number := strings.Count(text[:at[0]], "\n")
-				t.Errorf("the reviewer's text in %s mode, line %d, uses %q; want no form of approve and no request changes outside a listed sentence: %s", mode, number+1, text[at[0]:at[1]], lines[number])
+				t.Errorf("the reviewer's text in %s mode, line %d, uses %q; want no form of approve and no request changes outside a listed sentence: %s", review, number+1, text[at[0]:at[1]], lines[number])
 			}
 		})
 	}

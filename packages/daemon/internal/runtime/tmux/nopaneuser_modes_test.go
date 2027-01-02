@@ -36,6 +36,13 @@ func TestWithNoPaneUserEachDirectoryKeepsTheModeItsWriterAlwaysLeft(t *testing.T
 		_, err := ompLauncher{invocation: "/opt/omp/bin/omp", file: "/opt/omp/bin/omp"}.agentRun(ompSpec, Host{StateDir: stateDir, Modes: modes}, paneRun{promptFile: filepath.Join(stateDir, "role.md")})
 		return err
 	}
+	launchClaude := func(_ *testing.T, stateDir string) error {
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			return err
+		}
+		_, err := claudeLauncher{launch: testClaude}.agentRun(claudeSpec, Host{StateDir: stateDir, Modes: modes}, paneRun{promptFile: filepath.Join(stateDir, "role.md")})
+		return err
+	}
 	workIn := func(spec runtime.SpawnSpec) func(*testing.T, string) error {
 		return func(_ *testing.T, stateDir string) error {
 			_, err := (&Runtime{stateDir: stateDir}).workspaceDir(spec)

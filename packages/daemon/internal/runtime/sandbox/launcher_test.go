@@ -3,11 +3,9 @@ package sandbox
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -311,7 +309,7 @@ func TestRejectedLauncherHellosDoNotSpendKubernetesRequests(t *testing.T) {
 	}
 }
 
-func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
+func TestAClaudeLaunchOrdersItsToolServer(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -322,38 +320,14 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	if settings, carried := start.Files[runtime.OMPWorkerSettingsFile]; carried {
 		t.Errorf("the Claude launch carries Oh My Pi's settings: %q", settings)
 	}
-	raw, carried := start.Files[claudeMCPFile]
-	if !carried {
-		t.Fatalf("the start command carries the files %v, want %s among them", slices.Sorted(maps.Keys(start.Files)), claudeMCPFile)
-	}
-	var document struct {
-		MCPServers map[string]struct {
-			Command string
-			Args    []string
-			Env     map[string]string
-		} `json:"mcpServers"`
-	}
-	if err := json.Unmarshal([]byte(raw), &document); err != nil {
-		t.Fatalf("the MCP document %q: %v", raw, err)
-	}
-	server, named := document.MCPServers[claudelaunch.MCPServer]
 	slot, _ := spec.Claim.Slot()
-	if !named || server.Command != "/usr/local/bin/bun" ||
-		!slices.Equal(server.Args, []string{"/opt/legion/claude-envoy/dist/envoy-channel.js"}) ||
-		server.Env["CLAUDE_PLUGIN_DATA"] != rolestart.ClaudeConfigDir(slot)+"/envoy-plugin-data" {
-		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, rolestart.ClaudeConfigDir(slot))
+	if servers := start.Agent.ToolServers; len(servers) != 1 || servers[0].Name != claudelaunch.MCPServer || servers[0].Command != "/usr/local/bin/bun" ||
+		!slices.Equal(servers[0].Args, []string{"/opt/legion/claude-envoy/dist/envoy-channel.js"}) ||
+		servers[0].Env["CLAUDE_PLUGIN_DATA"] != rolestart.ClaudeConfigDir(slot)+"/envoy-plugin-data" {
+		t.Errorf("the order's tool servers are %+v, want the image's bun running the claude-envoy server with its data under %s", servers, rolestart.ClaudeConfigDir(slot))
 	}
-	if got := slices.Index(start.Argv, "--mcp-config"); got < 0 || start.Argv[got+1] != generationDir(spec.Generation)+"/"+claudeMCPFile {
-		t.Errorf("the start command's argv %q does not read the document where the launcher writes it", start.Argv)
-	}
-	for _, pair := range start.Env {
-		if name, value, _ := strings.Cut(pair, "="); value == generationDir(spec.Generation)+"/"+claudeMCPFile {
-			t.Errorf("the worker is told %s=%s, the pointer every launch secret gets", name, value)
-		}
-	}
-	omp := launcherCommand(launchOf(t, r, workerSpec(t)), r)
-	if _, carried := omp.Files[claudeMCPFile]; carried {
-		t.Errorf("an Oh My Pi launch carries %s: %v", claudeMCPFile, slices.Sorted(maps.Keys(omp.Files)))
+	if servers := launcherCommand(launchOf(t, r, workerSpec(t)), r).Agent.ToolServers; len(servers) != 0 {
+		t.Errorf("an Oh My Pi launch orders the tool servers %+v, want none", servers)
 	}
 }
 
@@ -389,28 +363,8 @@ func TestModelKeyCommandFilesArePrivateToClaudeLaunches(t *testing.T) {
 			} else if carriesFile || setsPointer {
 				t.Error("the unconfigured Claude resume inherited a command file or pointer")
 			}
-			if !slices.Contains(start.Argv, "claude-bridge") {
-				t.Error("the start frame does not run the Claude bridge")
-			}
-			configs := 0
-			for i, arg := range start.Argv {
-				if arg != "--mcp-config" {
-					continue
-				}
-				configs++
-				if i+1 == len(start.Argv) {
-					t.Fatal("the Claude launch's --mcp-config has no argument")
-				}
-				config := start.Argv[i+1]
-				if !filepath.IsAbs(config) || filepath.Base(config) != claudeMCPFile || start.Files[filepath.Base(config)] == "" {
-					t.Fatal("the Claude launch does not name its staged MCP document")
-				}
-				if tc.withCommand && (filepath.Base(pointer) != key || filepath.Dir(pointer) != filepath.Dir(config)) {
-					t.Error("the command pointer does not name the command file beside the launch's MCP document")
-				}
-			}
-			if configs == 0 {
-				t.Error("the Claude launch does not read an MCP document")
+			if tc.withCommand && pointer != generationDir(tc.spec.Generation)+"/"+key {
+				t.Errorf("the command pointer names %s, want the command file of the generation", pointer)
 			}
 			containsCommand := func(value string) bool { return strings.Contains(value, command) }
 			if _, set := env[key]; set || slices.ContainsFunc(start.Env, containsCommand) || slices.ContainsFunc(start.Argv, containsCommand) {
@@ -421,7 +375,7 @@ func TestModelKeyCommandFilesArePrivateToClaudeLaunches(t *testing.T) {
 					t.Error("the command text is carried in another sandbox launch file")
 				}
 			}
-			if start.ResumeFile != tc.spec.ResumeSessionFile {
+			if resumes := tc.spec.ResumeSessionFile != ""; resumes != (start.Agent.Conversation == claudeTranscriptID) {
 				t.Error("the start frame did not preserve the requested Claude resume")
 			}
 		})

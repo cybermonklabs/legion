@@ -370,11 +370,13 @@ func TestAClaudeResumeIsToldOfANewWorkspaceUntilTheConversationIsWrittenAgain(t 
 		t.Fatal(err)
 	}
 	env := "LEGION_WORKSPACE=" + dir
+	broken := filepath.Join(t.TempDir(), "program")
+	write(t, broken, "", time.Now())
 	for generation := range uint64(2) {
 		command := c.command(generation+1, "", true, env)
-		command.Argv = []string{filepath.Join(t.TempDir(), "missing")}
+		command.Argv = []string{broken}
 		if got := c.start(command); got.OK {
-			t.Fatalf("start of generation %d = %#v, want it to fail at its missing program", generation+1, got)
+			t.Fatalf("start of generation %d = %#v, want it to fail at a program that cannot run", generation+1, got)
 		}
 		if got := semanticTranscript(local(t, c.transcript)); got != "{\"type\":\"user\",\"n\":1}" {
 			t.Fatalf("the start of generation %d failed with the file %q, want it to have put the conversation back first", generation+1, got)
@@ -382,7 +384,7 @@ func TestAClaudeResumeIsToldOfANewWorkspaceUntilTheConversationIsWrittenAgain(t 
 	}
 	told := func(generation uint64) string {
 		file := filepath.Join(t.TempDir(), "told")
-		c.launch(generation, fmt.Sprintf(`printf '%%s' "$%s" > %q.tmp && mv %q.tmp %q; exec sleep 600`, WorkspaceRecreatedVariable, file, file, file), true, env)
+		c.launch(generation, fmt.Sprintf(`printf '%%s' "$%s" > %q.tmp && mv %q.tmp %q; exec sleep 600`, newWorkspaceVariable, file, file, file), true, env)
 		return seen(t, file)
 	}
 	if got := told(3); got != "true" {

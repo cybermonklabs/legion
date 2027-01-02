@@ -28,7 +28,7 @@ func TestTheOrderOfAnOhMyPiPane(t *testing.T) {
 		"the state home of the panes":              {stateHome: "/home/a person/state", environment: "export XDG_STATE_HOME='/home/a person/state'; "},
 		"the sessions database":                    {database: true, environment: "unset XDG_STATE_HOME; "},
 		"a conversation of the launcher":           {resume: conversation, environment: "unset XDG_STATE_HOME; ", want: conversation},
-		"a conversation of the worker shim":        {resumeFile: "/home/p/.omp/agent/sessions/--work--/1_x.jsonl", resumeID: conversation, environment: "unset XDG_STATE_HOME; ", want: conversation},
+		"a conversation by file and id":            {resumeFile: "/home/p/.omp/agent/sessions/--work--/1_x.jsonl", resumeID: conversation, environment: "unset XDG_STATE_HOME; ", want: conversation},
 		"a conversation that has only its file":    {resumeFile: "/home/p/.omp/agent/sessions/--work--/2026-12-30T05-36-54-907Z_" + conversation + ".jsonl", environment: "unset XDG_STATE_HOME; ", want: conversation},
 		"a file that is no conversation's by name": {resumeFile: "/home/p/notes.txt"},
 	} {

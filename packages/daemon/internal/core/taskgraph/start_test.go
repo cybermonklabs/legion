@@ -151,7 +151,6 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		func(f *StartFacts) { f.Launch.Generation = 2 },
 		func(f *StartFacts) { f.Launch.Process = true },
 		func(f *StartFacts) { f.Launch.Prepared = true },
-		func(f *StartFacts) { f.Launch.NoticeDiffers = true },
 		func(f *StartFacts) { f.Worker.Process = ProcessNone },
 		func(f *StartFacts) { f.Worker.Process = ProcessEnded },
 		func(f *StartFacts) { f.Worker.Session = "" },
@@ -201,8 +200,8 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 	for _, state := range []WorkerState{WorkerFree, WorkerQueued} {
 		walk(state, func(_ StartFacts, step StartStep) { elsewhere[step.Do] = true })
 	}
-	for _, do := range []StartAction{DropMessage, SendMessage, StartForMessage, RefusePlacement, RefuseRevision, RefusePodPlace, RecordProcess,
-		ReadPredecessor, ResumeSession, StartProcess, ReplaceSession, RestartProcess, AwaitSession} {
+	for _, do := range []StartAction{DropMessage, RefusePlacement, RefuseRevision, RefusePodPlace, RecordProcess,
+		ResumeSession, StartProcess, ReplaceSession, RestartProcess, AwaitSession} {
 		if !elsewhere[do] {
 			t.Errorf("the walk finds no step %d for a worker outside a turn, so it cannot show that a turn gives none", do)
 		}
@@ -222,7 +221,7 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		switch {
 		case step == startWaits(MissingTurnEnd), slices.Contains([]StartAction{ReadPlace, ReadImportedPull, ReadSessionFit}, step.Do):
 		case step.Do == DropMessage && f.Message == MessageRelaunch:
-		case attaches && unbound && fits && rightKey && f.RunsByCommand && f.Worker.Process == ProcessRuns && f.Message == MessageNone && f.Place == PlaceMatches &&
+		case attaches && unbound && fits && rightKey && f.Worker.Process == ProcessRuns && f.Message == MessageNone && f.Place == PlaceMatches &&
 			!f.Outside:
 		default:
 			t.Errorf("NextStart(%+v) = %+v for a worker in its turn", f, step)

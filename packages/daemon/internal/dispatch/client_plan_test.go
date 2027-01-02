@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 func versionBlocksFixture(t *testing.T, name string) []byte {
@@ -110,24 +109,16 @@ func TestPlanDocumentReadsTheOwnerOfATaskBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the plan at version 1: %v", err)
 	}
-	blocks := make([]plan.Block, len(document.Blocks))
-	for i, block := range document.Blocks {
-		blocks[i] = plan.Block(block)
+	blocks := map[string]DocumentBlock{}
+	for _, block := range document.Blocks {
+		blocks[block.ID] = block
 	}
-	read, err := plan.FromBlocks("plan-1", DocumentRef(document.IssueKey, false, "plan-md"), document.Version, blocks)
-	if err != nil {
-		t.Fatalf("read the plan from its blocks: %v", err)
-	}
-	tasks := map[string]plan.Task{}
-	for _, task := range read.Tasks {
-		tasks[task.ID] = task
-	}
-	if owner := tasks["f"].Owner; owner != "architect" {
-		t.Errorf("f.Owner = %q, want architect (tasks %+v, elements %+v)", owner, read.Tasks, read.Elements)
+	if owner := blocks["f"].Attributes["owner"]; owner != "architect" {
+		t.Errorf("the owner of f = %q, want architect (blocks %+v)", owner, document.Blocks)
 	}
 	for _, part := range []string{"f1", "f2"} {
-		if of := tasks[part].PartOf; of != "f" {
-			t.Errorf("%s.PartOf = %q, want f (tasks %+v, elements %+v)", part, of, read.Tasks, read.Elements)
+		if parent := blocks[part].Attributes["parent"]; !strings.HasSuffix(parent, "#b-f") {
+			t.Errorf("the parent of %s = %q, want f (blocks %+v)", part, parent, document.Blocks)
 		}
 	}
 }

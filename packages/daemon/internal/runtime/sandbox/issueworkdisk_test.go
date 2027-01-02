@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -233,15 +232,6 @@ func TestIssueBlockWorkImagesInInventoryAndResume(t *testing.T) {
 			}
 			if got := g.r.shapeDrift(&s, l.shapeKey()).Kinds(); !slices.Equal(got, wantShapeDrift) {
 				t.Errorf("Pod shape drift = %v, want %v", got, wantShapeDrift)
-			}
-			err = g.r.resumeDirectoryUnknown(l, &s, pod)
-			if tc.other == "" || tc.changedContainer == workDiskMounter || tc.changedContainer == workDiskFill {
-				if err != nil {
-					t.Errorf("resume on the configured worker image was refused: %v", err)
-				}
-			} else if !errors.Is(err, runtime.ErrResumeDirectoryUnknown) ||
-				!strings.Contains(err.Error(), "runs image "+tc.other+", not the configured "+tc.expected) {
-				t.Errorf("resume compatibility = %v, want refusal naming worker image %s and configured image %s", err, tc.other, tc.expected)
 			}
 		})
 	}

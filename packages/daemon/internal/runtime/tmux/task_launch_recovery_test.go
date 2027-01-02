@@ -13,14 +13,12 @@ func TestRealTmuxFindsOnlyTheExactTaskProcessAfterDaemonRestart(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
-	spec := r.spec("LEGION-4", "LEGION-4", claim.RoleImplementer)
-	spec.Generation = 17
+	spec := r.ofGeneration(r.spec("LEGION-4", "LEGION-4", claim.RoleImplementer), 17)
 	original, err := r.rt.Spawn(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sibling := r.spec("LEGION-4", "LEGION-4", claim.RoleTester)
-	sibling.Generation = spec.Generation
+	sibling := r.ofGeneration(r.spec("LEGION-4", "LEGION-4", claim.RoleTester), spec.Generation)
 	if _, err := r.rt.Spawn(ctx, sibling); err != nil {
 		t.Fatal(err)
 	}

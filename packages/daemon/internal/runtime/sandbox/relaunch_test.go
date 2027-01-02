@@ -506,7 +506,7 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
 	g := supersededIssue(t)
-	loc := g.spawn(workerSpec(t))
+	loc := g.spawnReplacing(workerSpec(t))
 	expectSteps(t, steps(t, g.writes(), name), "suspend", "delete sandbox", "create sandbox", "create secret", "write template", "run", "record addresses")
 	s := g.sandbox(name)
 	if s == nil || s.UID == "uid-sandbox-superseded" || len(s.Spec.VolumeClaimTemplates) != 0 {
@@ -826,7 +826,7 @@ func TestASiblingReadBetweenAMigratingLaunchsDeleteAndCreateIsDisplaced(t *testi
 		},
 	}
 	g = supersededIssue(t, withSandboxHooks(hooks))
-	g.spawn(workerSpec(t))
+	g.spawnReplacing(workerSpec(t))
 	if !probed.Load() {
 		t.Fatal("the launch never reached the gap between deleting the superseded Sandbox and creating its replacement")
 	}
@@ -873,7 +873,7 @@ func TestAGapReadOfARoleOfAnotherPodThanTheReplacementEndedIsNotDisplaced(t *tes
 		},
 	}
 	g = supersededIssue(t, withSandboxHooks(hooks))
-	g.spawn(workerSpec(t))
+	g.spawnReplacing(workerSpec(t))
 	if !probed.Load() {
 		t.Fatal("the launch never reached the gap between deleting the superseded Sandbox and creating its replacement")
 	}
@@ -978,7 +978,7 @@ func TestTheNameAReplacementKeptForItsGapGoesOnceTheReplacementCarriesIt(t *test
 	t.Parallel()
 	name := SandboxName(workerToken)
 	g := supersededIssue(t)
-	loc := g.spawn(workerSpec(t))
+	loc := g.spawnReplacing(workerSpec(t))
 	if s := g.sandbox(name); s == nil || s.UID == "uid-sandbox-superseded" {
 		t.Fatal("the launch left the issue no Sandbox or kept uid-sandbox-superseded, want the replacement it created in its place")
 	}
@@ -1279,13 +1279,10 @@ func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *te
 				script = agent[2]
 			}
 			slot, _ := spec.Claim.Slot()
-			_, installed := pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), spec.Generation))
+			installed := rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), spec.Generation)
 			if tc.installs == nil {
-				if strings.Contains(script, runtime.PiLegionPackage+"@") || slices.Contains(agent, installed) {
+				if strings.Contains(script, runtime.PiLegionPackage+"@") {
 					t.Fatalf("the start %q installs a plugin pair, want none", agent)
-				}
-				if runtime.Of(spec.Backend) != runtime.BackendClaude && !slices.Contains(agent, legionPlugin) {
-					t.Fatalf("the start %q loads no pi-legion of the image at %s", agent, legionPlugin)
 				}
 				return
 			}
@@ -1294,8 +1291,8 @@ func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *te
 					t.Errorf("the start's install names no %s, want the pair %+v installed:\n%s", source, *tc.installs, script)
 				}
 			}
-			if !slices.Contains(agent, installed) {
-				t.Errorf("the start's agent command %q loads no installed pi-legion at %s", agent, installed)
+			if !strings.Contains(script, installed) {
+				t.Errorf("the start's install script does not install the pair in %s:\n%s", installed, script)
 			}
 		})
 	}
@@ -2323,6 +2320,9 @@ func (g *rig) scriptedStartLauncherOver(
 	agentPrograms ...string,
 ) *scriptedStartLauncher {
 	g.t.Helper()
+	if agentPrograms == nil {
+		agentPrograms = g.agentPrograms
+	}
 	old := launcherSessionOf(g, token)
 	if old != nil {
 		old.Close()

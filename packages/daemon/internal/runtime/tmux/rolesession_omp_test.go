@@ -8,11 +8,14 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -134,5 +137,45 @@ func TestAPanesModelIsAskedForTheIntentOfEachToolCall(t *testing.T) {
 	}
 	if !askedForIntent() {
 		t.Error("the model of a pane is not asked for the intent of a bash call, which Dispatch's live view titles the call with")
+	}
+}
+
+//nolint:paralleltest // testbin.OMPDir sets the process TMPDIR for the fixture.
+func TestRealTmuxTheSettingsOfAPaneReachOhMyPi(t *testing.T) {
+	const armMaxRetries = 13
+	for _, tc := range []struct {
+		role claim.Role
+		want int
+	}{
+		{claim.RoleImplementer, armMaxRetries},
+		{claim.RoleArchitect, armMaxRetries},
+		{claim.RoleController, testbin.RoleMaxRetries},
+	} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			probe := testbin.NewOMPSettingsProbe(t)
+			configured := []string{probe.Operator, probe.Role}
+			armFile := filepath.Join(probe.Dir, "arm.yml")
+			if err := os.WriteFile(armFile, fmt.Appendf(nil, "retry:\n  maxRetries: %d\n", armMaxRetries), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			arm := runtime.Variant{Experiment: "tool-settings", Name: "retries", ConfigFiles: []string{armFile}}
+			r := newRig(t, func(o *Options) {
+				o.Launchers = map[runtime.Backend]Launcher{runtime.BackendOmp: NewOmpLauncher(nil, shellprefix.Word(probe.Script), probe.Script)}
+				o.PiConfigFiles = []string{probe.Operator}
+				o.RoleConfigFiles = map[claim.Role][]string{tc.role: {probe.Role}}
+				o.ExperimentVariants = []runtime.Variant{arm}
+			})
+			spec := r.spec("LEGION-43", "LEGION-43", tc.role)
+			if tc.role != claim.RoleController {
+				spec.Variants = []runtime.Variant{arm}
+				configured = append(configured, armFile)
+			}
+			spec.Backend, spec.AgentProgram, spec.Model = runtime.BackendOmp, shimwire.AgentProgramOhMyPi, ""
+			if _, err := r.rt.Spawn(testwait.Context(t), spec); err != nil {
+				t.Fatal(err)
+			}
+			settings := runtime.SecretFilePath(r.stateDir, runtime.ClaimFile(spec.Claim, runtime.OMPWorkerSettingsFile))
+			probe.Check(t, tc.want, append([]string{settings}, configured...)...)
+		})
 	}
 }

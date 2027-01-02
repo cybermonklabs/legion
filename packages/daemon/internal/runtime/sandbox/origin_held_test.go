@@ -21,58 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
-
-type slowReadingConn struct {
-	*fake.Conn
-	fixture *originFixture
-}
-
-func (c *slowReadingConn) WorkspaceWork(ctx context.Context, _ string, timeout time.Duration, heads []string) (runtime.WorkspaceWork, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	timer := time.NewTimer(100 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return runtime.WorkspaceWork{}, ctx.Err()
-	case <-timer.C:
-	}
-	head, changed, commits, err := c.fixture.readWork(heads)
-	return runtime.WorkspaceWork{Head: head, Changed: changed, Commits: commits, Count: len(commits)}, err
-}
-
-func TestRoundReadBudgetReachesTheRoleShim(t *testing.T) {
-	t.Parallel()
-	for _, dirty := range []bool{false, true} {
-		t.Run(map[bool]string{false: "clean", true: "dirty"}[dirty], func(t *testing.T) {
-			t.Parallel()
-			f := newOriginFixture(t)
-			if dirty {
-				if err := os.WriteFile(filepath.Join(f.ws, "seed.txt"), []byte("uncommitted edit\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			g := newRig(t, nil)
-			loc := g.spawn(workerSpec(t))
-			recordClaims(t, g, loc)
-			g.r.slowCommandTimeout = 10 * time.Millisecond
-			g.conns.Register(workerToken, &slowReadingConn{Conn: fake.NewConn(), fixture: f})
-			ctx := runtime.WithWorkspaceReadBudget(g.ctx, 10*time.Second)
-			work, err := g.r.WorkspaceWork(ctx, testTree, workerToken, nil)
-			if err != nil {
-				t.Fatalf("the slow workspace read failed: %v", err)
-			}
-			if work.HoldsWork() != dirty {
-				t.Fatalf("the read returned %+v for dirty=%t", work, dirty)
-			}
-		})
-	}
-}
 
 func TestAReadLeavesOutTheWorkAPreserveTagPushedAfterTheLastFetchHolds(t *testing.T) {
 	t.Parallel()
@@ -94,13 +46,12 @@ func TestAReadLeavesOutTheWorkAPreserveTagPushedAfterTheLastFetchHolds(t *testin
 			if own := f.read(nil); !slices.Equal(own.Commits, []string{unpushed, preserved}) {
 				t.Fatalf("the pod clone's own read lists %v, want %v: the clone's view must miss the tag for the test to mean anything", own.Commits, []string{unpushed, preserved})
 			}
-			g := newRig(t, nil, withOriginTips(f))
+			reader := &podReader{read: f.read}
+			g := newRig(t, nil, withWorkspaceReading(reader.answer), withOriginTips(f))
 			loc := g.spawn(workerSpec(t))
 			g.store.mu.Lock()
 			g.store.claims = []supervise.Claim{{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &loc}}
 			g.store.mu.Unlock()
-			shim := &readingConn{Conn: fake.NewConn(), read: f.read}
-			g.conns.Register(workerToken, shim)
 
 			work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 			if err != nil {
@@ -116,39 +67,11 @@ func TestAReadLeavesOutTheWorkAPreserveTagPushedAfterTheLastFetchHolds(t *testin
 			if !slices.Equal(work.OriginHeld, wantHeld) {
 				t.Errorf("the read names %v as held by origin, want %v", work.OriginHeld, wantHeld)
 			}
-			if asked := shim.asked(); !slices.EqualFunc(asked, wantAsked, slices.Equal) {
-				t.Errorf("the shim was asked reads with the heads %q, want %q", asked, wantAsked)
+			if asked := reader.asked(); !slices.EqualFunc(asked, wantAsked, slices.Equal) {
+				t.Errorf("the launcher was asked reads with the heads %q, want %q", asked, wantAsked)
 			}
 			if presented := f.origin.Presented(); len(presented) == 0 || slices.ContainsFunc(presented, func(token string) bool { return token != provisionToken }) {
 				t.Errorf("origin was presented %q, want the provisioning token of the pod's repository on every request", presented)
-			}
-		})
-	}
-}
-
-func TestAReadAfterAFetchWithADepthCountsNoneOfMainsHistory(t *testing.T) {
-	t.Parallel()
-	for _, tc := range depthFetchCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newDepthFetchFixture(t, tc)
-			var want []string
-			if tc.unpushed {
-				want = []string{f.commit("not on origin")}
-			}
-			g := newRig(t, nil, withOriginTips(f))
-			loc := g.spawn(workerSpec(t))
-			g.store.mu.Lock()
-			g.store.claims = []supervise.Claim{{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &loc}}
-			g.store.mu.Unlock()
-			g.conns.Register(workerToken, &readingConn{Conn: fake.NewConn(), read: f.read})
-
-			work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
-			if err != nil {
-				t.Fatalf("the read: %v", err)
-			}
-			if !slices.Equal(work.Commits, want) || work.Count != len(want) || len(work.OriginHeld) != 0 {
-				t.Errorf("the read = %+v, want the work %v and nothing held by origin's tips", work, want)
 			}
 		})
 	}
@@ -271,7 +194,8 @@ func TestAReadOfOriginThatFailsLeavesTheWorkAsThePodRead(t *testing.T) {
 	f := newOriginFixture(t)
 	preserved := f.commit("preserved")
 	f.git(f.clone, "push", "--quiet", "origin", preserved+":refs/tags/preserve/"+testTree+"/keep")
-	g := newRig(t, nil, withOptions(func(o *Options) {
+	reader := &podReader{read: f.read}
+	g := newRig(t, nil, withWorkspaceReading(reader.answer), withOptions(func(o *Options) {
 		read, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: f.origin.Base}, f.origin.CA, func(context.Context, ghrepo.Repository) (string, error) {
 			return "ghs_refused", nil
 		})
@@ -284,15 +208,13 @@ func TestAReadOfOriginThatFailsLeavesTheWorkAsThePodRead(t *testing.T) {
 	g.store.mu.Lock()
 	g.store.claims = []supervise.Claim{{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &loc}}
 	g.store.mu.Unlock()
-	shim := &readingConn{Conn: fake.NewConn(), read: f.read}
-	g.conns.Register(workerToken, shim)
 
 	work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 	if err != nil || !slices.Equal(work.Commits, []string{preserved}) || work.Count != 1 || len(work.OriginHeld) != 0 {
 		t.Fatalf("the read with origin refusing the token = %+v, %v; want the pod's own answer, %s as work", work, err, preserved)
 	}
-	if asked := shim.asked(); len(asked) != 1 {
-		t.Fatalf("the shim was asked %d reads, want one: no read of origin left anything out", len(asked))
+	if asked := reader.asked(); len(asked) != 1 {
+		t.Fatalf("the launcher was asked %d reads, want one: no read of origin left anything out", len(asked))
 	}
 }
 
@@ -325,20 +247,19 @@ func TestAReadAgainThatFailsLeavesTheWorkAsThePodFirstRead(t *testing.T) {
 	preserved := f.commit("preserved")
 	unpushed := f.commit("unpushed")
 	f.git(f.clone, "push", "--quiet", "origin", preserved+":refs/tags/preserve/"+testTree+"/keep")
-	g := newRig(t, nil, withOriginTips(f))
+	reader := &podReader{read: f.read, again: errors.New("the read again ran out of its bound")}
+	g := newRig(t, nil, withWorkspaceReading(reader.answer), withOriginTips(f))
 	loc := g.spawn(workerSpec(t))
 	g.store.mu.Lock()
 	g.store.claims = []supervise.Claim{{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &loc}}
 	g.store.mu.Unlock()
-	shim := &readingConn{Conn: fake.NewConn(), read: f.read, again: errors.New("the read again ran out of its bound")}
-	g.conns.Register(workerToken, shim)
 
 	work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 	if err != nil || !slices.Equal(work.Commits, []string{unpushed, preserved}) || work.Count != 2 || work.PodUID != loc.Sandbox.PodUID || len(work.OriginHeld) != 0 {
 		t.Fatalf("the read whose read again failed = %+v, %v; want the pod's first answer, %s and %s as work in pod %s", work, err, unpushed, preserved, loc.Sandbox.PodUID)
 	}
-	if asked := shim.asked(); !slices.EqualFunc(asked, [][]string{nil, {preserved}}, slices.Equal) {
-		t.Fatalf("the shim was asked reads with the heads %q, want the first read and a read again with %s", asked, preserved)
+	if asked := reader.asked(); !slices.EqualFunc(asked, [][]string{nil, {preserved}}, slices.Equal) {
+		t.Fatalf("the launcher was asked reads with the heads %q, want the first read and a read again with %s", asked, preserved)
 	}
 }
 
@@ -565,29 +486,29 @@ func (f *originFixture) git(dir string, args ...string) string {
 	return f.run.Run(dir, append([]string{"git"}, args...)...)
 }
 
-type readingConn struct {
-	*fake.Conn
+type podReader struct {
 	read  func(heads []string) runtime.WorkspaceWork
 	again error
 	mu    sync.Mutex
 	heads [][]string
 }
 
-func (c *readingConn) WorkspaceWork(_ context.Context, _ string, _ time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	c.mu.Lock()
-	c.heads = append(c.heads, slices.Clone(mergedHeads))
-	fails := c.again != nil && len(mergedHeads) != 0
-	c.mu.Unlock()
+func (r *podReader) answer(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+	r.mu.Lock()
+	r.heads = append(r.heads, slices.Clone(request.MergedHeads))
+	fails := r.again != nil && len(request.MergedHeads) != 0
+	r.mu.Unlock()
 	if fails {
-		return runtime.WorkspaceWork{}, c.again
+		return shimwire.WorkspaceWorkResult{ID: request.ID, Error: r.again.Error()}
 	}
-	return c.read(mergedHeads), nil
+	work := r.read(request.MergedHeads)
+	return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: work.Head, Changed: work.Changed, Commits: work.Commits, Count: work.Count, SideHeads: true}
 }
 
-func (c *readingConn) asked() [][]string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.heads)
+func (r *podReader) asked() [][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.heads)
 }
 
 // A pod of a SHA-256 repository answers 64-digit commits; the read again that leaves out a commit
@@ -653,8 +574,8 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 		{name: "control: a failure that quotes the refusal", work: []string{published, other}, count: 2, refusal: "jj: " + widthRefusal("workspace-work", 0, published)},
 	} {
 		refusal := cmp.Or(tc.refusal, widthRefusal("workspace-work", 0, published))
-		for _, reader := range []string{"launcher", "shim", "shim, then launcher"} {
-			t.Run(tc.name+"/"+reader, func(t *testing.T) {
+		for _, over := range []string{"the pod", "a role of it"} {
+			t.Run(tc.name+"/"+over, func(t *testing.T) {
 				t.Parallel()
 				g := newRig(t, nil,
 					withOptions(func(o *Options) {
@@ -672,18 +593,10 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 
 				var work runtime.WorkspaceWork
 				var err error
-				if reader == "launcher" {
+				if over == "the pod" {
 					work, err = g.r.PodWorkspaceWork(g.ctx, testTree, tc.merged)
 				} else {
 					recordClaims(t, g, loc)
-					shim := &readingConn{Conn: fake.NewConn(), again: framedRefusal{shimwire.TypeWorkspaceWorkResult, refusal},
-						read: func([]string) runtime.WorkspaceWork {
-							return runtime.WorkspaceWork{Head: head, Changed: tc.changed, Count: tc.count, Commits: tc.work, SideHeadsRead: !tc.partial}
-						}}
-					if reader == "shim, then launcher" {
-						shim.again = framedRefusal{shimwire.TypeWorkspaceWorkResult, "jj answered " + strconv.Quote(unpushed) + " for a side head, not a commit id"}
-					}
-					g.conns.Register(workerToken, shim)
 					work, err = g.r.WorkspaceWork(g.ctx, testTree, workerToken, tc.merged)
 				}
 				if err != nil {

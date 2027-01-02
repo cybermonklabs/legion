@@ -126,8 +126,17 @@ type ModelRouteSettings struct {
 	QuietFile string
 }
 
-// PrepareModelRouteOfRole is PrepareModelRoute for a launcher, which is outside the role. The settings file goes
-// into dir, and no symlink is followed on the way there. The command that prints the credential runs through run, as
+// PrepareModelRouteOfRole returns the launch settings argument and the native process environment, for a launcher,
+// which is outside the role. The caller removes any launch-owned settings file after Claude Code exits.
+// The host-auth marker keeps the native helper enabled while filtering model-routing variables from settings.
+// Command-line settings keep the proxy and TLS trust tied to the host environment and system defaults.
+// When system CA paths are absent, empty SSL paths block repository overrides and Claude Code still loads its bundled roots.
+// An absent proxy alias takes the host's other spelling so clients that prefer lowercase use the host proxy.
+// The helper subprocess receives the original host proxy and trust environment.
+// The two routes that the host holds, the environment key's and the helper's, report the launch's
+// issue to the model gateway; the role's own route does not, as the role's settings choose its
+// address (spendTagged).
+// The settings file goes into dir, and no symlink is followed on the way there. The command that prints the credential runs through run, as
 // a command of the role, and its output stays there: the launcher never holds the credential.
 func PrepareModelRouteOfRole(
 	ctx context.Context, env []string, dir string, run func(ctx context.Context, argv, env []string) error,

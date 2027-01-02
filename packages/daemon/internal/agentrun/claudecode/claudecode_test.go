@@ -36,7 +36,7 @@ func prepare(t *testing.T) (*claudecode.Claude, claudecode.Settings) {
 	settings := claudecode.Settings{
 		Adapter:     []string{"/opt/node/bin/node", "/opt/adapter/dist/index.js"},
 		Claude:      "/opt/claude/bin/claude",
-		Environment: []string{"HOME=/home/legion", "LEGION_CLAUDE_INBOX=/run/inbox.sock"},
+		Environment: []string{"HOME=/home/legion"},
 		Directory:   filepath.Join(dir, "work"),
 		ConfigDir:   filepath.Join(dir, "config"),
 		Temporary:   "/tmp/a7",
@@ -73,11 +73,6 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	} {
 		if !slices.Contains(command.Environment, want) {
 			t.Errorf("the environment lacks %s", want)
-		}
-	}
-	for _, entry := range command.Environment {
-		if strings.HasPrefix(entry, "LEGION_CLAUDE_INBOX=") {
-			t.Error("the environment has the inbox of the old way beside the launcher's socket")
 		}
 	}
 }

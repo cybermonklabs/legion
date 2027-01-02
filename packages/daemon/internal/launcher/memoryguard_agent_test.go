@@ -144,8 +144,7 @@ func TestPodClassifierProtectsOnlyTheDirectCodexAppServer(t *testing.T) {
 	const binary = "/opt/legion/codex/bin/codex"
 	const (
 		initPID = 3000 + iota
-		shimPID
-		bridgePID
+		adapterPID
 		serverPID
 		toolPID
 		lookalikePID
@@ -155,15 +154,14 @@ func TestPodClassifierProtectsOnlyTheDirectCodexAppServer(t *testing.T) {
 	pod.addLauncher(exe, 0)
 	pod.add(
 		guardProcess{pid: initPID, ppid: parent, exe: exe, args: []string{"legion", "launcher", "role-init"}},
-		guardProcess{pid: shimPID, ppid: initPID, exe: exe, args: []string{"legion", "worker-shim"}},
-		guardProcess{pid: bridgePID, ppid: shimPID, exe: exe, args: []string{"legion", "codex-bridge", "--", binary, "app-server"}},
-		guardProcess{pid: serverPID, ppid: bridgePID, exe: binary, args: []string{binary, "app-server", "--listen", "unix://"}},
+		guardProcess{pid: adapterPID, ppid: initPID, exe: "/usr/local/bin/node", args: []string{"/usr/local/bin/node", "/opt/legion/codex-acp/index.js"}},
+		guardProcess{pid: serverPID, ppid: adapterPID, exe: binary, args: []string{binary, "app-server", "--listen", "unix://"}},
 		guardProcess{pid: toolPID, ppid: serverPID, exe: "/bin/sh", args: []string{"/bin/sh", "-c", "make"}},
 		guardProcess{pid: lookalikePID, ppid: toolPID, exe: binary, args: []string{binary, "app-server"}},
 	)
 	managers := []*manager{{role: "implementer", child: &child{pid: initPID}}}
 	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
-	for pid, want := range map[int]bool{bridgePID: true, serverPID: true, toolPID: false, lookalikePID: false} {
+	for pid, want := range map[int]bool{adapterPID: true, serverPID: true, toolPID: false, lookalikePID: false} {
 		if got := classes[pid]; got.Role != "implementer" || got.Protected != want {
 			t.Errorf("pid %d: class %+v, want implementer and Protected=%t", pid, got, want)
 		}
@@ -507,11 +505,11 @@ func agentRunTree(t *testing.T, sizes map[int]uint64, controller bool) *guardPod
 	processes := []guardProcess{
 		{pid: runAdapter, ppid: adapterParent, exe: "/usr/local/bin/node", args: []string{"/usr/local/bin/node", runAdapterScript}, ns: namespace},
 		{pid: runClaude, ppid: runAdapter, exe: runClaudeBinary, args: []string{runClaudeBinary, "--output-format", "stream-json"}, ns: namespace},
-		{pid: runToolServer, ppid: runClaude, exe: "/usr/local/bin/bun", args: []string{"/usr/local/bin/bun", "/opt/legion" + claudeMCPServerSuffix}, ns: namespace},
+		{pid: runToolServer, ppid: runClaude, exe: "/usr/local/bin/bun", args: []string{"/usr/local/bin/bun", "/opt/legion" + claudeToolServerSuffix}, ns: namespace},
 		{pid: runCommand, ppid: runClaude, exe: "/usr/bin/bash", args: []string{"bash", "-c", "go test ./..."}, ns: namespace},
 		{pid: runBuild, ppid: runCommand, exe: "/usr/local/go/bin/go", args: []string{"go", "test", "./..."}, ns: namespace},
 		{pid: runClaudeUnderCommand, ppid: runCommand, exe: runClaudeBinary, args: []string{runClaudeBinary, "-p", "a question"}, ns: namespace},
-		{pid: runFakeToolServer, ppid: runCommand, exe: "/usr/local/bin/bun", args: []string{"bun", "/work" + claudeMCPServerSuffix}, ns: namespace},
+		{pid: runFakeToolServer, ppid: runCommand, exe: "/usr/local/bin/bun", args: []string{"bun", "/work" + claudeToolServerSuffix}, ns: namespace},
 		{pid: runFakeCommandInit, ppid: runCommand, exe: exe, args: roleInit("--"+OwnHomeFlag, "--role", "reviewer", "--", "make"), ns: namespace},
 		{pid: runOrphan, ppid: adapterParent, exe: "/usr/local/bin/node", args: []string{"/usr/local/bin/node", runAdapterScript}, ns: namespace},
 		{pid: runOrphanChild, ppid: runOrphan, exe: runClaudeBinary, args: []string{runClaudeBinary}, ns: namespace},

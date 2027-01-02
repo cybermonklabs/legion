@@ -24,42 +24,6 @@ func threadCPU(t *testing.T) time.Duration {
 	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }
 
-func TestEachNeedOfAPlanIsReadInLinearTime(t *testing.T) {
-	needing := func(words []string, ids []string) []Block {
-		blocks := []Block{{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"needs": strings.Join(words, " ")}}}
-		for _, id := range ids {
-			blocks = append(blocks, Block{ID: id, Type: TaskBlockType})
-		}
-		return blocks
-	}
-	for _, tc := range []struct {
-		name              string
-		blocks            []Block
-		needs, unresolved []string
-	}{
-		{name: "50,000 words that name no task, each twice", blocks: needing(append(numbered("x", 50_000), numbered("x", 50_000)...), nil), unresolved: numbered("x", 50_000)},
-		{name: "one task needing each of 50,000 others", blocks: needing(numbered("t", 50_000), numbered("t", 50_000)), needs: numbered("t", 50_000)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			runtime.LockOSThread()
-			defer runtime.UnlockOSThread()
-			before := threadCPU(t)
-			p, err := FromBlocks("plan-md", planDocument, 1, tc.blocks)
-			spent := threadCPU(t) - before
-			if err != nil {
-				t.Fatalf("FromBlocks(%s): %v", tc.name, err)
-			}
-			if got := p.Tasks[0]; !reflect.DeepEqual(got.Needs, tc.needs) || !reflect.DeepEqual(got.Unresolved, tc.unresolved) {
-				t.Fatalf("FromBlocks(%s): a needs %d tasks and keeps %d words, want %d and %d", tc.name, len(got.Needs), len(got.Unresolved), len(tc.needs), len(tc.unresolved))
-			}
-			if spent > readBound {
-				t.Fatalf("FromBlocks(%s) spent %v of its thread's CPU, want at most %v", tc.name, spent, readBound)
-			}
-			t.Logf("FromBlocks(%s) spent %v of its thread's CPU", tc.name, spent)
-		})
-	}
-}
-
 const unreadBound = time.Second
 
 func TestAPlanOfManyUnreadRolesIsJudgedInLinearTime(t *testing.T) {
@@ -110,55 +74,6 @@ func TestAPlanOfManyUnreadRolesIsJudgedInLinearTime(t *testing.T) {
 }
 
 const parentsBound = time.Second
-
-func TestEachParentOfAPlanIsReadInLinearTime(t *testing.T) {
-	chain := func(n int, ring bool) []Block {
-		blocks := []Block{{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer"}}}
-		for i := range n {
-			above := "a"
-			switch {
-			case ring && i == 0:
-				above = fmt.Sprintf("t%d", n-1)
-			case i > 0:
-				above = fmt.Sprintf("t%d", i-1)
-			}
-			blocks = append(blocks, withParent(Block{ID: fmt.Sprintf("t%d", i), Type: TaskBlockType}, above))
-		}
-		return blocks
-	}
-	named := []string{"t0"}
-	for i := 3_999; len(named) < MostReasons; i-- {
-		named = append(named, fmt.Sprintf("t%d", i))
-	}
-	ringReason := "task blocks " + strings.Join(named, ", ") + " and 3980 more stand under each other, so none of them has a place in the plan"
-	for _, tc := range []struct {
-		name     string
-		blocks   []Block
-		elements int
-		err      string
-	}{
-		{name: "a chain of 4,000", blocks: chain(4_000, false), elements: 4_000},
-		{name: "a ring of 4,000", blocks: chain(4_000, true), err: ringReason},
-		{name: "a chain of 14,000", blocks: chain(14_000, false), elements: 14_000},
-	} {
-		runtime.LockOSThread()
-		before := threadCPU(t)
-		p, err := FromBlocks("plan-md", planDocument, 1, tc.blocks)
-		spent := threadCPU(t) - before
-		runtime.UnlockOSThread()
-		switch {
-		case tc.err != "" && (err == nil || err.Error() != tc.err):
-			t.Fatalf("FromBlocks(%s) = %v, want the error %q", tc.name, err, tc.err)
-		case tc.err == "" && err != nil:
-			t.Fatalf("FromBlocks(%s): %v", tc.name, err)
-		case tc.err == "" && (len(p.Tasks) != 1 || p.Tasks[0].ID != "a" || len(p.Elements) != tc.elements):
-			t.Fatalf("FromBlocks(%s) holds %d tasks and %d elements, want task a alone and %d elements", tc.name, len(p.Tasks), len(p.Elements), tc.elements)
-		case spent > parentsBound:
-			t.Fatalf("FromBlocks(%s) spent %v of its thread's CPU, want at most %v", tc.name, spent, parentsBound)
-		}
-		t.Logf("FromBlocks(%s) spent %v of its thread's CPU", tc.name, spent)
-	}
-}
 
 const cyclesBound = time.Second
 

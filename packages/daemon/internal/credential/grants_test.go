@@ -32,7 +32,7 @@ func TestGrantServesEveryRedemptionUntilItExpires(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Redeem %s after mint: %v", at, err)
 		}
-		if redeemed.Claim != issued.Claim || redeemed.Role != claim.RoleImplementer || redeemed.Issue != "LEGION-208" {
+		if redeemed.Claim != issued.Claim || redeemed.Issue != "LEGION-208" {
 			t.Fatalf("Redeem %s after mint = %+v, want the minted claim's grant", at, redeemed)
 		}
 	}

@@ -82,7 +82,7 @@ func TestWarmCodegraphIndexBuildsAnIndexWhenTheCliIsOnPath(t *testing.T) {
 	stubCodegraph(t, callLog)
 	dir := t.TempDir()
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	if _, err := os.Stat(filepath.Join(dir, ".codegraph", ".codegraph-initialized")); err != nil {
 		t.Fatalf("workspace left uninitialized after warming: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestWarmCodegraphIndexBuildsAnIndexWhenTheCliIsOnPath(t *testing.T) {
 	}
 
 	before := len(strings.Split(strings.TrimSpace(string(calls)), "\n"))
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	calls, err = os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log after the second warm-up: %v", err)
@@ -170,7 +170,7 @@ func TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable(t *testing.T) {
 	t.Setenv("LEGION_GRANT", grant)
 	dir := t.TempDir()
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
@@ -220,7 +220,7 @@ esac
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
@@ -253,7 +253,7 @@ esac
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
@@ -280,7 +280,7 @@ func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRea
 		t.Fatal(err)
 	}
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 
 	codegraphPath, err := exec.LookPath("codegraph")
 	if err != nil {
@@ -333,7 +333,7 @@ esac
 		t.Fatal(err)
 	}
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
@@ -385,7 +385,7 @@ esac
 			}
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+			WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 			calls, err := os.ReadFile(callLog)
 			if err != nil {
 				t.Fatalf("read codegraph call log: %v", err)
@@ -415,8 +415,8 @@ esac
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
@@ -481,7 +481,7 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		lease := leaseOf(t, dir, 0)
 		t.Cleanup(holdWarmLease(lease, "", 100*time.Millisecond))
 
-		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 		if calls := stubCalls(t, callLog); calls != nil {
 			t.Fatalf("codegraph calls = %v, want none while another process holds the lease", calls)
 		}
@@ -495,7 +495,7 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		dir := t.TempDir()
 		leaseOf(t, dir, warmLeaseStale-2*time.Second)
 
-		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status --json", "init"}) {
 			t.Fatalf("codegraph calls = %v, want status --json then init once the lease of a dead build is stale", calls)
 		}
@@ -509,7 +509,7 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		defer stop()
 		before := time.Now()
 
-		WarmCodegraphIndex(ctx, procgroup.NoReaper, dir, time.Now())
+		WarmCodegraphIndexUnder(ctx, procgroup.NoReaper, dir, warmRun)
 		if took := time.Since(before); took > 10*time.Second {
 			t.Errorf("the warm-up went on for %s after its stop", took)
 		}
@@ -523,7 +523,7 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		dir := t.TempDir()
 		leaseOf(t, dir, warmLeaseStale+time.Minute)
 
-		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status --json", "init"}) {
 			t.Fatalf("codegraph calls = %v, want status --json then init behind the taken-over lease", calls)
 		}
@@ -536,7 +536,7 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		stubCodegraph(t, callLog)
 		dir := t.TempDir()
 
-		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status --json", "init"}) {
 			t.Fatalf("codegraph calls = %v, want status --json then init", calls)
 		}
@@ -921,7 +921,7 @@ esac
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
@@ -969,7 +969,7 @@ func TestWarmCodegraphIndexLogsOneSuccessLine(t *testing.T) {
 		dir := t.TempDir()
 		captured := captureStderr(t)
 
-		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 		stderr := captured()
 		lines := success.FindAllStringSubmatch(stderr, -1)
 		if len(lines) != 1 {
@@ -991,7 +991,7 @@ func TestWarmCodegraphIndexLogsOneSuccessLine(t *testing.T) {
 		}
 		captured := captureStderr(t)
 
-		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 		if stderr := captured(); success.MatchString(stderr) {
 			t.Fatalf("a warm-up that built nothing logged a success line:\n%s", stderr)
 		}
@@ -1015,7 +1015,7 @@ esac
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		captured := captureStderr(t)
 
-		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 		stderr := captured()
 		if success.MatchString(stderr) {
 			t.Fatalf("a warm-up whose init failed logged a success line:\n%s", stderr)
@@ -1045,7 +1045,7 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 		}
 		fake(t, callLog, "status) kill -KILL $$ ;;\nindex) exit 0 ;;\n")
 
-		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 		calls, err := os.ReadFile(callLog)
 		if err != nil {
 			t.Fatalf("read codegraph call log: %v", err)
@@ -1061,7 +1061,7 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 		fake(t, callLog, "status) echo '{\"initialized\":false}' ;;\ninit) echo 'parsing 512 files' >&2; kill -KILL $$ ;;\n")
 		captured := captureStderr(t)
 
-		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 		want := "[legion] codegraph init for " + dir + " was ended by signal: killed: parsing 512 files\n"
 		if stderr := captured(); !strings.Contains(stderr, want) {
 			t.Fatalf("stderr lacks the line %q:\n%s", want, stderr)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func reroledSpec(t *testing.T) runtime.SpawnSpec {
@@ -24,7 +25,7 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := reroledSpec(t)
-	spec.Backend = runtime.BackendClaude
+	spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
 	transcript := claudeTranscript(claim.RoleImplementer)
 	spec.Generation, spec.BootToken, spec.ResumeSessionID = 2, "boot-implementer-g2", claudeTranscriptID
 	// The file is named for another conversation: the recorded session alone says which one goes on.

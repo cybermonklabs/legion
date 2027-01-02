@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -39,14 +40,13 @@ func holdLauncherRun(dir string) {
 	}
 }
 
-const sigtermStandIn = `#!/bin/sh
-trap ': > "$STANDIN_TERMED"; exit 0' TERM
+const endingStandIn = `#!/bin/sh
 printf '%s' "$$" > "$STANDIN_PID.tmp" && mv "$STANDIN_PID.tmp" "$STANDIN_PID"
 while :; do sleep 1; done
 `
 
 // A pod's end sends the launcher SIGTERM, a closed tmux pane sends it SIGHUP, and Ctrl-\ in that pane SIGQUIT.
-// Each is a stop: the launcher asks its role to stop, waits for it, and exits 0. A launcher whose
+// Each is a stop: the launcher ends its role, waits for it, and exits 0. A launcher whose
 // --sandbox is named "--actor" takes SIGTERM as a stop too: the early read takes that value for
 // the actor flag and catches SIGTERM from the process's start, and the command, whose flags read
 // no actor, ends that catch. The control is a build that keeps the catch: that launcher ignores
@@ -75,12 +75,16 @@ func testLauncherEnd(t *testing.T, network, sandbox string, end syscall.Signal) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	script, pidFile, termed := filepath.Join(dir, "shim"), filepath.Join(dir, "shim.pid"), filepath.Join(dir, "termed")
-	if err := execfile.Write(script, []byte(sigtermStandIn), 0o700); err != nil {
+	script, pidFile := filepath.Join(dir, "agent"), filepath.Join(dir, "agent.pid")
+	if err := execfile.Write(script, []byte(endingStandIn), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	token := filepath.Join(dir, "LAUNCHER_TOKEN")
 	if err := os.WriteFile(token, []byte("token-controller\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	text := filepath.Join(dir, "role.md")
+	if err := os.WriteFile(text, []byte("You are the controller."), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	private, temporary := filepath.Join(dir, "private"), filepath.Join(dir, "tmp")
@@ -166,9 +170,14 @@ func testLauncherEnd(t *testing.T, network, sandbox string, end syscall.Signal) 
 	if err := writer.WriteFrame(shimwire.LauncherHelloAck{}); err != nil {
 		t.Fatal(err)
 	}
+	env := []string{"STANDIN_PID=" + pidFile, "XDG_STATE_HOME=" + filepath.Join(dir, "state")}
+	for _, name := range podsafety.ScratchVariables {
+		env = append(env, name+"="+filepath.Join(dir, "scratch", name))
+	}
 	if err := writer.WriteFrame(shimwire.LauncherStart{
-		ID: "start-1", Generation: 1, Argv: []string{script},
-		Env: []string{"STANDIN_PID=" + pidFile, "STANDIN_TERMED=" + termed},
+		ID: "start-1", Generation: 1, Argv: []string{script}, Env: env,
+		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "controller", RoleType: "controller",
+			Directory: dir, RoleTextFile: text, Executable: "/bin/true", SkillInstaller: "/bin/true"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +202,7 @@ func testLauncherEnd(t *testing.T, network, sandbox string, end syscall.Signal) 
 	})
 	pid, ok := standInPID(pidFile)
 	if !ok {
-		t.Fatalf("the launcher exited before its stand-in shim wrote its pid: %v; it wrote: %s", cmd.ProcessState, logged())
+		t.Fatalf("the launcher exited before its stand-in agent wrote its pid: %v; it wrote: %s", cmd.ProcessState, logged())
 	}
 
 	if err := cmd.Process.Signal(end); err != nil {
@@ -205,9 +214,6 @@ func testLauncherEnd(t *testing.T, network, sandbox string, end syscall.Signal) 
 	}
 	if left, err := filepath.Glob(filepath.Join(temporary, "legion-launcher-*")); err != nil || len(left) != 0 {
 		t.Errorf("the launcher left its private directory %v (%v)", left, err)
-	}
-	if _, err := os.Stat(termed); err != nil {
-		t.Errorf("the stand-in agent had caught no SIGTERM by the launcher's exit (%v): the launcher did not ask its role to stop", err)
 	}
 	if standInRuns(pid, script) {
 		t.Errorf("the stand-in agent (pid %d) still runs after the launcher exited: the launcher did not wait for its role to end", pid)

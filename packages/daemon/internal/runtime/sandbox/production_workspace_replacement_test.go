@@ -56,7 +56,17 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 				spec.WaitForPodRound = true
 			}
 			g.launcher(worker)
-			loc, err := g.r.Spawn(g.ctx, spec)
+			var loc runtime.Locator
+			start := func() error {
+				var err error
+				loc, err = g.r.Spawn(g.ctx, spec)
+				return err
+			}
+			if tc.pinned {
+				err = start()
+			} else {
+				err = g.pastTheWaitForReports(start)
+			}
 			reads, replacements := len(g.workspaceReadsSent()), taken.all()
 			if !tc.pinned {
 				// ruling: replacement makes no workspace read (E3 ca726aa8)

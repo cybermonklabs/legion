@@ -35,7 +35,6 @@ HOST_END_TESTS = [
     "TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession",
 ]
 
-# gazelle:build_tags codex_child_sandbox,codex_guard_routing
 
 go_library(
     name = "legion_lib",
@@ -457,55 +456,6 @@ go_test_by_hand(
     name = "legion_leak_check",
     of = "legion_test",
     tests = LEAK_CHECK_TESTS,
-)
-
-go_tagged_test(
-    name = "codex_child_shell_test",
-    size = "small",
-    timeout = "short",
-    of = "legion_test",
-    deadline = 55,
-    services = [],
-    shards = 3,
-    tag = "codex_child_sandbox",
-    tags = [
-        "requires-userns",
-        "x86_64",
-    ],
-    tools = [
-        "bun",
-        "codex",
-        "jj",
-    ],
-)
-
-go_tagged_test(
-    name = "codex_guard_routing_test",
-    size = "small",
-    timeout = "short",
-    of = "legion_test",
-    data = [
-        "//packages/claude-envoy:built",
-        "//packages/claude-envoy:codex/.codex-plugin/plugin.json",  # keep
-        "//packages/claude-envoy:codex/hooks/hooks.json",  # keep
-    ],
-    deadline = 55,
-    env = {"LEGION_TEST_CLAUDE_ENVOY_BUILT": "$(rlocationpath //packages/claude-envoy:built)"},
-    services = [],
-    shards = 3,
-    tag = "codex_guard_routing",
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "requires-userns",
-        "x86_64",
-    ],
-    tools = [
-        "bun",
-        "codex",
-        "git",
-        "jj",
-    ],
 )
 
 harness_boundary_tests()  # keep

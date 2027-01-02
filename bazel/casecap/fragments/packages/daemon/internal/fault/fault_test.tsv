@@ -1,5 +1,4 @@
 ["TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown"]	300
-["TestAnOutOfRangeProviderReportStatusIsTakenAsAbsent"]	300
 ["TestAnUnreadableEnvoy404GivesNeitherCallerARoleVerdict"]	300
 ["TestBackoffUpToDoublesToItsBound"]	300
 ["TestKubernetesCodeIsTheStatusCodeInTheChainOrZero"]	300

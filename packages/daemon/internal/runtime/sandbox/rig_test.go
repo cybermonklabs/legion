@@ -612,7 +612,7 @@ func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) ru
 		t.Fatal(err)
 	}
 	return runtime.SpawnSpec{
-		Claim: token, Project: "legion", Tree: testTree, Issue: issue, Role: role, Generation: 1,
+		Claim: token, Project: "legion", Tree: testTree, Issue: issue, Role: role, ServesAs: servesAs(role), Generation: 1, AgentProgram: shimwire.AgentProgramOhMyPi,
 		BootToken: "boot-" + string(token) + "-g1",
 		Env:       map[string]string{"JJ_USER": "legion-implement[bot]", "JJ_EMAIL": "1+legion-implement[bot]@users.noreply.github.com"},
 		Secrets:   map[string]string{"ENVOY_TOKEN": "envoy-bearer"},
@@ -640,7 +640,7 @@ func workerSpec(t *testing.T) runtime.SpawnSpec {
 
 func claudeWorkerSpec(t *testing.T) runtime.SpawnSpec {
 	spec := workerSpec(t)
-	spec.Backend = runtime.BackendClaude
+	spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
 	return spec
 }
 
@@ -731,6 +731,7 @@ type rig struct {
 	readsWorkspace        bool
 	taskWorktrees         bool
 	agentPrograms         []string
+	lacksEnvoyProgram     bool
 	envoyProgram          bool
 	givesReports          bool
 	lacksTaskStart        bool
@@ -1017,7 +1018,8 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	g := &rig{
 		t: t, spanWaits: true, conns: fake.NewConns(),
-		dyn: newDynamic(t, dynamicObjects...), kube: kubefake.NewSimpleClientset(kubeObjects...),
+		agentPrograms: []string{shimwire.AgentProgramOhMyPi, shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex},
+		dyn:           newDynamic(t, dynamicObjects...), kube: kubefake.NewSimpleClientset(kubeObjects...),
 	}
 	g.autoStart.Store(true)
 	start := rigNow
@@ -1034,6 +1036,9 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	if opts.BootTimeout == 0 {
 		withWaitsToTheirSpan()(g, &opts)
+	}
+	if opts.Pod.Env[runtime.CodexURLVariable] != "" {
+		g.envoyProgram = !g.lacksEnvoyProgram
 	}
 	parent := context.Background()
 	if g.spanWaits {
@@ -1079,6 +1084,9 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 			t.Fatal(err)
 		}
 		r.gatewayClassBoot.Store(testGatewayClassBoot)
+		if r.launchers.AgentRuns == nil {
+			r.launchers.AgentRuns = orderedTaskAgentRuns{}
+		}
 		if g.cacheDial != nil {
 			r.cacheDial = g.cacheDial
 		}
@@ -2464,4 +2472,61 @@ func (a patchAnswer) statusError(t testing.TB) error {
 		t.Fatalf("the captured answer %s is no Kubernetes Status: %v", a.Body, err)
 	}
 	return apierrors.FromObject(&status)
+}
+
+// servedAgentRuns is the daemon's side of an agent's run for a test that reads none of it.
+type servedAgentRuns struct{}
+
+func (servedAgentRuns) Ordered(context.Context, claim.Token, string, uint64, string) error {
+	return nil
+}
+func (servedAgentRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
+	return nil
+}
+func (servedAgentRuns) CallLimits() shimwire.LauncherCallLimits {
+	return shimwire.LauncherCallLimits{}
+}
+func (servedAgentRuns) ReportsLate(claim.Token, []shimwire.LauncherLateReport)             {}
+func (servedAgentRuns) AgentStateTold(claim.Token, string, uint64, shimwire.LauncherChild) {}
+
+func (g *rig) pastTheWaitForReports(start func() error) error {
+	g.t.Helper()
+	err := start()
+	if err == nil || !strings.Contains(err.Error(), "holds unsent reports") {
+		return err
+	}
+	later := g.now.Load().Add(runtime.UnknownReportsBound)
+	g.now.Store(&later)
+	return start()
+}
+
+func (g *rig) spawnPastTheWaitForReports(spec runtime.SpawnSpec) (runtime.Locator, error) {
+	g.t.Helper()
+	g.launcher(spec.Claim)
+	var loc runtime.Locator
+	err := g.pastTheWaitForReports(func() error {
+		var err error
+		loc, err = g.r.Spawn(g.ctx, spec)
+		return err
+	})
+	return loc, err
+}
+
+func (g *rig) spawnReplacing(spec runtime.SpawnSpec) runtime.Locator {
+	g.t.Helper()
+	loc, err := g.spawnPastTheWaitForReports(spec)
+	if err != nil {
+		g.t.Fatalf("spawn %s: %v", spec.Claim, err)
+	}
+	return loc
+}
+
+func servesAs(role claim.Role) claim.Role {
+	switch {
+	case claim.IsLegionRole(role):
+		return ""
+	case role == "critic":
+		return claim.RoleReviewer
+	}
+	return claim.RoleImplementer
 }

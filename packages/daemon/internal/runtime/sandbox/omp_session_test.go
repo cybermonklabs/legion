@@ -1,62 +1,20 @@
 package sandbox
 
 import (
-	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
-
-func TestSessionEvidenceFlagNamesTheActualOhMyPiSession(t *testing.T) {
-	t.Parallel()
-	spec := workerSpec(t)
-	for _, enabled := range []bool{false, true} {
-		g := newRig(t, nil, exchangeKeyed(), withOptions(func(o *Options) { o.CaptureSessionEvidence = enabled }))
-		for _, requested := range []runtime.SpawnSpec{spec, resumeAt(spec, resumeSession, recordedSessionID), claudeWorkerSpec(t)} {
-			launch := launchOf(t, g.r, requested)
-			start := launcherCommand(launch, g.r)
-			separator := slices.Index(start.Argv, "--")
-			if separator < 0 {
-				t.Fatal("the start has no worker shim argument separator")
-			}
-			flag := slices.Index(start.Argv[:separator], "--session-evidence-id")
-			if !enabled || launch.runsClaude() {
-				if flag >= 0 {
-					t.Fatal("a launch not opted in to Oh My Pi evidence received the worker flag")
-				}
-				continue
-			}
-			session := sessionWords(start.Argv[separator+1:])
-			if flag < 0 || flag+1 >= separator || len(session) != 2 || start.Argv[flag+1] != session[1] {
-				t.Fatalf("capture flag does not bind the agent's session %q", session)
-			}
-		}
-	}
-}
 
 const recordedSessionID = "019a2b3c-4d5e-7f60-8a71-92b3c4d5e6f7"
 
 const unnamedSession = ompSessionsDir + "/--legion-workspaces-sjawhar-legion-smoke-legion-208--/recorded.jsonl"
 
-func sessionWords(argv []string) []string {
-	var words []string
-	for i, word := range argv {
-		switch {
-		case word == "--session-id" || word == "--resume":
-			words = append(words, argv[i:min(i+2, len(argv))]...)
-		case strings.HasPrefix(word, "--resume="):
-			words = append(words, word)
-		}
-	}
-	return words
+func sessionOf(file string) string {
+	return ompSessionOf(runtime.SpawnSpec{ResumeSessionFile: file}).session
 }
 
 func resumeAt(spec runtime.SpawnSpec, file, id string) runtime.SpawnSpec {
@@ -64,36 +22,27 @@ func resumeAt(spec runtime.SpawnSpec, file, id string) runtime.SpawnSpec {
 	return spec
 }
 
-func TestAnOhMyPiRoleStartsUnderTheIdItsDaemonChose(t *testing.T) {
+func TestAFreshOhMyPiRoleLeavesItsSessionToItsAgent(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, exchangeKeyed())
-	spec := workerSpec(t)
-	loc := g.spawn(spec)
-	chosen, named := g.r.LaunchSession(loc)
-	if !named {
-		t.Fatalf("LaunchSession(%s) names nothing for an Oh My Pi launch whose pod trades", loc.Incarnation)
+	loc := g.spawn(workerSpec(t))
+	if got := lastStart(t, g, workerToken).Agent.Conversation; got != "" {
+		t.Errorf("a fresh launch is ordered to go on with %q, want no conversation", got)
 	}
-	if id, err := uuid.Parse(chosen); err != nil || id.Version() != 7 {
-		t.Errorf("the chosen session %q is not a UUIDv7 (%v)", chosen, err)
-	}
-	fresh := lastStart(t, g, workerToken)
-	if got, want := sessionWords(fresh.Argv), []string{"--session-id", chosen}; !slices.Equal(got, want) {
-		t.Errorf("the fresh launch's agent command names its session as %q, want %q", got, want)
-	}
-	if got := startEnv(fresh)["OMP_SESSION_EXCLUSIVE"]; got != "1" {
-		t.Errorf("the fresh launch's start command sets OMP_SESSION_EXCLUSIVE to %q, want 1", got)
+	if chosen, named := g.r.LaunchSession(loc); named {
+		t.Errorf("LaunchSession(%s) = %q before the agent told its session, want none", loc.Incarnation, chosen)
 	}
 
-	resumed, err := g.r.Resume(g.ctx, &loc, resumeAt(spec, resumeSession, recordedSessionID))
+	resumed, err := g.r.Resume(g.ctx, &loc, resumeAt(workerSpec(t), resumeSession, recordedSessionID))
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
 	start := lastStart(t, g, workerToken)
-	if got, want := sessionWords(start.Argv), []string{"--resume", recordedSessionID}; !slices.Equal(got, want) {
-		t.Errorf("the resumed launch's agent command names its session as %q, want %q", got, want)
+	if got := start.Agent.Conversation; got != recordedSessionID {
+		t.Errorf("the resumed launch is ordered to go on with %q, want %q", got, recordedSessionID)
 	}
-	if at := slices.IndexFunc(start.Argv, func(word string) bool { return strings.Contains(word, resumeSession) }); at >= 0 {
-		t.Errorf("the resumed launch's argv carries the recorded path in %q, want the session's id alone", start.Argv[at])
+	if words := fmt.Sprint(start.Argv, start.Agent); strings.Contains(words, resumeSession) {
+		t.Errorf("the resumed launch names the recorded path in %s, want the session's id alone", words)
 	}
 	if session, named := g.r.LaunchSession(resumed); !named || session != recordedSessionID {
 		t.Errorf("LaunchSession of the resumed launch = %q, %t; want the id it resumes, %s", session, named, recordedSessionID)
@@ -106,10 +55,9 @@ func TestATradingLaunchResumesASessionRecordedWithNoFileByItsID(t *testing.T) {
 		name    string
 		options []rigOption
 		byAgent bool
-		named   string
 	}{
-		{"through a launcher that looks the id up", []rigOption{exchangeKeyed(), withResumesBySession()}, false, resumeSessionID},
-		{"through the agent's own lookup", []rigOption{exchangeKeyed()}, true, ""},
+		{"through a launcher that looks the id up", []rigOption{exchangeKeyed(), withResumesBySession()}, false},
+		{"through the agent's own lookup", []rigOption{exchangeKeyed()}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t, nil, tc.options...)
@@ -121,11 +69,8 @@ func TestATradingLaunchResumesASessionRecordedWithNoFileByItsID(t *testing.T) {
 				t.Fatalf("Resume of session %s by its id: %v", resumeSessionID, err)
 			}
 			start := lastStart(t, g, workerToken)
-			if got, want := sessionWords(start.Argv), []string{"--resume=" + resumeSessionID}; !slices.Equal(got, want) {
+			if got, want := start.Agent.Conversation, resumeSessionID; got != want {
 				t.Errorf("the agent command names its session as %q, want %q alone", got, want)
-			}
-			if start.ResumeSession != tc.named || start.ResumeFile != "" {
-				t.Errorf("the start command names session %q and file %q, want session %q and no file", start.ResumeSession, start.ResumeFile, tc.named)
 			}
 			if err := start.Validate(); err != nil {
 				t.Errorf("the launcher refuses the start command: %v", err)
@@ -147,7 +92,7 @@ func TestATradingResumeOfARecordedSessionIDIsNeverRefusedForAFileItHasNot(t *tes
 	if _, err := untraded.r.Resume(untraded.ctx, &first, spec); err != nil {
 		t.Fatalf("the control: a pod that trades nothing refuses the resume of session %q: %v", id, err)
 	}
-	if got, want := sessionWords(lastStart(t, untraded, workerToken).Argv), []string{"--resume=" + id}; !slices.Equal(got, want) {
+	if got, want := lastStart(t, untraded, workerToken).Agent.Conversation, id; got != want {
 		t.Fatalf("the control: a pod that trades nothing names its session as %q, want %q", got, want)
 	}
 
@@ -157,7 +102,7 @@ func TestATradingResumeOfARecordedSessionIDIsNeverRefusedForAFileItHasNot(t *tes
 	if err != nil {
 		t.Fatalf("a pod that trades refuses the resume of the recorded session %q, which it must start as `--resume=%s`: %v", id, id, err)
 	}
-	if got, want := sessionWords(lastStart(t, g, workerToken).Argv), []string{"--resume=" + id}; !slices.Equal(got, want) {
+	if got, want := lastStart(t, g, workerToken).Agent.Conversation, id; got != want {
 		t.Errorf("a pod that trades names its session as %q, want %q", got, want)
 	}
 	if session, named := g.r.LaunchSession(resumed); !named || session != id {
@@ -177,7 +122,7 @@ func TestAnOldClaimResumesByTheIdInItsFileName(t *testing.T) {
 		t.Fatalf("Resume: %v", err)
 	}
 	start := lastStart(t, g, workerToken)
-	if got, want := sessionWords(start.Argv), []string{"--resume", id}; !slices.Equal(got, want) {
+	if got, want := start.Agent.Conversation, id; got != want {
 		t.Errorf("the resumed launch's agent command names its session as %q, want %q", got, want)
 	}
 	if session, named := g.r.LaunchSession(resumed); !named || session != id {
@@ -226,7 +171,7 @@ func TestAResumedIdNoParserCanMisreadIsTheOnlyOnePassed(t *testing.T) {
 	if _, err := g.r.Resume(g.ctx, &loc, resumeAt(spec, resumeSession, recordedSessionID)); err != nil {
 		t.Fatalf("Resume by the id %s, of a session id's shape: %v", recordedSessionID, err)
 	}
-	if got, want := sessionWords(lastStart(t, g, workerToken).Argv), []string{"--resume", recordedSessionID}; !slices.Equal(got, want) {
+	if got, want := lastStart(t, g, workerToken).Agent.Conversation, recordedSessionID; got != want {
 		t.Errorf("the resume by a well-formed id names its session as %q, want %q", got, want)
 	}
 }
@@ -237,32 +182,13 @@ func TestNothingChangesWithoutTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned := manifestCases(t)
-	cases := maps.Clone(pinned)
-	cases["resume-unnamed"] = manifestCase{spec: resumeAt(workerSpec(t), unnamedSession, "")}
-	cases["resume-flag"] = manifestCase{spec: resumeAt(workerSpec(t), resumeSession, "--help")}
-	for name, tc := range cases {
+	for name, tc := range manifestCases(t) {
 		if tc.agentSecrets != nil && tc.agentSecrets.ExchangeAudience != "" {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
 			tc.apply(r)
-			if _, golden := pinned[name]; golden {
-				checkGolden(t, name, manifestOf(t, r, tc.spec))
-			}
-			l := launchOf(t, r, tc.spec)
-			if l.runsClaude() {
-				return
-			}
-			var session []string
-			if tc.spec.ResumeSessionFile != "" {
-				session = []string{"--resume=" + tc.spec.ResumeSessionFile, "--resume-in-cwd"}
-			}
-			want := slices.Concat(r.agent, []string{"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default"},
-				session, []string{"--mode", "rpc", "--append-system-prompt", systemPromptPath(tc.spec.Generation)})
-			if got := l.agentArgv(r.agent); !slices.Equal(got, want) {
-				t.Errorf("the agent command is %q, want %q", got, want)
-			}
+			checkGolden(t, name, manifestOf(t, r, tc.spec))
 		})
 	}
 	for name, option := range map[string]rigOption{
@@ -273,23 +199,16 @@ func TestNothingChangesWithoutTheKey(t *testing.T) {
 			g := newRig(t, nil, option)
 			spec := workerSpec(t)
 			loc := g.spawn(spec)
-			if words := sessionWords(lastStart(t, g, workerToken).Argv); len(words) != 0 {
+			if words := lastStart(t, g, workerToken).Agent.Conversation; words != "" {
 				t.Errorf("the fresh launch's agent command names its session as %q, want no session word", words)
 			}
 			if session, named := g.r.LaunchSession(loc); named {
 				t.Errorf("LaunchSession(%s) = %q, want none", loc.Incarnation, session)
 			}
-			for i, resume := range []struct{ file, id string }{{unnamedSession, ""}, {resumeSession, "--help"}} {
-				next := resumeAt(spec, resume.file, resume.id)
-				next.Generation, next.BootToken = uint64(2+i), fmt.Sprint("boot-tester-g", 2+i)
-				resumed, err := g.r.Resume(g.ctx, &loc, next)
-				if err != nil {
-					t.Fatalf("Resume from %s with the recorded id %q: %v, want its resume by the file", resume.file, resume.id, err)
+			for _, resume := range []struct{ file, id, refusal string }{{unnamedSession, "", unnamedSession}, {resumeSession, "--help", "begins with -"}} {
+				if _, err := g.r.Resume(g.ctx, &loc, resumeAt(spec, resume.file, resume.id)); err == nil || !strings.Contains(err.Error(), resume.refusal) {
+					t.Errorf("Resume from %s with the recorded id %q = %v, want a refusal that says %q", resume.file, resume.id, err, resume.refusal)
 				}
-				if got, want := sessionWords(lastStart(t, g, workerToken).Argv), []string{"--resume=" + resume.file}; !slices.Equal(got, want) {
-					t.Errorf("the resume from %s with the recorded id %q names its session as %q, want %q", resume.file, resume.id, got, want)
-				}
-				loc = resumed
 			}
 			if recorded := launchSessions(g.r); len(recorded) != 0 {
 				t.Errorf("the runtime recorded %+v, want nothing", recorded)
@@ -298,7 +217,7 @@ func TestNothingChangesWithoutTheKey(t *testing.T) {
 	}
 }
 
-func TestAKeptPodWithoutTheExchangeIdentityKeepsItsOhMyPiArgv(t *testing.T) {
+func TestAKeptPodWithoutTheExchangeIdentityResumesByTheRecordedID(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(enrolledWith(keptBrokerURL)))
 	spec := workerSpec(t)
@@ -322,73 +241,20 @@ func TestAKeptPodWithoutTheExchangeIdentityKeepsItsOhMyPiArgv(t *testing.T) {
 		t.Fatalf("the kept pod projects %+v, so it does carry the identity and the case proves nothing", found)
 	}
 	start := lastStart(t, g, workerToken)
-	if got, want := sessionWords(start.Argv), []string{"--resume=" + resumeSession}; !slices.Equal(got, want) {
-		t.Errorf("the resumed role in the kept pod names its session as %q, want %q", got, want)
+	if got := start.Agent.Conversation; got != recordedSessionID {
+		t.Errorf("the resumed role in the kept pod is ordered to go on with %q, want %q", got, recordedSessionID)
 	}
-	if session, named := r2.LaunchSession(kept); named {
-		t.Errorf("LaunchSession of the resumed role in the kept pod = %q, want none", session)
+	if session, named := r2.LaunchSession(kept); !named || session != recordedSessionID {
+		t.Errorf("LaunchSession of the resumed role in the kept pod = %q, %t; want %q", session, named, recordedSessionID)
 	}
-
-	trading := newRig(t, nil, exchangeKeyed())
-	tradingLoc := trading.spawn(workerSpec(t))
-	for i, tc := range []struct{ name, file, id, refusal string }{
+	for _, tc := range []struct{ name, file, id, refusal string }{
 		{"a claim that recorded no id, whose file's name gives none", unnamedSession, "", unnamedSession},
 		{"a claim whose recorded id reads as a flag", resumeSession, "--help", "begins with -"},
 	} {
 		next := resumeAt(spec, tc.file, tc.id)
-		next.Generation, next.BootToken = uint64(3+i), fmt.Sprint("boot-tester-g", 3+i)
-		resumed, err := r2.Resume(g.ctx, &kept, next)
-		if err != nil {
-			t.Fatalf("%s: Resume into the kept pod = %v, want its resume by the file", tc.name, err)
+		next.Generation, next.BootToken = 3, "boot-tester-g3"
+		if _, err := r2.Resume(g.ctx, &kept, next); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+			t.Errorf("%s: Resume into the kept pod = %v, want a refusal that says %q", tc.name, err, tc.refusal)
 		}
-		if got, want := sessionWords(lastStart(t, g, workerToken).Argv), []string{"--resume=" + tc.file}; !slices.Equal(got, want) {
-			t.Errorf("%s: the resumed role in the kept pod names its session as %q, want %q", tc.name, got, want)
-		}
-		kept = resumed
-		if _, err := trading.r.Resume(trading.ctx, &tradingLoc, resumeAt(workerSpec(t), tc.file, tc.id)); err == nil || !strings.Contains(err.Error(), tc.refusal) {
-			t.Errorf("%s: the same resume in a pod that trades = %v, want a refusal naming %q", tc.name, err, tc.refusal)
-		}
-	}
-
-	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-	g.launcher(otherToken)
-	fresh, err := r2.Spawn(g.ctx, reviewer)
-	if err != nil {
-		t.Fatalf("Spawn the reviewer: %v", err)
-	}
-	if fresh.Sandbox.PodUID != loc.Sandbox.PodUID {
-		t.Fatalf("the reviewer's Spawn replaced the pod; this test is about the pod a launch keeps")
-	}
-	if words := sessionWords(lastStart(t, g, otherToken).Argv); len(words) != 0 {
-		t.Errorf("the role started fresh in the kept pod names its session as %q, want no session word", words)
-	}
-	if recorded := launchSessions(r2); len(recorded) != 0 {
-		t.Errorf("the runtime recorded %+v for launches into the kept pod, want nothing", recorded)
-	}
-}
-
-func TestSessionEvidenceWaitsForAKeptPodWithoutExchangeIdentity(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil, withOptions(enrolledWith(keptBrokerURL)))
-	spec := workerSpec(t)
-	loc := g.spawn(spec)
-	r2 := secondRuntime(t, g, func(o *Options) {
-		o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
-		o.CaptureSessionEvidence = true
-	})()
-	g.connectRunning(workerToken, loc.Sandbox.Generation)
-	g.eventually("the old pod's launcher to report its child", func() bool {
-		state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
-		return connected && state.Child != nil
-	})
-	before := len(startsSent(g, workerToken, 0))
-	_, err := r2.Resume(g.ctx, &loc, resumeAt(spec, resumeSession, recordedSessionID))
-	var awaiting *runtime.AwaitingPodRound
-	if !errors.As(err, &awaiting) || !errors.Is(err, runtime.ErrAwaitingPodRound) ||
-		awaiting.Pod.Sandbox == nil || awaiting.Pod.Sandbox.PodUID != loc.Sandbox.PodUID {
-		t.Fatalf("Resume = %v, want an update-round wait naming the old pod", err)
-	}
-	if after := len(startsSent(g, workerToken, 0)); after != before {
-		t.Fatalf("the old pod received %d new starts instead of waiting", after-before)
 	}
 }

@@ -86,8 +86,8 @@ func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 		if _, err := f.Resume(ctx, nil, byID(t, f)); err != nil {
 			t.Fatalf("Resume of session %s by its id: %v", resumeSessionID, err)
 		}
-		if command := openedCommand(f); !strings.Contains(command, "--resume="+newest) || strings.Contains(command, "--resume="+resumeSessionID) {
-			t.Errorf("the pane's command = %q, want it to resume %s", command, newest)
+		if got := resumedConversation(f); got != conversationOf(newest) {
+			t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, newest)
 		}
 		resumed := logLines(logs.String(), "tmux runtime: resuming a OMP session the claim recorded no file of, from the file found by its id")
 		if len(resumed) != 1 || !strings.Contains(resumed[0], "sessionFile="+newest) {
@@ -152,8 +152,8 @@ func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
 		if err := resume(t, f); err != nil {
 			t.Fatalf("Resume of session %s = %v, want it resumed from %s", resumeSessionID, err, older)
 		}
-		if command := openedCommand(f); !strings.Contains(command, "--resume="+older) {
-			t.Errorf("the pane's command = %q, want it to resume %s", command, older)
+		if got := resumedConversation(f); got != conversationOf(older) {
+			t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, older)
 		}
 		if lines := warned(t, logs.String()); len(lines) != 1 || !strings.Contains(lines[0], legacySessions(f)) {
 			t.Errorf("the launch warned %q, want one line naming %s; log: %s", lines, legacySessions(f), logs.String())
@@ -170,8 +170,8 @@ func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
 		if err := resume(t, f); err != nil {
 			t.Fatalf("Resume of session %s = %v, want it resumed from %s", resumeSessionID, err, own)
 		}
-		if command := openedCommand(f); !strings.Contains(command, "--resume="+own) {
-			t.Errorf("the pane's command = %q, want it to resume %s", command, own)
+		if got := resumedConversation(f); got != conversationOf(own) {
+			t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, own)
 		}
 		if lines := warned(t, logs.String()); len(lines) != 0 {
 			t.Errorf("the launch warned %q of a session in the pane's own directory, want no such line", lines)
@@ -241,8 +241,8 @@ func TestAResumeWhoseSearchSkipsAFolderItCannotReadNamesItInAWarning(t *testing.
 					if err != nil {
 						t.Fatalf("Resume beside the unreadable %s = %v, want it to resume %s", shut, err, readable)
 					}
-					if command := openedCommand(f); !strings.Contains(command, "--resume="+readable) {
-						t.Errorf("the pane's command = %q, want it to resume %s", command, readable)
+					if got := resumedConversation(f); got != conversationOf(readable) {
+						t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, readable)
 					}
 				} else {
 					if !errors.Is(err, runtime.ErrSessionFileMissing) {
@@ -261,7 +261,7 @@ func TestAResumeWhoseSearchSkipsAFolderItCannotReadNamesItInAWarning(t *testing.
 	}
 }
 
-func TestATasksPaneTellsTheShimItsProcessScopeAndItsResumedSession(t *testing.T) {
+func TestTheLauncherOfATaskIsToldItsProcessScopeAndItsResumedSession(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
@@ -278,7 +278,7 @@ func TestATasksPaneTellsTheShimItsProcessScopeAndItsResumedSession(t *testing.T)
 			launch := f.Spawn
 			if tc.resumes {
 				spec.ResumeSessionID = resumeSessionID
-				spec.ResumeSessionFile = filepath.Join(paneSessions(f), resumeFolder, "current.jsonl")
+				spec.ResumeSessionFile = filepath.Join(paneSessions(f), resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
 				writeSession(t, spec.ResumeSessionFile, time.Now())
 				launch = func(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 					return f.Resume(ctx, nil, spec)
@@ -287,14 +287,12 @@ func TestATasksPaneTellsTheShimItsProcessScopeAndItsResumedSession(t *testing.T)
 			if _, err := launch(context.Background(), spec); err != nil {
 				t.Fatal(err)
 			}
-			shim, _, _ := strings.Cut(openedCommand(f), " -- ")
-			for flag, want := range map[string]bool{
-				" --task-process-scope ":                      tc.task,
-				" --resumed-session " + resumeSessionID + " ": tc.resumes,
-			} {
-				if strings.Contains(shim, flag) != want {
-					t.Errorf("the pane's shim is started with %q; want%sin it: %t", shim, flag, want)
-				}
+			start, wanted := f.lastOrder(t), ""
+			if tc.resumes {
+				wanted = resumeSessionID
+			}
+			if start.TaskScope != tc.task || start.Agent.Conversation != wanted {
+				t.Errorf("the launcher is ordered to start a task %t with the conversation %q, want %t and %q", start.TaskScope, start.Agent.Conversation, tc.task, wanted)
 			}
 		})
 	}
@@ -378,8 +376,8 @@ func TestAClaudeCodeResumeByIDAloneFindsTheTranscriptOfItsWorkspace(t *testing.T
 		if _, err := f.Resume(ctx, nil, spec); err != nil {
 			t.Fatalf("Resume of Claude Code session %s by its id, with its transcript at %s = %v", resumeSessionID, transcript, err)
 		}
-		if command := openedCommand(f); !strings.Contains(command, " --resume "+resumeSessionID+" ") || strings.Contains(command, "--session-id") {
-			t.Errorf("the pane's command = %q, want --resume %s and no --session-id", command, resumeSessionID)
+		if got := resumedConversation(f); got != resumeSessionID {
+			t.Errorf("the launcher is ordered to resume the conversation %q, want %s", got, resumeSessionID)
 		}
 	})
 	t.Run("no transcript of the session", func(t *testing.T) {

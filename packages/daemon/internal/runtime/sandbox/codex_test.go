@@ -14,14 +14,16 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func codexSandboxOptions(opts *Options) {
 	keptVolumes(SandboxMicroVM)(opts)
 	dispatchBroker(testTransitionToken)(opts)
-	opts.Pod.Env = map[string]string{"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example"}
+	opts.EnvoyURL, opts.NATSURLs = "http://envoy.internal.example", []string{"nats://hub.internal.example:4222"}
+	opts.Pod.Env = map[string]string{"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example",
+		"NATS_AUTH": "broker"}
 	opts.Pod.ServiceAccount = "example-worker"
 	opts.Pod.Volumes = append(opts.Pod.Volumes, corev1.Volume{Name: "model-gateway", VolumeSource: corev1.VolumeSource{
 		Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{
@@ -33,9 +35,9 @@ func codexSandboxOptions(opts *Options) {
 	})
 }
 
-func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
+func TestACodexLaunchHasTheLoginOfItsPodAndTheEffortOfItsModel(t *testing.T) {
 	t.Parallel()
-	opts := testOptions()
+	opts := goldenOptions()
 	codexSandboxOptions(&opts)
 	opts.ListenerBroker = true
 	opts.Pod.Env["CODEX_HOME"] = "/standalone"
@@ -44,103 +46,39 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := claim.AgentToken(testProject, testTree, "implementer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec := testSpec(t, token, claim.RoleImplementer, testTree)
+	spec := testSpec(t, implementerToken, claim.RoleImplementer, testTree)
 	delete(spec.Secrets, "ENVOY_TOKEN")
-	spec.Backend = "codex"
+	spec.Backend, spec.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
 	spec.Model = "openai/gpt-6.2-sol-daybreak:xhigh"
-	home := "/legion/scratch/state/implementer/codex/" + string(token) + "/1"
 	l := launchOf(t, r, spec)
+	l.envoyProgram = true
 	start := launcherCommand(l, r)
 	wantNoDispatchToken(t, "a Codex launch", start)
-	work := filepath.Join(filepath.Dir(home), "work")
-	if got := startEnv(start)[runtime.CodexWorkDirectoryVariable]; got != work {
-		t.Fatalf("retained Codex working directory = %q, want %q", got, work)
-	}
-	if env := startEnv(start); env["AGENT_SECRETS_URL"] != keptBrokerURL || env["AGENT_SECRETS_KEY_DIR"] != "/var/run/legion/agent-secrets" ||
+	env := startEnv(start)
+	if env["AGENT_SECRETS_URL"] != keptBrokerURL || env["AGENT_SECRETS_KEY_DIR"] != "/var/run/legion/agent-secrets" ||
 		env["AGENT_SECRETS_MACHINE_IDENTITY"] != "kubernetes" || env["AGENT_SECRETS_MACHINE_TOKEN_FILE"] != "/var/run/legion/agent-secrets-exchange/token" {
-		t.Fatal("Codex launch omitted the role pod's broker enrollment or projected exchange token")
+		t.Error("Codex launch omitted the role pod's broker enrollment or projected exchange token")
 	}
-	if !slices.ContainsFunc(start.Argv, func(arg string) bool {
-		return strings.Contains(arg, "model = \"gpt-6.2-sol-daybreak\"\nmodel_reasoning_effort = \"xhigh\"\n")
-	}) {
-		t.Fatal("Codex did not render the gateway model and native reasoning effort separately")
+	if start.Agent.Model != "gpt-6.2-sol-daybreak" || start.Agent.Effort != "xhigh" {
+		t.Errorf("the order names the model %q and the effort %q, want each on its own", start.Agent.Model, start.Agent.Effort)
+	}
+	if !l.keepsVolume() {
+		t.Error("the Codex launch keeps no issue volume, which its options select")
+	}
+	if env["CODEX_HOME"] == "/standalone" || env["AGENT_SESSION_OMP_ID"] != "" {
+		t.Errorf("the Codex start carries CODEX_HOME=%q and AGENT_SESSION_OMP_ID=%q of the deployment", env["CODEX_HOME"], env["AGENT_SESSION_OMP_ID"])
+	}
+	if _, ok := start.Files["system-prompt.md"]; !ok {
+		t.Error("the role prompt is absent from the launch files")
 	}
 	invalid := spec
 	invalid.Model = "gpt-6.2-sol-daybreak:unknown"
 	if _, err := r.prepare(invalid); err == nil || !strings.Contains(err.Error(), "reasoning effort") {
-		t.Fatalf("sandbox fell back from an unknown reasoning effort: %v", err)
+		t.Errorf("sandbox fell back from an unknown reasoning effort: %v", err)
 	}
-	if !l.keepsVolume() || !slices.Contains(start.Argv, "/opt/legion/codex/bin/codex") || !slices.Contains(start.Argv, "codex-bridge") {
-		t.Fatalf("no native Codex launch on the kept issue volume: %q", start.Argv)
-	}
-	for _, pair := range []string{
-		"CODEX_HOME=" + home,
-		"LEGION_CODEX_THREAD_FILE=" + home + "/thread-1.json",
-		"LEGION_CODEX_PROMPT_FILE=" + systemPromptPath(spec.Generation),
-		"LEGION_CODEX_ROLE_ENTRY=/opt/legion/claude-envoy/legion/codex-role-server.js",
-	} {
-		if !slices.Contains(start.Env, pair) {
-			t.Errorf("Codex start omitted %s", pair)
-		}
-	}
-	if _, ok := start.Files["system-prompt.md"]; !ok {
-		t.Fatal("the role prompt is absent from the launch files")
-	}
-	if start.AgentExecutable != "" || slices.ContainsFunc(start.Env, func(s string) bool {
-		return strings.HasPrefix(s, "OMP_SESSION_") || strings.HasPrefix(s, "AGENT_SESSION_OMP_ID=") || s == "CODEX_HOME=/standalone"
-	}) {
-		t.Fatal("Codex start carries Oh My Pi session writer inputs")
-	}
-	const roots = `[permissions.legion_worker.workspace_roots]
-"/legion/repos/github.com/sjawhar/legion-smoke/.git" = true
-"/legion/repos/github.com/sjawhar/legion-smoke/.jj" = true
-"/legion/workspaces/sjawhar/legion-smoke" = true`
-	if !slices.ContainsFunc(start.Argv, func(arg string) bool { return strings.Contains(arg, roots) }) {
-		t.Fatal("native write roots do not cover the issue-local repository metadata and task workspaces")
-	}
-	if want := `"` + work + `" = true`; !slices.ContainsFunc(start.Argv, func(arg string) bool { return strings.Contains(arg, want) }) {
-		t.Fatalf("the worker shell cannot write its exact retained working directory %s", work)
-	}
-	if omp := launcherCommand(launchOf(t, r, workerSpec(t)), r); omp.AgentExecutable == "" || slices.Contains(omp.Argv, "codex-bridge") ||
+	if omp := launcherCommand(launchOf(t, r, workerSpec(t)), r); omp.Agent.Program != shimwire.AgentProgramOhMyPi ||
 		!slices.Contains(omp.Env, "CODEX_HOME=/standalone") || !slices.Contains(omp.Env, "AGENT_SESSION_OMP_ID=standalone") {
-		t.Fatal("the Oh My Pi launch changed in a deployment with Codex configured")
-	}
-
-	spec.Generation = 2
-	spec.ResumeSessionID = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
-	basename := "rollout-2026-01-01T12-00-00-" + spec.ResumeSessionID + ".jsonl"
-	spec.ResumeSessionFile = filepath.Join(home, "sessions", "2026", "01", "01", basename)
-	resumed := launcherCommand(launchOf(t, r, spec), r)
-	if resumed.ResumeFile != "" || resumed.ResumeSession != "" ||
-		!slices.Contains(resumed.Env, "CODEX_HOME="+home) ||
-		!slices.Contains(resumed.Env, "LEGION_CODEX_THREAD_FILE="+home+"/thread-2.json") ||
-		!slices.Contains(resumed.Env, "LEGION_CODEX_RESUME_MARKER="+home+"/thread-1.json") ||
-		!slices.Contains(resumed.Env, "LEGION_CODEX_RESUME_THREAD_ID="+spec.ResumeSessionID) ||
-		!slices.Contains(resumed.Env, "LEGION_CODEX_RESUME_TRANSCRIPT="+spec.ResumeSessionFile) {
-		t.Fatal("Codex resume does not bind the recorded thread and rollout to its original home")
-	}
-	foreign, err := claim.AgentToken(testProject, testTree, "another-implementer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec.ResumeSessionFile = strings.Replace(spec.ResumeSessionFile, string(token), string(foreign), 1)
-	if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "outside the claim's Codex home") {
-		t.Fatalf("a foreign rollout was not refused at render time: %v", err)
-	}
-	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
-	spec.Model = ""
-	fresh := launcherCommand(launchOf(t, r, spec), r)
-	if !slices.Contains(fresh.Env, "CODEX_HOME="+filepath.Join(filepath.Dir(home), "2")) {
-		t.Fatal("an explicit fresh session reuses the previous Codex home")
-	}
-	if !slices.ContainsFunc(fresh.Argv, func(arg string) bool {
-		return strings.Contains(arg, "model = \"codex-example\"\nmodel_provider = \"legion\"\n")
-	}) {
-		t.Fatal("Codex changed the configured bare model or set an unrequested reasoning effort")
+		t.Error("the Oh My Pi launch changed in a deployment with Codex configured")
 	}
 }
 
@@ -163,7 +101,7 @@ func TestCodexSandboxRefusesUnavailableLaunchPrerequisites(t *testing.T) {
 			t.Fatal(err)
 		}
 		spec := testSpec(t, token, claim.RoleImplementer, testTree)
-		spec.Backend = "codex"
+		spec.Backend, spec.AgentProgram = "codex", shimwire.AgentProgramCodex
 		want := "kept issue volume"
 		if kept {
 			want = "LEGION_CODEX_BASE_URL"
@@ -185,7 +123,7 @@ func TestCodexSandboxRefusesANewLaunchWithoutTheBroker(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := testSpec(t, token, claim.RoleImplementer, testTree)
-	spec.Backend = runtime.BackendCodex
+	spec.Backend, spec.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
 	g.launcher(token)
 	g.clearActions()
 	if _, err := g.r.Spawn(g.ctx, spec); err == nil || !strings.Contains(err.Error(), "Codex requires a brokered Dispatch credential backed by its role pod's projected exchange identity") {
@@ -243,7 +181,7 @@ func TestCodexPhaseGrantWaitsForAKeptPodWithTheConfiguredIdentity(t *testing.T) 
 				t.Fatal(err)
 			}
 			spec := testSpec(t, token, claim.RoleImplementer, testTree)
-			spec.Backend = runtime.BackendCodex
+			spec.Backend, spec.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
 			g.launcher(token)
 			g.clearActions()
 
@@ -281,7 +219,7 @@ func TestCodexSandboxResumesInPlaceAndAcrossPodRecreationOnItsKeptDisk(t *testin
 		t.Fatal(err)
 	}
 	spec := testSpec(t, token, claim.RoleImplementer, testTree)
-	spec.Backend = runtime.BackendCodex
+	spec.Backend, spec.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
 	loc := g.spawn(spec)
 	kept := g.sandbox(loc.Sandbox.Name)
 	if kept == nil || !ownsKeptVolume(kept) {
@@ -340,7 +278,7 @@ func TestCodexSandboxResumesInPlaceAndAcrossPodRecreationOnItsKeptDisk(t *testin
 		t.Fatal(err)
 	}
 	newSpec := testSpec(t, different, claim.RoleImplementer, newIssue)
-	newSpec.Backend = runtime.BackendCodex
+	newSpec.Backend, newSpec.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
 	if !g.r.sandboxConfig.VirtualWorkspace(newSpec.Issue, newSpec.Repository.String()) {
 		t.Fatal("the new issue is not selected for virtual placement")
 	}
@@ -401,15 +339,15 @@ func TestScopedCodexIssueKeepsItsDiskFromArchitectThroughPodReplacement(t *testi
 		}
 	}
 	assertDisk(architectLoc, true)
-	if start := lastStart(t, g, architect.Claim); start.AgentExecutable == "" || slices.Contains(start.Argv, "codex-bridge") {
+	if start := lastStart(t, g, architect.Claim); start.Agent.Program != shimwire.AgentProgramOhMyPi {
 		t.Fatal("the selected issue's architect did not start with Oh My Pi")
 	}
 
 	implementer := scopedIssueSpec(t, testTree, claim.RoleImplementer)
-	implementer.Backend = runtime.BackendCodex
+	implementer.Backend, implementer.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
 	implementer.KeepIssueVolume = true
 	loc := g.spawn(implementer)
-	if loc.Sandbox.PodUID != architectLoc.Sandbox.PodUID || !slices.Contains(lastStart(t, g, implementer.Claim).Argv, "codex-bridge") {
+	if loc.Sandbox.PodUID != architectLoc.Sandbox.PodUID || lastStart(t, g, implementer.Claim).Agent.Program != shimwire.AgentProgramCodex {
 		t.Fatal("the Codex implementer did not start in the architect's pod")
 	}
 	assertDisk(loc, true)
@@ -442,8 +380,8 @@ func TestScopedCodexIssueKeepsItsDiskFromArchitectThroughPodReplacement(t *testi
 	if err != nil || resumedAgain.Sandbox.PodUID != replacement.Sandbox.PodUID {
 		t.Fatalf("Codex resume in the replacement pod: %+v, err=%v", resumedAgain, err)
 	}
-	if env := startEnv(lastStart(t, g, implementer.Claim)); env["CODEX_HOME"] != home || env["LEGION_CODEX_RESUME_TRANSCRIPT"] != implementer.ResumeSessionFile {
-		t.Fatal("the replacement pod's Codex launcher lost the first transcript's location")
+	if got := lastStart(t, g, implementer.Claim).Agent.Conversation; got != implementer.ResumeSessionID {
+		t.Fatalf("the replacement pod's Codex goes on with the conversation %q, want %s", got, implementer.ResumeSessionID)
 	}
 	assertDisk(resumedAgain, true)
 
@@ -454,7 +392,7 @@ func TestScopedCodexIssueKeepsItsDiskFromArchitectThroughPodReplacement(t *testi
 	later := scopedIssueSpec(t, "LEGION-210", claim.RoleImplementer)
 	assertDisk(g.spawn(later), false)
 	for _, spec := range []runtime.SpawnSpec{sibling, later} {
-		if start := lastStart(t, g, spec.Claim); start.AgentExecutable == "" || slices.Contains(start.Argv, "codex-bridge") {
+		if start := lastStart(t, g, spec.Claim); start.Agent.Program != shimwire.AgentProgramOhMyPi {
 			t.Fatalf("unselected issue %s did not start with Oh My Pi", spec.Issue)
 		}
 	}
@@ -599,7 +537,7 @@ func TestScopedCodexIssueLeavesOhMyPiOverlaysWithOhMyPiRoles(t *testing.T) {
 	}
 
 	implementer := scopedIssueSpec(t, testTree, claim.RoleImplementer)
-	implementer.Backend = runtime.BackendCodex
+	implementer.Backend, implementer.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
 	implementer.KeepIssueVolume = true
 	if files, present := startEnv(launcherCommand(launchOf(t, g.r, implementer), g.r))["PI_CONFIG_FILES"]; present {
 		t.Errorf("a fresh Codex launcher names Oh My Pi overlays %q", files)
@@ -618,9 +556,6 @@ func TestScopedCodexIssueAttributesOnlyCarriedExperimentArms(t *testing.T) {
 	instructionPath := filepath.Join(t.TempDir(), "guidance.md")
 	writeFile(t, instructionPath, instructions+"\n")
 	variants := []runtime.Variant{alphaArms()[0], {Experiment: "guidance", Name: "on"}}
-	cfg := config.Config{
-		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendOmp},
-	}
 	logs := &lockedLog{}
 	g := newRig(t, nil, withOptions(func(opts *Options) {
 		scopedCodexOptions(opts)
@@ -632,8 +567,10 @@ func TestScopedCodexIssueAttributesOnlyCarriedExperimentArms(t *testing.T) {
 	}))
 	specFor := func(role claim.Role) runtime.SpawnSpec {
 		spec := scopedIssueSpec(t, testTree, role)
-		spec.Backend = cfg.BackendForIssue(spec.Issue, role)
-		spec.KeepIssueVolume = cfg.CodexIssue(spec.Issue)
+		if role == claim.RoleImplementer {
+			spec.Backend, spec.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
+		}
+		spec.KeepIssueVolume = true
 		spec.Variants = variants
 		spec.Prompt.VariantInstructions = []runtime.VariantInstruction{
 			{Experiment: "guidance", Arm: "on", Path: instructionPath},
@@ -644,7 +581,7 @@ func TestScopedCodexIssueAttributesOnlyCarriedExperimentArms(t *testing.T) {
 	checkCodex := func(t *testing.T, loc runtime.Locator) {
 		t.Helper()
 		start := lastStart(t, g, loc.Claim)
-		if start.Generation != loc.Sandbox.Generation || !slices.Contains(start.Argv, "codex-bridge") {
+		if start.Generation != loc.Sandbox.Generation || start.Agent.Program != shimwire.AgentProgramCodex {
 			t.Fatalf("missing native Codex start for generation %d", loc.Sandbox.Generation)
 		}
 		env := startEnv(start)
@@ -680,7 +617,7 @@ func TestScopedCodexIssueAttributesOnlyCarriedExperimentArms(t *testing.T) {
 	checkArchitect := func(t *testing.T, loc, codex runtime.Locator) {
 		t.Helper()
 		start := lastStart(t, g, loc.Claim)
-		if loc.Sandbox.PodUID != codex.Sandbox.PodUID || start.Generation != loc.Sandbox.Generation || start.AgentExecutable == "" {
+		if loc.Sandbox.PodUID != codex.Sandbox.PodUID || start.Generation != loc.Sandbox.Generation || start.Agent.Program != shimwire.AgentProgramOhMyPi {
 			t.Fatal("the Oh My Pi architect did not start in the selected issue's pod")
 		}
 		env := startEnv(start)

@@ -228,7 +228,7 @@ func TestAStopProvesNoEndWhileACommandOfTheStartIsLeft(t *testing.T) {
 			run := r.m.Run
 			if program {
 				r.m.private = filepath.Join(r.cover.RolesDir, r.role, RolePrivateDir)
-				if result := r.m.start(context.Background(), shimwire.LauncherStart{ID: "start-5", Generation: 5, TaskScope: true,
+				if result := startCommand(context.Background(), t, r.m, shimwire.LauncherStart{ID: "start-5", Generation: 5, TaskScope: true,
 					Argv: []string{"/bin/sh", "-c", "exec sleep 600"}}, startMark{received: time.Now()}); !result.OK {
 					t.Fatalf("the program did not start: %s", result.Error)
 				}

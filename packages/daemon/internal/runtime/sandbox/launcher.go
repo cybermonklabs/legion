@@ -408,7 +408,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	slot := l.slot()
 	order := shimwire.LauncherAgentOrder{
 		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: string(cmp.Or(l.spec.ServesAs, l.spec.Role)),
-		Directory: l.workspace, RoleTextFile: systemPromptPath(l.spec.Generation),
+		Directory: cmp.Or(l.workspace, TreeRoot), RoleTextFile: systemPromptPath(l.spec.Generation),
 		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries,
 	}
 	switch {

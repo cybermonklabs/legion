@@ -388,8 +388,12 @@ func TestAnIssuePodOfTheEarlierLayoutIsStaleForEveryRoleAndReplacedByTheNextLaun
 
 	tester.Generation, tester.BootToken, tester.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
 	tester.Plugins = &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
-	moved, err := g.r.Resume(g.ctx, &testerLoc, tester)
-	if err != nil {
+	var moved runtime.Locator
+	if err := g.pastTheWaitForReports(func() error {
+		var err error
+		moved, err = g.r.Resume(g.ctx, &testerLoc, tester)
+		return err
+	}); err != nil {
 		t.Fatalf("Resume the tester: %v", err)
 	}
 	if moved.Sandbox.PodUID == testerLoc.Sandbox.PodUID {

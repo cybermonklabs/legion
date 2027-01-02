@@ -3,6 +3,7 @@ package tmux
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -69,9 +70,9 @@ func give(t *testing.T, loc runtime.Locator, program, conversation, message, tex
 	return started
 }
 
-// The worker shim's conversation goes on under the launcher, also after the end of the agent. The launcher reads the
-// file of the conversation, so it gives no message a second time.
-func TestRealTmuxOhMyPiGoesOnUnderTheLauncherWithTheConversationOfTheWorkerShim(t *testing.T) {
+// A conversation that Oh My Pi wrote without a launcher goes on under one, also after the end of the agent. The
+// launcher reads the file of the conversation, so it gives no message a second time.
+func TestRealTmuxOhMyPiGoesOnUnderTheLauncherWithARecordedConversation(t *testing.T) {
 	t.Parallel()
 	omp := testbin.OMP(t)
 	l := newLauncherPaneRig(t)
@@ -98,9 +99,9 @@ func TestRealTmuxOhMyPiGoesOnUnderTheLauncherWithTheConversationOfTheWorkerShim(
 	if err := os.MkdirAll(l.workspace(spec.Issue), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	shim := exec.CommandContext(ctx, omp, "--model", testbin.OMPFakeModel, "-p", "Say one.")
-	shim.Dir, shim.Env = l.workspace(spec.Issue), slices.Concat(l.environ, []string{"TMPDIR=" + l.dir})
-	if said, err := shim.CombinedOutput(); err != nil {
+	before := exec.CommandContext(ctx, omp, "--model", testbin.OMPFakeModel, "-p", "Say one.")
+	before.Dir, before.Env = l.workspace(spec.Issue), slices.Concat(l.environ, []string{"TMPDIR=" + l.dir})
+	if said, err := before.CombinedOutput(); err != nil {
 		t.Fatalf("the run before the launcher's: %v: %s", err, said)
 	}
 	sessions := filepath.Join(home, ".omp", "profiles", "legion", "agent", "sessions")
@@ -122,7 +123,7 @@ func TestRealTmuxOhMyPiGoesOnUnderTheLauncherWithTheConversationOfTheWorkerShim(
 		t.Fatal(err)
 	}
 	if got := l.conversationOf(t, spec, first); got != conversation {
-		t.Fatalf("the launcher has the conversation %q, want the worker shim's %s", got, conversation)
+		t.Fatalf("the launcher has the conversation %q, want the recorded %s", got, conversation)
 	}
 	turn := give(t, first, omp, conversation, "m-two", "Say two.")
 	testwait.Eventually(t, "the answer to the second message", says("two-is-said"))
@@ -154,7 +155,7 @@ func TestRealTmuxOhMyPiGoesOnUnderTheLauncherWithTheConversationOfTheWorkerShim(
 		t.Errorf("the conversation has %d answers to the message that was given twice, want 1:\n%s", count, raw)
 	}
 	if now := testbin.SessionFiles(t, sessions); !slices.Equal(now, files) {
-		t.Errorf("the conversations are %q, want the one that the worker shim began, %q", now, files)
+		t.Errorf("the conversations are %q, want the recorded one, %q", now, files)
 	}
 	if err := l.rt.Stop(ctx, second); err != nil {
 		t.Fatal(err)
@@ -213,4 +214,66 @@ func TestRealTmuxAStopEndsOhMyPiAndItsBackgroundWorkWithItsLauncher(t *testing.T
 		t.Fatal(err)
 	}
 	l.wantNoWork(t, loc, job, lines)
+}
+
+// The file of a conversation names the directory in which it began. Oh My Pi goes on in the one of its pane, also
+// where the recorded one still stands.
+func TestRealTmuxAResumedOhMyPiRunsInTheWorkspaceOfItsPaneWithTheModelOfItsRole(t *testing.T) {
+	t.Parallel()
+	omp := testbin.OMP(t)
+	l := newLauncherPaneRig(t)
+	ctx := testwait.Context(t)
+	home := filepath.Join(l.dir, "home")
+	testbin.OMPHome(t, omp, home)
+	model := modelfake.Start(t, modelfake.Options{})
+	model.Script(
+		modelfake.Rule{Match: func(r modelfake.Request) bool { return len(r.Tools) == 0 }, Turn: modelfake.Turn{Text: "a title"}},
+		modelfake.Rule{Contains: []string{"Say one."}, Once: true, Turn: modelfake.Turn{Text: "one-is-said"}},
+	)
+	testbin.WriteOMPFakeModel(t, home, model.BaseURL(modelfake.Chat, ""), "modelRoles:\n  default: "+testbin.OMPFakeModel+"\n")
+	l.environ = append(l.environ, "OMP_PROFILE=legion", "AWS_EC2_METADATA_DISABLED=true", "NO_PROXY=127.0.0.1")
+	l.adjust = append(l.adjust, func(o *Options) {
+		o.Launchers[runtime.BackendOmp] = NewOmpLauncher(nil, shellprefix.Word(omp), omp)
+	})
+	l.restart(t)
+	recorded := filepath.Join(l.dir, "recorded")
+	if err := os.MkdirAll(recorded, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	first := exec.CommandContext(ctx, omp, "--model", testbin.OMPFakeModel, "-p", "Say one.")
+	first.Dir, first.Env = recorded, slices.Concat(l.environ, []string{"TMPDIR=" + l.dir})
+	if said, err := first.CombinedOutput(); err != nil {
+		t.Fatalf("the run in the recorded directory: %v: %s", err, said)
+	}
+	files := testbin.SessionFiles(t, filepath.Join(home, ".omp", "profiles", "legion", "agent", "sessions"))
+	if len(files) != 1 {
+		t.Fatalf("the first run wrote the conversations %q, want one", files)
+	}
+	conversation := sessionFileID(filepath.Base(files[0]))
+	spec := l.ompSpec("LEGION-36", claim.RoleReviewer)
+	spec.Model, spec.ResumeSessionFile, spec.ResumeSessionID = testbin.OMPFakeModel, files[0], conversation
+	workspace := l.workspace(spec.Issue)
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := l.rt.Resume(ctx, nil, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := l.conversationOf(t, spec, loc); got != conversation {
+		t.Fatalf("the agent has the conversation %q, want the recorded %s", got, conversation)
+	}
+	agent := descendant(t, panePid(t, loc), filepath.Base(omp))
+	if cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", agent)); err != nil || cwd != workspace {
+		t.Errorf("the resumed agent runs in %q (%v), want the workspace of its pane %s and not the recorded %s", cwd, err, workspace, recorded)
+	}
+	if told := procEnviron(t, agent)["LEGION_WORKSPACE"]; told != workspace {
+		t.Errorf("the resumed agent is told the workspace %q, want %s", told, workspace)
+	}
+	if info, err := os.Stat(recorded); err != nil || !info.IsDir() {
+		t.Errorf("the recorded directory %s after the resume: %v; want it still there, or the case proves nothing of a directory that exists", recorded, err)
+	}
+	if err := l.rt.Stop(ctx, loc); err != nil {
+		t.Fatal(err)
+	}
 }

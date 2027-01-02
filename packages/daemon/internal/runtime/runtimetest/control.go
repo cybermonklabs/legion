@@ -220,7 +220,7 @@ type wrongHarnessRuntime struct{ trackedRuntime }
 
 func (r *wrongHarnessRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if runtime.Of(spec.Backend) == runtime.BackendClaude {
-		spec.Backend = runtime.BackendOmp
+		spec.Backend, spec.AgentProgram = runtime.BackendOmp, runtime.Backends[runtime.BackendOmp].AgentProgram
 	}
 	return r.trackedRuntime.Spawn(ctx, spec)
 }

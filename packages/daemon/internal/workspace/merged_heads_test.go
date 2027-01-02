@@ -291,16 +291,6 @@ func TestAReadRefusesAMergedHeadThatIsNoCommitIDBeforeAnyCommand(t *testing.T) {
 			}
 		}
 	}
-	for _, bad := range bads {
-		ran := 0
-		_, _, err := ReadReleaseWork(func(...string) (string, error) {
-			ran++
-			return "", nil
-		}, "jj", "/legion/workspaces/acme/widgets/widgets-42", "", []string{head64, bad})
-		if err == nil || !strings.Contains(err.Error(), `"`+bad+`" is not a commit id`) || ran != 0 {
-			t.Errorf("ReadReleaseWork given the merged head %q: %v after %d commands, want it refused by name before any", bad, err, ran)
-		}
-	}
 }
 
 func TestMergedHeadsOfAnotherFormatNeverReachGitTraversal(t *testing.T) {

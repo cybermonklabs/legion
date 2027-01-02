@@ -24,7 +24,7 @@ func TestEachRootIsWhereOhMyPiKeepsTheProfilesDirectories(t *testing.T) {
 		name, variable string
 		resolve        func(env map[string]string, workDir string) (root, profile string, err error)
 	}{
-		{"StateRoot", "XDG_STATE_HOME", StateRoot},
+		{"ProfileRoot", "XDG_DATA_HOME", ProfileRoot},
 	}
 	for _, testCase := range []struct {
 		name    string
@@ -232,15 +232,9 @@ func TestTheDataAndStateHomesMoveTheirOwnRootsAlone(t *testing.T) {
 	if root, _, err := ProfileRoot(env, home); err != nil || root != configRoot {
 		t.Errorf("ProfileRoot = %s, %v, want the config root %s", root, err, configRoot)
 	}
-	if root, _, err := StateRoot(env, home); err != nil || root != candidate {
-		t.Errorf("StateRoot = %s, %v, want the candidate %s", root, err, candidate)
-	}
 	mkdir(t, filepath.Join(data, "omp", "profiles", "legion"))
 	if root, _, err := ProfileRoot(env, home); err != nil || root != filepath.Join(data, "omp", "profiles", "legion") {
 		t.Errorf("ProfileRoot = %s, %v, want the data home's %s", root, err, filepath.Join(data, "omp", "profiles", "legion"))
-	}
-	if root, _, err := StateRoot(env, home); err != nil || root != candidate {
-		t.Errorf("StateRoot = %s, %v, want the candidate %s still", root, err, candidate)
 	}
 	for name, tc := range map[string]struct {
 		env  map[string]string
@@ -262,10 +256,6 @@ func TestProfileRootRefusesAProfileOhMyPiRefuses(t *testing.T) {
 		_, _, err := ProfileRoot(map[string]string{"HOME": t.TempDir(), "OMP_PROFILE": name}, t.TempDir())
 		if err == nil || !strings.Contains(err.Error(), `Invalid OMP profile "`+name+`"`) {
 			t.Errorf("OMP_PROFILE=%q: err = %v, want the invalid-profile refusal naming it", name, err)
-		}
-		_, _, err = StateRoot(map[string]string{"HOME": t.TempDir(), "OMP_PROFILE": name}, t.TempDir())
-		if err == nil || !strings.Contains(err.Error(), `Invalid OMP profile "`+name+`"`) {
-			t.Errorf("OMP_PROFILE=%q: StateRoot err = %v, want the invalid-profile refusal naming it", name, err)
 		}
 		if _, _, err := StateRootCandidate(map[string]string{"XDG_STATE_HOME": t.TempDir(), "OMP_PROFILE": name}); err == nil || !strings.Contains(err.Error(), `Invalid OMP profile "`+name+`"`) {
 			t.Errorf("OMP_PROFILE=%q: StateRootCandidate err = %v, want the invalid-profile refusal naming it", name, err)

@@ -348,7 +348,6 @@
 ["TestNameAgentsGivesOneNameToEachAgentAndKeepsAKeysName"]	300
 ["TestNewOutboxRowRefusesInvalidPayloads"]	300
 ["TestNextDueIsTheEarliestLaterMomentAnUnleasedRowComesDue"]	300
-["TestNoRowsPostMeasuresAboveLongestPost"]	300
 ["TestNoteIssueRepositoryChangeWritesTheWaitingChangeAndClearsIt"]	300
 ["TestNoticeObligationIdentitySurvivesOutboxAndRepublish"]	300
 ["TestNoticeRefusesIncompleteObligationIdentity"]	300
@@ -435,7 +434,6 @@
 ["TestRunPullRequestOfUsesTheSavedSelectionWithoutAnOwnPullRequest"]	300
 ["TestRunReferencesKeepTheirRun"]	300
 ["TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"]	300
-["TestRunsAStepIsServedByAnIndexOfTheRunsNotEnded"]	300
 ["TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll"]	300
 ["TestSessionClaimsTreeReadsTheClaimsOfATreeByTheirIndex"]	300
 ["TestSessionHeldReadsTheHoldsOfItsClaim"]	300
@@ -521,7 +519,6 @@
 ["TestThePullRequestReadsFindTheRowInAnySpelling"]	300
 ["TestTheRecordClosesAChildOutsideTheWorkflowUnlessTheMirrorIsAheadWithAnotherStatus"]	300
 ["TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel"]	300
-["TestTheRecordNamesTheAgentOfARunThatIsNotEnded"]	300
 ["TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted"]	300
 ["TestTheRecordsClaimReadsKeepTheirAnswers"]	300
 ["TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims"]	300

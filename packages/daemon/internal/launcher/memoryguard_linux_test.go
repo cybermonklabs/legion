@@ -5,9 +5,11 @@ package launcher
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -339,7 +341,6 @@ func writeTestFile(t *testing.T, path, content string) {
 const (
 	controllerGuardEnv       = "LEGION_CONTROLLER_GUARD_TEST"
 	controllerGuardDirEnv    = "LEGION_CONTROLLER_GUARD_TEST_DIR"
-	controllerGuardAgentEnv  = "LEGION_CONTROLLER_GUARD_TEST_AGENT"
 	controllerGuardPythonEnv = "LEGION_CONTROLLER_GUARD_TEST_PYTHON"
 )
 
@@ -356,6 +357,160 @@ const (
 	controllerPythonKernel = "import sys\nheld = b\"x\" * %d\nprint(\"ready\")\nsys.stdin.read()\n"
 	controllerShellCommand = "held=$(head -c %d /dev/zero | tr '\\0' x); echo ready; read line"
 )
+
+func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
+	t.Parallel()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skipf("no python3 to start the agent's Python kernel with: %v", err)
+	}
+	if err := helperCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := launcherExe(t)
+	dir := t.TempDir()
+	agentExe := filepath.Join(dir, "omp")
+	if err := copyExecutable(self, agentExe); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(dir, "kernel.py"), fmt.Sprintf(controllerPythonKernel, controllerPythonHeld))
+
+	const limit = 32 << 20
+	mark := uint64(limit) * uint64(memoryguard.ControllerStart().ActPercent) / 100
+	step := uint64(640 << 10)
+	low, atKill := uint64(8<<20), uint64(30<<20)
+	counterLow, counterHigh := uint64(10<<20), uint64(31<<20)
+	pod := newGuardPod(t)
+	pod.setLimit(limit)
+	pod.setCounter(counterLow)
+	pod.setAnon(low)
+	rig := useGuardPodKilling(t, pod, nil, nil)
+	g := runControllerLauncher(t)
+	rig.started()
+	conn := g.acceptController(controllerDefaultsAck())
+	result := conn.start(shimwire.LauncherStart{
+		ID: "start-1", Generation: 1, Argv: []string{agentExe, "--mode", controllerGuardSecret},
+		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: agentExe, Role: "controller"},
+		Env: []string{
+			controllerGuardEnv + "=agent", controllerGuardDirEnv + "=" + dir,
+			controllerGuardPythonEnv + "=" + python, "LEGION_WORKSPACE=" + filepath.Join(t.TempDir(), "workspace"),
+		},
+	})
+	if !result.OK || conn.latest.Child == nil {
+		t.Fatalf("the start is answered %+v with the state %+v, want the agent running; the launcher's log:\n%s", result, conn.latest, g.stderr.String())
+	}
+	agent := conn.latest.Child.PID
+	pids := controllerHelperPids(t, dir, agent, g.stderr)
+	if exe, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(agent), "exe")); err != nil || exe == launcher {
+		t.Fatalf("the agent runs %q (%v), want an executable apart from the launcher's %s", exe, err, launcher)
+	}
+	for _, pid := range []int{agent, pids["eval"], pids["python"], pids["shell"]} {
+		if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(pod.proc, strconv.Itoa(pid))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type command struct {
+		what       string
+		held       uint64
+		executable string
+		args       []string
+	}
+	commands := map[int]command{}
+	for _, c := range []struct {
+		name, what string
+		held       uint64
+	}{
+		{"eval", "the JavaScript eval kernel", controllerEvalHeld},
+		{"python", "the Python kernel", controllerPythonHeld},
+		{"shell", "the shell command", controllerShellHeld},
+	} {
+		pid := pids[c.name]
+		exe, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
+		if !slices.Contains(args, controllerGuardSecret) {
+			t.Fatalf("%s (pid %d) runs %q, want the secret among its arguments", c.what, pid, args)
+		}
+		commands[pid] = command{what: c.what, held: c.held, executable: filepath.Base(exe), args: args}
+	}
+
+	start := newGuardClock().Now()
+	scanUntilCredited(rig, low, step, mark, agent)
+	var highAt time.Time
+	for sequence := uint64(1); sequence <= 3; sequence++ {
+		pod.setCounter(counterHigh)
+		pod.setAnon(atKill)
+		rig.tick()
+		if sequence == 1 {
+			highAt = rig.clock.Now()
+		}
+		frame := conn.nextMemoryKill()
+		c, ok := commands[frame.PID]
+		if !ok {
+			t.Fatalf("the guard ended %+v, want one of the commands %v it has not ended yet; its log:\n%s",
+				frame, slices.Sorted(maps.Keys(commands)), rig.log())
+		}
+		delete(commands, frame.PID)
+		if frame.Guard != rig.id() || frame.Sequence != sequence || frame.Executable != c.executable || frame.SizeBytes < c.held ||
+			frame.ReadingBytes != atKill || frame.CounterBytes != counterHigh || frame.LimitBytes != limit || frame.At.IsZero() {
+			t.Errorf("the report of %s is %+v, want guard %s, sequence %d, executable %q, at least %d bytes, the reading %d, the counter %d and the limit %d",
+				c.what, frame, rig.id(), sequence, c.executable, c.held, atKill, counterHigh, limit)
+		}
+		ended := endedLine(g.stderr, frame.PID)
+		if !strings.Contains(ended, " role=controller ") || !strings.HasSuffix(ended, ` rule=new sizes=reading less_parent=0 new_read=- warm_up=none first=yes executable="`+c.executable+`"`) {
+			t.Errorf("the guard's ended line for %s (pid %d) is %q, want the controller's, chosen as the largest of the new by the reading's sizes, the decision's first kill with no warm-up set, naming %q",
+				c.what, frame.PID, ended, c.executable)
+		}
+		encoded, err := json.Marshal(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{string(encoded), ended} {
+			for _, part := range argumentParts(c.args[1:]) {
+				if strings.Contains(text, part) {
+					t.Errorf("%q holds %q of the arguments %q of %s", text, part, c.args, c.what)
+				}
+			}
+		}
+		if !gone(t, frame.PID) {
+			t.Fatalf("%s (pid %d) still runs after the guard ended it", c.what, frame.PID)
+		}
+		pod.setCounter(counterLow)
+		pod.setAnon(low)
+		rig.tick()
+	}
+	if err := syscall.Kill(agent, 0); err != nil || zombie(agent) {
+		t.Fatalf("the controller's agent, pid %d, is gone (%v); the guard's log:\n%s", agent, err, rig.log())
+	}
+
+	nextLow, nextFirst, nextLater := uint64(10<<20), uint64(14<<20), uint64(18<<20)
+	pod.setCounter(nextFirst)
+	pod.setAnon(12 << 20)
+	rig.tickAfter(time.Hour)
+	nextHigh, nextHighAt := scanUntilCredited(rig, 12<<20, step, mark, agent)
+	pod.setCounter(nextLater)
+	pod.setAnon(nextLow)
+	rig.tickAfter(10 * time.Minute)
+	rig.tickAfter(time.Hour)
+
+	hours := guardLines(g.stderr, "hour ")
+	if len(hours) != 2 {
+		t.Fatalf("the hourly lines are %q, want two", hours)
+	}
+	requireHourLine(t, hours[0], start, atKill, highAt, low, counterHigh, counterLow, agent)
+	requireHourLine(t, hours[1], start.Add(time.Hour), nextHigh, nextHighAt, nextLow, nextLater, nextFirst, agent)
+}
 
 func scanUntilCredited(rig *guardRig, reading, step, mark uint64, pid int) (uint64, time.Time) {
 	rig.t.Helper()
@@ -416,7 +571,7 @@ func argumentParts(args []string) []string {
 	return parts
 }
 
-func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuffer) map[string]int {
+func controllerHelperPids(t *testing.T, dir string, agent int, log *lockedBuffer) map[string]int {
 	t.Helper()
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		_, err := os.Stat(filepath.Join(dir, "ready"))
@@ -438,10 +593,8 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 		t.Fatalf("pid %d has the children %v, want one with the argument %q", parent, children, argument)
 		return 0
 	}
-	shim := childWith(roleInit, shimArgument)
-	agent := childWith(shim, "--mode")
 	return map[string]int{
-		"shim": shim, "agent": agent, "eval": childWith(agent, ompEvalKernel),
+		"eval":   childWith(agent, ompEvalKernel),
 		"python": childWith(agent, filepath.Join(dir, "kernel.py")), "shell": childWith(agent, "/bin/sh"),
 	}
 }
@@ -450,8 +603,6 @@ func controllerGuardHelper() {
 	part := os.Getenv(controllerGuardEnv)
 	var err error
 	switch part {
-	case "shim":
-		err = controllerGuardShim()
 	case "agent":
 		err = controllerGuardAgent()
 	case "eval":
@@ -463,20 +614,6 @@ func controllerGuardHelper() {
 		fmt.Fprintf(os.Stderr, "controller guard test %s: %v\n", part, err)
 		os.Exit(1)
 	}
-}
-
-func controllerGuardShim() error {
-	agent := exec.Command(os.Getenv(controllerGuardAgentEnv), "--mode", "rpc", controllerGuardSecret)
-	agent.Env = append(os.Environ(), controllerGuardEnv+"=agent")
-	agent.Stderr = os.Stderr
-	if _, err := agent.StdinPipe(); err != nil {
-		return err
-	}
-	if err := agent.Start(); err != nil {
-		return err
-	}
-	_ = agent.Wait()
-	return nil
 }
 
 func controllerGuardAgent() error {

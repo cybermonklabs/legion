@@ -176,13 +176,9 @@ func TestASpawnInPlaceOfARefusedResumeInstallsThePairIntoTheKeptPod(t *testing.T
 			}
 			argv := startSent(t, g, 2).Argv
 			agent := argv[slices.Index(argv, "--")+1:]
-			envoy, legion := pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(claim.RoleTester)), 2))
-			installed := agent[0] == "/bin/sh" && slices.Contains(agent, envoy) && slices.Contains(agent, legion)
+			installed := agent[0] == "/bin/sh" && strings.Contains(agent[2], rolestart.PluginGenDir(launcher.RoleStateHome(string(claim.RoleTester)), 2))
 			if installed != tc.installing {
 				t.Errorf("the Spawn's agent command is %q; want the install of the pair %t", agent, tc.installing)
-			}
-			if !tc.installing && (!slices.Contains(agent, envoyPlugin) || !slices.Contains(agent, legionPlugin)) {
-				t.Errorf("the plain Spawn's agent command %q names no image root", agent)
 			}
 		})
 	}

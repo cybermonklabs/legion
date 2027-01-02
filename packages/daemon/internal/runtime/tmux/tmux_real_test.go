@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -35,9 +34,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -60,14 +59,10 @@ var (
 	standinOnce   sync.Once
 	standinDir    string
 	standinLegion string
-	standinOMP    string
 	standinErr    error
 )
 
-const (
-	standinLegionRunfile = "LEGION_TEST_STANDIN_LEGION"
-	standinOMPRunfile    = "LEGION_TEST_STANDIN_OMP"
-)
+const standinLegionRunfile = "LEGION_TEST_STANDIN_LEGION"
 
 func TestMain(m *testing.M) {
 	if startedAsTheAgentProgram() {
@@ -99,39 +94,30 @@ func requireTmux(t *testing.T) string {
 	return path
 }
 
-func standins(t *testing.T) (legion, omp string) {
+func compiledLegion(t *testing.T) string {
 	t.Helper()
 	standinOnce.Do(func() {
 		if root := os.Getenv("TEST_SRCDIR"); root != "" {
-			if standinLegion, standinErr = bazelStandin(root, standinLegionRunfile); standinErr != nil {
-				return
-			}
-			standinOMP, standinErr = bazelStandin(root, standinOMPRunfile)
+			standinLegion, standinErr = bazelStandin(root, standinLegionRunfile)
 			return
 		}
 		if standinDir, standinErr = os.MkdirTemp("", "lgt-bin"); standinErr != nil {
 			return
 		}
-		for name, source := range map[string]string{"legion": "github.com/sjawhar/legion/daemon/cmd/legion", "omp": "testdata/omp-standin.go"} {
-			args := []string{"build", "-o", filepath.Join(standinDir, name)}
-			if name == "legion" {
-				args = append(args, "-ldflags", leakguardtest.NoNetworkLinked)
-			}
-			build := exec.Command("go", append(args, source)...)
-			if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
-				return
-			}
-			if _, err := testgo.Output(build); err != nil {
-				standinErr = fmt.Errorf("build %s: %v", source, err)
-				return
-			}
+		standinLegion = filepath.Join(standinDir, "legion")
+		const source = "github.com/sjawhar/legion/daemon/cmd/legion"
+		build := exec.Command("go", "build", "-o", standinLegion, "-ldflags", leakguardtest.NoNetworkLinked, source)
+		if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
+			return
 		}
-		standinLegion, standinOMP = filepath.Join(standinDir, "legion"), filepath.Join(standinDir, "omp")
+		if _, err := testgo.Output(build); err != nil {
+			standinErr = fmt.Errorf("build %s: %v", source, err)
+		}
 	})
 	if standinErr != nil {
 		t.Fatal(standinErr)
 	}
-	return standinLegion, standinOMP
+	return standinLegion
 }
 
 func bazelStandin(root, variable string) (string, error) {
@@ -180,54 +166,13 @@ type bootClaim struct {
 }
 
 type fakeDaemon struct {
-	server    *httptest.Server
-	mu        sync.Mutex
-	claims    map[string]bootClaim
-	registers []registered
-	readies   []claim.ReadyRequest
-}
-
-type registered struct {
-	claim.RegisterRequest
-	secret string
+	server *httptest.Server
+	mu     sync.Mutex
+	claims map[string]bootClaim
 }
 
 func newFakeDaemon() *fakeDaemon {
-	d := &fakeDaemon{claims: map[string]bootClaim{}}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /legion/v1/claims/register", func(w http.ResponseWriter, req *http.Request) {
-		var body claim.RegisterRequest
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		c, ok := d.resolve(body.BootToken)
-		if !ok {
-			w.WriteHeader(claim.InvalidBootToken.Status)
-			_ = json.NewEncoder(w).Encode(claim.InvalidBootToken)
-			return
-		}
-		d.mu.Lock()
-		secret := fmt.Sprintf("capability-%d", len(d.registers)+1)
-		d.registers = append(d.registers, registered{RegisterRequest: body, secret: secret})
-		d.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(claim.RegisterResponse{
-			ClaimToken: c.token, Tree: c.tree, Issue: c.issue, Role: c.role, Generation: c.generation, Secret: secret,
-		})
-	})
-	mux.HandleFunc("POST /legion/v1/claims/ready", func(w http.ResponseWriter, req *http.Request) {
-		var body claim.ReadyRequest
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		d.mu.Lock()
-		d.readies = append(d.readies, body)
-		d.mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
-	})
-	d.server = httptest.NewServer(mux)
-	return d
+	return &fakeDaemon{claims: map[string]bootClaim{}, server: httptest.NewServer(http.NotFoundHandler())}
 }
 
 func (d *fakeDaemon) resolve(bootToken string) (bootClaim, bool) {
@@ -237,254 +182,6 @@ func (d *fakeDaemon) resolve(bootToken string) (bootClaim, bool) {
 	return c, ok
 }
 
-func (d *fakeDaemon) awaitReady(t *testing.T, bootToken string) claim.RegisterRequest {
-	t.Helper()
-	return testwait.Until(t, "the agent to register and declare ready", func() (claim.RegisterRequest, bool) {
-		return d.readyRegistration(bootToken)
-	})
-}
-
-func (d *fakeDaemon) readyRegistration(bootToken string) (claim.RegisterRequest, bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, r := range d.registers {
-		if r.BootToken != bootToken {
-			continue
-		}
-		for _, ready := range d.readies {
-			if ready.Secret == r.secret && ready.SessionID == r.SessionID {
-				return r.RegisterRequest, true
-			}
-		}
-	}
-	return claim.RegisterRequest{}, false
-}
-
-type streamStub struct {
-	listener      net.Listener
-	daemon        *fakeDaemon
-	mu            sync.Mutex
-	conns         map[claim.Token]*stubConn
-	registrations uint64
-}
-
-var _ runtime.Conns = (*streamStub)(nil)
-
-func newStreamStub(t *testing.T, path string, daemon *fakeDaemon) *streamStub {
-	t.Helper()
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &streamStub{listener: listener, daemon: daemon, conns: map[claim.Token]*stubConn{}}
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go s.admit(conn)
-		}
-	}()
-	return s
-}
-
-func (s *streamStub) admit(conn net.Conn) {
-	reader := shimwire.NewReader(conn)
-	line, err := reader.ReadLine()
-	if err != nil {
-		conn.Close()
-		return
-	}
-	frame, err := shimwire.Decode(line)
-	hello, ok := frame.(shimwire.Hello2)
-	if err != nil || !ok {
-		conn.Close()
-		return
-	}
-	c, ok := s.daemon.resolve(hello.BootToken)
-	if !ok {
-		conn.Close()
-		return
-	}
-	stub := &stubConn{
-		writer:  shimwire.NewWriter(conn),
-		pending: map[string]chan shimwire.Response{},
-		events:  make(chan string, 64),
-		done:    make(chan struct{}),
-	}
-	if err := stub.writer.WriteFrame(shimwire.HelloAck{}); err != nil {
-		conn.Close()
-		return
-	}
-	s.mu.Lock()
-	s.registrations++
-	stub.seq = s.registrations
-	s.conns[c.token] = stub
-	s.mu.Unlock()
-	stub.read(reader)
-	conn.Close()
-	s.mu.Lock()
-	if s.conns[c.token] == stub {
-		delete(s.conns, c.token)
-	}
-	s.mu.Unlock()
-}
-
-func (s *streamStub) Conn(token claim.Token) (runtime.Conn, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	conn, ok := s.conns[token]
-	return conn, ok
-}
-
-func (s *streamStub) await(t *testing.T, token claim.Token) *stubConn {
-	t.Helper()
-	var conn *stubConn
-	testwait.Eventually(t, "the shim of "+string(token)+" to connect", func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		c, ok := s.conns[token]
-		if ok {
-			select {
-			case <-c.done:
-				return false
-			default:
-				conn = c
-				return true
-			}
-		}
-		return false
-	})
-	return conn
-}
-
-type stubConn struct {
-	seq           uint64
-	writer        *shimwire.Writer
-	mu            sync.Mutex
-	pending       map[string]chan shimwire.Response
-	next          int
-	events        chan string
-	done          chan struct{}
-	shutdowns     atomic.Int32
-	holdShutdowns atomic.Bool
-}
-
-func (c *stubConn) read(reader *shimwire.Reader) {
-	defer close(c.done)
-	for {
-		line, err := reader.ReadLine()
-		if err != nil {
-			return
-		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			return
-		}
-		switch f := frame.(type) {
-		case shimwire.Response:
-			c.mu.Lock()
-			ch := c.pending[f.ID]
-			delete(c.pending, f.ID)
-			c.mu.Unlock()
-			if ch != nil {
-				ch <- f
-			}
-		default:
-			select {
-			case c.events <- frame.FrameType():
-			default:
-			}
-		}
-	}
-}
-
-func (c *stubConn) request(ctx context.Context, build func(id string) shimwire.Frame) (shimwire.Response, error) {
-	c.mu.Lock()
-	c.next++
-	id := "req-" + strconv.Itoa(c.next)
-	ch := make(chan shimwire.Response, 1)
-	c.pending[id] = ch
-	c.mu.Unlock()
-	if err := c.writer.WriteFrame(build(id)); err != nil {
-		return shimwire.Response{}, err
-	}
-	select {
-	case resp := <-ch:
-		if !resp.Success {
-			return resp, errors.New(resp.Error)
-		}
-		return resp, nil
-	case <-c.done:
-		return shimwire.Response{}, errors.New("connection closed")
-	case <-ctx.Done():
-		return shimwire.Response{}, ctx.Err()
-	}
-}
-
-func (c *stubConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	_, err := c.request(ctx, func(id string) shimwire.Frame {
-		return shimwire.Prompt{ID: id, DeliveryID: send.Delivery, Message: message}
-	})
-	return err
-}
-
-func (c *stubConn) GetState(ctx context.Context) (runtime.ConnState, error) {
-	resp, err := c.request(ctx, func(id string) shimwire.Frame { return shimwire.GetState{ID: id} })
-	if err != nil {
-		return runtime.ConnState{}, err
-	}
-	var data shimwire.StateData
-	if err := json.Unmarshal(resp.Data, &data); err != nil || data.IsStreaming == nil {
-		return runtime.ConnState{}, fmt.Errorf("get_state answered %s", resp.Data)
-	}
-	return runtime.ConnState{IsStreaming: *data.IsStreaming}, nil
-}
-
-func (c *stubConn) Shutdown(context.Context) error {
-	c.shutdowns.Add(1)
-	if c.holdShutdowns.Load() {
-		return nil
-	}
-	return c.writer.WriteFrame(shimwire.Shutdown{})
-}
-
-func (c *stubConn) Sequence() uint64 { return c.seq }
-
-func (c *stubConn) Compact(context.Context, string, time.Duration) error {
-	return errors.New("the stream stub does not compact sessions")
-}
-
-func (c *stubConn) ReadUnpushed(context.Context, runtime.UnpushedRead, time.Duration) (runtime.UnpushedWork, error) {
-	return runtime.UnpushedWork{}, errors.New("the stream stub reads no workspace")
-}
-
-func (c *stubConn) WorkspaceWork(context.Context, string, time.Duration, []string) (runtime.WorkspaceWork, error) {
-	return runtime.WorkspaceWork{}, errors.New("the stream stub reads no workspace")
-}
-
-func (c *stubConn) AgentSecretsEnrollment(context.Context, string) error {
-	return errors.New("the stream stub does not enroll agent secrets")
-}
-
-func (c *stubConn) AgentSecretsToken(context.Context) (string, error) {
-	return "", errors.New("the stream stub reads no projected token")
-}
-
-func (c *stubConn) ModelTotals(context.Context) (runtime.LaunchTotals, error) {
-	return runtime.LaunchTotals{}, errors.New("the stream stub reads no model totals")
-}
-
-func (c *stubConn) awaitEvent(t *testing.T, want string) {
-	t.Helper()
-	for {
-		if got := testwait.Receive(t, "an "+want+" frame", c.events); got == want {
-			return
-		}
-	}
-}
-
 type rig struct {
 	t            *testing.T
 	clock        *clocktest.Fake
@@ -492,12 +189,13 @@ type rig struct {
 	stateDir     string
 	rolePrompt   string
 	instructions string
-	legion, omp  string
+	legion       string
 	project      string
 	tmuxPath     string
 	environ      []string
 	daemon       *fakeDaemon
-	stream       *streamStub
+	runs         *paneRuns
+	listener     *stream.Listener
 	rt           *Runtime
 	argvMu       sync.Mutex
 	argvs        [][]string
@@ -508,7 +206,7 @@ const rigShell = "/bin/sh"
 func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 	t.Helper()
 	r := &rig{t: t, clock: clocktest.New(time.Now()), tmuxPath: requireTmux(t)}
-	r.legion, r.omp = standins(t)
+	r.legion = compiledLegion(t)
 	r.project = "t" + randomHex(t, 4)
 	dir := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), "legion-"+r.project))
 	r.dir = dir
@@ -535,15 +233,21 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 			r.environ = append(r.environ, entry)
 		}
 	}
-	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "SHELL="+rigShell, "LEGION_STANDIN_PLUGIN_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion()))
+	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "SHELL="+rigShell)
 	watchdog := armOrphanWatchdog(t, r.tmuxPath, "legion-"+r.project, r.environ)
 	r.daemon = newFakeDaemon()
-	r.stream = newStreamStub(t, filepath.Join(dir, "stream.sock"), r.daemon)
+	r.runs = &paneRuns{ordered: map[claim.Token]string{}, told: map[claim.Token]shimwire.LauncherChild{}}
+	serving, hangUp := context.WithCancel(context.Background())
+	listener, err := stream.Listen(serving, "unix://"+filepath.Join(dir, "stream.sock"), stream.Options{RPCTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.listener = listener
 	r.rt = r.newRuntime(adjust...)
 	t.Cleanup(func() {
 		_, _ = r.tmux("kill-server")
 		_ = watchdog.Process.Kill()
-		r.stream.listener.Close()
+		hangUp()
 		r.daemon.server.Close()
 	})
 	return r
@@ -559,7 +263,8 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		DaemonURL:            r.daemon.server.URL,
 		EnvoyURL:             "http://127.0.0.1:9020",
 		NatsURLs:             []string{"nats://127.0.0.1:4222"},
-		Launchers:            ompOnly(shellprefix.Word(r.omp)),
+		AgentRuns:            r.runs,
+		Launchers:            map[runtime.Backend]Launcher{runtime.BackendClaude: scriptedClaude(r.t, r.dir)},
 		StopGrace:            5 * time.Second,
 		ProbeInterval:        30 * time.Second,
 		Clock:                r.clock,
@@ -586,7 +291,47 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		r.argvMu.Unlock()
 		return run(ctx, argv)
 	}
+	r.listener.SetLauncherResolver(rt.LauncherResolver(func(bootToken string) (claim.Token, uint64, bool, bool, error) {
+		c, known := r.daemon.resolve(bootToken)
+		return c.token, c.generation, false, known, nil
+	}))
 	return rt
+}
+
+// scriptedClaude starts the scripted agent as Claude Code. prefix is a command that starts the rest of its line.
+func scriptedClaude(t *testing.T, dir string, prefix ...string) Launcher {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewClaudeLauncher(ClaudeLaunch{Binary: "/bin/true", PluginDir: dir, Bun: "/bin/true",
+		Adapter: append(slices.Clone(prefix), self, agentProgramArgument), SkillInstaller: "/bin/true"})
+}
+
+// awaitAgent is the conversation that the scripted agent of a claim opened.
+func (r *rig) awaitAgent(t *testing.T, token claim.Token) string {
+	t.Helper()
+	return testwait.Until(t, "the conversation of "+string(token), func() (string, bool) { return r.runs.conversation(token) })
+}
+
+func agentPid(t *testing.T, loc runtime.Locator) int {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return descendant(t, panePid(t, loc), filepath.Base(self))
+}
+
+// ofGeneration is spec as the start of a later generation of its claim.
+func (r *rig) ofGeneration(spec runtime.SpawnSpec, generation uint64) runtime.SpawnSpec {
+	r.daemon.mu.Lock()
+	defer r.daemon.mu.Unlock()
+	boot := r.daemon.claims[spec.BootToken]
+	spec.Generation, boot.generation = generation, generation
+	r.daemon.claims[spec.BootToken] = boot
+	return spec
 }
 
 func (r *rig) recorded() [][]string {
@@ -629,7 +374,8 @@ func (r *rig) spec(tree, issue string, role claim.Role) runtime.SpawnSpec {
 	r.daemon.claims[bootToken] = bootClaim{token: claim.Token(token), tree: tree, issue: issue, role: role, generation: 1}
 	r.daemon.mu.Unlock()
 	return runtime.SpawnSpec{
-		Claim:      claim.Token(token),
+		Claim:   claim.Token(token),
+		Backend: runtime.BackendClaude, AgentProgram: shimwire.AgentProgramClaudeCode, Model: agentruntest.Model,
 		Project:    r.project,
 		Tree:       tree,
 		Issue:      issue,
@@ -801,251 +547,20 @@ func panePid(t *testing.T, loc runtime.Locator) int {
 	return inc.pid
 }
 
-type taskScopePeerFixture struct {
-	*stubConn
-	pid        int
-	generation uint64
-	ended      bool
-}
-
-func (c *taskScopePeerFixture) TaskScopePeer() (int, uint64, error) {
-	return c.pid, c.generation, nil
-}
-
-func (c *taskScopePeerFixture) TaskScopeEnded(context.Context) bool {
-	return c.ended
-}
-
-type taskScopeTestConns func(claim.Token) (runtime.Conn, bool)
-
-func (f taskScopeTestConns) Conn(token claim.Token) (runtime.Conn, bool) {
-	return f(token)
-}
-
-func TestRealTmuxTaskScopeStopRequiresTheExactPeerAndEnd(t *testing.T) {
-	t.Parallel()
-	r := newRig(t)
-	ctx := testwait.Context(t)
-	spec := r.spec("LEGION-20", "LEGION-20", claim.RoleImplementer)
-	spec.Generation = 17
-	loc, err := r.rt.Spawn(ctx, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := r.stream.await(t, loc.Claim)
-	conn.holdShutdowns.Store(true)
-	_, inc, err := r.rt.paneOf(loc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, _, err := r.rt.paneShim(inc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	peer := &taskScopePeerFixture{stubConn: conn, pid: pid, generation: spec.Generation}
-	rt := r.newRuntime(func(o *Options) {
-		o.Conns = taskScopeTestConns(func(token claim.Token) (runtime.Conn, bool) {
-			return peer, token == loc.Claim
-		})
-	})
-	if err := rt.StopTaskScope(ctx, loc, spec.Generation+1); err == nil || conn.shutdowns.Load() != 0 {
-		t.Fatalf("a different generation requested shutdown or proved end: %v", err)
-	}
-	peer.pid = os.Getpid()
-	if err := rt.StopTaskScope(ctx, loc, spec.Generation); err == nil || conn.shutdowns.Load() != 0 {
-		t.Fatalf("a different shim requested shutdown or proved end: %v", err)
-	}
-	peer.pid = pid
-	if err := rt.StopTaskScope(ctx, loc, spec.Generation); err == nil || conn.shutdowns.Load() != 1 {
-		t.Fatalf("shutdown without the end frame wrote no request or proved end: %v", err)
-	}
-	peer.ended = true
-	if err := rt.StopTaskScope(ctx, loc, spec.Generation); err != nil {
-		t.Fatalf("the exact peer's end frame did not settle the stop: %v", err)
-	}
-}
-
-// TestRealTmuxShimWithoutKernelChildrenLists runs both processes under one Unix
-// account. TestPaneShimCallersFindTheChildWithoutKernelLists tests the choice of
-// UID when the wrapper and shim belong to different users.
-func TestRealTmuxShimWithoutKernelChildrenLists(t *testing.T) {
-	t.Parallel()
-	if _, err := os.ReadFile("/proc/self/stat"); errors.Is(err, fs.ErrNotExist) {
-		t.Skipf("this test requires Linux process information in /proc: %v", err)
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	requireMissingThreadChildren(t, os.Getpid())
-	r := newRig(t)
-	ctx := testwait.Context(t)
-	spec := r.spec("LEGION-20", "LEGION-20", claim.RoleImplementer)
-	addr := "unix://" + filepath.Join(r.dir, "peer.sock")
-	listenCtx, cancel := context.WithCancel(ctx)
-	t.Cleanup(cancel)
-	listener, err := stream.Listen(listenCtx, addr, stream.Options{RPCTimeout: testwait.Remaining(t), Log: quietLog()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	account := thisAccount(t)
-	rt := r.newRuntime(func(o *Options) {
-		o.Conns = listener
-		o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, "/usr/bin/sudo")
-	})
-	tokenFile := filepath.Join(r.dir, "peer-boot-token")
-	if err := os.WriteFile(tokenFile, []byte(spec.BootToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	args := []string{r.legion, "worker-shim", "--connect", addr, "--boot-token-file", tokenFile, "--", r.omp, "--mode", "rpc"}
-	for i, arg := range args {
-		args[i] = shellprefix.Word(arg)
-	}
-	wrapper := strings.Join(args, " ") + "; :"
-	ids := r.mustTmux("-f", "/dev/null", "new-session", "-d", "-s", rt.Socket(), "-c", r.dir,
-		"-e", "LEGION_BOOT_TOKEN_FILE="+tokenFile, "-e", "LEGION_DAEMON_URL="+r.daemon.server.URL,
-		"-P", "-F", "#{window_id}\t#{pane_id}\t#{pane_pid}", "/bin/sh", "-c", wrapper)
-	fields := strings.Fields(ids)
-	if len(fields) != 3 {
-		t.Fatalf("tmux reported %q, want window, pane and PID", ids)
-	}
-	panePID, err := strconv.Atoi(fields[2])
-	if err != nil {
-		t.Fatalf("parse pane PID from %q: %v", ids, err)
-	}
-	requireMissingThreadChildren(t, panePID)
-	ticks, alive, err := rt.startTicks(panePID)
-	if err != nil || !alive {
-		t.Fatalf("read pane PID %d start time: alive=%t, %v", panePID, alive, err)
-	}
-	loc := runtime.Locator{
-		Runtime: runtime.RuntimeTmux, Claim: spec.Claim, Incarnation: fmt.Sprintf("%d:%d", panePID, ticks),
-		Tmux: &runtime.TmuxLocator{Window: fields[0], Pane: fields[1]},
-	}
-	conn, err := listener.Await(ctx, spec.Claim)
-	if err != nil {
-		out, _ := r.tmux("capture-pane", "-pt", fields[1])
-		t.Fatalf("wait for worker-shim Unix stream: %v\npane output:\n%s", err, out)
-	}
-	peer, ok := conn.(runtime.TaskScopeConn)
-	if !ok {
-		t.Fatal("worker connection has no process witness")
-	}
-	shimPID, generation, err := peer.TaskScopePeer()
-	if err != nil || shimPID <= 0 || shimPID == panePID || generation != spec.Generation {
-		t.Fatalf("Unix peer = PID %d, generation %d, %v, want a shim distinct from wrapper PID %d at generation %d", shimPID, generation, err, panePID, spec.Generation)
-	}
-	shimStat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", shimPID))
-	if err != nil {
-		t.Fatalf("read Unix peer stat: %v", err)
-	}
-	_, parent, err := parseProcStatCommAndParent(string(shimStat))
-	if err != nil || parent != panePID {
-		t.Fatalf("Unix peer PID %d parent = %d, %v, want tmux wrapper PID %d", shimPID, parent, err, panePID)
-	}
-	binary, err := os.Stat(r.legion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shimExe, err := os.Stat(fmt.Sprintf("/proc/%d/exe", shimPID))
-	if err != nil || !os.SameFile(binary, shimExe) {
-		t.Fatalf("Unix peer PID %d does not execute the built legion binary %s: %v", shimPID, r.legion, err)
-	}
-	t.Logf("tmux pane %s has wrapper PID %d and worker-shim peer PID %d", fields[1], panePID, shimPID)
-
-	t.Run("retained pane", func(t *testing.T) {
-		if err := rt.ReconcileOrphans(ctx, []runtime.Known{{Claim: spec.Claim, Locator: &loc}}, 0); err != nil {
-			t.Fatalf("reconcile retained pane: %v", err)
-		}
-		if err := rt.CheckPaneUserHello(spec.Claim); err != nil {
-			t.Errorf("retained pane refused its hello: %v", err)
-		}
-		if obs := probe(t, rt, loc); obs.Kind != runtime.Alive || obs.Displaced {
-			t.Errorf("retained pane probe = %+v, want alive", obs)
-		}
-	})
-	t.Run("task scope peer", func(t *testing.T) {
-		if err := rt.TrackTaskScope(ctx, loc, spec.Generation); err != nil {
-			t.Errorf("track the real Unix peer PID %d: %v", shimPID, err)
-		}
-		for _, wrongPID := range []int{panePID, os.Getpid()} {
-			if err := rt.VerifyTaskScopePeer(ctx, loc, wrongPID); err == nil || !strings.Contains(err.Error(), "another process") {
-				t.Errorf("verify PID %d = %v, want a different-process refusal", wrongPID, err)
-			}
-		}
-	})
-}
-
-func requireMissingThreadChildren(t *testing.T, pid int) {
-	t.Helper()
-	taskDir := fmt.Sprintf("/proc/%d/task", pid)
-	threads, err := os.ReadDir(taskDir)
-	if err != nil || len(threads) == 0 {
-		t.Fatalf("enumerate threads of PID %d: %d threads, %v", pid, len(threads), err)
-	}
-	for _, thread := range threads {
-		path := filepath.Join(taskDir, thread.Name(), "children")
-		_, err := os.Stat(path)
-		switch {
-		case err == nil:
-			t.Skipf("kernel provides %s; this test requires absent thread children lists", path)
-		case !errors.Is(err, fs.ErrNotExist):
-			t.Fatalf("check thread children file %s: %v", path, err)
-		}
-	}
-}
-
 func TestRealTmuxReleaseStopsDetachedWriter(t *testing.T) {
 	t.Parallel()
-	setsid, err := exec.LookPath("setsid")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	writes := filepath.Join(dir, "writes")
-	pidFile := filepath.Join(dir, "pid")
-	script := shellprefix.Word(setsid) + " /bin/sh -c " + shellprefix.Word(
-		`trap '' HUP TERM; echo "$$" >"$1"; while :; do date +%s%N >>"$2"; sleep 0.05; done`) +
-		" sh " + shellprefix.Word(pidFile) + " " + shellprefix.Word(writes) +
-		" </dev/null >/dev/null 2>&1 & exec /bin/sleep 60"
-	r := newRig(t, func(o *Options) {
-		o.Launchers = ompOnly(shellprefix.Word("/bin/sh") + " -c " + shellprefix.Word(script) + " sh")
-	})
+	l := newLauncherPaneRig(t)
 	ctx := testwait.Context(t)
-	loc, err := r.rt.Spawn(ctx, r.spec("LEGION-20", "LEGION-20", claim.RoleArchitect))
+	spec := l.agentSpecOf("LEGION-20", claim.RoleArchitect)
+	loc, err := l.rt.Spawn(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.stream.await(t, loc.Claim)
-	writer := testwait.Until(t, "detached process to publish its pid", paced(costlyPace, func() (int, bool) {
-		data, _ := os.ReadFile(pidFile)
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-		return pid, pid > 1
-	}))
-	t.Cleanup(func() { _ = syscall.Kill(-writer, syscall.SIGKILL) })
-	writing := func() (int, bool) {
-		raw, _ := os.ReadFile(writes)
-		lines := strings.Count(string(raw), "\n")
-		return lines, lines >= 2
-	}
-	testwait.Until(t, "the detached writer to write repeatedly before release", paced(costlyPace, writing))
-	if err := r.rt.Release(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}); err != nil {
+	job, lines := l.writer(t, spec)
+	if err := l.rt.Release(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}); err != nil {
 		t.Fatal(err)
 	}
-	awaitGone(t, r.rt, loc, "release")
-	after, _ := writing()
-	limit := time.NewTimer(350 * time.Millisecond)
-	defer limit.Stop()
-	tick := time.NewTicker(costlyPace)
-	defer tick.Stop()
-	for {
-		select {
-		case <-tick.C:
-			if now, _ := writing(); now > after {
-				t.Fatalf("detached writer appended %d lines after release returned and the pane was gone", now-after)
-			}
-		case <-limit.C:
-			return
-		}
-	}
+	l.wantNoWork(t, loc, job, lines)
 }
 
 func procCmdline(pid int) []string {
@@ -1106,30 +621,6 @@ func descendant(t *testing.T, root int, name string) int {
 	return found
 }
 
-func readReport(t *testing.T, workspace string, pid int) map[string]any {
-	t.Helper()
-	path := filepath.Join(workspace, fmt.Sprintf("standin-%d.json", pid))
-	type reading struct {
-		Report map[string]any
-		Err    string
-	}
-	got := testwait.Until(t, fmt.Sprintf("the stand-in's report at %s, naming pid %d", path, pid), func() (reading, bool) {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return reading{Err: err.Error()}, false
-		}
-		var report map[string]any
-		if err := json.Unmarshal(raw, &report); err != nil {
-			return reading{Err: fmt.Sprintf("%d bytes that do not parse: %v", len(raw), err)}, false
-		}
-		if named, ok := report["pid"].(float64); !ok || int(named) != pid {
-			return reading{Report: report, Err: fmt.Sprintf("the report names pid %v", report["pid"])}, false
-		}
-		return reading{Report: report}, true
-	})
-	return got.Report
-}
-
 func awaitSweepReport(t *testing.T, what string, observations <-chan runtime.Observation) runtime.Observation {
 	t.Helper()
 	type read struct {
@@ -1162,11 +653,6 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
-	reviewerDir, err := WorkspaceDir(r.stateDir, spec.Repository, spec.Issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	loc, err := r.rt.Spawn(ctx, spec)
 	if err != nil {
 		t.Fatalf("Spawn: %v", err)
@@ -1174,26 +660,16 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	if err := loc.Validate(); err != nil || loc.Runtime != runtime.RuntimeTmux || loc.Claim != spec.Claim {
 		t.Fatalf("Spawn returned %+v (%v)", loc, err)
 	}
-	registration := r.daemon.awaitReady(t, spec.BootToken)
+	conversation := r.awaitAgent(t, spec.Claim)
 	if obs := probe(t, r.rt, loc); obs.Kind != runtime.Alive {
 		t.Fatalf("Probe after spawn = %+v, want alive", obs)
 	}
 
-	conn := r.stream.await(t, spec.Claim)
-	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "hello"); err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
-	conn.awaitEvent(t, shimwire.TypeAgentStart)
-	if state, err := conn.GetState(ctx); err != nil || state.IsStreaming {
-		t.Fatalf("GetState = (%+v, %v)", state, err)
-	}
-
 	pid := panePid(t, loc)
-	if argv := procCmdline(pid); len(argv) < 2 || filepath.Base(argv[0]) != "legion" || argv[1] != "worker-shim" {
-		t.Errorf("the pane's process is %q, want the shim the pane's shell exec'd", argv)
+	if argv := procCmdline(pid); len(argv) < 3 || filepath.Base(argv[0]) != "legion" || argv[1] != "pane-host" || argv[2] != "launcher" {
+		t.Errorf("the pane's process is %q, want the launcher the pane's shell exec'd", argv)
 	}
-	omp := descendant(t, pid, "omp")
-	env := procEnviron(t, omp)
+	env := procEnviron(t, agentPid(t, loc))
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
 		"PATH":                   filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
@@ -1220,12 +696,12 @@ func TestRealTmuxLifecycle(t *testing.T) {
 		"NATS_NKEY_SEED_FILE":    filepath.Join(secrets, string(spec.Claim)+"-nats_nkey_seed"),
 	} {
 		if env[name] != want {
-			t.Errorf("OMP's %s = %q, want %q", name, env[name], want)
+			t.Errorf("the agent's %s = %q, want %q", name, env[name], want)
 		}
 	}
 	for name, value := range env {
 		if value == spec.BootToken || value == spec.Secrets["ENVOY_TOKEN"] || strings.Contains(value, spec.Secrets["NATS_NKEY_SEED"]) {
-			t.Errorf("OMP's %s carries a secret's value", name)
+			t.Errorf("the agent's %s carries a secret's value", name)
 		}
 	}
 	for pointer, want := range map[string]string{
@@ -1270,31 +746,21 @@ func TestRealTmuxLifecycle(t *testing.T) {
 		}
 	}
 
-	report := readReport(t, reviewerDir, omp)
-	args, _ := report["systemPromptArgs"].([]any)
-	if promptFile := filepath.Join(r.stateDir, "secrets", string(spec.Claim)+"-system-prompt.md"); len(args) != 1 || args[0] != promptFile {
-		t.Errorf("OMP's --append-system-prompt values = %q, want exactly one: the claim's prompt file %s", args, promptFile)
-	}
-	prompts, _ := report["systemPrompt"].([]any)
+	promptFile := filepath.Join(r.stateDir, "secrets", string(spec.Claim)+"-system-prompt.md")
 	want := "You are the stand-in tester.\n\n" + spec.Prompt.Addressing + "\n\n# Deployment instructions (demo)\n\nRun the checks."
-	if len(prompts) != 1 || prompts[0] != want {
-		t.Errorf("OMP's system prompt texts = %q, want exactly one: %q", prompts, want)
+	if text, err := os.ReadFile(promptFile); err != nil || string(text) != want {
+		t.Errorf("the text of the role in %s is %q (%v), want %q", promptFile, text, err, want)
 	}
-	if report["mode"] != "rpc" || report["resumed"] != false {
-		t.Errorf("OMP ran with mode %v resumed %v, want rpc and fresh", report["mode"], report["resumed"])
-	}
+	(&agentruntest.Agent{ConfigDir: ClaudeConfigDir(r.stateDir, spec.Claim)}).Put(conversation, "a message")
 
-	before := len(r.recorded())
 	if err := r.rt.Stop(ctx, loc); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if hasKillPane(r.recorded()[before:]) {
-		t.Errorf("a graceful stop killed the pane")
-	}
 	awaitGone(t, r.rt, loc, "suspend")
 
-	resumed := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
-	resumed.ResumeSessionFile = registration.OmpSessionFile
+	r.runs.forget()
+	resumed := r.ofGeneration(r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer), 2)
+	resumed.ResumeSession = conversation
 	loc2, err := r.rt.Resume(ctx, &loc, resumed)
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
@@ -1302,35 +768,15 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	if loc2.Incarnation == loc.Incarnation {
 		t.Errorf("Resume kept the old incarnation %s", loc.Incarnation)
 	}
-	if again := r.daemon.awaitReady(t, resumed.BootToken); again.SessionID != registration.SessionID {
-		t.Errorf("the resumed agent registered as session %s, want %s", again.SessionID, registration.SessionID)
+	if again := r.awaitAgent(t, spec.Claim); again != conversation {
+		t.Errorf("the resumed agent has the conversation %s, want %s", again, conversation)
 	}
-	if report := readReport(t, reviewerDir, descendant(t, panePid(t, loc2), "omp")); report["resumed"] != true {
-		t.Errorf("the resumed OMP was not started with --resume: %v", report["argv"])
-	}
-
-	conn2 := r.stream.await(t, spec.Claim)
-	if err := conn2.Prompt(ctx, runtime.NewSend("delivery-2"), "ignore SIGTERM"); err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
-	conn2.holdShutdowns.Store(true)
-	before = len(r.recorded())
-	const grace = 500 * time.Millisecond
-	impatient := r.newRuntime(func(o *Options) { o.StopGrace = grace })
-	released := make(chan error, 1)
-	go func() { released <- impatient.Release(ctx, runtime.Known{Claim: loc2.Claim, Locator: &loc2}) }()
-	if err := passDeadline(t, r.clock, r.clock.Now().Add(grace), fmt.Sprintf("the release's %s grace", grace), released); err != nil {
+	if err := r.rt.Release(ctx, runtime.Known{Claim: loc2.Claim, Locator: &loc2}); err != nil {
 		t.Fatalf("Release: %v", err)
-	}
-	if sent := conn2.shutdowns.Load(); sent != 1 {
-		t.Errorf("the release sent %d shutdown frames, want one before it killed the pane", sent)
-	}
-	if !hasKillPane(r.recorded()[before:]) {
-		t.Errorf("an agent that ignored its shutdown was not killed")
 	}
 	awaitGone(t, r.rt, loc2, "release")
 
-	before = len(r.recorded())
+	before := len(r.recorded())
 	if err := r.rt.Release(ctx, runtime.Known{Claim: loc2.Claim}); err != nil {
 		t.Fatalf("Release with no locator: %v", err)
 	}
@@ -1339,10 +785,10 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	}
 
 	missing := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
-	missing.ResumeSessionFile = filepath.Join(r.dir, "no-such-session.jsonl")
+	missing.ResumeSessionFile = filepath.Join(ClaudeConfigDir(r.stateDir, spec.Claim), "projects", "-work", claudelaunch.NewSessionID()+".jsonl")
 	before = len(r.recorded())
 	if _, err := r.rt.Resume(ctx, &loc2, missing); err == nil || !errors.Is(err, runtime.ErrSessionFileMissing) ||
-		!strings.Contains(err.Error(), "no OMP session at "+missing.ResumeSessionFile) {
+		!strings.Contains(err.Error(), missing.ResumeSessionFile) {
 		t.Errorf("Resume from a missing session file = %v, want it to name the session and wrap runtime.ErrSessionFileMissing", err)
 	}
 	for _, argv := range r.recorded()[before:] {
@@ -1567,7 +1013,8 @@ func TestRealTmuxSplitsIntoTheIssueWindow(t *testing.T) {
 	const grace = 300 * time.Millisecond
 	impatient := r.newRuntime(withMinting, func(o *Options) { o.StopGrace = grace })
 	resume := r.spec("LEGION-2", "LEGION-2", claim.RoleTester)
-	resume.ResumeSessionFile = r.rolePrompt
+	resume.ResumeSession = r.awaitAgent(t, tester.Claim)
+	(&agentruntest.Agent{ConfigDir: ClaudeConfigDir(r.stateDir, tester.Claim)}).Put(resume.ResumeSession, "a message")
 	resumed := make(chan error, 1)
 	go func() {
 		_, err := impatient.Resume(ctx, &tester, resume)
@@ -1784,11 +1231,11 @@ func TestRealTmuxReconcilesAWindowWhoseReportWasLost(t *testing.T) {
 	panes := func() string {
 		return r.mustTmux("list-panes", "-a", "-F", "#{pane_id}\t#{window_id}\t#{@legion_owner}\t#{pane_start_command}")
 	}
-	testwait.Until(t, "the unrecorded worker-shim pane to mark its window", paced(costlyPace, func() (string, bool) {
+	testwait.Until(t, "the unrecorded launcher's pane to mark its window", paced(costlyPace, func() (string, bool) {
 		listing := panes()
 		for _, line := range strings.Split(listing, "\n") {
 			fields := strings.SplitN(line, "\t", 4)
-			if len(fields) == 4 && fields[2] == r.rt.Socket() && strings.Contains(fields[3], "worker-shim") {
+			if len(fields) == 4 && fields[2] == r.rt.Socket() && strings.Contains(fields[3], "pane-host launcher") {
 				return listing, true
 			}
 		}
@@ -1800,7 +1247,7 @@ func TestRealTmuxReconcilesAWindowWhoseReportWasLost(t *testing.T) {
 	if err := r.rt.ReconcileOrphans(ctx, nil, 0); err != nil {
 		t.Fatalf("ReconcileOrphans: %v", err)
 	}
-	if listing := panes(); strings.Contains(listing, "worker-shim") {
+	if listing := panes(); strings.Contains(listing, "pane-host launcher") {
 		t.Fatalf("the lost-report worker pane survived reconciliation:\n%s", listing)
 	} else if !strings.Contains(listing, "sleep 3600") {
 		t.Fatalf("reconciliation reaped the unmarked private-server bootstrap pane too:\n%s", listing)
@@ -1816,7 +1263,7 @@ func TestRealTmuxReconcileOrphans(t *testing.T) {
 		t.Fatalf("Spawn: %v", err)
 	}
 	session := r.rt.Socket()
-	orphanPane := r.mustTmux("split-window", "-d", "-t", live.Tmux.Window, "-P", "-F", "#{pane_id}", "/bin/sh", "-c", "exec sleep 300 # legion worker-shim")
+	orphanPane := r.mustTmux("split-window", "-d", "-t", live.Tmux.Window, "-P", "-F", "#{pane_id}", "/bin/sh", "-c", "exec sleep 300 # legion pane-host launcher")
 	orphanWindow := r.mustTmux("new-window", "-d", "-t", session, "-P", "-F", "#{window_id}", "/bin/sh", "-c", "exec sleep 300")
 	r.mustTmux("set-option", "-w", "-t", orphanWindow, "@legion_owner", session)
 	humans := r.mustTmux("new-window", "-d", "-t", session, "-P", "-F", "#{window_id}", "sleep 300")
@@ -1834,7 +1281,7 @@ func TestRealTmuxReconcileOrphans(t *testing.T) {
 	}
 	listing := panes()
 	if strings.Contains(listing, orphanPane+" ") {
-		t.Errorf("the orphaned worker-shim pane %s survived:\n%s", orphanPane, listing)
+		t.Errorf("the orphaned launcher's pane %s survived:\n%s", orphanPane, listing)
 	}
 	if strings.Contains(listing, orphanWindow) {
 		t.Errorf("the orphaned marked window %s survived:\n%s", orphanWindow, listing)
@@ -1905,7 +1352,6 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	liveConn := r.stream.await(t, live.Claim)
 	bystander := strings.Fields(r.mustTmux("new-window", "-d", "-t", r.rt.Socket(), "-P", "-F", "#{window_id} #{pane_id} #{pane_pid}", "exec sleep 300"))
 	bystanderPid, _ := strconv.Atoi(bystander[2])
 	bystanderTicks, alive, err := r.rt.startTicks(bystanderPid)
@@ -1936,9 +1382,9 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 			detail: fmt.Sprintf("pane %s runs pid %d started at %d (recorded pid %d start %d)", live.Tmux.Pane, inc.pid, inc.ticks, inc.pid, inc.ticks+1),
 		},
 		{
-			name:   "a process that is not OMP",
-			loc:    stale(bystander[0], bystander[1], bystanderPid, bystanderTicks),
-			detail: fmt.Sprintf("pane %s pid %d is not running OMP (recorded pid %d start %d)", bystander[1], bystanderPid, bystanderPid, bystanderTicks),
+			name:   "a bystander that took the recorded pid",
+			loc:    stale(bystander[0], bystander[1], bystanderPid, bystanderTicks+1),
+			detail: fmt.Sprintf("pane %s runs pid %d started at %d (recorded pid %d start %d)", bystander[1], bystanderPid, bystanderTicks, bystanderPid, bystanderTicks+1),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1958,9 +1404,6 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 			}
 		})
 	}
-	if sent := liveConn.shutdowns.Load(); sent != 0 {
-		t.Errorf("the live agent's connection carried %d shutdown frames: a stale locator reached the claim's live agent", sent)
-	}
 	if obs := probe(t, r.rt, live); obs.Kind != runtime.Alive {
 		t.Errorf("the live agent did not survive: %+v", obs)
 	}
@@ -1969,29 +1412,19 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 	}
 }
 
-func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
+func TestRealTmuxAClaudeCodePaneHasTheEnvironmentOfItsAgent(t *testing.T) {
 	t.Parallel()
-	claude := standinClaudeLauncher(t)
-	r := newRig(t, func(o *Options) { o.Launchers[runtime.BackendClaude] = claude })
+	r := newRig(t)
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-2", "LEGION-2", claim.RoleImplementer)
-	spec.Backend = runtime.BackendClaude
 	loc, err := r.rt.Spawn(ctx, spec)
 	if err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
-	pid := panePid(t, loc)
-	argv := testwait.Until(t, "pane process "+strconv.Itoa(pid)+" to exec the shim", paced(costlyPace, func() ([]string, bool) {
-		argv := procCmdline(pid)
-		return argv, len(argv) > 0 && filepath.Base(argv[0]) == "legion"
-	}))
-	if len(argv) < 2 || argv[1] != "worker-shim" || !slices.Contains(argv, "claude-bridge") {
-		t.Fatalf("the pane's root process is %q, want the shim it exec'd running the bridge", argv)
-	}
 	if obs := probe(t, r.rt, loc); obs.Kind != runtime.Alive {
-		t.Fatalf("Probe with both launchers = %+v, want alive", obs)
+		t.Fatalf("Probe = %+v, want alive", obs)
 	}
-	env := procEnviron(t, standinClaudePID(t, pid, r.workspace(spec.Issue), spec))
+	env := procEnviron(t, agentPid(t, loc))
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
 		"PATH":                 filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
@@ -2012,36 +1445,9 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticOwnerToken(spec.Role, "acme") {
 		t.Errorf("the Claude Code pane's hosts.yml holds %q (%v), want %q", token, err, staticOwnerToken(spec.Role, "acme"))
 	}
-	claudeOnly := r.newRuntime(func(o *Options) { o.Launchers = map[runtime.Backend]Launcher{runtime.BackendClaude: claude} })
-	if obs := probe(t, claudeOnly, loc); obs.Kind != runtime.Alive {
-		t.Fatalf("Probe with Claude Code's launcher alone = %+v, want alive", obs)
-	}
-	unmarked := r.newRuntime(func(o *Options) {
-		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendOmp: markedLauncher("no-such-harness")}
-	})
-	inc, err := parseIncarnation(loc.Incarnation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := fmt.Sprintf("pane %s pid %d is not running OMP (recorded pid %d start %d)", loc.Tmux.Pane, pid, pid, inc.ticks)
-	if obs := probe(t, unmarked, loc); obs.Kind != runtime.NotRecordedProcess || obs.Detail != want {
-		t.Errorf("Probe by a runtime whose launcher's marker the pane does not hold = %+v, want not_recorded_process: %s", obs, want)
-	}
 }
 
-type markedLauncher string
-
-func (m markedLauncher) Launch(runtime.SpawnSpec, Host, string) (string, []string, error) {
-	return "", nil, errors.New("markedLauncher launches nothing")
-}
-
-func (m markedLauncher) Marker() string { return string(m) }
-
-func (m markedLauncher) SessionsDir(runtime.SpawnSpec, Host, map[string]string, string) (string, error) {
-	return "", errors.New("markedLauncher keeps no sessions")
-}
-
-func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
+func TestRealTmuxProviderKeysReachTheAgentAndNothingElse(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
@@ -2072,21 +1478,17 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
-	r.daemon.awaitReady(t, spec.BootToken)
-	shim := descendant(t, panePid(t, loc), "legion")
-	omp := descendant(t, shim, "omp")
-
-	ompEnv, shimEnv := procEnviron(t, omp), procEnviron(t, shim)
-	if ompEnv["LEGION_TEST_PROVIDER_ENV"] != "stub-provider-value" {
-		t.Errorf("OMP's LEGION_TEST_PROVIDER_ENV has %d bytes, want the resolved value", len(ompEnv["LEGION_TEST_PROVIDER_ENV"]))
+	agentEnv, launcherEnv := procEnviron(t, agentPid(t, loc)), procEnviron(t, panePid(t, loc))
+	if agentEnv["LEGION_TEST_PROVIDER_ENV"] != "stub-provider-value" {
+		t.Errorf("the agent's LEGION_TEST_PROVIDER_ENV has %d bytes, want the resolved value", len(agentEnv["LEGION_TEST_PROVIDER_ENV"]))
 	}
-	if _, ok := ompEnv["LEGION_TEST_PROVIDER_SECRET"]; ok {
-		t.Errorf("OMP's environment carries the secretsd key's name; it must carry the variable OMP reads")
+	if _, ok := agentEnv["LEGION_TEST_PROVIDER_SECRET"]; ok {
+		t.Errorf("the agent's environment carries the secretsd key's name; it must carry the variable the agent reads")
 	}
-	if _, ok := shimEnv["LEGION_TEST_PROVIDER_ENV"]; ok {
-		t.Errorf("the shim's own environment carries the provider key; only OMP's may")
+	if _, ok := launcherEnv["LEGION_TEST_PROVIDER_ENV"]; ok {
+		t.Errorf("the launcher's own environment carries the provider key; only the agent's may")
 	}
-	for _, env := range []map[string]string{ompEnv, shimEnv} {
+	for _, env := range []map[string]string{agentEnv, launcherEnv} {
 		for _, name := range []string{"SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY"} {
 			if _, ok := env[name]; ok {
 				t.Errorf("a pane process carries %s", name)
@@ -2098,27 +1500,19 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 			}
 		}
 	}
-	if _, carried := ompEnv["SECRETSD_CONFIG"]; !carried {
-		t.Errorf("OMP's environment carries no SECRETSD_CONFIG, which it inherits from the daemon as any variable of the operator's own")
+	if _, carried := agentEnv["SECRETSD_CONFIG"]; !carried {
+		t.Errorf("the agent's environment carries no SECRETSD_CONFIG, which it inherits from the daemon as any variable of the operator's own")
 	}
-	providerNeedle := "--provider-env-dir " + shellprefix.Word(dir) + " --"
-	flagged := false
 	for _, argv := range r.recorded() {
 		for _, word := range argv {
-			if strings.Contains(word, providerNeedle) {
-				flagged = true
-			}
 			if strings.Contains(word, "stub-provider-value") {
 				t.Errorf("a provider key's value reached tmux's argv")
 			}
 		}
 	}
-	if !flagged {
-		t.Errorf("no pane command carried --provider-env-dir %s", dir)
-	}
 }
 
-func TestRealTmuxOMPGetsTheConfiguredDispatchURLAndTokenFile(t *testing.T) {
+func TestRealTmuxTheAgentGetsTheConfiguredDispatchURLAndTokenFile(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	token := "dispatch-" + randomHex(t, 8)
@@ -2136,17 +1530,16 @@ func TestRealTmuxOMPGetsTheConfiguredDispatchURLAndTokenFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
-	r.daemon.awaitReady(t, spec.BootToken)
-	env := procEnviron(t, descendant(t, panePid(t, loc), "omp"))
+	env := procEnviron(t, agentPid(t, loc))
 	wantFile := filepath.Join(r.stateDir, "secrets", "dispatch-token")
 	if env["DISPATCH_URL"] != "http://127.0.0.1:18766" {
-		t.Errorf("OMP's DISPATCH_URL = %q, want the configured Dispatch URL", env["DISPATCH_URL"])
+		t.Errorf("the agent's DISPATCH_URL = %q, want the configured Dispatch URL", env["DISPATCH_URL"])
 	}
 	if env["DISPATCH_TOKEN_FILE"] != wantFile {
-		t.Errorf("OMP's DISPATCH_TOKEN_FILE = %q, want %q", env["DISPATCH_TOKEN_FILE"], wantFile)
+		t.Errorf("the agent's DISPATCH_TOKEN_FILE = %q, want %q", env["DISPATCH_TOKEN_FILE"], wantFile)
 	}
 	if _, ok := env["DISPATCH_TOKEN"]; ok {
-		t.Errorf("OMP's environment carries DISPATCH_TOKEN; the token must stay in its file")
+		t.Errorf("the agent's environment carries DISPATCH_TOKEN; the token must stay in its file")
 	}
 	if info, err := os.Stat(wantFile); err != nil {
 		t.Errorf("Dispatch token file: %v", err)
@@ -2218,12 +1611,11 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
-	r.daemon.awaitReady(t, spec.BootToken)
-	env := procEnviron(t, descendant(t, panePid(t, loc), "omp"))
+	env := procEnviron(t, agentPid(t, loc))
 	bin := filepath.Join(r.stateDir, "bin")
 	launcher := filepath.Join(bin, "legion")
 	if env["PATH"] != wantPath {
-		t.Fatalf("OMP's PATH = %q, want %q", env["PATH"], wantPath)
+		t.Fatalf("the agent's PATH = %q, want %q", env["PATH"], wantPath)
 	}
 	if env[leakguard.CheckVar] != check {
 		t.Fatalf("the pane's %s = %q, want the check the daemon resolved through its pointer file, %q", leakguard.CheckVar, env[leakguard.CheckVar], check)
@@ -2265,11 +1657,10 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
-	r.daemon.awaitReady(t, spec.BootToken)
-	env := procEnviron(t, descendant(t, panePid(t, loc), "omp"))
+	env := procEnviron(t, agentPid(t, loc))
 	bin := filepath.Join(r.stateDir, "bin")
 	if env["PATH"] != wantPath || env["LEGION_ROLE"] != "architect" {
-		t.Fatalf("OMP's PATH = %q and LEGION_ROLE = %q, want %q and architect", env["PATH"], env["LEGION_ROLE"], wantPath)
+		t.Fatalf("the agent's PATH = %q and LEGION_ROLE = %q, want %q and architect", env["PATH"], env["LEGION_ROLE"], wantPath)
 	}
 	repo := filepath.Join(t.TempDir(), "repo")
 	fixturegit.Isolated(t, t.TempDir()).Run(t.TempDir(), append([]string{git}, fixturegit.InitWorkTree(repo, "")[1:]...)...)
@@ -2346,7 +1737,7 @@ evidence=`+shellprefix.Literal(r.legion)+`
 "$evidence" review-read file notes.txt > "$proof/head" || exit 3
 "$evidence" review-read diff > "$proof/patch" 2> "$proof/diagnostic"
 printf '%s\n' "$?" > "$proof/status"
-exec `+shellprefix.Literal(r.omp)+` "$@"
+exec "$@"
 `), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -2361,7 +1752,7 @@ exec `+shellprefix.Literal(r.omp)+` "$@"
 		t.Fatal(err)
 	}
 	r.rt = r.newRuntime(func(o *Options) {
-		o.Launchers = ompOnly(shellprefix.Word(agent))
+		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendClaude: scriptedClaude(t, r.dir, agent)}
 		o.Environ = slices.DeleteFunc(slices.Clone(o.Environ), func(entry string) bool {
 			return strings.HasPrefix(entry, "GIT_SSL_CAINFO=")
 		})
@@ -2384,7 +1775,7 @@ exec `+shellprefix.Literal(r.omp)+` "$@"
 		if _, err := r.rt.Spawn(ctx, spec); err != nil {
 			t.Fatal(err)
 		}
-		r.daemon.awaitReady(t, spec.BootToken)
+		r.awaitAgent(t, spec.Claim)
 		read := func(name string) string {
 			t.Helper()
 			body, err := os.ReadFile(filepath.Join(r.dir, tc.issue, name))
@@ -2461,19 +1852,14 @@ func TestRealTmuxAReleasedClaimsPaneIsTheSweeps(t *testing.T) {
 	if err := r.rt.Release(ctx, runtime.Known{Claim: root.Claim}); err != nil {
 		t.Fatalf("Release of the suspended root: %v", err)
 	}
-	for _, loc := range []runtime.Locator{worker, root} {
-		if obs := probe(t, r.rt, loc); obs.Kind != runtime.Alive {
-			t.Fatalf("%s's pane is not running before the sweep: %+v", loc.Claim, obs)
-		}
+	if obs := probe(t, r.rt, worker); obs.Kind != runtime.Alive {
+		t.Fatalf("%s's pane is not running before the sweep: %+v", worker.Claim, obs)
 	}
+	awaitGone(t, r.rt, root, "the release of a claim without a locator, which ends its recorded launcher")
 	if err := r.rt.ReconcileOrphans(ctx, []runtime.Known{{Claim: launching.Claim}}, 0); err != nil {
 		t.Fatalf("ReconcileOrphans: %v", err)
 	}
-	for _, loc := range []runtime.Locator{worker, root} {
-		if obs := probe(t, r.rt, loc); obs.Kind != runtime.Gone {
-			t.Errorf("%s's pane survived the sweep after its claim was released: %+v", loc.Claim, obs)
-		}
-	}
+	awaitGone(t, r.rt, worker, "the sweep after the release of its claim")
 	if obs := probe(t, r.rt, launching); obs.Kind != runtime.Alive {
 		t.Errorf("the in-flight launch's pane did not survive the sweep: %+v", obs)
 	}
@@ -2511,9 +1897,7 @@ func TestRealTmuxAPaneAStaleSweepAdoptedIsReapedByTheNextSweep(t *testing.T) {
 	if err := r.rt.ReconcileOrphans(ctx, []runtime.Known{{Claim: kept.Claim, Locator: &kept}}, 0); err != nil {
 		t.Fatalf("the next sweep: %v", err)
 	}
-	if obs := probe(t, r.rt, worker); obs.Kind != runtime.Gone {
-		t.Errorf("the released pane survived the first sweep that no longer names its claim: %+v", obs)
-	}
+	awaitGone(t, r.rt, worker, "the first sweep that no longer names its claim")
 	if obs := probe(t, r.rt, kept); obs.Kind != runtime.Alive {
 		t.Errorf("the pane of a claim the sweep still names did not survive: %+v", obs)
 	}

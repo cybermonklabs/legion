@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,8 +14,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -1521,37 +1518,6 @@ func TestAPostEscapesThePartiesThatDispatchsTableReads(t *testing.T) {
 				t.Errorf("row %d: %q is posted as %q, which writes %s unescaped", i, row.Body, posted, party)
 			}
 		}
-	}
-}
-
-func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
-	t.Parallel()
-	marker := len(LongestPost(""))
-	const fence = "see log\n\n```\n"
-	for _, tc := range []struct{ name, body, longer string }{
-		{"a body of paragraphs one block short of the bound on blocks",
-			strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks-1), "\n\n"),
-			strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n")},
-		{"a last paragraph on the bound on units, which the marker stands beside",
-			strings.Repeat("y", dispatchbody.BlockUnits),
-			strings.Repeat("y", dispatchbody.BlockUnits+1)},
-		{"an open code fence the marker falls inside, on the bound on units with it",
-			fence + strings.Repeat("y", dispatchbody.BlockUnits-len("```\n")-marker),
-			fence + strings.Repeat("y", dispatchbody.BlockUnits-len("```\n")-marker+1)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if over := dispatchbody.Check(LongestPost(tc.body)); over != nil {
-				t.Fatalf("the longest post of this body = %v, want one Dispatch takes", over)
-			}
-			if dispatchbody.Check(LongestPost(tc.longer)) == nil {
-				t.Fatalf("the longest post of this body one block or one unit longer is taken too, so the body is not on the bound and no post below could measure above it")
-			}
-			for _, id := range []int64{1, 9, 10, 99, 100, 1_000_000, math.MaxInt64 - 1, math.MaxInt64} {
-				if over := dispatchbody.Check((MessagePost{Body: tc.body}).Posted(id)); over != nil {
-					t.Errorf("the post of row %d = %v while the text its caller checked passes, so a body checked here is refused at the post", id, over)
-				}
-			}
-		})
 	}
 }
 

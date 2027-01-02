@@ -43,6 +43,8 @@ type claudeRig struct {
 	sources    string
 	record     string
 	claim      string
+	state      string
+	roleText   string
 }
 
 func newClaudeRig(t *testing.T, cfg Config) *claudeRig {
@@ -62,19 +64,23 @@ func claudeRigOn(t *testing.T, g *rig, dsnFile string) *claudeRig {
 		t.Fatal(err)
 	}
 	configDir := realTempDir(t)
-	return &claudeRig{rig: g, dsnFile: dsnFile, conn: conn, configDir: configDir, claim: claudelaunch.NewSessionID(),
+	roleText := filepath.Join(t.TempDir(), "role.md")
+	write(t, roleText, "the role", time.Now())
+	return &claudeRig{rig: g, dsnFile: dsnFile, conn: conn, configDir: configDir, claim: claudelaunch.NewSessionID(), state: realTempDir(t), roleText: roleText,
 		transcript: filepath.Join(configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".jsonl"),
 		sources:    filepath.Join(configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".envoy-sources.ndjson"),
 		record:     filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json")}
 }
 
 func (c *claudeRig) command(generation uint64, script string, resume bool, extra ...string) shimwire.LauncherStart {
-	env := append([]string{"CLAUDE_CONFIG_DIR=" + c.configDir, claudelaunch.SessionVariable + "=" + claudeSession,
+	env := append([]string{"XDG_STATE_HOME=" + c.state, "CLAUDE_CONFIG_DIR=" + c.configDir, claudelaunch.SessionVariable + "=" + claudeSession,
 		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + c.dsnFile}, extra...)
 	command := shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation, Claim: c.claim,
-		Argv: []string{"/bin/sh", "-c", script}, Env: env}
+		Argv: []string{"/bin/sh", "-c", script}, Env: env,
+		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleType: commandRoleType,
+			Directory: "/legion/workspaces/legion-208", RoleTextFile: c.roleText}}
 	if resume {
-		command.ResumeFile = c.transcript
+		command.Agent.Conversation = claudeSession
 	}
 	return command
 }
@@ -182,101 +188,6 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 			if got, _ := c.row(c.transcript); semanticTranscript(got) != semanticTranscript(tc.want) {
 				t.Errorf("after the stop's last save the table holds %q, want %q", got, tc.want)
 			}
-		})
-	}
-}
-
-func TestAClaudeResumeNamedByTheLinkOfItsWorkspaceRestoresTheTranscriptOfTheRealDirectory(t *testing.T) {
-	t.Parallel()
-	real := realTempDir(t)
-	link := filepath.Join(t.TempDir(), "workspace")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
-	saved := "{\"type\":\"user\",\"n\":1}\n{\"type\":\"user\",\"n\":2}\n"
-	for generation, tc := range []struct {
-		name  string
-		saved bool
-	}{
-		{"a saved conversation", true},
-		{"a conversation no store holds", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			c := newClaudeRig(t, Config{})
-			transcript := claudelaunch.TranscriptPath(c.configDir, real, claudeSession)
-			if tc.saved {
-				c.seed(transcript, saved, time.Now())
-			}
-			told := filepath.Join(t.TempDir(), "seen")
-			command := c.command(uint64(generation+1), seeing(transcript, told), false, "LEGION_WORKSPACE="+link)
-			command.ResumeFile = claudelaunch.TranscriptPath(c.configDir, link, claudeSession)
-			got := c.start(command)
-			if !tc.saved {
-				if got.OK || got.Session != shimwire.SessionGone {
-					t.Fatalf("the start that resumes %s, which no store holds = %#v, want its refusal as %q", command.ResumeFile, got, shimwire.SessionGone)
-				}
-				return
-			}
-			if !got.OK {
-				t.Fatalf("the start that resumes %s through the link %s of its workspace = %#v", command.ResumeFile, link, got)
-			}
-			if found := seen(t, told); semanticTranscript(found) != semanticTranscript(saved) {
-				t.Errorf("the child found %q at %s, where Claude Code reads the conversation of %s; want %q", found, transcript, real, saved)
-			}
-			c.stopSaving(uint64(generation + 1))
-			if row, _ := c.row(transcript); semanticTranscript(row) != semanticTranscript(saved) {
-				t.Errorf("after the stop's last save the table holds %q at %s, want %q", row, transcript, saved)
-			}
-		})
-	}
-}
-
-func TestAClaudeResumeWithoutALineThatClaudeCodeResumesIsGone(t *testing.T) {
-	t.Parallel()
-	const queued, user = "{\"type\":\"queue-operation\",\"n\":1}\n", "{\"type\":\"user\",\"n\":2}\n"
-	for name, tc := range map[string]struct {
-		saved, local string
-		gone         bool
-	}{
-		"a row with a message":                         {saved: queued + user},
-		"a row without one":                            {saved: queued, gone: true},
-		"a row without one, and a file without one":    {saved: queued, local: queued, gone: true},
-		"a row without one, and a file with a message": {saved: queued, local: queued + user},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			c := newClaudeRig(t, Config{})
-			c.seed(c.transcript, tc.saved, time.Now())
-			if tc.local != "" {
-				write(t, c.transcript, tc.local, time.Now())
-			}
-			ran := filepath.Join(t.TempDir(), "ran")
-			got := c.start(c.command(1, seeing(c.transcript, ran), true))
-			if !tc.gone {
-				if !got.OK {
-					t.Fatalf("the start that resumes the conversation = %#v", got)
-				}
-				if found := seen(t, ran); semanticTranscript(found) != semanticTranscript(queued+user) {
-					t.Errorf("the child found the transcript %q at its start, want %q", found, queued+user)
-				}
-				c.stopSaving(1)
-				return
-			}
-			if got.OK || got.Session != shimwire.SessionGone || !strings.Contains(got.Error, c.transcript) {
-				t.Errorf("the start = %#v, want its refusal as %q, with %s named", got, shimwire.SessionGone, c.transcript)
-			}
-			if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("the refused start ran its child: %v", err)
-			}
-			if row, _ := c.row(c.transcript); semanticTranscript(row) != semanticTranscript(tc.saved) {
-				t.Errorf("the refused start left the row %q, want %q", row, tc.saved)
-			}
-			next := c.command(2, seeing(c.transcript, ran), false)
-			if got := c.start(next); !got.OK {
-				t.Fatalf("the next start, of a new conversation = %#v", got)
-			}
-			c.stopSaving(2)
 		})
 	}
 }

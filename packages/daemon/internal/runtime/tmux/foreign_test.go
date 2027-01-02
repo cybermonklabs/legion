@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -207,14 +206,8 @@ func TestAResumeOverAForeignIncarnationOpensThePaneOnTheCarriedSession(t *testin
 	if err := testwait.Receive(t, "the resume over a foreign incarnation, which waits for no process this runtime cannot see", done); err != nil {
 		t.Fatalf("Resume over a foreign incarnation: %v", err)
 	}
-	var command string
-	for _, argv := range f.argvs {
-		if verb(argv) == "new-window" {
-			command = argv[len(argv)-1]
-		}
-	}
-	if !strings.Contains(command, "--resume="+shellprefix.Word(carried)) {
-		t.Errorf("the pane's command = %q, want it to resume %s", command, carried)
+	if got := resumedConversation(f); got != conversationOf(carried) {
+		t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, carried)
 	}
 }
 

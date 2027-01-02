@@ -3,7 +3,6 @@ package shimwire
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +18,7 @@ import (
 )
 
 func TestALineLargerThanTheSocketBufferIsDeliveredWhole(t *testing.T) {
-	line := chunkLine(t)
+	line := []byte(`{"type":"agent_end","text":"` + strings.Repeat("x", MaxFrameBytes-64) + `"}`)
 	listener, err := net.Listen("unix", testtmp.Socket(t, "w.sock"))
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -78,12 +77,7 @@ func TestConcurrentFramesNeverInterleaveOnTheWire(t *testing.T) {
 		go func() {
 			defer writers.Done()
 			for i := range 20 {
-				frame := Response{
-					ID:      fmt.Sprintf("w%d-%d", w, i),
-					Command: TypePrompt,
-					Success: true,
-					Data:    json.RawMessage(`"` + strings.Repeat("x", 4096) + `"`),
-				}
+				frame := LauncherStopResult{ID: fmt.Sprintf("w%d-%d", w, i), Error: strings.Repeat("x", 4096)}
 				if err := writer.WriteFrame(frame); err != nil {
 					t.Errorf("WriteFrame: %v", err)
 					return
@@ -100,11 +94,11 @@ func TestConcurrentFramesNeverInterleaveOnTheWire(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decode(%.80q): %v", line, err)
 		}
-		response, ok := frame.(Response)
+		result, ok := frame.(LauncherStopResult)
 		if !ok {
-			t.Fatalf("Decode(%.80q) = %#v, want a Response", line, frame)
+			t.Fatalf("Decode(%.80q) = %#v, want a LauncherStopResult", line, frame)
 		}
-		seen[response.ID] = true
+		seen[result.ID] = true
 	}
 	if len(seen) != 8*20 {
 		t.Fatalf("read %d distinct frames, want %d", len(seen), 8*20)
@@ -136,12 +130,12 @@ func TestAFrameOverThePlainFrameLimitIsRefusedRatherThanSent(t *testing.T) {
 func TestEachFrameIsOneNewlineTerminatedLine(t *testing.T) {
 	var sink bytes.Buffer
 	writer := NewWriter(&sink)
-	for _, frame := range []Frame{Shutdown{}, AgentStart{DeliveryID: "d1"}, AgentEnd{}} {
+	for _, frame := range []Frame{LauncherHelloAck{}, LauncherStopResult{ID: "stop-1", OK: true}, LauncherHelloAck{}} {
 		if err := writer.WriteFrame(frame); err != nil {
 			t.Fatalf("WriteFrame(%#v): %v", frame, err)
 		}
 	}
-	want := "{\"type\":\"shutdown\"}\n{\"type\":\"agent_start\",\"deliveryId\":\"d1\"}\n{\"type\":\"agent_end\"}\n"
+	want := "{\"type\":\"launcher_hello_ack\"}\n{\"type\":\"launcher_stop_result\",\"id\":\"stop-1\",\"ok\":true}\n{\"type\":\"launcher_hello_ack\"}\n"
 	if sink.String() != want {
 		t.Fatalf("wrote %q, want %q", sink.String(), want)
 	}
@@ -150,7 +144,7 @@ func TestEachFrameIsOneNewlineTerminatedLine(t *testing.T) {
 func TestAFrameWaitingForTheWriterEndsWithItsContext(t *testing.T) {
 	dst := &heldWriter{entered: make(chan struct{}), release: make(chan struct{})}
 	writer := NewWriter(dst)
-	first := returnOf(func() error { return writer.WriteFrame(AgentStart{DeliveryID: "d1"}) })
+	first := returnOf(func() error { return writer.WriteFrame(LauncherStopResult{ID: "stop-1", OK: true}) })
 	select {
 	case <-dst.entered:
 	case <-time.After(5 * time.Second):
@@ -159,7 +153,7 @@ func TestAFrameWaitingForTheWriterEndsWithItsContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	waiting := newDoneWatch(ctx)
-	second := returnOf(func() error { return writer.WriteFrameContext(waiting, AgentEnd{}) })
+	second := returnOf(func() error { return writer.WriteFrameContext(waiting, LauncherHelloAck{}) })
 	select {
 	case <-waiting.asked:
 	case <-time.After(5 * time.Second):
@@ -178,10 +172,10 @@ func TestAFrameWaitingForTheWriterEndsWithItsContext(t *testing.T) {
 	if err := awaitReturn(t, first, "the first write did not return once its destination took it"); err != nil {
 		t.Fatalf("WriteFrame: %v", err)
 	}
-	if err := writer.WriteFrame(Shutdown{}); err != nil {
+	if err := writer.WriteFrame(LauncherHelloAck{}); err != nil {
 		t.Fatalf("WriteFrame after the ended wait: %v", err)
 	}
-	want := []string{"{\"type\":\"agent_start\",\"deliveryId\":\"d1\"}\n", "{\"type\":\"shutdown\"}\n"}
+	want := []string{"{\"type\":\"launcher_stop_result\",\"id\":\"stop-1\",\"ok\":true}\n", "{\"type\":\"launcher_hello_ack\"}\n"}
 	if got := dst.lines(); !slices.Equal(got, want) {
 		t.Fatalf("the destination saw %q, want %q", got, want)
 	}

@@ -54,7 +54,7 @@ func TestBlankAndPaddedLinesAreTrimmedAndSkipped(t *testing.T) {
 }
 
 func TestALineLargerThanTheReadBufferArrivesWhole(t *testing.T) {
-	line := chunkLine(t)
+	line := []byte(`{"type":"agent_end","text":"` + strings.Repeat("x", MaxFrameBytes-64) + `"}`)
 	reader := NewReader(&chunkReader{chunks: split(append(append([]byte{}, line...), '\n'), 4096)})
 	got, err := reader.ReadLine()
 	if err != nil {

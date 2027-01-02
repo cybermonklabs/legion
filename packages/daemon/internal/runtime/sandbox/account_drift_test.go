@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 
@@ -78,11 +77,7 @@ func TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers(
 			}
 			if tc.plugins != nil {
 				start := lastStart(t, g, spec.Claim)
-				i := slices.Index(start.Argv, "--")
-				if i < 0 || i+1 >= len(start.Argv) {
-					t.Fatalf("the installing Resume's argv %q names no command after --", start.Argv)
-				}
-				switch wrapped := start.Argv[i+1] == "/bin/sh"; {
+				switch wrapped := start.Argv[0] == "/bin/sh"; {
 				case tc.replaced && wrapped:
 					t.Fatalf("a pod replaced for its ServiceAccount was started through the install wrapper, want a plain agent command: argv %q", start.Argv)
 				case !tc.replaced && !wrapped:

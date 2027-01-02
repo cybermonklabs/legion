@@ -14,138 +14,11 @@ import (
 const agentBusyMessage = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 
 func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
-	streaming := true
 	for _, tc := range []struct {
 		name  string
 		line  string
 		frame Frame
 	}{
-		{"hello", `{"type":"hello","bootToken":"boot-1"}`, Hello{BootToken: "boot-1"}},
-		{"hello_ack", `{"type":"hello_ack"}`, HelloAck{}},
-		{"hello_ack of a daemon that acknowledges turn ends", `{"type":"hello_ack","turnEndAcks":true}`, HelloAck{TurnEndAcks: true}},
-		{
-			"negotiate_protocol",
-			`{"type":"negotiate_protocol","id":"r1","protocolVersion":2}`,
-			NegotiateProtocol{ID: "r1", ProtocolVersion: 2},
-		},
-		{
-			"prompt",
-			`{"type":"prompt","id":"r2","deliveryId":"d1","message":"work"}`,
-			Prompt{ID: "r2", DeliveryID: "d1", Message: "work"},
-		},
-		{
-			"response",
-			`{"type":"response","id":"r2","command":"prompt","success":true}`,
-			Response{ID: "r2", Command: TypePrompt, Success: true},
-		},
-		{
-			"refusal response",
-			`{"type":"response","id":"r2","command":"prompt","success":false,"error":"busy"}`,
-			Response{ID: "r2", Command: TypePrompt, Success: false, Error: "busy"},
-		},
-		{
-			"busy refusal response",
-			`{"type":"response","id":"r2","command":"prompt","success":false,"error":"` + agentBusyMessage + `","code":"session_busy"}`,
-			Response{ID: "r2", Command: TypePrompt, Success: false, Error: agentBusyMessage, Code: CodeSessionBusy},
-		},
-		{
-			"get_state response",
-			`{"type":"response","id":"r3","command":"get_state","success":true,"data":{"isStreaming":true}}`,
-			Response{
-				ID:      "r3",
-				Command: TypeGetState,
-				Success: true,
-				Data:    json.RawMessage(`{"isStreaming":true}`),
-			},
-		},
-		{"get_state", `{"type":"get_state","id":"r3"}`, GetState{ID: "r3"}},
-		{
-			"handoff",
-			`{"type":"handoff","id":"r9","customInstructions":"Write the summary as text."}`,
-			Handoff{ID: "r9", CustomInstructions: "Write the summary as text."},
-		},
-		{
-			"handoff response",
-			`{"type":"response","id":"r9","command":"handoff","success":true,"data":{}}`,
-			Response{
-				ID:      "r9",
-				Command: TypeHandoff,
-				Success: true,
-				Data:    json.RawMessage(`{}`),
-			},
-		},
-		{
-			"handoff response with no handoff",
-			`{"type":"response","id":"r9","command":"handoff","success":true,"data":null}`,
-			Response{ID: "r9", Command: TypeHandoff, Success: true, Data: json.RawMessage(`null`)},
-		},
-		{
-			"refused handoff response",
-			`{"type":"response","id":"r9","command":"handoff","success":false,"error":"Cannot hand off while a response is in progress"}`,
-			Response{ID: "r9", Command: TypeHandoff, Success: false, Error: "Cannot hand off while a response is in progress"},
-		},
-		{"agent_start", `{"type":"agent_start"}`, AgentStart{}},
-		{"replayed agent_start", `{"type":"agent_start","deliveryId":"d1"}`, AgentStart{DeliveryID: "d1"}},
-		{"agent_end", `{"type":"agent_end"}`, AgentEnd{}},
-		{"numbered agent_end", `{"type":"agent_end","turnEnd":3}`, AgentEnd{TurnEnd: 3}},
-		{"agent_end the agent goes on from", `{"type":"agent_end","isTerminal":false,"yielded":false}`, AgentEnd{IsTerminal: new(false), Yielded: new(false)}},
-		{"turn_end_ack", `{"type":"turn_end_ack","turnEnd":3}`, TurnEndAck{TurnEnd: 3}},
-		{
-			"prompt_result",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true},
-		},
-		{
-			"prompt_result of a turn that ended in a provider error",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,` +
-				`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Error: &PromptError{
-				Message: "429 Too Many Requests", Provider: "anthropic", Model: "claude-opus-4-5",
-				HTTPStatus: 429, Retryable: true,
-			}},
-		},
-		{
-			"prompt_result of a prompt that ran no turn",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,"error":{"message":"no model","retryable":false}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Error: &PromptError{Message: "no model"}},
-		},
-		{
-			"prompt_result of a prompt refused because the agent was busy",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,` +
-				`"error":{"message":"` + agentBusyMessage + `","retryable":false,"code":"session_busy"}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Error: &PromptError{Message: agentBusyMessage, Code: CodeSessionBusy}},
-		},
-		{"shutdown", `{"type":"shutdown"}`, Shutdown{}},
-		{
-			"read-unpushed",
-			`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":false,"sessions":["019a3f2e.implementer","ses_reviewer"],"timeoutMs":300000}`,
-			ReadUnpushed{ID: "read-1", Issue: "ACME-945", Sessions: []string{"019a3f2e.implementer", "ses_reviewer"}, TimeoutMs: 300_000},
-		},
-		{
-			"read-unpushed of a merged pull request whose claims hold no session name",
-			`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":true,"mergedHeads":["0123456789abcdef0123456789abcdef01234567"],"timeoutMs":300000}`,
-			ReadUnpushed{ID: "read-1", Issue: "ACME-945", Merged: true, MergedHeads: []string{"0123456789abcdef0123456789abcdef01234567"}, TimeoutMs: 300_000},
-		},
-		{
-			"read-unpushed-result",
-			`{"type":"read-unpushed-result","id":"read-1","ok":true,"commits":2,"workingCopyChanged":true}`,
-			ReadUnpushedResult{ID: "read-1", OK: true, Commits: 2, WorkingCopyChanged: true},
-		},
-		{
-			"read-unpushed-result of a workspace with nothing unpushed",
-			`{"type":"read-unpushed-result","id":"read-1","ok":true,"commits":0,"workingCopyChanged":false}`,
-			ReadUnpushedResult{ID: "read-1", OK: true},
-		},
-		{
-			"refused read-unpushed-result",
-			`{"type":"read-unpushed-result","id":"read-1","ok":false,"commits":0,"workingCopyChanged":false,"error":"worker-shim: LEGION_WORKSPACE is not set; no workspace to read for unpushed work"}`,
-			ReadUnpushedResult{ID: "read-1", Error: "worker-shim: LEGION_WORKSPACE is not set; no workspace to read for unpushed work"},
-		},
-		{
-			"rpc_chunk",
-			`{"type":"rpc_chunk","chunkId":"agent-end-1","index":0,"count":2,"byteLength":1048577,"data":"eA=="}`,
-			RPCChunk{ChunkID: "agent-end-1", Index: 0, Count: 2, ByteLength: 1_048_577, Data: "eA=="},
-		},
 		{"launcher_hello_ack", `{"type":"launcher_hello_ack"}`, LauncherHelloAck{}},
 		{
 			"launcher_hello_ack with trimmer settings",
@@ -184,13 +57,8 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{
 			"launcher_start",
-			`{"type":"launcher_start","id":"start-1","generation":7,"argv":["omp","--mode","rpc"],"env":["A=B"],"files":{"LEGION_BOOT_TOKEN":"boot-7"},"resumeFile":"/sessions/test.jsonl"}`,
-			LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Env: []string{"A=B"}, Files: map[string]string{"LEGION_BOOT_TOKEN": "boot-7"}, ResumeFile: "/sessions/test.jsonl"},
-		},
-		{
-			"launcher_start of an Oh My Pi launch",
-			`{"type":"launcher_start","id":"start-2","generation":8,"argv":["/bin/sh","-c","exec \"$@\"","legion-start","/opt/omp/bin/omp"],"env":["A=B"],"agentExecutable":"/opt/omp/bin/omp"}`,
-			LauncherStart{ID: "start-2", Generation: 8, Argv: []string{"/bin/sh", "-c", `exec "$@"`, "legion-start", "/opt/omp/bin/omp"}, Env: []string{"A=B"}, AgentExecutable: "/opt/omp/bin/omp"},
+			`{"type":"launcher_start","id":"start-1","generation":7,"argv":["omp","acp"],"env":["A=B"],"files":{"LEGION_BOOT_TOKEN":"boot-7"},"agent":{"program":"claude-code","issue":"ACME-945","role":"implementer-2","roleType":"implementer","directory":"/legion/work/ACME-945","conversation":"7f1d2c3b-1111-4222-8333-444455556666","executable":"/state/g9/claude","model":"claude-opus-5-6","roleTextFile":"/state/g9/role.md","pluginDirs":["/plugins/legion"],"toolServers":[{"name":"legion","command":"/opt/bun","args":["channel.js"],"env":{"DATA":"/state/data"}}],"skillInstaller":"/opt/legion/bin/activate-role","providerEnvDir":"/var/run/legion/providers","newTries":5,"beside":[["/opt/envoy","agent"]],"callLimits":{"toolSeconds":3600,"waitSeconds":14400,"modelSeconds":7200}}}`,
+			LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "acp"}, Agent: agentOrder().Agent, Env: []string{"A=B"}, Files: map[string]string{"LEGION_BOOT_TOKEN": "boot-7"}},
 		},
 		{
 			"launcher_start_result",
@@ -238,189 +106,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			}
 		})
 	}
-	var state StateData
-	if err := json.Unmarshal(json.RawMessage(`{"isStreaming":true}`), &state); err != nil {
-		t.Fatalf("Unmarshal state data: %v", err)
-	}
-	if state.IsStreaming == nil || *state.IsStreaming != streaming {
-		t.Fatalf("StateData.IsStreaming = %v, want %v", state.IsStreaming, streaming)
-	}
-	state = StateData{}
-	if err := json.Unmarshal(json.RawMessage(`{}`), &state); err != nil {
-		t.Fatalf("Unmarshal empty state data: %v", err)
-	}
-	if state.IsStreaming != nil {
-		t.Fatalf("StateData.IsStreaming = %v, want nil for an answer that omits it", *state.IsStreaming)
-	}
-}
-
-func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		line string
-		want PromptResult
-	}{
-		{
-			"a turn that completed",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"completed","sessionSettled":false}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "completed"},
-		},
-		{
-			"a turn that ended in a provider error",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error",` +
-				`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true},` +
-				`"sessionSettled":true}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
-				Message: "429 Too Many Requests", Provider: "anthropic", Model: "claude-opus-4-5",
-				HTTPStatus: 429, Retryable: true,
-			}},
-		},
-		{
-			"a prompt that failed before any turn",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,"status":"error",` +
-				`"error":{"message":"no model","retryable":false},"sessionSettled":true}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Status: "error", Error: &PromptError{Message: "no model"}},
-		},
-		{
-			"a prompt refused because the agent was busy",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,"status":"error","sessionSettled":false,` +
-				`"error":{"message":"` + agentBusyMessage + `","retryable":false,"code":"session_busy"}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Status: "error", Error: &PromptError{Message: agentBusyMessage, Code: "session_busy"}},
-		},
-		{
-			"a turn the provider's content filter refused",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error",` +
-				`"error":{"message":"Output blocked by content filtering policy","provider":"anthropic","model":"claude-opus-4-5","retryable":false},` +
-				`"sessionSettled":true}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
-				Message: "Output blocked by content filtering policy", Provider: "anthropic", Model: "claude-opus-4-5",
-			}},
-		},
-		{
-			"a turn OpenAI refused for cyber policy, relayed as a 503",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error","sessionSettled":true,` +
-				`"error":{"message":"503 cyber_policy: This content was flagged for possible cybersecurity risk.","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
-				Message: "503 cyber_policy: This content was flagged for possible cybersecurity risk.", Provider: "openai",
-				Model: "gpt-5.5", HTTPStatus: 503, Code: "cyber_policy",
-			}},
-		},
-		{
-			"a turn the session's cost cap stopped",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error","sessionSettled":true,` +
-				`"error":{"message":"Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent.","retryable":false,"code":"cost_cap"}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
-				Message: "Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent.",
-				Code:    "cost_cap",
-			}},
-		},
-		{
-			"a result of no request of the daemon's",
-			`{"type":"prompt_result","agentInvoked":true,"status":"aborted","sessionSettled":true}`,
-			PromptResult{AgentInvoked: true, Status: "aborted"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := Decode([]byte(tc.line))
-			if err != nil {
-				t.Fatalf("Decode(%s): %v", tc.line, err)
-			}
-			if !reflect.DeepEqual(decoded, tc.want) {
-				t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.want)
-			}
-			result := decoded.(PromptResult)
-			reason := ""
-			if result.Error != nil {
-				reason = result.Error.Message
-			}
-			if result.Reason() != reason {
-				t.Fatalf("Reason() = %q, want %q", result.Reason(), reason)
-			}
-			if want := tc.want.Error; want != nil {
-				got := result.Error
-				if got == nil {
-					t.Fatalf("Decode(%s) dropped the whole error object", tc.line)
-				}
-				for _, member := range []struct {
-					name      string
-					got, want any
-				}{
-					{"message", got.Message, want.Message},
-					{"provider", got.Provider, want.Provider},
-					{"model", got.Model, want.Model},
-					{"httpStatus", got.HTTPStatus, want.HTTPStatus},
-					{"retryable", got.Retryable, want.Retryable},
-					{"code", got.Code, want.Code},
-				} {
-					if member.got != member.want {
-						t.Errorf("error %s = %v, want %v", member.name, member.got, member.want)
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestPromptResultRetainsItsCompletionStatus(t *testing.T) {
-	t.Parallel()
-	for _, status := range []string{"completed", "aborted", "error", ""} {
-		t.Run(status, func(t *testing.T) {
-			line := `{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true`
-			if status != "" {
-				line += `,"status":"` + status + `"`
-			}
-			frame, err := Decode([]byte(line + `}`))
-			if err != nil {
-				t.Fatalf("decode %q: %v", status, err)
-			}
-			encoded, err := json.Marshal(frame)
-			if err != nil {
-				t.Fatalf("encode %q: %v", status, err)
-			}
-			var fields map[string]any
-			if err := json.Unmarshal(encoded, &fields); err != nil {
-				t.Fatal(err)
-			}
-			if got, _ := fields["status"].(string); got != status {
-				t.Fatalf("status after decoding and encoding = %q, want %q", got, status)
-			}
-		})
-	}
-}
-
-func TestTheToolCallFramesDecodeTheCallTheyName(t *testing.T) {
-	start := `{"type":"tool_execution_start","toolCallId":"toolu_turn1_0","toolName":"bash","args":{"command":"echo hi"},"intent":"Running the case's step"}`
-	decoded, err := Decode([]byte(start))
-	if err != nil {
-		t.Fatalf("Decode(%s): %v", start, err)
-	}
-	wantStart := ToolExecutionStart{ToolCallID: "toolu_turn1_0", ToolName: "bash",
-		Args: json.RawMessage(`{"command":"echo hi"}`), Intent: "Running the case's step"}
-	if !reflect.DeepEqual(decoded, wantStart) {
-		t.Fatalf("Decode(%s) = %#v, want %#v", start, decoded, wantStart)
-	}
-	if got := decoded.FrameType(); got != TypeToolExecutionStart {
-		t.Fatalf("FrameType() = %q, want %q", got, TypeToolExecutionStart)
-	}
-
-	end := `{"type":"tool_execution_end","toolCallId":"toolu_turn1_0","toolName":"bash",` +
-		`"result":{"content":[{"type":"text","text":"hi"}],"details":{"wallTimeNoticeEmitted":false,"timeoutSeconds":300,"wallTimeMs":190.57}},"isError":false}`
-	decoded, err = Decode([]byte(end))
-	if err != nil {
-		t.Fatalf("Decode(%s): %v", end, err)
-	}
-	wantEnd := ToolExecutionEnd{ToolCallID: "toolu_turn1_0", ToolName: "bash"}
-	if !reflect.DeepEqual(decoded, wantEnd) {
-		t.Fatalf("Decode(%s) = %#v, want %#v", end, decoded, wantEnd)
-	}
-	failed := `{"type":"tool_execution_end","toolCallId":"toolu_turn1_1","toolName":"read","isError":true}`
-	decoded, err = Decode([]byte(failed))
-	if err != nil {
-		t.Fatalf("Decode(%s): %v", failed, err)
-	}
-	if want := (ToolExecutionEnd{ToolCallID: "toolu_turn1_1", ToolName: "read", IsError: true}); decoded != want {
-		t.Fatalf("Decode(%s) = %#v, want %#v", failed, decoded, want)
-	}
 }
 
 func TestAnUnknownFrameTypeDecodesToItsRawJSON(t *testing.T) {
@@ -461,26 +146,6 @@ func TestALineThatIsNotAJSONObjectIsRefused(t *testing.T) {
 }
 
 func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T) {
-	if err := (Hello{BootToken: "boot-1"}).Validate(); err != nil {
-		t.Fatalf("Hello.Validate: %v", err)
-	}
-	if err := (Hello{}).Validate(); !errors.Is(err, ErrMalformedFrame) {
-		t.Fatalf("Hello{}.Validate = %v, want ErrMalformedFrame", err)
-	}
-	if err := (Handoff{ID: "r9", CustomInstructions: "Write the summary as text."}).Validate(); err != nil {
-		t.Fatalf("Handoff.Validate: %v", err)
-	}
-	for _, tc := range []struct {
-		name  string
-		frame Handoff
-	}{
-		{"no id", Handoff{CustomInstructions: "Write the summary as text."}},
-		{"no instructions", Handoff{ID: "r9"}},
-	} {
-		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
-		}
-	}
 	report := LauncherVolumeReport{Trimmer: "trim-9f3c", Episode: 1, RaisedBy: VolumeEpisodeFirst}
 	if err := report.Validate(); err != nil {
 		t.Fatalf("LauncherVolumeReport.Validate: %v", err)
@@ -545,48 +210,15 @@ func TestAVolumeReportOverAListCapIsRefused(t *testing.T) {
 	}
 }
 
-func TestALauncherStartNamingASessionMustNameOneResumeOfIt(t *testing.T) {
-	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
-	byID := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc", "--resume=" + session},
-		Env: []string{"A=B"}, Files: map[string]string{"LEGION_BOOT_TOKEN": "boot-7"}, ResumeSession: session}
-	if err := byID.Validate(); err != nil {
-		t.Fatalf("a start naming its session by id with one --resume of it was refused: %v", err)
-	}
-	for name, change := range map[string]func(*LauncherStart){
-		"a session file as well": func(s *LauncherStart) { s.ResumeFile = "/sessions/test.jsonl" },
-		"no --resume of the session": func(s *LauncherStart) {
-			s.Argv = []string{"omp", "--mode", "rpc"}
-		},
-		"two --resume of the session": func(s *LauncherStart) {
-			s.Argv = []string{"omp", "--resume=" + session, "--mode", "rpc", "--resume=" + session}
-		},
-		"a --resume of another session": func(s *LauncherStart) {
-			s.Argv = []string{"omp", "--mode", "rpc", "--resume=01a1f5de-4835-7667-b005-e99e3e28aa01"}
-		},
-		"the session as an element of its own": func(s *LauncherStart) {
-			s.Argv = []string{"omp", "--mode", "rpc", "--resume", session}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			start := byID
-			change(&start)
-			err := start.Validate()
-			if !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "resumeSession") {
-				t.Fatalf("a start naming session %s with %s validated as %v, want ErrMalformedFrame naming resumeSession", session, name, err)
-			}
-		})
-	}
-}
-
 func TestALauncherStartFileIsAPathUnderTheGenerationsDirectory(t *testing.T) {
 	for _, name := range []string{"LEGION_BOOT_TOKEN", "omp-rules/rules/github-api-budget.md"} {
-		start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Files: map[string]string{name: "text"}}
+		start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "acp"}, Agent: agentOrder().Agent, Files: map[string]string{name: "text"}}
 		if err := start.Validate(); err != nil {
 			t.Errorf("a start writing the file %q was refused: %v", name, err)
 		}
 	}
 	for _, name := range []string{"", ".", "..", "../out", "/abs", "omp-rules//rules", "omp-rules/../out", "omp-rules/./rules", "omp-rules/", "omp\x00rules"} {
-		start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Files: map[string]string{name: "text"}}
+		start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "acp"}, Agent: agentOrder().Agent, Files: map[string]string{name: "text"}}
 		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) {
 			t.Errorf("a start writing the file %q validated as %v, want ErrMalformedFrame", name, err)
 		}
@@ -594,7 +226,7 @@ func TestALauncherStartFileIsAPathUnderTheGenerationsDirectory(t *testing.T) {
 }
 
 func TestALauncherStartNamingACredentialMustBoundItsWait(t *testing.T) {
-	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
+	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "acp"}, Agent: agentOrder().Agent}
 	if err := start.Validate(); err != nil {
 		t.Fatalf("a start naming no credential was refused: %v", err)
 	}
@@ -614,7 +246,7 @@ func TestALauncherStartNamingACredentialMustBoundItsWait(t *testing.T) {
 }
 
 func TestALauncherStartNamingACredentialNamesAHostsFileUnderTheRolesGhDirectory(t *testing.T) {
-	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
+	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "acp"}, Agent: agentOrder().Agent}
 	named := LauncherGitHubCredential{HostsFile: "acme/hosts.yml", TokenDigest: strings.Repeat("ab", 32), WaitMs: 110_000}
 	start.GitHubCredential = &named
 	if err := start.Validate(); err != nil {
@@ -627,71 +259,6 @@ func TestALauncherStartNamingACredentialNamesAHostsFileUnderTheRolesGhDirectory(
 		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "hostsFile") {
 			t.Errorf("a start naming the hostsFile %q validated as %v, want ErrMalformedFrame naming hostsFile", hostsFile, err)
 		}
-	}
-}
-
-func TestHello2RoundTripsWithAndWithoutAnIdentity(t *testing.T) {
-	identity := &AgentSecretsHello{Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", PodToken: "eyJhbGciOiJSUzI1NiJ9.e30.sig"}
-	for name, frame := range map[string]Hello2{
-		"with identity":    {BootToken: "boot", AgentSecrets: identity},
-		"without identity": {BootToken: "boot"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			line, err := json.Marshal(frame)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.HasPrefix(line, []byte(`{"type":"hello2"`)) {
-				t.Fatalf("encoded as %s, want the hello2 type first", line)
-			}
-			if frame.AgentSecrets == nil && bytes.Contains(line, []byte("agentSecrets")) {
-				t.Fatalf("an absent identity is encoded: %s", line)
-			}
-			decoded, err := Decode(line)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, ok := decoded.(Hello2)
-			if !ok || got.BootToken != "boot" || (got.AgentSecrets == nil) != (frame.AgentSecrets == nil) ||
-				(got.AgentSecrets != nil && *got.AgentSecrets != *identity) {
-				t.Fatalf("decoded %#v", decoded)
-			}
-			if err := got.Validate(); err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
-}
-
-func TestHello2ValidateNamesWhatIsMissing(t *testing.T) {
-	for name, tc := range map[string]struct {
-		frame Hello2
-		want  string
-	}{
-		"no boot token":     {Hello2{}, "no bootToken"},
-		"no thumbprint":     {Hello2{BootToken: "b", AgentSecrets: &AgentSecretsHello{PodToken: "a.b.c"}}, "no thumbprint"},
-		"bad thumbprint":    {Hello2{BootToken: "b", AgentSecrets: &AgentSecretsHello{Thumbprint: "not base64url!", PodToken: "a.b.c"}}, "not a base64url SHA-256"},
-		"no pod token":      {Hello2{BootToken: "b", AgentSecrets: &AgentSecretsHello{Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"}}, "no podToken"},
-		"pod token not jwt": {Hello2{BootToken: "b", AgentSecrets: &AgentSecretsHello{Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", PodToken: "nodots"}}, "not a JWT"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			err := tc.frame.Validate()
-			if err == nil || !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Validate() = %v, want ErrMalformedFrame naming %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestAHello2WithAProjectedTokenFitsTheHelloBound(t *testing.T) {
-	token := strings.Repeat("a", 700) + "." + strings.Repeat("b", 1000) + "." + strings.Repeat("c", 342)
-	line, err := json.Marshal(Hello2{BootToken: strings.Repeat("t", 64), AgentSecrets: &AgentSecretsHello{
-		Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", PodToken: token}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(line)+1 > MaxHelloBytes {
-		t.Fatalf("a hello2 with a 2 KiB token is %d bytes; MaxHelloBytes is %d", len(line)+1, MaxHelloBytes)
 	}
 }
 
@@ -741,62 +308,6 @@ func TestTokenFramesRoundTrip(t *testing.T) {
 		}
 		if decoded.FrameType() != frame.FrameType() || !reflect.DeepEqual(decoded, frame) {
 			t.Fatalf("decoded %#v from %s, want %#v", decoded, line, frame)
-		}
-	}
-}
-
-func TestAReadOfUnpushedWorkRefusesItsMalformedForms(t *testing.T) {
-	if err := (ReadUnpushed{ID: "read-1", Issue: "ACME-945", TimeoutMs: 1}).Validate(); err != nil {
-		t.Fatalf("ReadUnpushed.Validate: %v", err)
-	}
-	full := make([]string, MaxReadUnpushedSessions)
-	for i := range full {
-		full[i] = fmt.Sprintf("%0128d", i)
-	}
-	heads := make([]string, MaxWorkspaceWorkMergedHeads)
-	for i := range heads {
-		heads[i] = fmt.Sprintf("%040x", i+1)
-	}
-	atBound := ReadUnpushed{ID: "read-1", Issue: "ACME-945", Sessions: full, MergedHeads: heads, TimeoutMs: 1}
-	if err := atBound.Validate(); err != nil {
-		t.Fatalf("a read-unpushed naming %d sessions of 128 bytes: Validate = %v", len(full), err)
-	}
-	for name, request := range map[string]ReadUnpushed{
-		"no id":                       {Issue: "ACME-945", TimeoutMs: 1},
-		"no issue":                    {ID: "read-1", TimeoutMs: 1},
-		"an issue not a key":          {ID: "read-1", Issue: `ACME-945") | all() | ("`, TimeoutMs: 1},
-		"no timeout":                  {ID: "read-1", Issue: "ACME-945"},
-		"a negative timeout":          {ID: "read-1", Issue: "ACME-945", TimeoutMs: -1},
-		"more sessions than the cap":  {ID: "read-1", Issue: "ACME-945", Sessions: append(full, "ses_one_more"), TimeoutMs: 1},
-		"an empty session":            {ID: "read-1", Issue: "ACME-945", Sessions: []string{""}, TimeoutMs: 1},
-		"a session longer than 128":   {ID: "read-1", Issue: "ACME-945", Sessions: []string{strings.Repeat("s", 129)}, TimeoutMs: 1},
-		"a session holding a quote":   {ID: "read-1", Issue: "ACME-945", Sessions: []string{`ses") | all() | ("`}, TimeoutMs: 1},
-		"a session holding a newline": {ID: "read-1", Issue: "ACME-945", Sessions: []string{"ses_a\nDispatch: ACME-945"}, TimeoutMs: 1},
-		"an invalid merged head":      {ID: "read-1", Issue: "ACME-945", MergedHeads: []string{`abc) | all()`}, TimeoutMs: 1},
-		"too many merged heads":       {ID: "read-1", Issue: "ACME-945", MergedHeads: append(heads, strings.Repeat("a", 40)), TimeoutMs: 1},
-	} {
-		if err := request.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Errorf("a read-unpushed with %s: Validate = %v, want ErrMalformedFrame", name, err)
-		}
-	}
-	for name, result := range map[string]ReadUnpushedResult{
-		"nothing unpushed":        {ID: "read-1", OK: true},
-		"a working copy's change": {ID: "read-1", OK: true, Commits: 1, WorkingCopyChanged: true},
-		"a refusal":               {ID: "read-1", Error: "Unknown command: read-unpushed"},
-	} {
-		if err := result.Validate(); err != nil {
-			t.Errorf("a read-unpushed-result of %s: Validate = %v", name, err)
-		}
-	}
-	for name, result := range map[string]ReadUnpushedResult{
-		"no id":                         {OK: true},
-		"a negative count":              {ID: "read-1", OK: true, Commits: -1},
-		"a refusal with no reason":      {ID: "read-1"},
-		"a refusal that counts commits": {ID: "read-1", Commits: 2, Error: "timed out"},
-		"a refusal that marks a change": {ID: "read-1", WorkingCopyChanged: true, Error: "timed out"},
-	} {
-		if err := result.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Errorf("a read-unpushed-result with %s: Validate = %v, want ErrMalformedFrame", name, err)
 		}
 	}
 }

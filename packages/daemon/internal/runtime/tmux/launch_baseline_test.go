@@ -94,21 +94,15 @@ func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {
 			opts.PiConfigFiles = []string{baselineOperatorOverlay}
 			opts.RoleConfigFiles = baselineRoleFiles
 		})
-		argv, variables := newWindow(t, f, spec)
+		_, variables := newWindow(t, f, spec)
 		told, ok := pairValue(variables, "PI_CONFIG_FILES")
 		if !ok || told == "" {
 			t.Fatalf("the %s's pane names no PI_CONFIG_FILES value: %q", role, variables)
 		}
-		command := argv[len(argv)-1]
-		_, word, ok := strings.Cut(command, "--append-system-prompt ")
-		if !ok || word == "" {
-			t.Fatalf("the %s's pane command names no --append-system-prompt word:\n%s", role, command)
-		}
-		promptFile := runtime.SecretFilePath(stateDir, runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile))
-		atState := shellprefix.Word(strings.Replace(promptFile, stateDir, baselineStateDir, 1))
+		prompt := shellprefix.Word(strings.Replace(f.lastOrder(t).Agent.RoleTextFile, stateDir, baselineStateDir, 1))
 		baseline[string(role)] = launchBaseline{
 			PiConfigFiles:      strings.Replace(told, stateDir, baselineStateDir, 1),
-			AppendSystemPrompt: strings.Replace(word, shellprefix.Word(promptFile), atState, 1),
+			AppendSystemPrompt: prompt,
 		}
 	}
 	if len(baseline) != len(baselineRoles()) {

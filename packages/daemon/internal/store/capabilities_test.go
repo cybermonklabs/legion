@@ -17,10 +17,13 @@ import (
 )
 
 func liveReport(token claim.Token) capabilities.Report {
-	rows := make([]capabilities.Row, 0, len(capabilities.Live()))
-	for _, name := range capabilities.Live() {
-		row := capabilities.Row{Name: name, OK: true, Detail: string(name) + " checked"}
-		if name == capabilities.GitHub {
+	rows := make([]capabilities.Row, 0, len(capabilities.Table))
+	for _, known := range capabilities.Table {
+		if known.Site != capabilities.SiteLive {
+			continue
+		}
+		row := capabilities.Row{Name: known.Name, OK: true, Detail: string(known.Name) + " checked"}
+		if known.Name == capabilities.GitHub {
 			row.OK, row.Detail = false, "gh api user: HTTP 401"
 		}
 		rows = append(rows, row)

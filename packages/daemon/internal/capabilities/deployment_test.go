@@ -84,8 +84,8 @@ var (
 )
 
 func rows(failing map[Name]string) []Row {
-	report := make([]Row, 0, len(Live()))
-	for _, name := range Live() {
+	report := make([]Row, 0, len(namesAtSite(SiteLive)))
+	for _, name := range namesAtSite(SiteLive) {
 		if fact, ok := failing[name]; ok {
 			report = append(report, Row{Name: name, Detail: fact})
 			continue
@@ -222,7 +222,7 @@ func TestLiveRowsRenderWhatTheSessionsReported(t *testing.T) {
 					t.Errorf("%s = %+v\nwant %+v", name, got, want)
 				}
 			}
-			for _, name := range Live() {
+			for _, name := range namesAtSite(SiteLive) {
 				if got := report[name]; got.Status == StatusUnchecked {
 					t.Errorf("%s is unchecked, want a status the %d sessions' reports decide", name, len(testCase.sessions))
 				}

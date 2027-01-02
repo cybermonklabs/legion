@@ -12,9 +12,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -202,7 +203,7 @@ func providersExported(t *testing.T, env map[string]string) []string {
 	if err := os.WriteFile(filepath.Join(dir, "OMP_SESSION_SQL_DSN"), []byte("postgres://legion:secret@db.internal.example/sessions\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	exported, err := shim.ReadProviderEnv(dir, func(name string) (string, bool) {
+	exported, err := launcher.ReadProviderEnv(dir, func(name string) (string, bool) {
 		value, ok := env[name]
 		return value, ok
 	})
@@ -433,7 +434,7 @@ func TestAClaudeStartCommandNamesTheSessionItsLauncherKeeps(t *testing.T) {
 					claudelaunch.SessionVariable, resumed[claudelaunch.SessionVariable], claudeTranscriptID)
 			}
 			ompOf := func(spec runtime.SpawnSpec) map[string]string {
-				spec.Backend, spec.ResumeSessionFile = "", ""
+				spec.Backend, spec.AgentProgram, spec.ResumeSessionFile = "", shimwire.AgentProgramOhMyPi, ""
 				env, _ := startEnv(spec)
 				return env
 			}

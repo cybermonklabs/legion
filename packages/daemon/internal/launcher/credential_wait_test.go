@@ -525,6 +525,7 @@ func credentialFor(token string, wait time.Duration) *shimwire.LauncherGitHubCre
 }
 
 type credentialCase struct {
+	t      *testing.T
 	m      *manager
 	marker string
 }
@@ -533,12 +534,12 @@ func newCredentialCase(t *testing.T, cfg Config) *credentialCase {
 	t.Helper()
 	m := &manager{cfg: cfg, role: "controller", private: t.TempDir(), requests: map[string]request{}}
 	t.Cleanup(m.stopActive)
-	return &credentialCase{m: m, marker: filepath.Join(t.TempDir(), "started")}
+	return &credentialCase{t: t, m: m, marker: filepath.Join(t.TempDir(), "started")}
 }
 
 func (c *credentialCase) start(ctx context.Context, generation uint64, root string, credential *shimwire.LauncherGitHubCredential,
 	mark startMark) shimwire.LauncherStartResult {
-	return c.m.start(ctx, shimwire.LauncherStart{ID: fmt.Sprintf("start-%d", generation), Generation: generation,
+	return startCommand(ctx, c.t, c.m, shimwire.LauncherStart{ID: fmt.Sprintf("start-%d", generation), Generation: generation,
 		Argv: []string{"/bin/sh", "-c", "touch " + c.marker + "; sleep 30"}, Env: []string{"LEGION_GH_OWNERS_DIR=" + root},
 		GitHubCredential: credential}, mark)
 }

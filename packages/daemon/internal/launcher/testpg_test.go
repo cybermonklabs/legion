@@ -44,7 +44,7 @@ func stubTestPG(t *testing.T) (program, calls string) {
 
 func (g *rig) toldTestPG(generation uint64, env []string) string {
 	g.t.Helper()
-	return g.told(generation, "${"+TestPGVariable+"-unset}|${"+TestPGLogVariable+"-unset}", env, "")
+	return g.told(generation, "${"+TestPGVariable+"-unset}|${"+TestPGLogVariable+"-unset}", env)
 }
 
 func TestEveryGenerationIsToldTheDSNItsOwnLauncherServes(t *testing.T) {

@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/steprecord"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -17,8 +15,6 @@ import (
 const yet = " This release of Legion does not carry it out yet."
 
 var builtin = Deployment{Roles: BuiltinRoles()}
-
-const planDocument = "dispatch://ACME-1/artifact/plan-md"
 
 func TestListedUsesOnlyTheSafeModelList(t *testing.T) {
 	t.Parallel()
@@ -144,13 +140,7 @@ func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 
 func TestValidateRefusesAPlanWithNoTask(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
-	empty, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "intro", Type: "paragraph", Text: "No task here."}})
-	if err != nil {
-		t.Fatalf("FromBlocks(no task block): %v", err)
-	}
-	if len(empty.Tasks) != 0 {
-		t.Fatalf("FromBlocks(no task block) tasks = %+v, want none", empty.Tasks)
-	}
+	empty := Plan{ArtifactID: "plan-md", Version: 1}
 	want := []Refusal{{Task: "", Reason: "the plan has no task block, so it gives Legion no work."}}
 	if r := Validate(empty, d); !reflect.DeepEqual(r, want) {
 		t.Fatalf("Validate(no task) = %+v, want %+v", r, want)
@@ -158,12 +148,9 @@ func TestValidateRefusesAPlanWithNoTask(t *testing.T) {
 	if r := Supported(empty, d); len(r) != 0 {
 		t.Fatalf("Supported(no task) = %+v, want none: the cause is Validate's alone", r)
 	}
-	taken, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "a", Type: "plan_task", Text: "Do the change."}})
-	if err != nil {
-		t.Fatalf("FromBlocks(one block): %v", err)
-	}
+	taken := Plan{ArtifactID: "plan-md", Version: 1, Tasks: []Task{{ID: "a", Text: "Do the change."}}}
 	if r := append(Supported(taken, d), Validate(taken, d)...); len(r) != 0 {
-		t.Fatalf("a plan of one block with no steps refused: %+v", r)
+		t.Fatalf("a plan of one task with no steps refused: %+v", r)
 	}
 }
 
@@ -194,13 +181,11 @@ func TestAPlanOfSeveralTasksIsTaken(t *testing.T) {
 
 func TestAOneTaskPlanThatSaysWhetherItMergesIsTaken(t *testing.T) {
 	t.Parallel()
-	for _, value := range []string{"true", "false"} {
-		t.Run(value, func(t *testing.T) {
-			p := planOf(t, 1, Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{
-				"merges": value, "steps": "implementer",
-			}})
+	for _, merges := range []bool{true, false} {
+		t.Run(strconv.FormatBool(merges), func(t *testing.T) {
+			p := planOf(t, 1, Task{ID: "a", Merges: merges, DoesNotMerge: !merges, Steps: stepsOf(t, "implementer")})
 			if got := Supported(p, builtin); len(got) != 0 {
-				t.Fatalf("Supported with merges=%q = %+v, want no refusal", value, got)
+				t.Fatalf("Supported with merges=%t = %+v, want no refusal", merges, got)
 			}
 		})
 	}
@@ -498,43 +483,43 @@ func TestValidateRefusesOneAgentOnRolesOfTwoModels(t *testing.T) {
 }
 
 func TestValidateRefusesWhatAnElementCannotBe(t *testing.T) {
-	block := func(id, parent string, attributes ...string) Block {
-		named := map[string]string{}
-		for i := 0; i+1 < len(attributes); i += 2 {
-			named[attributes[i]] = attributes[i+1]
-		}
-		return withParent(Block{ID: id, Type: TaskBlockType, Attributes: named, Text: "What block " + id + " says."}, parent)
-	}
-	a := block("a", "", "steps", "implementer reviewer")
+	work := stepsOf(t, "implementer reviewer")
+	a := Task{ID: "a", Steps: work, Text: "What task a says."}
+	underA := func(id string, names ...string) Element { return Element{ID: id, Of: "a", Under: "a", Names: names} }
 	element := func(id, names string) string {
 		return "task block " + id + " is an element of task a: it stands under a, which names no sub-owner. " +
 			"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and " + id + " names " + names + "."
 	}
 	for _, tc := range []struct {
-		name   string
-		blocks []Block
-		want   []Refusal
+		name     string
+		tasks    []Task
+		elements []Element
+		want     []Refusal
 	}{
-		{name: "an element that names steps", blocks: []Block{a, block("e1", "a", "steps", "implementer")},
+		{name: "an element that names steps", tasks: []Task{a}, elements: []Element{underA("e1", "steps")},
 			want: []Refusal{{Task: "e1", Reason: element("e1", "steps")}}},
-		{name: "an element under an element that names owner", blocks: []Block{a, block("e1", "a"), block("e2", "e1", "owner", "architect")},
+		{name: "an element under an element that names owner", tasks: []Task{a},
+			elements: []Element{underA("e1"), {ID: "e2", Of: "a", Under: "e1", Names: []string{"owner"}}},
 			want: []Refusal{{Task: "e2", Reason: "task block e2 is an element of task a: it stands under e1, an element of a. " +
 				"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and e2 names owner."}}},
-		{name: "an element that names merges", blocks: []Block{a, block("e1", "a", "merges", "false")},
+		{name: "an element that names merges", tasks: []Task{a}, elements: []Element{underA("e1", "merges")},
 			want: []Refusal{{Task: "e1", Reason: element("e1", "merges")}}},
-		{name: "an element that names steps, owner and merges", blocks: []Block{a, block("e1", "a", "steps", "tester", "owner", "architect", "merges", "true")},
+		{name: "an element that names steps, owner and merges", tasks: []Task{a}, elements: []Element{underA("e1", "steps", "owner", "merges")},
 			want: []Refusal{{Task: "e1", Reason: element("e1", "steps, owner and merges")}}},
-		{name: "a task that needs an element", blocks: []Block{a, block("e1", "a"), block("h", "", "steps", "implementer reviewer", "needs", needWord("a")+" "+needWord("e1"))},
-			want: []Refusal{{Task: "h", Reason: "task h needs " + needWord("e1") + ", which is an element of task a. Legion does not carry out an element, so a task cannot need one."}}},
-		{name: "a parent that names an id the version does not hold", blocks: []Block{a, block("b", "gone", "steps", "implementer reviewer", "needs", needWord("a"))},
+		{name: "a task that needs an element", tasks: []Task{a, {ID: "h", Steps: work, Needs: []string{"a"}, ElementNeeds: []string{needWord("e1")}}},
+			elements: []Element{underA("e1")},
+			want:     []Refusal{{Task: "h", Reason: "task h needs " + needWord("e1") + ", which is an element of task a. Legion does not carry out an element, so a task cannot need one."}}},
+		{name: "a parent that names an id the version does not hold", tasks: []Task{a, {ID: "b", Steps: work, Needs: []string{"a"}, MissingParent: "gone"}},
 			want: []Refusal{{Task: "b", Reason: "task block b names gone as its parent, which no typed block of version 1 of the plan holds. " +
 				"Name a typed block of this version in parent, or leave parent out."}}},
-		{name: "an element that names no task-only attribute", blocks: []Block{a, block("e1", "a", "needs", needWord("a"))}},
-		{name: "a part that needs a sibling part", blocks: []Block{block("f", "", "owner", "architect"), block("f1", "f", "steps", "implementer reviewer"),
-			block("f2", "f", "steps", "implementer reviewer", "needs", needWord("f1"))}},
+		{name: "an element that names no task-only attribute", tasks: []Task{a}, elements: []Element{underA("e1")}},
+		{name: "a part that needs a sibling part", tasks: []Task{{ID: "f", Owner: "architect"}, {ID: "f1", PartOf: "f", Steps: work},
+			{ID: "f2", PartOf: "f", Steps: work, Needs: []string{"f1"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Validate(planOf(t, 1, tc.blocks...), builtin); !reflect.DeepEqual(got, tc.want) {
+			p := planOf(t, 1, tc.tasks...)
+			p.Elements = tc.elements
+			if got := Validate(p, builtin); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("Validate =\n%+v\nwant\n%+v", got, tc.want)
 			}
 		})
@@ -670,7 +655,7 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		return words
 	}
 	implementer := []string{"implementer"}
-	ringOf := func(count int) (ring []Block, unresolved []shown) {
+	ringOf := func(count int) (ring []Task, unresolved []shown) {
 		for i := 1; i <= count; i++ {
 			id, next := fmt.Sprintf("t%02d", i), fmt.Sprintf("t%02d", i%count+1)
 			ring = append(ring, taskNeeding(id, next, "x"+id))
@@ -682,7 +667,7 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 	}
 	ring, ringWords := ringOf(22)
 	ring21, ring21Words := ringOf(21)
-	var selves []Block
+	var selves []Task
 	var selfSets []shown
 	for i := 1; i <= 21; i++ {
 		id := fmt.Sprintf("s%02d", i)
@@ -692,8 +677,8 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		}
 	}
 	mixed := planOf(t, 1,
-		Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer r00001 r00002", "needs": strings.Join(numbered("x", 25), " ")}},
-		Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer r00003", "needs": strings.Join(numbered("y", 3), " ")}})
+		Task{ID: "a", Steps: stepsOf(t, "implementer r00001 r00002"), Needs: numbered("x", 25)},
+		Task{ID: "b", Steps: stepsOf(t, "implementer r00003"), Needs: numbered("y", 3)})
 	const past = MostReasons + 7
 	for _, tc := range []struct {
 		name     string
@@ -808,40 +793,6 @@ func TestAReasonQuotesAWordOfThePlanWithinABound(t *testing.T) {
 			}
 		})
 	}
-	for _, tc := range []struct {
-		name   string
-		blocks []Block
-		quote  string
-	}{
-		{"one id of 301 bytes on two blocks", []Block{{ID: role, Type: RoleBlockType}, taskNeeding(role)}, cut(role)},
-		{"a step of 301 bytes outside the grammar", []Block{{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer " + strings.ToUpper(role)}}}, cut(strings.ToUpper(role))},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := FromBlocks("plan-md", planDocument, 1, tc.blocks)
-			if err == nil || !strings.Contains(err.Error(), tc.quote) || len(err.Error()) > 300+len(tc.quote) {
-				t.Fatalf("FromBlocks = %.600v, want one error within 300 bytes of the quote %.200q", err, tc.quote)
-			}
-		})
-	}
-	for _, tc := range []struct {
-		name  string
-		id    string
-		taken bool
-	}{
-		{"an id of TaskIDMax", "a" + strings.Repeat("0", steprecord.TaskIDMax-1), true},
-		{"an id one byte past it", "a" + strings.Repeat("0", steprecord.TaskIDMax), false},
-		{"an id with a dot", "a.b", false},
-		{"an id with a capital", "A", false},
-		{"an id of 900 KB", strings.Repeat("a", 900<<10), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := FromBlocks("plan-md", planDocument, 1, []Block{taskNeeding(tc.id)})
-			if tc.taken != (err == nil) || err != nil && (len(err.Error()) > 500 ||
-				!strings.Contains(err.Error(), "the task "+quoted(tc.id)+" has an id") || !strings.Contains(err.Error(), "lowercase letters, digits and hyphens")) {
-				t.Fatalf("FromBlocks(an id of %d bytes) = %.600v, want taken %v, or one reason within 500 bytes stating the form", len(tc.id), err, tc.taken)
-			}
-		})
-	}
 }
 
 type quoteBoundaryCase struct {
@@ -900,22 +851,6 @@ func wholePrefixAtMost(text string, limit int) (string, bool) {
 	return text[:end], true
 }
 
-func TestFromBlocksHoldsATaskIDToDispatchsForm(t *testing.T) {
-	for _, id := range []string{"a", "0", "default", "a-b", "01a1edce-23dd-726e-b804-626dd5bb3957",
-		strings.Repeat("a", steprecord.TaskIDMax), strings.Repeat("a", steprecord.TaskIDMax+1),
-		"a.b", "A", "-a", "a b", "a_b", ""} {
-		t.Run(fmt.Sprintf("%.32q of %d bytes", id, len(id)), func(t *testing.T) {
-			_, err := FromBlocks("plan-md", planDocument, 1, []Block{taskNeeding(id)})
-			if want := steprecord.TaskIDHolds(id); want != (err == nil) {
-				t.Fatalf("FromBlocks(%.64q) = %.300v, and steprecord.TaskIDHolds says %t", id, err, want)
-			}
-			if err != nil && id != "" && !strings.Contains(err.Error(), steprecord.TaskIDRule) {
-				t.Errorf("the reason %.300q does not state the rule %q", err.Error(), steprecord.TaskIDRule)
-			}
-		})
-	}
-}
-
 var plantedUser = strings.Repeat("planted-reader-", 20)
 
 var (
@@ -962,27 +897,6 @@ func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 				if part := credentialIn(reason.Reason); part != "" {
 					t.Errorf("the reason %.1000q holds %q of the URL's credential", reason.Reason, part)
 				}
-			}
-		})
-	}
-	for _, tc := range []struct {
-		name   string
-		blocks []Block
-	}{
-		{"one id on two blocks", []Block{{ID: plantedURL, Type: RoleBlockType}, {ID: plantedURL, Type: TaskBlockType}}},
-		{"a task id outside the form", []Block{taskNeeding(plantedURL)}},
-		{"a step outside the grammar", []Block{{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": plantedURL}}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := FromBlocks("plan-md", planDocument, 1, tc.blocks)
-			if err == nil || !strings.Contains(err.Error(), quote) {
-				t.Fatalf("FromBlocks = %.1000v, want an error quoting %.300q", err, quote)
-			}
-			if part := credentialIn(err.Error()); part != "" {
-				t.Errorf("the error %.1000q holds %q of the URL's credential", err.Error(), part)
-			}
-			if raw := strconv.Itoa(len(plantedURL)); strings.Contains(err.Error(), raw) {
-				t.Errorf("the error %.1000q names %s, the length of the word with its credential", err.Error(), raw)
 			}
 		})
 	}
