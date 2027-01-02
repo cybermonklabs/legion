@@ -145,7 +145,7 @@ const renderings = (
             {issueNumber(key)}
           </Link>
           {issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
-            <UnreadDot />
+            <UnreadDot title="Unread" />
           ) : null}
         </span>
       );
