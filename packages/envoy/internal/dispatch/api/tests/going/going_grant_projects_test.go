@@ -27,7 +27,8 @@ import (
 
 func TestARunOnAPersonalTokenReadsWhatTheTokenReads(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	const admin = "grace@example.com"
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Admins: []string{admin}})
 	const other = "OTHER"
 	if made := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": other, "name": other}); made.Code != http.StatusCreated {
 		t.Fatalf("create project %s: %d %s", other, made.Code, made.Body)
@@ -41,6 +42,7 @@ func TestARunOnAPersonalTokenReadsWhatTheTokenReads(t *testing.T) {
 	testserver.SeedMember(t, rig.Database, rig.Deps, restricted, "restricted", other)
 	testserver.SeedMember(t, rig.Database, rig.Deps, full, "full", apitest.PrivateTestProject)
 	testserver.SeedMember(t, rig.Database, rig.Deps, unlisting, "full", apitest.PrivateTestProject)
+	testserver.SeedMember(t, rig.Database, rig.Deps, admin, "full", apitest.BrokerTestProject)
 	rig.MakePrivate(t)
 	listener, err := api.ServerListenAgentAtItsDirectoryForTest(rig.Served, "")
 	if err != nil {
@@ -84,6 +86,30 @@ func TestARunOnAPersonalTokenReadsWhatTheTokenReads(t *testing.T) {
 			if answer.Status != want || direct.Code != want {
 				t.Errorf("%s reads %s: %d in its run and %d by itself, want %d", of.name, project, answer.Status, direct.Code, want)
 			}
+		}
+	}
+	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "an administrator's token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.BrokerTestProject}}, admin)
+	apitest.RequireTaken(t, "mint an administrator's token", minted, http.StatusCreated)
+	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
+	started := apitest.AgentRequest(t, rig.Handler, http.MethodPost, apitest.CommandBarRuns, map[string]string{"words": "Who may see what?"}, token)
+	apitest.RequireTaken(t, "start a run with an administrator's token", started, http.StatusCreated)
+	run := apitest.DecodeBody[struct{ ID string }](t, started).ID
+	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "token-projects"})
+	if err != nil || claim.Run == nil || claim.Run.ID != run {
+		t.Fatalf("claim the run of an administrator's token: %+v, %v", claim.Run, err)
+	}
+	for _, path := range []string{"/api/v2/members", "/api/v2/projects/" + apitest.PrivateTestProject + "/access"} {
+		direct := apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, token)
+		answer, err := client.Call(t.Context(), agentwire.CallRequest{
+			Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch,
+			Arguments: apitest.ReadCall(t, path),
+		})
+		if err != nil {
+			t.Fatalf("an administrator's token reads %s in its run: %v", path, err)
+		}
+		if direct.Code == http.StatusOK || answer.Status != direct.Code {
+			t.Errorf("an administrator's token reads %s: %d in its run and %d by itself, want the same refusal", path, answer.Status, direct.Code)
 		}
 	}
 }

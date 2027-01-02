@@ -377,7 +377,7 @@ func AdminReachesCaller(viewer model.Viewer, caller model.Actor, ownSignIn bool,
 	if !Administers(viewer, admins) {
 		return false
 	}
-	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)
+	return ownSignIn && access.AtOwnSignIn(caller) || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)
 }
 
 var SightRows = map[routing.ProjectPath]sightRow{
