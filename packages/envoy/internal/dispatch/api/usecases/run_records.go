@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,8 +30,11 @@ var issuesOwingRunRecords = `
 	group by a.issue_key
 	order by bool_or(newest.payload is null) desc, a.issue_key`
 
-// SendRunRecords appends the step.recorded that runs of tasks still lack, one issue at a time. An error
-// means that some are left. A later call goes on with those.
+const runRecordPause = 100 * time.Millisecond
+
+// SendRunRecords appends the step.recorded that runs of tasks still lack, one issue at a time. After each
+// issue it waits 100 ms for each event that it sent, so the readers of the events get at most the runs of one
+// issue at once. An error means that some are left. A later call goes on with those.
 func SendRunRecords(ctx context.Context, deps core.Deps) error {
 	s := &Server{Server: &core.Server{Deps: deps}}
 	defer s.Detached.Close()
@@ -61,6 +65,7 @@ func SendRunRecords(ctx context.Context, deps core.Deps) error {
 			continue
 		}
 		sent, done = sent+len(records), done+1
+		_ = s.Clock().Sleep(ctx, time.Duration(len(records))*runRecordPause)
 	}
 	s.Log().Info("dispatch: sent the records that runs of tasks lacked", "records", sent, "issues", done, "left", len(issues)-done)
 	return errors.Join(failures...)

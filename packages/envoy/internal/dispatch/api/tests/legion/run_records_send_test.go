@@ -3,12 +3,14 @@
 package legion_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -16,12 +18,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+type recordedWaits struct {
+	clock.Clock
+	of []time.Duration
+}
+
+func (w *recordedWaits) Sleep(_ context.Context, d time.Duration) error {
+	w.of = append(w.of, d)
+	return nil
+}
+
 // TestTheSendOfRunRecordsSendsWhatARunStillLacks stores runs of tasks past the routes, as a build before
 // these events did. The first send gives each run that began its event. A later one sends only what
-// changed since, and a run that lost its end and its result names both with their empty values.
+// changed since, and a run that lost its end and its result names both with their empty values. After
+// each issue the send waits for as long as its events need at ten a second.
 func TestTheSendOfRunRecordsSendsWhatARunStillLacks(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	waits := &recordedWaits{Clock: clock.Real()}
+	deps.Clock = waits
 	apitest.CreateAdviceProject(t, handler, "SEND")
 	open := testserver.CreateAdviceIssue(t, handler, "SEND", "An open issue", nil).Key
 	closed := testserver.CreateAdviceIssue(t, handler, "SEND", "A closed issue", nil).Key
@@ -64,8 +79,15 @@ func TestTheSendOfRunRecordsSendsWhatARunStillLacks(t *testing.T) {
 			t.Errorf("the record of %s names the end %v and the project %v, want an end and SEND", record.ID, record.EndedAt, record.AgentProject)
 		}
 	}
+	if !slices.Equal(slices.Sorted(slices.Values(waits.of)), []time.Duration{100 * time.Millisecond, 200 * time.Millisecond}) {
+		t.Errorf("after an issue with two events and one with one the send waits %v, want 200 ms and 100 ms", waits.of)
+	}
+	waits.of = nil
 	send(t, closed, 0, finished)
 	send(t, open, nodes+2)
+	if slices.ContainsFunc(waits.of, func(wait time.Duration) bool { return wait != 0 }) {
+		t.Errorf("a send that finds nothing waits %v", waits.of)
+	}
 
 	apitest.SeedExec(t, database, "start the stopped run again", `
 		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
