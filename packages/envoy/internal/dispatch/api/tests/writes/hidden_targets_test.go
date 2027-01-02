@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -156,7 +157,7 @@ func TestEveryWriteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 			for _, routeName := range slices.Sorted(maps.Keys(drives)) {
 				drive := drives[routeName]
 				t.Run(routeName, func(t *testing.T) {
-					mounted := testserver.TableRoute(t, routeName)
+					mounted := apptest.TableRoute(t, routeName)
 					route := &mounted
 					pathKinds := routePathObjectKinds(route)
 					if drive.noTargetReason != "" {
