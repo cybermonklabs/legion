@@ -1198,8 +1198,11 @@ So set neither value on a stack before all of this is true there:
 Then:
 
 1. Set `allowed` in every program that answers the new servers.
+
 2. Ten minutes after the last of them has started, set `announced` in every copy of the broker that gives out tokens.
    By then each connection of a session has signed in again.
+   Every program that runs an agent first has to be of a release that drops an answer of the log that it did not ask for.
+   Whoever stores a message names the address for the log's answer, and can name another agent's.
 
 To go back, set `allowed` again, and empty the setting once each session has a new token, which is after 15 minutes.
 Turn a source check off only 72 hours after that.
