@@ -847,11 +847,11 @@ func TestAReservedTodoDoesNotWriteUntilItsParentageRecertifies(t *testing.T) {
 	w := line.w
 	w.dispatchProject, w.engine = queued.Project, line.engine
 	line.client.issues[root] = observedUnder(root, "todo", parent, 6, true)
-	line.client.issues[parent] = observedUnder(parent, "backlog", tree, 4, false)
+	line.client.issues[parent] = observedUnder(parent, "backlog", "", 5, false)
 	var reservation record.SlotReservation
 	seedCatchUp(t, line.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		var err error
-		reservation, err = records.ReserveAdmissionSlot(ctx, tx, queued, record.Slot{Issue: root, Index: 1, AdmittedAt: time.Now()}, 6, true)
+		reservation, err = records.ReserveAdmissionSlot(ctx, tx, queued, record.Slot{Issue: root, Index: 1, AdmittedAt: time.Now()}, 7, true)
 		if err != nil {
 			return err
 		}
@@ -861,22 +861,27 @@ func TestAReservedTodoDoesNotWriteUntilItsParentageRecertifies(t *testing.T) {
 	})
 	var writes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		writes.Add(1)
 		var body struct {
 			Status      string `json:"status"`
 			ExpectedSeq int64  `json:"expected_sequence"`
 		}
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil || request.Method != http.MethodPatch ||
-			request.URL.Path != "/api/v2/issues/"+root || body.Status != "in_progress" || body.ExpectedSeq != 6 {
+			request.URL.Path != "/api/v2/issues/"+root || body.Status != "in_progress" || body.ExpectedSeq != 7 {
 			t.Errorf("reservation sent %s %s with %+v (%v), want the fenced Todo write of %s", request.Method, request.URL.Path, body, err, root)
 			response.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		writes.Add(1)
 		response.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(response, `{"key":%q,"status":"in_progress","last_seq":7,"admission_checked":true,"labels":["legion"]}`, root)
+		fmt.Fprintf(response, `{"key":%q,"status":"in_progress","last_seq":8,"admission_checked":true,"labels":["legion"]}`, root)
 	}))
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	if revision, err := w.taskGrantRevision(t.Context(), client, reservation); err == nil || revision != 0 || writes.Load() != 0 {
+		t.Fatalf("a parent read older than the reservation allowed its status write: revision=%d, writes=%d, err=%v", revision, writes.Load(), err)
+	}
+	line.client.issues[root] = observedUnder(root, "todo", parent, 7, true)
+	line.client.issues[parent] = observedUnder(parent, "backlog", tree, 4, false)
 	if revision, err := w.taskGrantRevision(t.Context(), client, reservation); err == nil || revision != 0 || writes.Load() != 0 {
 		t.Fatalf("older ancestry allowed the reserved status write: revision=%d, writes=%d, err=%v", revision, writes.Load(), err)
 	}
@@ -885,7 +890,7 @@ func TestAReservedTodoDoesNotWriteUntilItsParentageRecertifies(t *testing.T) {
 		t.Fatalf("a fresh assignment under the live tree allowed an independent status write: revision=%d, writes=%d, err=%v", revision, writes.Load(), err)
 	}
 	line.client.issues[parent] = observedUnder(parent, "backlog", "", 7, false)
-	if revision, err := w.taskGrantRevision(t.Context(), client, reservation); err != nil || revision != 7 || writes.Load() != 1 {
+	if revision, err := w.taskGrantRevision(t.Context(), client, reservation); err != nil || revision != 8 || writes.Load() != 1 {
 		t.Fatalf("fresh ancestry did not allow the same reservation: revision=%d, writes=%d, err=%v", revision, writes.Load(), err)
 	}
 }

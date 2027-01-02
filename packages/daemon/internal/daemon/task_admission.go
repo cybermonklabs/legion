@@ -835,6 +835,9 @@ func (w *workflowRuntime) checkAdmissionMoveParentage(ctx context.Context, r rec
 	if err != nil {
 		return err
 	}
+	if read.Seq < max(r.Revision, r.LocalRevision) {
+		return fmt.Errorf("the reserved status write of %s waits for parentage at its Dispatch revision", r.Issue)
+	}
 	current, err := store.ReadOnly(ctx, w.pool, "check the parentage of the reserved issue before its status write", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		issue, err := w.records.Issue(ctx, tx, r.Issue)
 		if err != nil || issue == nil || issue.StoppedBy != "" || issue.Tree != before.Tree || issue.Generation != before.Generation {
@@ -881,10 +884,10 @@ func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatc
 	if !r.MoveToActive {
 		return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, false)
 	}
-	if err := w.checkAdmissionMoveParentage(ctx, r); err != nil {
-		return 0, err
-	}
 	if r.LocalRevision > r.Revision {
+		if err := w.checkAdmissionMoveParentage(ctx, r); err != nil {
+			return 0, err
+		}
 		return moveToActive(ctx, client, r)
 	}
 	var revision int64
@@ -893,14 +896,14 @@ func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatc
 		Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
 			Operation: "legion:admission:" + r.ID},
 		RetakesSameWrite: true,
-		Send: func(asker record.OwnWriteAsker, _ bool) (bool, error) {
+		Send: func(asker record.OwnWriteAsker, recorded bool) (bool, error) {
 			if w.beforeAdmissionMove != nil {
 				if err := w.beforeAdmissionMove(ctx, asker.Issue, asker.Operation); err != nil {
 					return false, err
 				}
-				if err := w.checkAdmissionMoveParentage(ctx, r); err != nil {
-					return false, err
-				}
+			}
+			if err := w.checkAdmissionMoveParentage(ctx, r); err != nil {
+				return recorded, err
 			}
 			var err error
 			revision, err = moveToActive(ctx, client, r)

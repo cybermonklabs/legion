@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/legion/daemon/internal/answerloop"
@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -129,9 +130,19 @@ func TestAnAdmissionThatTheEarlierReleaseLandedIsTakenOnceAgainstScratchDispatch
 	r := newEarlierRelease(t)
 	pool := isolatedOutboxPool(t)
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatch: r.client}
+	var slotIndex int
 	reserve := func(issue dispatch.Issue) (record.SlotReservation, string) {
-		reservation := record.SlotReservation{Slot: record.Slot{Issue: issue.Key}, ID: uuid.NewString(), Project: "LEGION",
-			Revision: issue.LastSeq, LocalRevision: issue.LastSeq, MoveToActive: true}
+		local := recordedOn(issue.Key, issue.Key, issue.Status)
+		local.Phase, local.DispatchStatus, local.LastDispatchSeq = phase.Admitted, issue.Status, issue.LastSeq
+		putOutboxIssue(t, pool, w.records, local)
+		slot := record.Slot{Issue: issue.Key, Index: slotIndex, AdmittedAt: time.Now()}
+		slotIndex++
+		var reservation record.SlotReservation
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			var err error
+			reservation, err = records.ReserveAdmissionSlot(ctx, tx, local, slot, issue.LastSeq, true)
+			return err
+		})
 		key := "legion:admission:" + reservation.ID
 		recordOwnWriteIn(t, pool, record.OwnWriteAsker{Issue: issue.Key, ReadingSeq: issue.LastSeq, Status: "in_progress", Operation: key})
 		return reservation, key
