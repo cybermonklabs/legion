@@ -43,7 +43,9 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 ///
 /// Whatever has units decided again, one that ran in this run starts again in it only where an output of another unit that it
 /// read is another one now, or where another unit wrote over an output of it while it ran, and once at most. All else that is
-/// wrong with its record is for the next run, and this one says so ([`Engine::later`]).
+/// wrong with its record is for the next run. This one says so where it decided the unit once more and found it then
+/// ([`Engine::starts_next_run`]), and not of each unit that failed or whose record misses something
+/// ([`Plugin::starts_next_run`]).
 ///
 /// A unit that ran only because somebody asked for it, and failed, takes its earlier results with it ([`Engine::take_back`]).
 ///
