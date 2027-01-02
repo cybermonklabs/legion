@@ -60,9 +60,9 @@ type CheckPassStands struct {
 // producer, never a role a session held). A row recorded by an earlier release holds the role its
 // request named. RequestID is the request the attempt answered, as the recording request named
 // it (`step/<Legion step record id>` or `delivery/<delivery id>`), and AttemptID the attempt
-// Dispatch numbered it under that request and check when it recorded it
-// (`<request id>/<check issue>/<check block id>/<n>`); each is absent where the request named
-// none. Ran is false for an attempt that did not run, whose verdict is fail, and absent where
+// Dispatch numbered it among the results of that request and check on IssueKey when it recorded it
+// (`<request id>/<check issue>/<check block id>/<n>`). So AttemptID names one result together with
+// IssueKey. Each is absent where the request named none. Ran is false for an attempt that did not run, whose verdict is fail, and absent where
 // the request did not say. CommitRepoID is GitHub's id of the check's repository, as GitHub answered
 // for its name when an after_merge or default_branch result was written in it (CommitRepo empty or
 // naming it), and 0 where the write did not learn it.
