@@ -62,3 +62,6 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
 
 ## 10:18Z
 - Run 17e5: both kept sets exit 0 (336 and 370 of each write kept; -5 O, -9 KU). run.final filled. Left: FinalReader (dl10507/verdict3), record.sh, handoff with result/report.final.
+
+## 10:27Z
+- c-values-kept RECORDED as pass at d25a01fdebef530c27c7fb7cc3e1ff30ba396e5d. FinalReader: no fault; nine wording corrections taken. Next: handoff_complete pass with result/report.final. After #15987: carry to the merged head (run/carry list, independent reader, same controls).
