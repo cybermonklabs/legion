@@ -436,11 +436,21 @@ test("the new page draws the rows of the old page, in their order, as fast", asy
               response: answer,
             });
           });
+          if (!control.name.startsWith("inbox")) return;
+          await page.route(/\/api\/v2\/comments\/[0-9a-f-]+$/, async (route) => {
+            if (route.request().method() !== "GET") return route.fallback();
+            const answer = await route.fetch();
+            const body = (await answer.json()) as { replies: unknown[] };
+            await route.fulfill({
+              json: { ...body, replies: body.replies.slice(0, 20) },
+              response: answer,
+            });
+          });
         },
         1
       );
       console.log(
-        `ROWS control ${control.name}: the new page that reads only the first page draws ${cut.rows.length} rows where the old page draws ${before.rows.length}; ${differences(before.rows, cut.rows).length > 0 ? "the comparison fails" : "THE COMPARISON SEES NOTHING"}`
+        `ROWS control ${control.name}: the new page that reads only the first page${control.name.startsWith("inbox") ? ", and of one thread the first 20 replies," : ""} draws ${cut.rows.length} rows where the old page draws ${before.rows.length}; ${differences(before.rows, cut.rows).length > 0 ? "the comparison fails" : "THE COMPARISON SEES NOTHING"}`
       );
     }
   } finally {
