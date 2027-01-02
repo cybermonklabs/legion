@@ -200,3 +200,58 @@ func TestTheProjectListAnswersTheSameInEachStateOfRowSecurity(t *testing.T) {
 		t.Errorf("with the public project hidden from the role of requests: %s, want %s", got, want([]string{private}, 1))
 	}
 }
+
+// TestTheProjectListReadsWhatItsCallerSeesBesideTheProjects takes a private project from a caller after the router has read
+// what they see and before the list reads its projects, in each state of row security. The list and its total leave that
+// project out, as in the caller's next read.
+func TestTheProjectListReadsWhatItsCallerSeesBesideTheProjects(t *testing.T) {
+	t.Parallel()
+	const (
+		path          = "/api/v2/projects"
+		full, limited = "erin@example.com", "carol@example.com"
+		private       = apitest.PrivateTestProject
+	)
+	var roles atomic.Pointer[storetest.RequestRoles]
+	roles.Store(&storetest.RequestRoles{})
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Tracer:   hook,
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+	})
+	rig.MakePrivate(t)
+	testserver.InEachRowSecurityState(t, rig.Database, &roles, func() {
+		testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", "")
+	}, func(state testserver.RowSecurityState) {
+		kinds := map[string]string{full: "full"}
+		if state.Policies {
+			kinds[limited] = "restricted"
+		}
+		for reader, kind := range kinds {
+			who := "while " + state.Name + ", " + reader
+			testserver.SeedMember(t, rig.Database, rig.Deps, reader, kind, private)
+			hook.Act = func() {
+				apitest.SeedExec(t, rig.Database, reader+" loses the private project",
+					`delete from project_access where project_key = $1 and principal = $2`, private, reader)
+			}
+			state.RequireRole(t, "the list of projects", func() {
+				read := func() *httptest.ResponseRecorder {
+					answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, reader)
+					apitest.RequireTaken(t, who, answer, http.StatusOK)
+					return answer
+				}
+				if before := read(); !strings.Contains(before.Body.String(), private) {
+					t.Fatalf("%s: the list leaves out %s before they lose it: %s", who, private, before.Body)
+				}
+				hook.Ran.Store(false)
+				hook.Armed.Store(true)
+				beside := read()
+				if !hook.Ran.Load() {
+					t.Fatalf("%s: the list read nothing of what its caller sees, so nothing was taken from them: %s", who, beside.Body)
+				}
+				if after := read(); strings.Contains(after.Body.String(), private) || beside.Body.String() != after.Body.String() {
+					t.Errorf("%s: after they lose %s beside the list it answers %s, want what it answers next: %s", who, private, beside.Body, after.Body)
+				}
+			})
+		}
+	})
+}
