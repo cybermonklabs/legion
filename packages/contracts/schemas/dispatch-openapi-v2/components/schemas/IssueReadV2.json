@@ -54,6 +54,12 @@
       "format": "int64",
       "type": "integer"
     },
+    "check_heads": {
+      "items": {
+        "$ref": "#/components/schemas/CheckWithHeads"
+      },
+      "type": "array"
+    },
     "check_in": {
       "anyOf": [
         {
@@ -67,6 +73,12 @@
     "check_in_reminders": {
       "items": {
         "$ref": "#/components/schemas/CheckInReminderView"
+      },
+      "type": "array"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/CheckLine"
       },
       "type": "array"
     },

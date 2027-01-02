@@ -1,0 +1,84 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "branches": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "ci_unread": {
+      "description": "True while the check's CI run, or that of any of its heads, is unread. Left out otherwise.",
+      "type": "boolean"
+    },
+    "deciding_results": {
+      "description": "The results that tell the state of the check, newest first. They are not all its results: GET /api/v2/issues/{key}/checks gives those. The list holds the newest result, the results that pass_stands and the check's CI run name, and, of the results that count, the newest, the newest that is not retracted, the newest of these under the present words, and the newest of these at each commit that stands. So it holds a fixed number of results and one for each commit that stands. At a past time it holds the newest result alone.",
+      "items": {
+        "$ref": "#/components/schemas/DecidingResult"
+      },
+      "type": "array"
+    },
+    "pass_stands": {
+      "$ref": "#/components/schemas/CheckPassStands",
+      "description": "Whether a pass of the check stands, and why not. It names no heads: include=check_heads gives those as subjects."
+    },
+    "ref": {
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "result_count": {
+      "description": "How many results are recorded for the check. No result that Dispatch reads from a CI run is one of them.",
+      "type": "integer"
+    },
+    "serves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "subject": {
+      "enum": [
+        "code",
+        "production",
+        "graph"
+      ],
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "text_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "version": {
+      "type": "integer"
+    },
+    "when": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "block_id",
+    "ref",
+    "text",
+    "when",
+    "deciding_results",
+    "result_count"
+  ],
+  "type": "object"
+}

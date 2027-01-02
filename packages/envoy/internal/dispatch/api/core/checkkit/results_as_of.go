@@ -18,6 +18,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
+const (
+	// VersionAtACutText names the version of the Verification document whose checks a read at a past time gives
+	// (inboxsql.VerificationApprovalApplies).
+	VersionAtACutText = "the version of the Verification document that was approved by the cut, or of its newest version at the cut where none was " +
+		"or where an approval does not count (it counts where the issue has a parent in its own project, or where its project gates a step)"
+
+	// TypelessVersionAtACutText follows a sentence that names a version as VersionAtACutText does.
+	TypelessVersionAtACutText = "A version so read that stores no markdown, no bytes and no hash is refused as GET /api/v2/artifacts/{id}/versions/{number} refuses it: " +
+		"500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured."
+)
+
 // RefuseCommitAtCut answers a read of an issue's checks at a past time that names a commit in at with its refusal, and says
 // whether it did.
 func RefuseCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
@@ -26,12 +37,12 @@ func RefuseCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
-func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	version, err := approvedVerificationVersion(ctx, s.Deps.Store.Pool, artifact.ID)
+func (s *Server) checkBlocksAtTheCut(ctx context.Context, q core.Queryer, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
+	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {
 		return nil, err
 	}
-	stored, _, texts, err := documentkit.Of(s.Server).VersionAtTheCut(ctx, artifact.ID, version, documentkit.CheckTextsAtTheCutStatement)
+	stored, _, texts, err := documentkit.Of(s.Server).VersionAtTheCut(ctx, q, artifact.ID, version, documentkit.CheckTextsAtTheCutStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}

@@ -66,7 +66,7 @@ func newPastChecks(t *testing.T) pastChecks {
 		insert into check_result_supersessions (earlier_result_id, later_result_id, reason, recorded_by, earlier_context, later_context)
 		values ($1, $2, 'The second measurement repeats the first.', '{"kind":"user","id":"bob"}',
 			'{"branch":"main","environment":"one"}', '{"branch":"main","environment":"two"}')`, earlier, later)
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.TwoChecks+"\n"+apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary, "A third check."))
+	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.TwoChecks+"\n"+apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "A third check."))
 	replaced := testserver.SettledResultsCut(t, database, served)
 
 	measure("fail", "go test ./afterwards")
@@ -184,6 +184,9 @@ func TestAPageOfTheChecksAtAPastTimeCountsTheChecksOfThatTime(t *testing.T) {
 			if len(absent) == 0 || !apitest.NamedAbsent(absent, "/items/0/sha256") {
 				t.Errorf("%s the page at %d leaves out %v, want the digest of its check named", moment.name, offset, absent)
 			}
+			if proved := check.(map[string]any)["block_id"] == "k3"; apitest.NamedAbsent(absent, "/items/0/ci") != proved {
+				t.Errorf("%s the page at %d leaves out %v, want what CI says named only for the check that CI proves", moment.name, offset, absent)
+			}
 			for _, pointer := range absent {
 				if !strings.HasPrefix(pointer, "/items/0/") && !strings.HasPrefix(pointer, "/items/*/") {
 					t.Errorf("%s the page at %d names %s, a member of no check that it gives", moment.name, offset, pointer)
@@ -209,7 +212,7 @@ func TestTheChecksAtAPastTimeCompareWithNoNamedCommit(t *testing.T) {
 	}
 	for _, list := range []string{past.oldList, past.list} {
 		apitest.RequireRefused(t, read(testserver.WithAsOf(t, list+"?at="+apitest.FormerA, cut)), http.StatusBadRequest, "AS_OF_NOT_SERVED")
-		apitest.RequireTaken(t, "read at a time that is none", read(list+"?as_of=yesterday"), http.StatusBadRequest)
+		apitest.RequireRefused(t, read(list+"?as_of=yesterday"), http.StatusBadRequest, "INVALID_AS_OF")
 	}
 	later := "/api/v2/issues/" + past.otherIssue + "/checks"
 	apitest.RequireTaken(t, "read the later issue at the present", read(later), http.StatusOK)

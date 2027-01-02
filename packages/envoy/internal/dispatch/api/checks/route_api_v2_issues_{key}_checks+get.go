@@ -15,15 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const issueChecksAtACut = "At a cut the route reads the checks of the version of the Verification document that was approved by the cut, " +
-	"or of its newest version at the cut where none was, with the results and the retractions recorded by then. " +
+const issueChecksAtACut = "At a cut the route reads the checks of " + checkkit.VersionAtACutText + ", with the results and the retractions recorded by then. " +
 	"limit, offset and total count those checks. It reads nothing from GitHub and writes nothing. " +
 	"So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:...). " +
 	"results=standing keeps the newest result of each check, and each other result that the stored records do not refuse, " +
 	"because which of them counts is a read of the present. check keeps that one check, and comparisons=none changes nothing. " +
-	"At a cut, from as_of or from a token, at is 400 " + contracts.DispatchAsOfNotServed + ". An issue made after the cut is 404 ISSUE_NOT_FOUND. " +
-	"A version so read that stores no markdown, no bytes and no hash is refused as GET /api/v2/artifacts/{id}/versions/{number} refuses it: " +
-	"500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured."
+	"At a cut, from as_of or from a token, at is 400 " + contracts.DispatchAsOfNotServed + ". An issue made after the cut is 404 ISSUE_NOT_FOUND. " + checkkit.TypelessVersionAtACutText
 
 var (
 	issueChecksAtRefusal    = apicode.Refusal{Condition: apicode.IssueChecksAtNotCommit, Code: apicode.InvalidQuery}
@@ -220,8 +217,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        issueChecksV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
 		AbsentFields: asof.CheckFields("/items/*"),
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(documentkit.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal, core.FormNotServedAtACutRefusal,
-			apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
-			apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)...),
+		Refusals:     documentkit.VersionAtTheCutRefusals(core.SelectedPlanRefusals(core.ListRefusals(documentkit.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal, core.FormNotServedAtACutRefusal)...)...),
 	}
 })
