@@ -59,8 +59,8 @@ def differs(numbers):
     if apart: said.append(f"For {apart} decision{'s' * (apart > 1)}, the old table decision_keeps and the new table agreements do not say the same about who agreed.")
     if links: said.append(f"{links} stored link{'s' * (links > 1)} kept_by in force {'have' if links > 1 else 'has'} no agreement in the table agreements.")
     if values: said.append(f"{values} stored value{'s' * (values > 1)} kept_text_sum in force {'have' if values > 1 else 'has'} no agreement in the table agreements.")
-    if links or values: said.append('The next release would delete what has no agreement, and nothing else keeps it.')
-    else: said.append('The migration of the next release would stop at this and delete nothing, so that release could not go out.')
+    if apart: said.append('The migration of the next release would stop at this and delete nothing, so that release could not go out.')
+    else: said.append('The next release would delete what has no agreement, and nothing else keeps it.')
     return ' '.join(said)
 
 async def second(merge=None, dry=False, text=None):
