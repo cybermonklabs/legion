@@ -654,7 +654,7 @@ commit;
 Two tables that hold the same stored values become one over three releases.
 The shorter way for an old place ([Rolling releases](#rolling-releases)) does not fit here: the build of the first release still reaches old, through the triggers and the function of step 6.
 Only the main form, with triggers on both tables, was run through its three releases.
-[A new table that gets no trigger](#a-new-table-that-gets-no-trigger) and [a large old table](#a-large-old-table) were only raced for deadlocks at the trigger on old, so run such a merge through all its releases in a test.
+[A new table that gets no trigger](#a-new-table-that-gets-no-trigger) and [a large old table](#a-large-old-table) were not run through their three releases, so run such a merge through all its releases in a test.
 Below, "old" is the table that goes, "new" is the one that stays, and two builds can write at each step.
 Triggers keep the two tables equal, and never the program, so the new build has one way to write from the first release on.
 Every write, and every delete of a parent row, takes the row in old first and the row in new after it, so two builds do not wait for each other, but for the saves that step 7 names.
@@ -945,6 +945,7 @@ Without it, one trigger on old works in one direction, and the releases are thes
 - A foreign key of new with no action on a delete is `deferrable initially deferred`, because a build that deletes a row and then its parent deletes the row in new only at the commit.
 
 - Before the second release, a migration drops each foreign key of old that the second release of the main form drops: no trigger brings a delete in new back to old.
+  A table whose key of that kind has `on update cascade` does not merge by this form: a change of the parent's key would then reach new alone, while a build still writes old.
 
 - The other triggers of old do not run for a save of the second release, and no error says so.
   The new build does their work itself, or the second release moves them to new with a condition for the rows of old, at a part of the cost that this form saves.
@@ -1057,10 +1058,10 @@ The migration waits for the busy table alone, for at most 500 ms and while it ho
 It locks no other table that stays, so the column with old's number goes in a migration of its own.
 A migration that drops only a trigger of a busy table locks that table alone.
 A migration that only drops a foreign key of old waits for that busy parent alone and takes old with `nowait`, and it is a case of its own for `migration_lock_forms_test.go`, because old stays.
-It comes before the second release for a key that this release takes from old.
-If old has foreign keys to several tables and one of them is busy, it comes before the third release for all others but one, and the one that stays until then is a busy one.
+It belongs to the second release for a key that this release takes from old, in a file just before its main migration: while a build that reads old still runs, a change of the parent's key by `on update cascade` would reach new alone.
+If old has foreign keys to several tables and one of them is busy, all others but one go in the third release, before the migration that drops old, and the one that stays until then is a busy one.
 
-This guide has no order for the second release where old, new or a table with a key that names old is itself in `busy_tables.txt`, or where its last comparison would hold the tables for seconds.
+The main form has no order for the second release where old, new or a table with a key that names old is itself in `busy_tables.txt`, or where its last comparison would hold the tables for seconds.
 That migration stops the reads of each of them, and they stay, so `migration_lock_forms_test.go` refuses it for a busy one.
 The change that merges such a table brings its own order, with a test.
 
