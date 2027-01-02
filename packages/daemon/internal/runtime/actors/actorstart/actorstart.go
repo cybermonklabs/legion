@@ -297,11 +297,7 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		if in.OMPRules {
 			maps.Copy(s.files, omprules.Files())
 		}
-		if in.OMPModels.document != nil {
-			if agent, err = s.withOMPModels(agent); err != nil {
-				return shimwire.LauncherStart{}, err
-			}
-		}
+		_ = s.withOMPModels
 	}
 	if arms != "" {
 		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
