@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  After Dispatch's editor fails to write a document as Markdown, the next document that it writes
+  or the next copy from the page no longer holds list items or quotes of the failed one.
+time: 2027-01-02T14:30:00Z
+custom:
+  Issue: INFRA-10563

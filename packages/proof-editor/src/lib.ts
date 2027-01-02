@@ -38,7 +38,7 @@ import {
 } from "@milkdown/preset-commonmark";
 import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
 import { nord } from "@milkdown/theme-nord";
-import { ParserState } from "@milkdown/transformer";
+import { ParserState, SerializerState } from "@milkdown/transformer";
 import { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
 import {
   agentCursorCtx,
@@ -482,6 +482,12 @@ function installSelfHealingParser(ctx: Ctx): void {
   });
 }
 
+function installWriterPerDocument(ctx: Ctx): void {
+  const schema = ctx.get(schemaCtx);
+  const remark = ctx.get(remarkCtx);
+  ctx.set(serializerCtx, (doc) => SerializerState.create(schema, remark)(doc));
+}
+
 function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
   const schema = ctx.get(schemaCtx);
   schema.cached.domParser = creatableDomParser(schema, blockSchema);
@@ -728,6 +734,7 @@ async function theConstruction(
 
   editor.action((ctx) => {
     installSelfHealingParser(ctx);
+    installWriterPerDocument(ctx);
     if (opts.blockSchema) installCreationGate(ctx, opts.blockSchema);
     setDefaultMarkdownParser(ctx.get(parserCtx));
   });
