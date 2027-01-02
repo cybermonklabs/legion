@@ -37,9 +37,6 @@ create function verification_pull_owners(p_repo text, p_number integer) returns 
   select l.issue_key from issue_external_links l
   where lower(l.url) = 'https://github.com/' || lower(p_repo) || '/pull/' || p_number
   union
-  select r.issue_key from workflow_run_reports r
-  where lower(r.result_pull_request ->> 'repository') = lower(p_repo) and r.result_pull_request -> 'number' = to_jsonb(p_number)
-  union
   select l.issue_key from workflow_run_launches l
   where lower(l.placement ->> 'repository') = lower(p_repo) and l.placement -> 'pull_request' = to_jsonb(p_number)
 $$;
