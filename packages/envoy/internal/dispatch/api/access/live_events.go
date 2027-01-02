@@ -149,10 +149,7 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 				if event.Event.ID <= after {
 					continue
 				}
-				page := []events.RelayedEvent{event}
-				if !access.SeesEveryRow(delivery.viewer) {
-					page = withWaitingEvents(page, subscription.Events)
-				}
+				page := withWaitingEvents([]events.RelayedEvent{event}, subscription.Events)
 				if !delivery.sendPage(ctx, after, page, nil) {
 					return
 				}
@@ -417,6 +414,12 @@ func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.V
 	}
 	if caller.Credential == nil || d.viewer.All || !slices.ContainsFunc(page, related) {
 		return d.viewer, nil
+	}
+	if access.SeesEveryRow(d.viewer) {
+		// A shared read that failed falls back to this page's own, so one failure does not end every open page at once.
+		if restrictions, err := Of(d.server).restrictionsFromNow(d.ctx); err == nil && !restrictions.HideFrom(d.viewer) {
+			return d.viewer, nil
+		}
 	}
 	return d.server.ViewerOf(d.ctx, caller)
 }

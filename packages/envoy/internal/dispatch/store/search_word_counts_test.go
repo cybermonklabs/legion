@@ -425,8 +425,8 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		wordCountRow{"issue", "i10", "WORDA", "alpha late"},
 		wordCountRow{"issue", "i20", "WORDB", "beta late"},
 		wordCountRow{"issue", "i30", "WORDA", "gamma late"},
-		wordCountRow{"message", "m10", "WORDB", "beta late"},
-		wordCountRow{"message", "m20", "WORDC", "gamma late"},
+		wordCountRow{"issue", "m10", "WORDB", "beta late"},
+		wordCountRow{"issue", "m20", "WORDC", "gamma late"},
 	)
 
 	recountWordCounts(t, store, "WORDA", "WORDB")
@@ -464,14 +464,14 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		case 0:
 			writeWordCountRows(t, store,
 				wordCountRow{"ask", "a00", "WORDA", "alpha behind"},
-				wordCountRow{"message", "m99", "WORDB", "beta ahead"},
+				wordCountRow{"issue", "m99", "WORDB", "beta ahead"},
 				wordCountRow{"ask", "a01", "WORDC", "gamma behind"},
 			)
 			check("an insert on both sides of the cursor")
 		case 1:
 			writeWordCountRows(t, store,
 				wordCountRow{"ask", "a10", "WORDA", "alpha changed behind"},
-				wordCountRow{"message", "m10", "WORDB", "beta changed ahead"},
+				wordCountRow{"issue", "m10", "WORDB", "beta changed ahead"},
 			)
 			check("an update on both sides of the cursor")
 		case 2:
@@ -481,7 +481,7 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		case 3:
 			seedSearchItemsExec(t, store, "a move of a row behind the cursor and of one past it to the other listed project",
 				`update search_items set project_key = case when kind = 'ask' then 'WORDB' else 'WORDA' end
-				  where (kind, id) in (('ask', 'a10'), ('message', 'm99'))`)
+				  where (kind, id) in (('ask', 'a10'), ('issue', 'm99'))`)
 			check("a move of rows on both sides of the cursor")
 		}
 	}
@@ -594,6 +594,7 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	requireWordCount(t, database, "SRCH", "quokka", 1)
 	requireWordCount(t, database, "SRCH", "axolotl", 1)
 	requireWordCount(t, database, "SRCH", "okapi", 1)
+	requireWordCount(t, database, "SRCH", "gecko", 1)
 
 	seedSearchItemsExec(t, database, "a comment whose body is removed",
 		`update comments set body = '', edited_at = now() where id = $1`, fixture.issueComment)
@@ -606,7 +607,7 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	}{
 		{"a comment's deletion", fixture.documentComment, []string{`delete from comments where id = $1`}},
 		{"an ask's deletion", fixture.issueAsk, []string{`delete from asks where id = $1`}},
-		{"a message's deletion", fixture.issueMessage, []string{`delete from messages where id = $1`}},
+		{"a message's deletion", fixture.issueMessage, []string{`update messages set body = '', deleted_at = now(), deleted_by = author where id = $1`}},
 		{"a document's deletion", fixture.issueDocument, []string{
 			`delete from artifact_versions where artifact_id = $1`,
 			`delete from document_search where artifact_id = $1`,
@@ -620,6 +621,7 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 		drain(step.name)
 	}
 	requireWordCount(t, database, "SRCH", "quokka", 0)
+	requireWordCount(t, database, "SRCH", "gecko", 0)
 
 	recountWordCounts(t, database, "SRCH")
 	for batch := 0; ; batch++ {

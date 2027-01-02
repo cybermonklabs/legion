@@ -31,10 +31,6 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
-- The lists of projects and of issues: `api/client.ts` reads them from `/api/v2`, in pages, for a limited member, and whole from `/api/v1` for everybody else.
-  It takes the member's kind from `/auth/whoami`, whose answer `app.tsx` awaits before it draws anything that reads a list.
-  A whole list in one request costs the server a small part of what its pages cost.
-
 - Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, a document's issue query, the priorities and a project's documents.
   A concurrent change can shift offset pages, so neighbouring pages overlap by one row.
   The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
@@ -66,7 +62,7 @@ Each concern goes through one module (paths under `web/src/`):
   An issue that itself moves or joins while another leaves, within one walk, can still be missing from that walk, and the one that left can still be in it.
   A document's issue query (`api/issue-query.ts`) reads pages through the same reader, from the issue collection that filters rows by the reader's access.
   An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
-  Every other issue list of a full member is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's open issues.
+  Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's open issues.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
 - An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
@@ -222,9 +218,9 @@ Each concern goes through one module (paths under `web/src/`):
   Two columns can show one card in two versions while the column that it left has not read again, so each version has its own height.
   A project's Documents tab keeps its rows' heights in the same way, although it is one list: Back then finds its place, and a page that loads while the person scrolls moves no row on the screen.
 
-- The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it, and so is the focus that a list gives back once it is read again (`features/doc/read-again-focus.ts`), which a press, a key, the wheel or a touch ends too.
+- The reader's own scroll: `lib/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`components/ViewportAnchor.tsx`) is outside it, and so is the focus that a list gives back once it is read again (`features/doc/read-again-focus.ts`), which a press, a key, the wheel or a touch ends too.
 
-- Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
+- Keys: `useKeymap` (`hooks/keymap.ts`), one stack of scopes, so an open dialog's keys win.
 
 - Keys typed into a document that stops taking text: `features/shell/typing-hold.ts`, which holds them so that none becomes a command, since the person who types has not seen that the cursor is gone.
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
@@ -422,4 +418,4 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/dispatch-agent-conversations.md`: the live view of an agent, `web/src/features/agent-view/`.
 
-- `.dispatch/architecture/dispatch-broadcast.md`: one person's message to several sessions, sent from the Agents page, `web/src/features/agents/`.
+- `.dispatch/architecture/dispatch-broadcast.md`: one person's post to several sessions, which Dispatch writes as a direct post to each, sent from the Agents page, `web/src/features/agents/`.

@@ -6,8 +6,8 @@ import (
 	"context"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"net/http"
+	"time"
 )
 
 // TestHooks is empty: the production build has no test hooks to switch on (Deps.TestHooks).
@@ -26,15 +26,13 @@ func (*serverTestHooks) RunBeforeCommentCommit(context.Context, *docs.Ledger, pg
 	return nil
 }
 
-func (*serverTestHooks) BeforeMessageCommit(context.Context, pgx.Tx, model.Message, []string) error {
-	return nil
-}
-
 func (*serverTestHooks) AfterDeliveryCommitForAPI(context.Context, DeliveryWrite) {}
 
 func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
 
 func (*serverTestHooks) RunAfterRepeatFoundInFlight() {}
+
+func (*serverTestHooks) CallerReadAge(age time.Duration) time.Duration { return age }
 
 func (*serverTestHooks) RunAfterKeptSuccessWithheld(*http.Request) {}
 

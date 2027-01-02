@@ -1,7 +1,6 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-
+import { moveTheBox } from "../../lib/readers-place";
 import { BLOCK_ID_ATTRIBUTE } from "./block-id";
-import { moveTheBox } from "./readers-place";
 import { refocusWhenSettled } from "./refocus-when-settled";
 
 const PANE_STUCK_LINES = "[data-pane-head-line], [data-pane-stuck-line]";

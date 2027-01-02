@@ -16,13 +16,10 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
-  IssueSummary,
   IssueSummaryPage,
   KnownSession,
-  MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
-  Project,
   RecordResponse,
   StatusChangeEntry,
   Subscriber,
@@ -38,7 +35,6 @@ import type {
   GitHubSnippetRead,
   IdempotencyLandedCode,
   InboxThreadKind,
-  MessageThreadPage,
 } from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
@@ -98,7 +94,6 @@ import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
-import { everyIssueInOwnSlots, issuePage } from "./issue-pages";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -117,7 +112,7 @@ import {
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
-import type { DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
+import type { AgentCommentRow, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
@@ -172,9 +167,6 @@ export function resetPageGoing(): void {
 }
 
 export type ErrorCandidate = IDCandidate | DuplicateCandidate | TargetCandidate;
-
-type IssueListQuery = Query<"/api/v1/issues", "get"> &
-  Pick<Query<"/api/v2/issues", "get">, "route_status">;
 
 interface ErrorPayload {
   code?: string;
@@ -649,19 +641,45 @@ export function statusChangeRequest(
   return writeRequest("post", "/api/v1/issues/{key}/status-change", { key }, input);
 }
 
-const agentMessagesPath = DISPATCH_TIMING_POST_ROUTES.live;
-
-export function agentMessageRequest(
+export function directPostRequest(
   sessionID: string,
-  input: Body<typeof agentMessagesPath, "post">,
+  input: Body<typeof DISPATCH_TIMING_POST_ROUTES.live, "post">,
   messageSource?: AgentMessageSource
 ) {
   return {
-    ...writeRequest("post", agentMessagesPath, { session_id: sessionID }, input),
+    ...writeRequest("post", DISPATCH_TIMING_POST_ROUTES.live, { session_id: sessionID }, input),
     messageSource,
   };
 }
 
+export function agentMessageRequest(
+  sessionID: string,
+  input: Body<"/api/v1/agents/{session_id}/messages", "post">,
+  messageSource?: AgentMessageSource
+) {
+  return {
+    ...writeRequest(
+      "post",
+      "/api/v1/agents/{session_id}/messages",
+      { session_id: sessionID },
+      input
+    ),
+    messageSource,
+  };
+}
+
+export function issueMessageRequest(
+  key: string,
+  input: Body<"/api/v1/issues/{key}/messages", "post">
+) {
+  return writeRequest("post", "/api/v1/issues/{key}/messages", { key }, input);
+}
+
+export function isMessageRouteRequest(request: Pick<WriteRequest, "method" | "path">): boolean {
+  return (
+    request.method === "POST" && /^\/api\/v1\/(agents|issues)\/[^/]+\/messages$/.test(request.path)
+  );
+}
 export function interruptRequest(
   sessionID: string,
   input: Body<"/api/v2/agents/{session_id}/interrupts", "post">
@@ -980,6 +998,8 @@ export const LIST_KEPT_CHANGING = "This list kept changing while it was read. Tr
 
 const REFERENCE_READS_IN_FLIGHT = 6;
 
+const AGENT_CONVERSATION_PAGE = 200;
+
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
 function headersOf(xhr: XMLHttpRequest): Headers {
@@ -1270,8 +1290,6 @@ export class DispatchApiClient {
     private readonly upload?: UploadImplementation,
     private readonly wait: Sleep = sleep
   ) {}
-
-  #listsFromV2 = false;
 
   #statesRouteAbsent = false;
 
@@ -1707,15 +1725,8 @@ export class DispatchApiClient {
     return this.send<Answer<Op<P, "delete">>>(writeRequest("delete", pattern, params), bounds);
   }
 
-  async listProjects(): Promise<Project[]> {
-    if (!this.#listsFromV2) return this.read("/api/v1/projects", {});
-    const projects = await everyListRow(
-      (page) => this.read("/api/v2/projects", {}, page),
-      (project) => project.key
-    );
-    return projects.map(({ default_repository: repository, ...project }) =>
-      repository === undefined ? project : { ...project, default_repo: repository }
-    );
+  listProjects() {
+    return this.read("/api/v1/projects", {});
   }
 
   getProjectAccess(project: string) {
@@ -1827,27 +1838,21 @@ export class DispatchApiClient {
   }
 
   async listIssues(
-    query: Omit<IssueListQuery, "project"> & { project?: string } = {}
-  ): Promise<IssueSummary[]> {
-    const asked = {
-      ...query,
-      project: query.project === undefined ? undefined : [query.project],
-    };
-    if (this.#listsFromV2) {
-      return everyIssueInOwnSlots((page) => this.listIssuePage({ ...asked, ...page }));
-    }
-    const answer = await this.read("/api/v1/issues", {}, asked);
+    query: Omit<Query<"/api/v1/issues", "get">, "project"> & { project?: string } = {}
+  ) {
+    const answer = await this.read(
+      "/api/v1/issues",
+      {},
+      {
+        ...query,
+        project: query.project === undefined ? undefined : [query.project],
+      }
+    );
     return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
   async listIssuePage(
-    query: IssueListQuery & { limit: number; offset: number }
+    query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
   ): Promise<IssueSummaryPage> {
-    if (this.#listsFromV2) {
-      const { closed_before: to, closed_since: from, ...asked } = query;
-      return issuePage(
-        await this.read("/api/v2/issues", {}, { ...asked, closed_from: from, closed_to: to })
-      );
-    }
     const answer = await this.read("/api/v1/issues", {}, query);
     if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
@@ -2294,22 +2299,14 @@ export class DispatchApiClient {
     );
   }
 
-  createMessage(
-    key: string,
-    input: Body<"/api/v1/issues/{key}/messages", "post">,
-    bounds: WriteBounds
-  ) {
-    return this.post("/api/v1/issues/{key}/messages", { key }, input, bounds);
-  }
-
-  async createAgentMessage(
+  async createDirectPost(
     sessionID: string,
-    input: Body<typeof agentMessagesPath, "post">,
+    input: Body<typeof DISPATCH_TIMING_POST_ROUTES.live, "post">,
     bounds: WriteBounds,
     messageSource?: AgentMessageSource
-  ) {
+  ): Promise<CommentWithTrees> {
     return this.send(
-      agentMessageRequest(sessionID, input, messageSource),
+      directPostRequest(sessionID, input, messageSource),
       bounds,
       DISPATCH_TIMING_POST_ROUTES.live
     );
@@ -2323,8 +2320,9 @@ export class DispatchApiClient {
     return this.send(interruptRequest(sessionID, input), bounds);
   }
 
-  listAgentMessages(sessionID: string, press?: NamedPress) {
-    return this.#inboxRead(
+  async listAgentComments(sessionID: string, press?: NamedPress): Promise<AgentCommentRow[]> {
+    const same = sameRead();
+    const page = await this.#inboxRead(
       DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
       undefined,
@@ -2336,6 +2334,28 @@ export class DispatchApiClient {
         },
       }
     );
+    const latest = page.items ?? [];
+    const listed = new Set(latest.map((row) => row.id));
+    const unread =
+      page.total > latest.length ? await same(() => this.#unreadAgentComments(sessionID)) : [];
+    return [...latest, ...unread.filter((row) => !listed.has(row.id))];
+  }
+
+  async #unreadAgentComments(sessionID: string): Promise<AgentCommentRow[]> {
+    const same = sameRead();
+    const rows: AgentCommentRow[] = [];
+    for (;;) {
+      const page = await same(() =>
+        this.read(
+          "/api/v2/agents/{session_id}/comments",
+          { session_id: sessionID },
+          { limit: AGENT_CONVERSATION_PAGE, offset: rows.length, unread: true }
+        )
+      );
+      const items = page.items ?? [];
+      rows.push(...items);
+      if (items.length === 0 || rows.length >= page.total) return rows;
+    }
   }
 
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
@@ -2357,43 +2377,6 @@ export class DispatchApiClient {
 
   getBroadcast(id: string) {
     return this.read("/api/v2/broadcasts/{id}", { id });
-  }
-
-  createMessageDelivery(id: string, delivery: "btw" | "aside" | "steer", bounds: WriteBounds) {
-    return this.post("/api/v1/messages/{id}/deliveries", { id }, { delivery }, bounds);
-  }
-
-  getMessage(key: string, id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.issueMessage, { id, key }, undefined, press, {
-      signal,
-    });
-  }
-
-  getMessageThread(id: string) {
-    return this.read("/api/v1/messages/{id}", { id });
-  }
-
-  async listIssueMessages(key: string, press?: NamedPress): Promise<MessageRead[]> {
-    const answer = await this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueMessages,
-      { key },
-      undefined,
-      press
-    );
-    return Array.isArray(answer) ? answer : (answer.threads ?? []);
-  }
-
-  async listMessageThreads(
-    key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/messages"> = {}
-  ): Promise<MessageThreadPage> {
-    const answer = await this.read(
-      "/api/v1/issues/{key}/messages",
-      { key },
-      { ...query, order: "activity" }
-    );
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
   }
 
   listHandoffs(key: string) {
@@ -2826,7 +2809,6 @@ export class DispatchApiClient {
   async whoAmI(signal?: AbortSignal): Promise<AuthenticatedUser> {
     const user = await this.json<AuthenticatedUser>("/auth/whoami", { signal });
     setDispatchOrigins(user.origins ?? []);
-    this.#listsFromV2 = user.member_kind === "restricted";
     return user;
   }
 

@@ -43,8 +43,7 @@ type router struct {
 	assets        *assetCache
 	eventHead     func(context.Context) (int64, error)
 	pageScripts   pageScripts
-	pageLogin     func(http.ResponseWriter, *http.Request, []string) (page core.PageCaller, ok bool)
-	memberKind    func(http.ResponseWriter, *http.Request, core.PageCaller) (kind *string, ok bool)
+	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
 	askAtCommit   func(context.Context, http.ResponseWriter, *http.Request) context.Context
 	sourceMap     http.HandlerFunc
 	cspReportRate *rate.Limiter
@@ -123,7 +122,6 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 		r.eventHead = background.EventHead
 	}
 	r.pageLogin = background.PageLogin
-	r.memberKind = background.PageMemberKind
 	r.askAtCommit = background.AskAtCommit
 	r.sourceMap = background.SourceMap
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
@@ -186,7 +184,7 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	call := req.Method + " " + req.URL.Path
 	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
 	successor, endedV2 := r.ctx.endedV2.successorOf(req)
-	endedV1 := underAPIV1(req) && !awaitsAPIV1Route(req)
+	endedV1 := underAPIV1(req)
 	switch {
 	case endedV2:
 		code = apicode.APIRouteEnded
