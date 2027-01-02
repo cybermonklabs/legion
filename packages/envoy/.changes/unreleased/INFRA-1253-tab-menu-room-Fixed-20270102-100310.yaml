@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The menu that holds the active tab keeps the room of a count that goes, as the tab in the row
+  does: it keeps the room while the subject, such as the issue, stays, and keeps none for another
+  subject. The row and the menu use one rule. Before, the menu lost the room at once, so its width
+  changed.
+time: 2027-01-02T10:03:10Z
+custom:
+  Issue: INFRA-1253
