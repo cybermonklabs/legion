@@ -217,11 +217,10 @@ type WorkflowTask struct {
 	Repository       string                    `json:"repository,omitempty"`
 	PullRequest      int                       `json:"pull_request,omitempty"`
 
-	Text          string               `json:"text,omitempty"`
-	Guidance      WorkflowTaskGuidance `json:"guidance,omitzero"`
-	RolePrompt    *string              `json:"role_prompt,omitempty"`
-	FixesDefect   string               `json:"fixes_defect,omitempty"`
-	RoleReadError error                `json:"-"`
+	Text        string               `json:"text,omitempty"`
+	Guidance    WorkflowTaskGuidance `json:"guidance,omitzero"`
+	RolePrompt  *string              `json:"role_prompt,omitempty"`
+	FixesDefect string               `json:"fixes_defect,omitempty"`
 }
 
 type WorkflowQualifiedNeed struct {
