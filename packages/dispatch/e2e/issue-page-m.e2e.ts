@@ -5643,6 +5643,7 @@ async function afterOpener(
     await route.continue();
   });
   await gotoIssue(page, `/issues/${key}/conversation`);
+  await expectOpeningLanded(page);
   await closeDetails(page);
   await expect(marginShell(page)).toBeHidden();
   await focusThePage(page);
