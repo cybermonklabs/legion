@@ -7,14 +7,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/_test/read-check/{kind}/{id}",
-	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:   routing.SightDeployment,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/_test/read-check/{kind}/{id}",
+	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:      routing.SightDeployment,
+	OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 	Description: "Test hook: answer whether the read check of the write routes of a message, comment, ask or result admits the caller to the row {id} of {kind} (message, comment, ask or result): {admitted: true|false}. " +
 		"It resolves the caller as those routes resolve it and reads the sight rule of that kind for it, as they do; it writes nothing and answers nothing of the row. " +
 		"An id no row holds answers admitted false. Any other {kind} answers 404 NOT_FOUND. An approve-only token may call it.",
