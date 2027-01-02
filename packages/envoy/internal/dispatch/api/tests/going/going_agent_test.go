@@ -1140,20 +1140,17 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			const last = "ses-000-last"
-			listed := func(ended, lastSeen int) string {
-				rows := []string{fmt.Sprintf(`{"session_id":%q,"title":"Last fixture","state":"live","last_seen":%d}`, last, lastSeen)}
-				for n := ended; n < tc.fillers; n++ {
-					rows = append(rows, fmt.Sprintf(`{"session_id":"ses-filler-%03d","state":"live","last_seen":200}`, n))
-				}
-				return "[" + strings.Join(rows, ",") + "]"
+			seen := time.Now().Add(-time.Minute)
+			lastAt := func(lastSeen int) envoytest.Session {
+				return envoytest.Live(last, "Last fixture").SeenAt(seen.Add(time.Duration(lastSeen) * time.Millisecond))
 			}
-			var roster atomic.Value
-			roster.Store(listed(0, 100))
-			envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(roster.Load().(string)))
-			}))
-			testcleanup.Add(t, envoy.Close)
-			mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoy.URL})
+			fillers := make([]string, tc.fillers)
+			listener := envoytest.New(t, lastAt(100))
+			for n := range fillers {
+				fillers[n] = fmt.Sprintf("ses-filler-%03d", n)
+				listener.Set(envoytest.Live(fillers[n], "").SeenAt(seen.Add(200 * time.Millisecond)))
+			}
+			mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			issue := testserver.CreateTestIssue(t, mux, "RSTR", "Fixture claim")
 			apitest.SeedExec(t, db, "the last session's claim", `update issues
 				set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, issue, last)
@@ -1165,16 +1162,17 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 				}
 				routes.ServeHTTP(w, r)
 				if reads.Add(1) == 1 {
-					roster.Store(listed(tc.ended, tc.lastSeen))
+					listener.Set(lastAt(tc.lastSeen))
+					listener.Forget(fillers[:tc.ended]...)
 					testserver.ExpireStoredRoster(t, served)
 				}
 			})
-			listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+			socket, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
-			client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+			testcleanup.Add(t, func() { socket.Close(clock.Real(), time.Now().Add(time.Second)) })
+			client := agentwire.Client{Path: socket.Path(), Secret: socket.Secret()}
 			run := apitest.StartCommandBarRun(t, mux, "alice")
 			claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "every-page"})
 			if err != nil || claim.Run == nil {

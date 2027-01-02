@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -538,14 +539,14 @@ func (*deadlineOfStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQ
 func TestAListingByRouteStatusStartsItsBoundBeforeItAsksForTheSessions(t *testing.T) {
 	t.Parallel()
 	asked := make(chan time.Time, 1)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	listener := envoytest.New(t)
+	listener.Before(func(context.Context, envoytest.Call) error {
 		select {
 		case asked <- time.Now():
 		default:
 		}
-		http.Error(w, "listener restarting", http.StatusServiceUnavailable)
-	}))
-	testcleanup.Add(t, listener.Close)
+		return envoytest.Unavailable("listener restarting")
+	})
 	existence := &deadlineOfStatement{sql: lists.ListingTextNeedsRosterOfForTest(lists.ListingTextPairPickForTest(*lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest), false))}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: existence})
 	const bound = 30 * time.Second
