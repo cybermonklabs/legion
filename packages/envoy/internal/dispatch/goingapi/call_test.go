@@ -375,3 +375,44 @@ func TestAWriteSendsWhatItsSinceReadShowedAndAPlanNeverGivesIt(t *testing.T) {
 		t.Error("a catalogue took a write that sends a member its Since read does not hold")
 	}
 }
+
+// TestAWriteSendsTheListItsReadShowedAndAnEmptyOneWhereTheReadLeftItOut: a review under a request
+// of two documents sends the documents its Since read answered, and the row shows them. A read
+// that leaves the list out holds none: the write sends it empty, the row shows nothing of it, and
+// the version beside it still says that the read holds none.
+func TestAWriteSendsTheListItsReadShowedAndAnEmptyOneWhereTheReadLeftItOut(t *testing.T) {
+	t.Parallel()
+	read := Operation{Name: "GET /api/v2/artifacts/{id}", Method: http.MethodGet, Pattern: "/api/v2/artifacts/{id}"}
+	review := Operation{
+		Name: "POST /api/v2/artifacts/{id}/reviews", Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/reviews",
+		Words: map[string]string{"id": "document", "version": "version"},
+		Body: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["state"],"properties":{"state":{"type":"string"},` +
+			`"version":{"type":"integer"},"documents":{"type":"array","items":{"type":"object","properties":{"artifact_id":{"type":"string"},"version":{"type":"integer"}}}}}}`),
+		Since: Since{Read: "GET /api/v2/artifacts/{id}", Members: []string{"approval.review_version", "approval.documents"},
+			Sends: map[string]string{"version": "approval.review_version", "documents": "approval.documents"}},
+	}
+	catalogue, err := New([]Operation{read, review}, nil, nil)
+	if err != nil {
+		t.Fatalf("a catalogue refused a write that sends two members its Since read holds: %v", err)
+	}
+	both := `[{"artifact_id":"A1","version":1},{"artifact_id":"B2","version":2}]`
+	listed := catalogue.Sending(review, json.RawMessage(`{"approval.review_version":1,"approval.documents":`+both+`}`))
+	if len(listed) != 2 || listed[0].Name != "documents" || string(listed[0].Value) != both || listed[1].Name != "version" || string(listed[1].Value) != "1" {
+		t.Errorf("the write sends %+v, want the documents and the version its read answered", listed)
+	}
+	if shown := catalogue.Sent(review, json.RawMessage(`{"approval.review_version":1,"approval.documents":`+both+`}`)); len(shown) != 2 || shown[0].Editable {
+		t.Errorf("the row shows the sent values %+v, want both, which the person cannot change", shown)
+	}
+	left := catalogue.Sending(review, json.RawMessage(`{"approval.review_version":1,"approval.documents":null}`))
+	if len(left) != 2 || string(left[0].Value) != "[]" || string(left[1].Value) != "1" {
+		t.Errorf("where the read left the documents out the write sends %+v, want an empty list beside version 1", left)
+	}
+	if shown := catalogue.Sent(review, json.RawMessage(`{"approval.review_version":1,"approval.documents":null}`)); len(shown) != 1 || shown[0].Name != "version" {
+		t.Errorf("where the read left the documents out the row shows %+v, want the version alone", shown)
+	}
+	none := catalogue.Sending(review, json.RawMessage(`{"approval.review_version":null,"approval.documents":null}`))
+	if len(none) != 2 || string(none[0].Value) != "[]" || string(none[1].Value) != "null" ||
+		none[1].Shown != "none: the document's newest text is not saved as a version yet" {
+		t.Errorf("where the read holds no version the write sends %+v, want the version null with words that say so", none)
+	}
+}
