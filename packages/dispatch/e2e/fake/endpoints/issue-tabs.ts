@@ -216,18 +216,29 @@ export function issueTabReads(
   });
 
   const results: Endpoint = getEndpoint(
-    "/api/v1/issues/{key}/results",
+    "/api/v2/issues/{key}/checks",
     (world, ask) => {
       if (
         singleQuery(ask, "results") !== "standing" ||
-        singleQuery(ask, "comparisons") !== "none"
+        singleQuery(ask, "comparisons") !== "none" ||
+        singleQuery(ask, "limit") !== "200" ||
+        singleQuery(ask, "offset") !== "0"
       ) {
-        throw new UnmodelledQuery("expected results=standing and comparisons=none");
+        throw new UnmodelledQuery(
+          "expected results=standing, comparisons=none and the first page of 200"
+        );
       }
       const issue = issueOf(world, named(results, ask).key);
-      return { checks: [], issue: issue.key, verification_artifact_id: "" };
+      return {
+        issue: issue.key,
+        items: [],
+        limit: 200,
+        offset: 0,
+        total: 0,
+        verification_artifact_id: "",
+      };
     },
-    ["comparisons", "results"]
+    ["comparisons", "limit", "offset", "results"]
   );
 
   const architectureSources: Endpoint = getEndpoint(

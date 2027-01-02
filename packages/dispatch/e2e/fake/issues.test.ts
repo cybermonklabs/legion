@@ -1259,8 +1259,22 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
       status: 200,
     });
     expect(
-      await call(running, "GET", `/api/v1/issues/${key}/results?results=standing&comparisons=none`)
-    ).toEqual({ body: { checks: [], issue: key, verification_artifact_id: "" }, status: 200 });
+      await call(
+        running,
+        "GET",
+        `/api/v2/issues/${key}/checks?results=standing&comparisons=none&limit=200&offset=0`
+      )
+    ).toEqual({
+      body: {
+        issue: key,
+        items: [],
+        limit: 200,
+        offset: 0,
+        total: 0,
+        verification_artifact_id: "",
+      },
+      status: 200,
+    });
     expect(await call(running, "GET", `/api/v1/issues/${key}/coverage`)).toEqual({
       body: {
         gaps: ["the spec marks no requirements"],
@@ -1312,8 +1326,8 @@ test("the Dashboard and Spec tab reads leave unanswered what the world does not 
     `/api/v2/artifacts/${spec}?include=text`,
     `/api/v1/me/documents/${unknown}/read`,
     "/api/v1/issues/CORE-9/handoffs",
-    "/api/v1/issues/CORE-9/results?results=standing&comparisons=none",
-    "/api/v1/issues/CORE-1/results",
+    "/api/v2/issues/CORE-9/checks?results=standing&comparisons=none&limit=200&offset=0",
+    "/api/v2/issues/CORE-1/checks",
     "/api/v1/projects/INFRA/architecture-sources",
     "/api/v1/issues/CORE-2/coverage",
     "/api/v1/issues/CORE-3/coverage",

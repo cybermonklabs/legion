@@ -1,4 +1,5 @@
-import type { Actor, CheckBlock } from "@legion/contracts";
+import type { Actor } from "@legion/contracts";
+import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
 import { shortDay } from "@legion/design/forms";
 import { Button, Chip, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import {
@@ -115,7 +116,7 @@ export function VerificationFilterBody({
 }: {
   addressActs?: RefObject<AbortController | undefined>;
   addressed?: { readonly named: ReadonlySet<string>; readonly tell: (drawn: boolean) => void };
-  checks: readonly CheckBlock[];
+  checks: readonly CheckV2[];
   context: ReadonlySet<string>;
   namesLine: OutlineReads["names"];
   published: PublishedReferences;
