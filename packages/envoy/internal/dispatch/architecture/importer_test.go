@@ -320,8 +320,9 @@ func (f *fakeSource) handler() http.Handler {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.installationReads++
+		hold := f.holdInstallations
 		f.mu.Unlock()
-		if f.holdInstallations {
+		if hold {
 			f.installations.wait(f.t, r)
 		}
 		if f.installationStatus != 0 {
@@ -1238,6 +1239,9 @@ func TestAFailedCommitOfASyncIsReturnedAndNotRecorded(t *testing.T) {
 					return err
 				}
 				if wrote {
+					fake.mu.Lock()
+					fake.holdInstallations = true
+					fake.mu.Unlock()
 					return errCommit
 				}
 				return nil
@@ -1246,6 +1250,7 @@ func TestAFailedCommitOfASyncIsReturnedAndNotRecorded(t *testing.T) {
 			if !errors.Is(err, errCommit) || source.Project != "" {
 				t.Errorf("the sync whose commit failed answered %+v, %v; want the failure and no row", source, err)
 			}
+			fake.installations.waitHeld(t)
 			var recorded bool
 			if err := database.Pool.QueryRow(ctx, `select last_sync_at is not null or last_error is not null
 				from architecture_sources where project_key = 'CORE'`).Scan(&recorded); err != nil {
@@ -1254,6 +1259,7 @@ func TestAFailedCommitOfASyncIsReturnedAndNotRecorded(t *testing.T) {
 			if got := projectEvents(t, database); recorded || len(got) != 0 {
 				t.Errorf("the failed commit recorded a sync %t and the events %#v, want neither", recorded, got)
 			}
+			fake.installations.releaseHeld(t)
 			source, err = importer.Sync(ctx, "CORE", archRepo)
 			if err != nil || source.LastCommit == nil || *source.LastCommit != commitOne || source.LastError != nil {
 				t.Fatalf("the next sync answered %+v, %v; want the import of %s", source, err, commitOne)
