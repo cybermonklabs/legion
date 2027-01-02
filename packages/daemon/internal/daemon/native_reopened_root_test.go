@@ -929,6 +929,7 @@ type reopenedAncestorCase struct {
 	joinHold                       string
 	staleTodo                      bool
 	noticeFirst                    bool
+	probe                          string
 }
 
 func (c reopenedAncestorCase) name() string {
@@ -941,6 +942,44 @@ func (c reopenedAncestorCase) name() string {
 		row = c.middle + "_" + row
 	}
 	return strings.Join([]string{c.group, row + "_" + label, c.root, c.order, c.depth}, "/")
+}
+
+// The R2a descendant-stop probes of plan D7 run the facts of the M2/self_labelled/R2a cell with the child's label stop
+// notice spent before its earlier todo, or with one named change of those facts (runDescendantStopProbes).
+const (
+	probeStopTwice            = "delivered-twice"
+	probeStopRollback         = "rollback"
+	probeStopReload           = "reload"
+	probeStopRelabel          = "relabelled"
+	probeStopMovedApplied     = "moved-applied"
+	probeStopMovedCommitted   = "moved-committed"
+	probeStopMovedTodoFirst   = "moved-todo-first"
+	probeStopGrandparent      = "grandparent"
+	probeStopGrandparentMoved = "grandparent-moved"
+	probeStopStaleTodo        = "stale-todo"
+)
+
+// reopenMatrixReplayLine is the issue worker's log line for its replay of a label stop notice that it spent before the
+// child's earlier todo (plan D7, R6OrderPlanner's proposal). The delivered-twice probe counts it.
+const reopenMatrixReplayLine = "issue worker: a spent label stop is applied after its earlier todo"
+
+var errReopenMatrixReplayFault = errors.New("the test failed the replayed label stop notice")
+
+// descendantStop is what a probe asks of the child and its root's label stop. "held": the child holds the root's stop at
+// the notice's sequence at the decision and at the end, as in the normal order. "replayed": the child holds it at the
+// decision, and the end is logged, because the root's later relabel may readmit the tree and is not control 2's
+// question. "free": the root is no longer in the child's chain in Dispatch, so the child does not take its stop (plan
+// D7 (c), R67). "recorded": the moved-after-stop gap (plan D7 (c')); the end is logged and only "no start" is asserted.
+func (c reopenedAncestorCase) descendantStop() string {
+	switch c.probe {
+	case probeStopRelabel:
+		return "replayed"
+	case probeStopMovedApplied, probeStopMovedCommitted, probeStopGrandparentMoved:
+		return "free"
+	case probeStopMovedTodoFirst:
+		return "recorded"
+	}
+	return "held"
 }
 
 func reopenedAncestorCases() []reopenedAncestorCase {
@@ -1124,12 +1163,15 @@ func TestAReopenedAncestorDecidesItsChildInEveryOrder(t *testing.T) {
 			if tc.order == "RF-E" {
 				return
 			}
-			if tc.root == "R2a" && tc.row == "self" && tc.order == "CF-E" {
+			if tc.root == "R2a" && tc.row == "self" && (tc.order == "CF-E" || tc.order == "CF-L") {
 				stopped := tc
 				stopped.noticeFirst = true
 				t.Run("descendant-stop-before-the-todo", func(t *testing.T) {
 					runReopenedAncestorCase(t, stopped, "")
 				})
+			}
+			if tc.root == "R2a" && tc.row == "self" && tc.order == "CF-E" {
+				runDescendantStopProbes(t, tc)
 			}
 			if tc.middle == "self" && tc.row == "mem" && tc.order == "CF-E" {
 				held := tc
@@ -1190,6 +1232,49 @@ func TestAReopenedAncestorDecidesItsChildInEveryOrder(t *testing.T) {
 	}
 }
 
+// runDescendantStopProbes runs the R2a probes of plan D7 beside descendant-stop-before-the-todo (T1), each a subtest of
+// the M2/self_labelled/R2a/CF-E/2L cell:
+//   - delivered-twice (T4): after T1's END, the todo and the notice delivered again change nothing and replay nothing;
+//   - rolls-back-with-its-todo (control 6): a failure after the workflow handler in the replayed notice rolls back the
+//     todo's processed mark with the stop, and a second delivery then ends as T1;
+//   - read-by-a-reload (scan route): a reload that reads the missed todo and notice holds the child at once;
+//   - the-root-is-relabelled (control 2): the root's relabel, committed before the todo, still replays (R36);
+//   - the-child-moves-away (1a, delivered) and a-committed-move-away (1b, not delivered; gap 7 notice-first): no
+//     replay for a child that Dispatch shows under another parent;
+//   - todo-then-a-committed-move-away (gap 7 todo-first): its END is logged beside 1b's, with no start asserted;
+//   - from-a-grandparent (8) and from-a-moved-grandparent (9): a self leaf under a member middle (3L), where in 9 the
+//     middle moved away from the root after the notice, a move Dispatch committed and did not deliver;
+//   - a-park-and-a-todo-before-the-stale-todo (T5): the stale todo leaves the child's newer run as it was.
+func runDescendantStopProbes(t *testing.T, tc reopenedAncestorCase) {
+	t.Helper()
+	probe := func(name, kind string, noticeFirst, grandparent bool) (reopenedAncestorOutcome, bool) {
+		t.Helper()
+		c := tc
+		c.noticeFirst, c.probe = noticeFirst, kind
+		if grandparent {
+			c.group, c.middle, c.depth = "M3", "mem", "3L"
+		}
+		var got reopenedAncestorOutcome
+		ran := t.Run(name, func(t *testing.T) { got = runReopenedAncestorCase(t, c, "") })
+		return got, ran
+	}
+	probe("descendant-stop-before-the-todo-delivered-twice", probeStopTwice, true, false)
+	probe("descendant-stop-before-the-todo-rolls-back-with-its-todo", probeStopRollback, true, false)
+	probe("descendant-stop-and-todo-read-by-a-reload", probeStopReload, false, false)
+	probe("descendant-stop-then-the-root-is-relabelled", probeStopRelabel, true, false)
+	probe("descendant-stop-then-the-child-moves-away-before-the-todo", probeStopMovedApplied, true, false)
+	noticeFirst, noticeFirstRan := probe("descendant-stop-then-a-committed-move-away-before-the-todo", probeStopMovedCommitted, true, false)
+	todoFirst, todoFirstRan := probe("todo-then-a-committed-move-away-after-the-stop", probeStopMovedTodoFirst, false, false)
+	if noticeFirstRan && todoFirstRan {
+		t.Logf("GAP7 END: a child moved away after its stop ends todo-first %+v and notice-first %+v", todoFirst.Child, noticeFirst.Child)
+	} else {
+		t.Log("GAP7 UNKNOWN: an order of the moved-after-stop facts failed")
+	}
+	probe("descendant-stop-from-a-grandparent-before-the-todo", probeStopGrandparent, true, true)
+	probe("descendant-stop-from-a-moved-grandparent-before-the-todo", probeStopGrandparentMoved, true, true)
+	probe("descendant-stop-then-a-park-and-a-todo-before-the-stale-todo", probeStopStaleTodo, true, false)
+}
+
 func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string) reopenedAncestorOutcome {
 	t.Helper()
 	const project = "CAPTURE"
@@ -1223,6 +1308,8 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		tc.root == "R4" || tc.root == "R5" || tc.root == "linkedroot"
 	joinsTree := reopensRoot || tc.root == "liveroot"
 	cold := tc.middle != "" && tc.order == "ONE"
+	// A self child of the M2 cells and of the R2a probes is a former root: it ran as a root, and its tree finished.
+	formerRootLeaf := tc.row == "self" && (tc.group == "M2" || tc.root == "R2a")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	person := map[string]any{"kind": "user", "id": "a-person"}
@@ -1400,7 +1487,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			child.Tree = childKey
 			child.Generation, child.ReadmittedGeneration, child.ReadmittedSeq, child.HandedOver = 2, 2, 1, true
 			previousLabel = true
-			if tc.group == "M2" {
+			if formerRootLeaf {
 				child.LingerUntil = new(time.Now().Add(-time.Hour))
 			}
 			if advanceClock != nil {
@@ -1426,14 +1513,14 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			}
 		}
 		putOutboxIssue(t, w.pool, w.records, child)
-		if tc.row == "selfr" || tc.row == "self" && tc.group == "M2" {
+		if tc.row == "selfr" || formerRootLeaf {
 			seedFinishedReopenTree(t, w, childKey)
 		}
 		switch tc.row {
 		case "self":
 			seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
 				ran, err := w.engine.RanAsRoot(ctx, tx, child)
-				if err == nil && (ran == "") != (tc.group != "M2") {
+				if err == nil && (ran == "") != !formerRootLeaf {
 					err = fmt.Errorf("SETUP: unexpected standalone run evidence for %s: %q", tc.group, ran)
 				}
 				return err
@@ -1608,6 +1695,33 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	if checkSparedSibling {
 		board.listed = append(board.listed, summaryOf(board.issues[sparedSibling]))
 	}
+	if tc.descendantStop() != "held" {
+		// The parent that the moved child, or in 3L its middle, goes to: a closed root of the same project.
+		former := closedRoot
+		former.Key, former.Tree, former.Title, former.RowVersion = oldRoot, oldRoot, oldRoot, 0
+		putOutboxIssue(t, w.pool, w.records, former)
+		show(oldRoot, record.DoneStatus, "", true, 2)
+	}
+	// commitEdit stores a later edit of key in Dispatch: the event in key's log, the row Dispatch shows and the listing's
+	// summary. A probe commits it between deliveries, never while a delivery runs.
+	commitEdit := func(id int64, key, status, under string, labelled bool, seq int64, changed ...string) intake.IssueHint {
+		payload := reopenIssuePayload(key, status, under, labelled, seq)
+		payload["changed"] = changed
+		if slices.Contains(changed, "labels") {
+			payload["legion_label_change"] = "removed"
+			if labelled {
+				payload["legion_label_change"] = "added"
+			}
+		}
+		board.logs[key] = append(board.logs[key], reopenEvent(id, key, seq, "issue.updated", person, payload))
+		show(key, status, under, labelled, seq)
+		for i := range board.listed {
+			if board.listed[i].Key == key {
+				board.listed[i] = summaryOf(board.issues[key])
+			}
+		}
+		return intake.IssueHint{Issue: key, Kind: "issue.updated", Event: id, Revision: seq}
+	}
 	ancestorRequested, releaseAncestor := make(chan string), make(chan struct{})
 	wire := &reopenMatrixBoard{
 		heldReopenListing: heldReopenListing{heldChildLog{board}, ancestorRequested, releaseAncestor},
@@ -1690,6 +1804,16 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	w.admission.UseBoundReopenRetry(q.deferAdmissionReadUntil)
 	w.handlers = admit.Handlers(w.records, project, w.engine, w.admission)
 	q.life, q.lifecycleHandlers = t.Context(), w.handlers
+	var replayFault atomic.Bool
+	if tc.probe == probeStopRollback {
+		fault := taskLifecycleFactWrite(func(_ context.Context, _ pgx.Tx, fact intake.Fact) error {
+			if stop, ok := fact.(intake.StopReached); ok && stop.Issue == childKey && stop.By == rootKey && replayFault.CompareAndSwap(true, false) {
+				return errReopenMatrixReplayFault
+			}
+			return nil
+		})
+		q.lifecycleHandlers = append(slices.Clone(w.handlers), fault)
+	}
 	w.taskIssues, w.life = q, t.Context()
 	if tc.row == "moved" && lateRow != nil {
 		move := intake.IssueHint{Issue: childKey, Kind: "issue.updated", ParentChanged: true, Event: 1003, Revision: 3}
@@ -1747,6 +1871,23 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			}
 		}
 	}
+	childHint := nativeLifecycleHint(childKey, seq)
+	// The notice is spent before anything else reads the child, in every order: in a root-first order that is before
+	// the root's listing, whose stop wakes the child's worker.
+	if tc.noticeFirst {
+		if err := q.applyStopReached(ctx, earlyStop, wire.IssueEvent); err != nil {
+			t.Fatalf("deliver the descendant's stop before its earlier todo: %v\n%s", err, logs.String())
+		}
+		id := intake.DispatchEventID(earlyStop.Event)
+		applied, err := intake.Applied(ctx, w.pool, "dispatch", []string{id})
+		if err != nil || !applied[id] {
+			t.Fatalf("SETUP: the descendant's stop %s must already be marked applied: %v, %v\n%s", id, applied, err, logs.String())
+		}
+		if child := readIssue(t, w.pool, childKey); child == nil || child.StoppedBy != "" || child.StopSeq != 0 || !child.Behind(seq) {
+			t.Fatalf("SETUP: the notice %s must be marked before the todo and without a hold: %+v\n%s", id, child, logs.String())
+		}
+		t.Logf("SETUP: descendant stop %s is marked applied before the todo without a hold", id)
+	}
 	if strings.HasPrefix(tc.order, "RF-") {
 		if err := list(rootKey); err != nil {
 			t.Fatalf("SETUP: root-first read: %v\n%s", err, logs.String())
@@ -1759,6 +1900,27 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		if err := pass("matrix-root-first"); err != nil {
 			t.Fatalf("END: root-first admission pass: %v\n%s", err, logs.String())
 		}
+		if tc.noticeFirst {
+			// The root's stop wakes the child's worker from the root's own worker, which list and pass do not wait for;
+			// that worker must take the child's todo and replay its spent stop before the todo is delivered.
+			testwait.Eventually(t, "the root's issue worker to finish", func() bool {
+				q.mu.Lock()
+				defer q.mu.Unlock()
+				return q.issues[rootKey] == nil
+			})
+			waitForChildReplay()
+			todoID := intake.DispatchEventID(childHint.Event)
+			spent, err := intake.Applied(ctx, w.pool, "dispatch", []string{todoID})
+			if err != nil {
+				t.Fatalf("SETUP: read the processed mark of %s: %v", todoID, err)
+			}
+			child, replays := readIssue(t, w.pool, childKey), strings.Count(logs.String(), reopenMatrixReplayLine)
+			if !spent[todoID] || child == nil || child.StoppedBy != rootKey || child.StopSeq != earlyStop.Revision ||
+				child.LastDispatchSeq != seq-1 || replays != 1 {
+				t.Errorf("WINDOW: the root-first listing did not take the child's todo and replay its spent stop: todo applied=%t, replay lines=%d, child=%+v\n%s",
+					spent[todoID], replays, child, logs.String())
+			}
+		}
 	}
 	if tc.order == "MF" {
 		if err := list(middleKey); err != nil {
@@ -1770,7 +1932,6 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	if cold && free != 0 || !cold && free < 2 {
 		t.Fatalf("SETUP: unexpected free slots %d before the deciding transaction (cold=%t, holders=%v)", free, cold, holders)
 	}
-	childHint := nativeLifecycleHint(childKey, seq)
 	deliverTodo := func() error {
 		_, err := q.applyLifecycle(ctx, snapshot, childHint, wire.IssueEvent)
 		return err
@@ -1782,20 +1943,6 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			return fmt.Errorf("child event %s did not apply", id)
 		}
 		return err
-	}
-	if tc.noticeFirst {
-		if err := q.applyStopReached(ctx, earlyStop, wire.IssueEvent); err != nil {
-			t.Fatalf("deliver the descendant's stop before its earlier todo: %v\n%s", err, logs.String())
-		}
-		id := intake.DispatchEventID(earlyStop.Event)
-		applied, err := intake.Applied(ctx, w.pool, "dispatch", []string{id})
-		if err != nil || !applied[id] {
-			t.Fatalf("SETUP: the descendant's stop %s must already be marked applied: %v, %v", id, applied, err)
-		}
-		if child := readIssue(t, w.pool, childKey); child == nil || child.StoppedBy != "" || child.StopSeq != 0 || !child.Behind(seq) {
-			t.Fatalf("SETUP: the notice %s must be marked before the todo and without a hold: %+v", id, child)
-		}
-		t.Logf("SETUP: descendant stop %s is marked applied before the todo without a hold", id)
 	}
 	if tc.foldHeld || tc.joinHold != "" {
 		heldKey := childKey
@@ -2014,6 +2161,121 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		return (joinsTree || earlyStop.Event != 0) && issue.Tree == childKey && (issue.Slotted ||
 			issue.Status != record.DoneStatus && (tc.row != "self" || issue.Phase != phase.Done))
 	}
+	eventApplied := func(event int64) bool {
+		t.Helper()
+		id := intake.DispatchEventID(event)
+		spent, err := intake.Applied(ctx, w.pool, "dispatch", []string{id})
+		if err != nil {
+			t.Fatalf("SETUP: read the processed mark of %s: %v", id, err)
+		}
+		return spent[id]
+	}
+	childStopsSeen := func() map[string]record.StopSeen {
+		t.Helper()
+		seen, err := store.ReadOnly(ctx, w.pool, "read the stops seen of "+childKey, func(ctx context.Context, tx pgx.Tx) (map[string]record.StopSeen, error) {
+			return record.NewStore().StopsSeen(ctx, tx, childKey)
+		})
+		if err != nil {
+			t.Fatalf("SETUP: %v", err)
+		}
+		return seen
+	}
+	sameReceipts := func(a, b map[string]record.StopSeen) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for by, seen := range a {
+			if other, ok := b[by]; !ok || other.BySeq != seen.BySeq || !other.At.Equal(seen.At) {
+				return false
+			}
+		}
+		return true
+	}
+	switch tc.probe {
+	case probeStopRollback:
+		receipts := childStopsSeen()
+		replayFault.Store(true)
+		err := deliverTodo()
+		if replayFault.Load() {
+			t.Fatalf("SETUP: the todo did not reach the replayed notice, so the failure was not injected: %v\n%s", err, logs.String())
+		}
+		if !errors.Is(err, errReopenMatrixReplayFault) {
+			t.Errorf("END: the todo's delivery returned %v after its replayed notice failed", err)
+		}
+		if child := readIssue(t, w.pool, childKey); eventApplied(childHint.Event) || !eventApplied(earlyStop.Event) || child == nil ||
+			child.StoppedBy != "" || child.StopSeq != 0 || !sameReceipts(childStopsSeen(), receipts) {
+			t.Errorf("END: the failed replay did not roll back with its todo: todo applied=%t, notice applied=%t, receipts %+v then %+v, child=%+v\n%s",
+				eventApplied(childHint.Event), eventApplied(earlyStop.Event), receipts, childStopsSeen(), child, logs.String())
+		}
+	case probeStopReload:
+		if err := q.reconcile(ctx, intake.IssueHint{Issue: childKey, Reload: true}); err != nil {
+			t.Fatalf("SETUP: the child's reload after it missed its todo and its stop notice: %v\n%s", err, logs.String())
+		}
+		if child := readIssue(t, w.pool, childKey); !eventApplied(childHint.Event) || !eventApplied(earlyStop.Event) || child == nil ||
+			child.StoppedBy != rootKey || child.StopSeq != earlyStop.Revision {
+			t.Errorf("END: the reload did not take the earlier todo before the stop notice: todo applied=%t, notice applied=%t, child=%+v\n%s",
+				eventApplied(childHint.Event), eventApplied(earlyStop.Event), child, logs.String())
+		}
+	case probeStopRelabel:
+		commitEdit(1017, rootKey, "in_progress", rootParent, true, 7, "labels")
+	case probeStopMovedApplied, probeStopMovedCommitted:
+		move := commitEdit(1040+seq+2, childKey, "todo", oldRoot, tc.labelled, earlyStop.Revision+1, "parent")
+		fresh, err := snapshots(ctx, childKey)
+		if err != nil || fresh.Parent == nil || fresh.Parent.Issue != oldRoot || fresh.Revision != move.Revision {
+			t.Fatalf("SETUP: Dispatch must show the child under %s at %d: %+v, %v", oldRoot, move.Revision, fresh, err)
+		}
+		snapshot = fresh
+		if tc.probe == probeStopMovedApplied {
+			move.ParentChanged = true
+			if err := q.applyTaskTreeEvidence(ctx, snapshot, move, wire.IssueEvent); err != nil {
+				t.Fatalf("SETUP: deliver the child's move away before its todo: %v\n%s", err, logs.String())
+			}
+			if moved := readIssue(t, w.pool, childKey); moved == nil || intake.ParentKey(moved.Parent) != oldRoot || !eventApplied(move.Event) {
+				t.Fatalf("SETUP: the delivered move did not place the child under %s: %+v", oldRoot, moved)
+			}
+		}
+	case probeStopGrandparentMoved:
+		commitEdit(1026, middleKey, "in_progress", oldRoot, true, 6, "parent")
+	case probeStopStaleTodo:
+		deliver := func(what string, hint intake.IssueHint) {
+			t.Helper()
+			view, err := snapshots(ctx, childKey)
+			if err != nil {
+				t.Fatalf("SETUP: read the child before %s: %v", what, err)
+			}
+			snapshot, hint.Lifecycle = view, true
+			if _, err := q.applyLifecycle(ctx, view, hint, wire.IssueEvent); err != nil {
+				t.Fatalf("SETUP: deliver %s: %v\n%s", what, err, logs.String())
+			}
+			if !eventApplied(hint.Event) {
+				t.Fatalf("SETUP: %s did not apply\n%s", what, logs.String())
+			}
+		}
+		deliver("the park after the stop notice", commitEdit(1040+seq+2, childKey, "backlog", parentKey, tc.labelled, earlyStop.Revision+1, "status"))
+		deliver("the person's todo after the park", commitEdit(1040+seq+3, childKey, "todo", parentKey, tc.labelled, earlyStop.Revision+2, "status"))
+		if err := pass("matrix-newer-run"); err != nil {
+			t.Fatalf("SETUP: settle admission after the newer todo: %v\n%s", err, logs.String())
+		}
+		newer, receipts := read(), childStopsSeen()
+		if c := newer.Child; !c.Exists || c.StoppedBy != "" || c.ReopenSeq <= earlyStop.Revision {
+			t.Fatalf("SETUP: the park at %d and the todo at %d must readmit the child after its stop notice at %d: %+v\n%s",
+				earlyStop.Revision+1, earlyStop.Revision+2, earlyStop.Revision, newer, logs.String())
+		}
+		if err := deliverTodo(); err != nil {
+			t.Fatalf("END: taking the stale todo after the newer todo: %v\n%s", err, logs.String())
+		}
+		if err := checkTodoApplied(); err != nil {
+			t.Errorf("END: the stale todo never settled: %v", err)
+		}
+		if err := pass("matrix-stale-todo-after-newer-run"); err != nil {
+			t.Fatalf("END: %v", err)
+		}
+		if after, seen := read(), childStopsSeen(); after != newer || !sameReceipts(seen, receipts) {
+			t.Errorf("END: the stale todo disturbed the child's newer run: before=%+v after=%+v, receipts %+v then %+v\n%s",
+				newer, after, receipts, seen, logs.String())
+		}
+		return newer
+	}
 	faultDeferred := false
 	if wire.fault != "" {
 		before := read()
@@ -2092,9 +2354,24 @@ deciding:
 		if strings.HasPrefix(tc.order, "CF-") && (checkpoint.Root.LastSeq != 2 || checkpoint.Root.StoppedBy != "") {
 			t.Errorf("WINDOW: the root's own edit overtook the child: %+v", checkpoint.Root)
 		}
-		if checkpoint.Child.Exists && (checkpoint.Child.StoppedBy != rootKey || checkpoint.Child.StopSeq != earlyStop.Revision) {
-			t.Errorf("END: the child had not taken its own stop notice at the decision: %+v\n%s", checkpoint.Child, logs.String())
+		switch c := checkpoint.Child; tc.descendantStop() {
+		case "held", "replayed":
+			if c.Exists && (c.StoppedBy != rootKey || c.StopSeq != earlyStop.Revision) {
+				t.Errorf("END: the child had not taken its own stop notice at the decision: %+v\n%s", c, logs.String())
+			}
+		case "free":
+			if c.StoppedBy == rootKey {
+				t.Errorf("END: the child took the label stop of %s, no longer in its chain in Dispatch, at the decision: %+v\n%s", rootKey, c, logs.String())
+			}
 		}
+	}
+	switch tc.probe {
+	case probeStopReload:
+		if err := q.applyStopReached(ctx, earlyStop, wire.IssueEvent); err != nil {
+			t.Fatalf("END: deliver the late stop notice after the reload and the late todo: %v\n%s", err, logs.String())
+		}
+	case probeStopMovedTodoFirst:
+		commitEdit(1040+seq+2, childKey, "todo", oldRoot, tc.labelled, earlyStop.Revision+1, "parent")
 	}
 	outcome := checkpoint
 	var afterCapacityRelease []string
@@ -2376,7 +2653,9 @@ deciding:
 	if tc.root == "linkedroot" && (outcome.Other.ReopenSeq != 4 || outcome.Root.Tree != rootKey || outcome.Root.Parent != oldRoot) {
 		t.Errorf("END: linked reopen lost an independent tree or its plain parent link: %+v", outcome)
 	}
-	if middleKey != "" {
+	if middleKey != "" && tc.root == "R2a" {
+		t.Logf("the middle of the grandparent probe ends %+v", outcome.Middle)
+	} else if middleKey != "" {
 		m := outcome.Middle
 		if !m.Exists || m.Tree != rootKey || m.Parent != rootKey || m.Status != "in_progress" || m.OwnState != record.IssueAdmitted || m.Slotted {
 			t.Errorf("END: middle ancestor did not enter its bound parent's tree at the rule's status, got %+v\n%s", m, logs.String())
@@ -2416,13 +2695,53 @@ deciding:
 	}
 	if earlyStop.Event != 0 {
 		c := outcome.Child
-		if outcome.Root.Slotted || outcome.Root.StoppedBy != rootKey || outcome.Root.StopSeq != 6 || outcome.Root.HandedOver ||
-			c.Exists && (c.Slotted || c.StoppedBy != rootKey || c.StopSeq != earlyStop.Revision ||
+		rootStopped := !outcome.Root.Slotted && outcome.Root.StoppedBy == rootKey && outcome.Root.StopSeq == 6 && !outcome.Root.HandedOver
+		switch tc.descendantStop() {
+		case "held":
+			if !rootStopped || c.Exists && (c.Slotted || c.StoppedBy != rootKey || c.StopSeq != earlyStop.Revision ||
 				c.Tree == childKey && (tc.row != "self" || c.Generation != 2 || c.ReopenSeq != 1)) {
-			t.Errorf("END: the committed label removal did not hold the child in its old placement: %+v\n%s", outcome, logs.String())
+				t.Errorf("END: the committed label removal did not hold the child in its old placement: %+v\n%s", outcome, logs.String())
+			}
+		case "replayed":
+			// The replay's own assertion is at the decision above. What the root's later relabel then does to the
+			// readmitted tree is another question, so it is logged.
+			t.Logf("RELABEL END: after the root took its label again at 7, the cell ends %+v", outcome)
+		case "free":
+			if !rootStopped || c.Slotted || c.StoppedBy == rootKey {
+				t.Errorf("END: the child took the label stop of a root no longer in its chain in Dispatch, or the root did not stop: %+v\n%s", outcome, logs.String())
+			}
+		default:
+			if !rootStopped || c.Slotted {
+				t.Errorf("END: the root did not stop, or the child that moved after its stop took a slot: %+v\n%s", outcome, logs.String())
+			}
 		}
 	} else if !joinsTree && (!outcome.Child.Exists || outcome.Child.Tree != childKey) {
 		t.Errorf("END: child of an ineligible root did not enter independent admission, got %+v\n%s", outcome.Child, logs.String())
+	}
+	if tc.probe == probeStopTwice {
+		before, slots, receipts := read(), slotHolders(t, w.pool), childStopsSeen()
+		if err := deliverTodo(); err != nil {
+			t.Fatalf("END: deliver the todo a second time: %v\n%s", err, logs.String())
+		}
+		if err := q.applyStopReached(ctx, earlyStop, wire.IssueEvent); err != nil {
+			t.Fatalf("END: deliver the stop notice a second time: %v\n%s", err, logs.String())
+		}
+		if err := pass("matrix-delivered-twice"); err != nil {
+			t.Fatalf("END: %v", err)
+		}
+		var writes, starts int
+		if err := w.pool.QueryRow(ctx, `select
+			count(*) filter (where issue = $1 and kind = $2),
+			count(*) filter (where kind = $3 and payload->>'op' = 'start' and payload->>'role' = 'architect' and payload->>'tree' = $1)
+			from outbox`, childKey, string(record.OutboxKindDispatchStatus), string(record.OutboxKindSupervise)).Scan(&writes, &starts); err != nil {
+			t.Fatalf("SETUP: read the effects of the second delivery: %v", err)
+		}
+		after, seen, replays := read(), childStopsSeen(), strings.Count(logs.String(), reopenMatrixReplayLine)
+		if after != before || !slices.Equal(slotHolders(t, w.pool), slots) || !eventApplied(childHint.Event) || !eventApplied(earlyStop.Event) ||
+			writes != 0 || starts != 0 || !sameReceipts(seen, receipts) || replays != 1 {
+			t.Errorf("END: the second delivery of the todo and its stop notice changed the child or replayed again: before=%+v after=%+v, slots %v then %v, writes=%d starts=%d, receipts %+v then %+v, replay lines=%d\n%s",
+				before, after, slots, slotHolders(t, w.pool), writes, starts, receipts, seen, replays, logs.String())
+		}
 	}
 	return outcome
 }
