@@ -42,6 +42,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolenotice",
+        "//packages/envoy/internal/rolerecord",
         "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",

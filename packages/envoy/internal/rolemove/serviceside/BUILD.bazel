@@ -1,0 +1,57 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "serviceside",
+    srcs = [
+        "end.go",
+        "leases.go",
+        "mail.go",
+        "notes.go",
+        "shelf.go",
+        "side.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/rolemove/serviceside",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/rolemove/atleader",
+        "//packages/envoy/internal/rolenotice",
+        "//packages/envoy/internal/rolerecord",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "serviceside_test",
+    size = "small",
+    srcs = [
+        "end_test.go",
+        "leader_test.go",
+        "notes_test.go",
+        "side_test.go",
+    ],
+    embed = [":serviceside"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/rolemailbox/jsstore",
+        "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/rolemove/atleader",
+        "//packages/envoy/internal/rolerecord",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
