@@ -465,7 +465,7 @@ func TestRecordGroupKeepsAnUntoldDepartureUntilItsReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if mode, err := mergebotstore.StagingModeTx(ctx, tx, left); err != nil || mode != "stage" {
+	if mode, err := mergebotstore.DepartureModeTx(ctx, tx, left); err != nil || mode != "stage" {
 		t.Fatalf("mode for the untold departure = %q, %v, want stage", mode, err)
 	}
 	if inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, "comment-7"); err != nil || !inserted {

@@ -2,8 +2,10 @@ package mergebotstore
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -17,26 +19,107 @@ func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, com
 	return tag.RowsAffected() == 1, err
 }
 
-func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (string, error) {
+// RefuseTellTx ends left's notice, which could not be sent for good: words say why. The notice is owed
+// no more, as a told one, but the staging's page shows it as not told.
+func RefuseTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, words string) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		insert into merge_bot_tells (repo, number, head, staging, refused)
+		values ($1, $2, $3, $4, $5)
+		on conflict (repo, number, head, staging) do nothing`,
+		left.Repo, left.Number, left.Head, left.Staging, words)
+	return tag.RowsAffected() == 1, err
+}
+
+// StagingStartedTx is when staging started, or the Unix epoch where no staging of repo has that id: the
+// earliest time of a comment that a notice of it can have written.
+func StagingStartedTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUID) (time.Time, error) {
+	var started time.Time
+	err := tx.QueryRow(ctx, `select coalesce((select started_at from merge_bot_stagings where repo=$1 and id=$2),'epoch'::timestamptz)`, repo, staging).Scan(&started)
+	return started, err
+}
+
+// LayerCauseTx reads, for left, a stack layer that left because the layer below it left, the
+// departure of the lowest layer below it that left for a cause of its own. It reports false where the
+// staging holds no such departure.
+func LayerCauseTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (mergebot.StagingLeft, bool, error) {
+	cause := mergebot.StagingLeft{Repo: left.Repo, Staging: left.Staging}
+	err := tx.QueryRow(ctx, `with recursive below(number,reason,test,named,depth) as (
+		select l.number,l.reason,l.test,l.named_pull_requests,0 from merge_bot_staging_left l
+		where l.repo=$1 and l.staging=$2 and l.number=$3 and l.head=$4
+		union all
+		select l.number,l.reason,l.test,l.named_pull_requests,b.depth+1 from below b
+		join merge_bot_staging_left l on l.repo=$1 and l.staging=$2 and l.number=b.named[1]
+		where b.reason=$5 and b.depth<64)
+		select number,reason,test from below where depth>0 and reason<>$5 order by depth limit 1`,
+		left.Repo, left.Staging, left.Number, left.Head, mergebot.LeftLayerBelow).Scan(&cause.Number, &cause.Reason, &cause.Test)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mergebot.StagingLeft{}, false, nil
+	}
+	return cause, err == nil, err
+}
+
+// TellMergeTx takes the notice that merge n.Merge owes #n.Number, and reports false where another
+// transaction took it.
+func TellMergeTx(ctx context.Context, tx pgx.Tx, n mergebot.MergeNotice) (bool, error) {
+	tag, err := tx.Exec(ctx, `update merge_bot_merges set untold_layers=array_remove(untold_layers,$2::bigint)
+		where id=$1 and $2::bigint=any(untold_layers)`, n.Merge, n.Number)
+	return tag.RowsAffected() == 1, err
+}
+
+// RefuseMergeNoticeTx ends the notice that merge n.Merge owes #n.Number, which could not be sent for
+// good: words say why. It reports false where another transaction took the notice.
+func RefuseMergeNoticeTx(ctx context.Context, tx pgx.Tx, n mergebot.MergeNotice, words string) (bool, error) {
+	tag, err := tx.Exec(ctx, `update merge_bot_merges set untold_layers=array_remove(untold_layers,$2::bigint),
+		refused_notices=refused_notices||jsonb_build_object($2::bigint::text,$3::text)
+		where id=$1 and $2::bigint=any(untold_layers)`, n.Merge, n.Number, words)
+	return tag.RowsAffected() == 1, err
+}
+
+const untoldMergesQuery = `select a.id,a.repo,a.staging,(l->>'number')::integer,l->>'head',coalesce(a.notice_issues->>(l->>'number'),m->'rank'->>'issue_key',''),
+	l->>'commit',coalesce(l->>'tree',''),coalesce(l->>'tested_tree','')
+	from merge_bot_merges a
+	join merge_bot_stagings s on (s.repo,s.id)=(a.repo,a.staging)
+	cross join lateral jsonb_array_elements(a.layers) l
+	cross join lateral jsonb_array_elements(s.members) m
+	where a.repo=$1 and a.untold_layers<>'{}' and (l->>'number')::bigint=any(a.untold_layers) and m->>'number'=l->>'number' and m->>'head'=l->>'head'
+	order by a.id,4 limit $2`
+
+func (s *Store) UntoldMerges(ctx context.Context, repo string, limit int) ([]mergebot.MergeNotice, error) {
+	rows, err := s.pool.Query(ctx, untoldMergesQuery, repo, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MergeNotice, error) {
+		var n mergebot.MergeNotice
+		err := row.Scan(&n.Merge, &n.Repo, &n.Staging, &n.Number, &n.Head, &n.IssueKey, &n.Commit, &n.Tree, &n.TestedTree)
+		return n, err
+	})
+}
+
+// DepartureModeTx reads the mode of the group that left's staging tested, or of the group that
+// left.Staging names where no staging has that ID: a group that leaves out a pull request from a fork
+// records the departure under its own ID. It fails with pgx.ErrNoRows where neither is recorded: a
+// new proposal prunes no group that an untold departure needs, so the notice stays owed.
+func DepartureModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (string, error) {
 	var mode string
 	err := tx.QueryRow(ctx, `
-		select g.mode from merge_bot_stagings s
-		join merge_bot_groups g on g.repo=s.repo and g.id=s.group_id
-		where s.repo=$1 and s.id=$2`, left.Repo, left.Staging).Scan(&mode)
+		select g.mode from merge_bot_groups g where g.repo=$1 and g.id=coalesce(
+			(select s.group_id from merge_bot_stagings s where s.repo=$1 and s.id=$2), $2)`, left.Repo, left.Staging).Scan(&mode)
 	return mode, err
 }
 
-// ForkToldTx reports whether the issue of left's pull request already holds a comment on a fork
-// decision at left's head: the from_fork departure of a group, or the not_ready departure of a
-// staging that names from_fork. Each such head gets one comment.
+// ForkToldTx reports whether the issue of left's pull request, or the pull request where it has no
+// issue, was already told of a fork decision at left's head: the from_fork departure of a group, or
+// the not_ready departure of a staging that names from_fork. Each such head gets one comment; a
+// refused comment told nothing.
 func ForkToldTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (bool, error) {
 	var told bool
 	err := tx.QueryRow(ctx, `
 		select exists (select from merge_bot_tells t
 			join merge_bot_staging_left l on l.repo=t.repo and l.staging=t.staging and l.number=t.number and l.head=t.head
-			where t.repo=$1 and t.number=$2 and t.head=$3 and t.comment_id is not null
+			where t.repo=$1 and t.number=$2 and t.head=$3 and t.refused is null and (t.comment_id is not null or l.issue_key='' and $6='')
 				and (l.reason=$4 or l.reason=$5 and l.test=$4))`,
-		left.Repo, left.Number, left.Head, mergebot.LeftFromFork, mergebot.LeftNotReady).Scan(&told)
+		left.Repo, left.Number, left.Head, mergebot.LeftFromFork, mergebot.LeftNotReady, left.IssueKey).Scan(&told)
 	return told, err
 }
 

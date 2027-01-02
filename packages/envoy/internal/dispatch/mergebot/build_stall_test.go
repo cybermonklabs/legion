@@ -22,14 +22,14 @@ type stallStore struct {
 }
 
 // ClaimStagingStep is mergebotstore's claim on the rig's clock: the first bot to ask at least
-// interval after the last claim runs the repository's staging step.
-func (s *stallStore) ClaimStagingStep(_ context.Context, _ string, interval time.Duration) (bool, error) {
-	now := s.now()
-	if !s.claimedAt.IsZero() && now.Sub(s.claimedAt) < interval {
-		return false, nil
+// interval after the last claim runs the repository's staging step. Prior is the claim that stood.
+func (s *stallStore) ClaimStagingStep(_ context.Context, _ string, interval time.Duration) (StagingClaim, error) {
+	now, prior := s.now(), s.claimedAt
+	if !prior.IsZero() && now.Sub(prior) < interval {
+		return StagingClaim{Prior: prior}, nil
 	}
 	s.claimedAt = now
-	return true, nil
+	return StagingClaim{Won: true, At: now, Prior: prior}, nil
 }
 
 func (s *stallStore) RecordBuildRead(_ context.Context, _ string, _ uuid.UUID, n int) error {
@@ -143,7 +143,7 @@ func (r *buildRig) stallTicks(d, offset time.Duration, bots []*Bot) []int {
 			if err != nil {
 				r.t.Fatal(err)
 			}
-			if !claimed {
+			if !claimed.Won {
 				continue
 			}
 			passes[i]++
@@ -345,7 +345,7 @@ func TestMergeBotBuildStallEndsTheLongerClaimWithItsStaging(t *testing.T) {
 	requireOneBuildStall(t, store, r.stallPass(b), "30 minutes after the send")
 	store.claimedAt = r.now
 	r.now = r.now.Add(StagingInterval)
-	if claimed, err := b.claimStagingStep(t.Context(), r.s.Repo); err != nil || !claimed {
-		t.Fatalf("the staging interval after the stall, the bot's claim gave %t, %v; want the step", claimed, err)
+	if claimed, err := b.claimStagingStep(t.Context(), r.s.Repo); err != nil || !claimed.Won {
+		t.Fatalf("the staging interval after the stall, the bot's claim gave %t, %v; want the step", claimed.Won, err)
 	}
 }

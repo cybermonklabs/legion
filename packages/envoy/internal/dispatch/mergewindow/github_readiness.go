@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -32,6 +33,29 @@ type GitHubReadiness struct {
 	BaseBehindRead      bool                   `json:"base_behind_read,omitempty"`
 	MergeChecks         *GitHubReadinessChecks `json:"merge_checks"`
 	ReadAt              time.Time              `json:"read_at"`
+}
+
+// AssumingNoConflict is o judged as if GitHub had answered that the pull request conflicts with
+// nothing, and o itself where GitHub did. Where GitHub gives no test merge, the checks at the head
+// alone count. The checks of a test merge that GitHub gave stay unread until they are read. It is
+// never the stored observation.
+func (o *GitHubReadiness) AssumingNoConflict() *GitHubReadiness {
+	if o == nil || o.Conflict == MergeableYes {
+		return o
+	}
+	assumed := *o
+	assumed.Conflict = MergeableYes
+	if o.MergeCommit == "" {
+		assumed.MergeChecks = &GitHubReadinessChecks{Commit: "unanswered"}
+	}
+	assumed.MergeabilityPending = false
+	return &assumed
+}
+
+// HeadShows is whether o has a check run or a commit status of the check name at the head. Where it
+// has none, the check can stand on GitHub's test merge alone.
+func (o *GitHubReadiness) HeadShows(name string) bool {
+	return o.HeadChecks != nil && slices.ContainsFunc(o.HeadChecks.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name })
 }
 
 func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {

@@ -32,7 +32,13 @@ type landing struct {
 	reads  LandReads
 	writes LandWrites
 	s      Staging
+	dbNow  time.Time
 	merged map[string]bool
+
+	departed map[int]string
+	settled  int
+	failure  string
+	clock    *landingClock
 }
 
 func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
@@ -41,16 +47,16 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 		return false, err
 	}
 	_, err = b.WindowLease(ctx, func(ctx context.Context) error {
-		current, _, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
+		current, dbNow, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
 		if err != nil || !found || current.ID != s.ID {
 			return err
 		}
-		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
+		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current, dbNow: dbNow, failure: current.LandingFailure}).step(ctx)
 	})
 	return false, err
 }
 
-func (l *landing) step(ctx context.Context) error {
+func (l *landing) advance(ctx context.Context) error {
 	mode := l.b.Modes.Of(l.s.Repo)
 	if mode == ModeStage {
 		if l.s.Tester == TesterBuild && l.s.StartedMode == ModeLand && l.s.EndedMode == ModeLand {
@@ -73,23 +79,27 @@ func (l *landing) step(ctx context.Context) error {
 		return err
 	}
 	if failure != "" {
-		return l.rollback(ctx, found.waiting, failure)
+		l.failure = failure
+		return l.rollback(ctx, found, failure)
 	}
-	if found.failed != "" {
-		return l.fail(ctx, found.failed)
+	if err := l.leaveRefused(ctx, found.refused); err != nil {
+		return err
 	}
 	if found.doubt {
 		return l.fail(ctx, "GitHub may still run a stack merge whose request the merge bot did not record; the landing ends in doubt, and the bot posts nothing on that unit's heads")
 	}
-	if found.waiting || !l.b.swept[l.s.Repo] {
-		return nil
+	if found.waiting {
+		return found.wait()
+	}
+	if !l.b.swept[l.s.Repo] {
+		return &landWait{reason: startSweepWaits}
 	}
 	if len(l.s.Pushes) > 0 && l.s.Pushes[len(l.s.Pushes)-1].isKeyedRetry() {
 		return l.end(ctx, "an earlier keyed retry cannot authorize this landing")
 	}
 	seen, judged := l.b.latest[l.s.Repo]
 	if !judged || seen.evaluation.InputFingerprint == "" || seen.snapshot.DefaultBranch == "" {
-		return nil
+		return &landWait{reason: "the merge window has given no judgment since the merge bot started"}
 	}
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
@@ -99,18 +109,17 @@ func (l *landing) step(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(members) == 0 {
-		return l.fail(ctx, "every member left the landing alone")
-	}
-	mainAt := l.s.BaseSHA
-	proved := false
 	units := StagingUnits(members)
-	for i := 0; i < len(units); i++ {
-		unit := units[i]
+	l.settled = l.settledUnits(members, merges)
+	mainAt, lastMerge := l.s.BaseSHA, ""
+	proved := false
+	for i, unit := range units {
+		_, confirmed := confirmedIn(merges, unit)
+		pending, _ := pendingMergeIn(merges, unit)
 		var workflows bool
 		var profileErr error
-		if _, confirmed := confirmedIn(merges, unit); !confirmed && mode != ModeDrain {
-			workflows, profileErr = l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
+		if !confirmed && pending.directReply() == "" && mode != ModeDrain {
+			workflows, profileErr = l.unitChangesWorkflows(ctx, unit)
 		}
 		now := l.b.now()
 		done, commit, pulls, err := l.landed(ctx, merges, unit, mainAt)
@@ -118,7 +127,10 @@ func (l *landing) step(ctx context.Context) error {
 			return err
 		}
 		if done == unitLanded {
-			mainAt = commit
+			if !confirmed {
+				l.settled++
+			}
+			mainAt, lastMerge = commit, commit
 			continue
 		}
 		if done == unitPartial {
@@ -133,7 +145,7 @@ func (l *landing) step(ctx context.Context) error {
 		// let the bot land (judgedLandingAllowed); the landing's guard reads the rules again before
 		// each of them (landingRulesCurrent).
 		if mode == ModeLand && !l.b.judgedLandingAllowed(l.s.Repo) {
-			return nil
+			return &landWait{reason: rulesRefuseLanding}
 		}
 		if !proved {
 			reason, err := l.proveTested(ctx, seen.snapshot)
@@ -156,46 +168,32 @@ func (l *landing) step(ctx context.Context) error {
 		if id, until, waits := directCallMayStillLand(merges, unit, now); waits {
 			l.b.log().InfoContext(ctx, "dispatch: merge bot: waiting until a merge call with no answer can no longer land",
 				"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "until", until)
-			return nil
+			return mergeNotAnswered(unit[len(unit)-1], 1, nil)
 		}
 		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
 		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, mainAt, i == 0)
-		if errors.Is(err, errMembersLeft) {
-			// The proof before the first merge recorded the departure of members whose issue
-			// checks the run did not prove: the landing starts again with the others.
-			stayed := len(members)
-			if members, err = l.landingMembers(ctx); err != nil {
-				return err
-			}
-			if len(members) >= stayed {
-				// The store holds another departure of such a member, one that ends the landing
-				// (failFor), so the landing fails as that departure meant.
-				return l.fail(ctx, "members left the landing, but the store holds a departure that ends it")
-			}
-			units, i, mainAt = StagingUnits(members), -1, l.s.BaseSHA
-			continue
-		}
 		if err != nil || !landedNow {
 			return err
 		}
-		mainAt = commit
+		l.settled++
+		mainAt, lastMerge = commit, commit
 	}
-	return l.finish(ctx, mainAt, seen.snapshot.DefaultBranch, len(members) < len(l.s.Members))
+	if lastMerge == "" {
+		return l.endWithNoMerge(ctx)
+	}
+	return l.finish(ctx, lastMerge)
 }
 
-// landingMembers is the staging's members less each one that left its landing alone at the head
-// that the staging holds (proveGroupTargets): the others merge from the same staging commit, and
-// no group tests again (spec d-main-moves).
 func (l *landing) landingMembers(ctx context.Context) ([]Member, error) {
-	left, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
+	departed, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(l.s.Members), func(m Member) bool {
-		head, gone := left[m.Number]
-		return gone && head == m.Head
-	}), nil
+	l.departed = departed
+	return slices.DeleteFunc(slices.Clone(l.s.Members), l.left), nil
 }
+
+func (l *landing) left(m Member) bool { return l.departed[m.Number] == m.Head }
 
 // proveTested answers why the staging's test does not let its group merge, or "" when it does.
 // The build tester's proof is its accepted result with complete reports. GitHub's verdict reads the
@@ -332,48 +330,19 @@ const drainReason = "drain: the merge bot merges nothing new"
 
 //carry:part landing_merge.go
 
-func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool) (bool, error) {
-	if !first {
-		return false, nil
-	}
-	return commitsShareTree(ctx, l.reads, l.s.Repo, head, mainAt)
-}
-
-//carry:part landing_merge.go
-
 //carry:part landing_settle.go
 
-// finish ends the landing after its last merge, at mainAt on branch. Main then holds the tested
-// tree. Where members left the landing alone (departed), main may hold another tree, which no group
-// tested: the full run on main tests it (spec d-main-moves).
-func (l *landing) finish(ctx context.Context, mainAt, branch string, departed bool) error {
-	head, err := l.reads.BranchHead(ctx, l.s.Repo, branch)
-	if err != nil {
-		return err
-	}
-	if head != mainAt {
-		return l.fail(ctx, fmt.Sprintf("main moved past the group's last merge: it is at %s, not %s", head, mainAt))
-	}
-	commit, err := l.reads.Commit(ctx, l.s.Repo, mainAt)
+func (l *landing) finish(ctx context.Context, lastMerge string) error {
+	commit, err := l.reads.Commit(ctx, l.s.Repo, lastMerge)
 	if err != nil {
 		return err
 	}
 	if len(commit.Parents) != 1 || commit.Parents[0] == "" {
-		return l.fail(ctx, fmt.Sprintf("the final merged commit %s is not a squash", mainAt))
-	}
-	switch {
-	case commit.Tree == l.s.Tree:
-	case departed:
-		l.b.log().Info("dispatch: merge bot: main holds a tree other than the tested tree; members left the landing alone",
-			"repo", l.s.Repo, "staging", l.s.ID, "commit", mainAt, "tree", commit.Tree, "tested_tree", l.s.Tree)
-	default:
-		reason := fmt.Sprintf("the merged commit's tree is %s, not the tested tree %s", commit.Tree, l.s.Tree)
-		l.b.log().Error("dispatch: merge bot: the merged commit holds an untested tree", "repo", l.s.Repo, "staging", l.s.ID, "commit", mainAt, "reason", reason)
-		return l.fail(ctx, reason)
+		return l.fail(ctx, fmt.Sprintf("the final merged commit %s is not a squash", lastMerge))
 	}
 	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
 	if err == nil && !finished && l.s.Tester == TesterBuild {
-		return l.fail(ctx, fmt.Sprintf("the staging of %s could not be closed after its confirmed merge", mainAt))
+		return l.fail(ctx, fmt.Sprintf("the staging of %s could not be closed after its confirmed merge", lastMerge))
 	}
 	return err
 }
@@ -398,6 +367,7 @@ func (l *landing) failFrom(ctx context.Context, reason string, cause error, left
 	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason, lefts...); err != nil {
 		return err
 	}
+	l.failure = reason
 	attrs := []any{"repo", l.s.Repo, "staging", l.s.ID, "reason", reason}
 	if cause != nil {
 		attrs = append(attrs, "error", cause)
@@ -407,22 +377,56 @@ func (l *landing) failFrom(ctx context.Context, reason string, cause error, left
 	if err != nil {
 		return err
 	}
-	return l.rollback(ctx, found.waiting, reason)
+	return l.rollback(ctx, found, reason)
 }
 
-// failFor fails the landing because member was not ready at head. Its not-ready departure and the
-// landing's failure are one write: after a stop between two writes, the next pass would find the
-// departure and fail the landing, also where the member is ready again.
+func memberLeft(err error) error {
+	if err != nil {
+		return err
+	}
+	return errMembersLeft
+}
+
+func (l *landing) leave(ctx context.Context, member Member, head, reason, test string, named []int) error {
+	_, run := stagingPushPosition(l.s.Pushes)
+	return l.depart(ctx, member, head, stagingLeft(l.s, member, reason, run, test, named))
+}
+
+func (l *landing) depart(ctx context.Context, member Member, head string, left StagingLeft) error {
+	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
+	attrs := []any{"repo", l.s.Repo, "staging", l.s.ID, "number", member.Number, "head", member.Head, "departure", left.Reason, "reason", left.Test}
+	if left.Reason == LeftConflict {
+		attrs = append(attrs, "cause", fmt.Sprintf("#%d conflicts with main: git cannot merge its tested head into main as it stands", member.Number))
+	}
+	l.b.log().Warn("dispatch: merge bot: a member leaves its landing", attrs...)
+	return l.store.RecordLandingDeparture(ctx, l.withLayersAbove([]StagingLeft{left}, left.Run)...)
+}
+
+func (l *landing) withLayersAbove(left []StagingLeft, run int64) []StagingLeft {
+	given := len(left)
+	left = withLayersAbove(l.s, left, run)
+	for i := given; i < len(left); i++ {
+		if m, found := memberNumber(l.s.Members, left[i].Number); found {
+			left[i].IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, m, m.Head)
+		}
+	}
+	return left
+}
+
+func (l *landing) leaveNotReady(ctx context.Context, member Member, head, reason string, named []int) error {
+	return memberLeft(l.leave(ctx, member, head, LeftNotReady, reason, named))
+}
+
 func (l *landing) failFor(ctx context.Context, member Member, head, reason string, cause error, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	return l.failFrom(ctx, reason, cause, left)
+	return l.failFrom(ctx, reason, cause, l.withLayersAbove([]StagingLeft{left}, run)...)
 }
 
-func (l *landing) rollback(ctx context.Context, waiting bool, reason string) error {
-	if waiting {
-		return nil
+func (l *landing) rollback(ctx context.Context, found settlement, reason string) error {
+	if found.waiting {
+		return found.wait()
 	}
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {

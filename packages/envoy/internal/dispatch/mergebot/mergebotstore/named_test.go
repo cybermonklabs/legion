@@ -29,10 +29,12 @@ func TestADepartureKeepsThePullRequestsThatItsTestNames(t *testing.T) {
 			}
 		}},
 		{"by a landing", func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {
+			var left []mergebot.StagingLeft
 			for number, named := range want {
-				if err := s.RecordLandingDeparture(t.Context(), mergebot.StagingLeft{Repo: g.Repo, Staging: g.ID, Number: number, Head: "head", Reason: mergebot.LeftNotReady, Named: named}); err != nil {
-					t.Fatal(err)
-				}
+				left = append(left, mergebot.StagingLeft{Repo: g.Repo, Staging: g.ID, Number: number, Head: "head", Reason: mergebot.LeftNotReady, Named: named})
+			}
+			if err := s.RecordLandingDeparture(t.Context(), left...); err != nil {
+				t.Fatal(err)
 			}
 		}},
 		{"with a half of its split", func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {

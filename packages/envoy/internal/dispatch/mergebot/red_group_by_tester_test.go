@@ -891,6 +891,7 @@ func testerBuildStagingOn(t *testing.T, r *stagingRig, stacks ...[]int) (*stagin
 	records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
 	r.b.Stagings = records
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	mergebot.SweptForTest(r.b, stagingRepo)
 	r.b.NewStagingTester = mergebot.TesterBuild
 	r.g.noRuns = true
 	tester, finish := mergebot.NewBuildLandingRigForTest(t, r.s, []string{"--config=ci"}, testerReachedTarget, testerUnrelatedTarget)

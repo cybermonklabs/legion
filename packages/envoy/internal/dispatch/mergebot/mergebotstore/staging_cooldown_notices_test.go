@@ -219,3 +219,63 @@ func TestInfrastructureNoticesUseTheRecordedRetryDeadline(t *testing.T) {
 		})
 	}
 }
+
+// Each unit has its own two calls. One refusal of a stack and one of its lower layer alone are no second
+// refusal, and start no wait of that layer.
+func TestARefusalOfAStackAndOneOfItsLowerLayerStartNoWait(t *testing.T) {
+	t.Parallel()
+	s, p := openStore(t)
+	members := []mergebot.Member{{Number: 1, Head: "one"}, {Number: 2, Head: "two"}}
+	ended := insertEnding(t, p, "acme/widgets", `[{"number":1,"head":"one"},{"number":2,"head":"two"}]`, "passed", 0, time.Minute)
+	refuse := func(layers string) map[int]mergebot.StagingCooldown {
+		t.Helper()
+		if _, err := p.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,action,layers,refused_kind,refused_reason)
+			select repo,id,'failure_posted',$2::jsonb,'github_refused','HTTP 405' from merge_bot_stagings where ended_at=$1`, ended, layers); err != nil {
+			t.Fatal(err)
+		}
+		waits, err := s.StagingMemberCooldowns(t.Context(), "acme/widgets", members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	}
+	refuse(`[{"number":1,"head":"one"},{"number":2,"head":"two"}]`)
+	if waits := refuse(`[{"number":1,"head":"one"}]`); len(waits) != 0 {
+		t.Fatalf("after one refusal of each unit the waits are %+v, want none", waits)
+	}
+	if waits := refuse(`[{"number":1,"head":"one"}]`); len(waits) != 1 || !waits[1].Active {
+		t.Fatalf("control: after two refusals of #1 alone the waits are %+v, want one of #1", waits)
+	}
+}
+
+// A member that GitHub refused twice waits at that head, also where the others of its staging merged:
+// 30 minutes, then an hour after the next such staging. One refusal starts no wait, and a staging that
+// ended with none ends the row.
+func TestAMemberThatGitHubRefusedTwiceWaitsWhereTheOthersMerged(t *testing.T) {
+	t.Parallel()
+	s, p := openStore(t)
+	members := []mergebot.Member{{Number: 1, Head: "one"}, {Number: 2, Head: "two"}}
+	for i, row := range []struct {
+		refusals int
+		wait     time.Duration
+	}{{1, 0}, {2, 30 * time.Minute}, {2, time.Hour}, {0, 0}} {
+		ended := insertEnding(t, p, "acme/widgets", `[{"number":1,"head":"one"},{"number":2,"head":"two"}]`, "passed", 0, time.Duration(4-i)*time.Minute)
+		for range row.refusals {
+			if _, err := p.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,action,layers,refused_kind,refused_reason)
+				select repo,id,'failure_posted','[{"number":2,"head":"two"}]','github_refused','HTTP 405' from merge_bot_stagings where ended_at=$1`, ended); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waits, err := s.StagingMemberCooldowns(t.Context(), "acme/widgets", members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[int]mergebot.StagingCooldown{}
+		if row.wait > 0 {
+			want[2] = mergebot.StagingCooldown{Until: ended.Add(row.wait), Active: true}
+		}
+		if len(waits) != len(want) || !waits[2].Until.Equal(want[2].Until) || waits[2].Active != want[2].Active {
+			t.Fatalf("after staging %d, with %d refusals of #2, the waits are %+v; want %+v", i+1, row.refusals, waits, want)
+		}
+	}
+}

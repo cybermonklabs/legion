@@ -189,11 +189,12 @@ func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
 			}
 			run := &p.GitHubReadiness.HeadChecks.Contexts[index]
 			run.State, run.Conclusion = tc.state, tc.conclusion
-			r.readiness.Evaluation.Admissions = nil
+			r.readiness.Evaluation.Admissions = slices.DeleteFunc(r.readiness.Evaluation.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 })
 			r.step(t)
-			if len(g.merges()) != 0 || g.check(p.Head) == "success" || !named.MatchString(landingFailure(t, r)) {
-				t.Fatalf("landing on same-head %s regression: merges=%v, check=%q, failure=%q",
-					tc.check, g.merges(), g.check(p.Head), landingFailure(t, r))
+			d := departures(t, r, r.first(t).ID)[1]
+			if got := g.merges(); !slices.Equal(got, []string{"merge #2 head-2"}) || g.check(p.Head) == "success" || d.reason != mergebot.LeftNotReady || !named.MatchString(d.test) {
+				t.Fatalf("landing on same-head %s regression: merges=%v, check=%q, #1 departure=%+v; want #1 gone and #2 merged",
+					tc.check, got, g.check(p.Head), d)
 			}
 			for _, after := range []bool{false, true} {
 				name := "before_success"
@@ -671,8 +672,8 @@ func TestLandingWaitsWhenTheIssuesCIResultFailsAtSend(t *testing.T) {
 			}
 			assertLandingWaitsAtPublisher(t, r, g, tc.after, func() { record.Head(failed) })
 			r.step(t)
-			if failure := landingFailure(t, r); len(g.merges()) != 0 || !strings.Contains(failure, string(mergebot.LeftOutIssueResultsNotPassed)) {
-				t.Fatalf("the next read did not refuse the failed result: failure=%q calls=%v", failure, g.calls)
+			if d := departures(t, r, r.first(t).ID)[1]; len(g.merges()) != 0 || !strings.Contains(d.test, string(mergebot.LeftOutIssueResultsNotPassed)) {
+				t.Fatalf("the next read did not refuse the failed result: #1 departure=%+v calls=%v", d, g.calls)
 			}
 		})
 	}

@@ -8,15 +8,20 @@ import (
 )
 
 func newMetricFilter(ctx *pulumi.Context, f rendering.MetricFilter, logGroup pulumi.StringInput, opts []pulumi.ResourceOption) error {
+	transformation := cloudwatch.LogMetricFilterMetricTransformationArgs{
+		Name:      pulumi.String(f.MetricName),
+		Namespace: pulumi.String(f.MetricNamespace),
+		Value:     pulumi.String("1"),
+	}
+	if len(f.Dimensions) == 0 {
+		transformation.DefaultValue = pulumi.String("0")
+	} else {
+		transformation.Dimensions = pulumi.ToStringMap(f.Dimensions)
+	}
 	_, err := cloudwatch.NewLogMetricFilter(ctx, f.LogicalName, &cloudwatch.LogMetricFilterArgs{
-		LogGroupName: logGroup,
-		Pattern:      pulumi.String(f.Pattern),
-		MetricTransformation: cloudwatch.LogMetricFilterMetricTransformationArgs{
-			Name:         pulumi.String(f.MetricName),
-			Namespace:    pulumi.String(f.MetricNamespace),
-			Value:        pulumi.String("1"),
-			DefaultValue: pulumi.String("0"),
-		},
+		LogGroupName:         logGroup,
+		Pattern:              pulumi.String(f.Pattern),
+		MetricTransformation: transformation,
 	}, opts...)
 	return err
 }

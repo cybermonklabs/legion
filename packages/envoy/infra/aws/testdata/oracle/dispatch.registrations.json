@@ -1486,6 +1486,176 @@
     "retainOnDelete": false,
     "type": "aws:cloudwatch/logGroup:LogGroup"
   },
+  "dispatch-merge-bot-standstill": {
+    "customTimeouts": null,
+    "deleteBeforeReplace": false,
+    "dependsOn": [],
+    "ignoreChanges": [],
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:sns:us-west-2:000000000000:example-deployment-eng-alerts"
+      ],
+      "alarmDescription": "The merge bot has merged nothing for 10 minutes in a repository that has a tested group, or that it could start one in (`dispatch: merge bot: landing stands still`). It keeps the tested group and goes on by itself once the cause ends, so read the line's `reason` in /ecs/example-dispatch: a pull request that it names needs a person, `no staging starts` is the branch's rules or a start that cannot read GitHub, and a mode is this deployment's setting. The line comes again every 10 minutes while the cause stands. Each repository pages on its own: the alarm counts the line under its repository, the `repo` of the line.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1.0,
+      "metricQueries": [
+        {
+          "expression": "SELECT SUM(MergeBotStandstill) FROM SCHEMA(\"ExampleDeployment/Dispatch\", Repository) GROUP BY Repository ORDER BY SUM() DESC",
+          "id": "repositories",
+          "period": 300.0,
+          "returnData": true
+        }
+      ],
+      "name": "example-dispatch-merge-bot-standstill",
+      "okActions": [
+        "arn:aws:sns:us-west-2:000000000000:example-deployment-eng-alerts"
+      ],
+      "tags": {
+        "env": "example",
+        "managed-by": "pulumi",
+        "project": "example-deployment",
+        "service": "dispatch"
+      },
+      "threshold": 1.0,
+      "treatMissingData": "notBreaching"
+    },
+    "parent": null,
+    "protect": null,
+    "replaceOnChanges": [],
+    "retainOnDelete": false,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
+  },
+  "dispatch-merge-bot-standstill-filter": {
+    "customTimeouts": null,
+    "deleteBeforeReplace": false,
+    "dependsOn": [],
+    "ignoreChanges": [],
+    "inputs": {
+      "logGroupName": "/ecs/example-dispatch",
+      "metricTransformation": {
+        "dimensions": {
+          "Repository": "$repo"
+        },
+        "name": "MergeBotStandstill",
+        "namespace": "ExampleDeployment/Dispatch",
+        "value": "1"
+      },
+      "pattern": "[t, l=%^level=WARN$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=landing, w5=stands, w6=still*, repo=repo*, ...]"
+    },
+    "parent": null,
+    "protect": null,
+    "replaceOnChanges": [],
+    "retainOnDelete": false,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "dispatch-merge-bot-standstill-json-filter": {
+    "customTimeouts": null,
+    "deleteBeforeReplace": false,
+    "dependsOn": [],
+    "ignoreChanges": [],
+    "inputs": {
+      "logGroupName": "/ecs/example-dispatch",
+      "metricTransformation": {
+        "dimensions": {
+          "Repository": "$.repo"
+        },
+        "name": "MergeBotStandstill",
+        "namespace": "ExampleDeployment/Dispatch",
+        "value": "1"
+      },
+      "pattern": "{ $.severity = \"WARNING\" && $.message = \"dispatch: merge bot: landing stands still\" }"
+    },
+    "parent": null,
+    "protect": null,
+    "replaceOnChanges": [],
+    "retainOnDelete": false,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "dispatch-merge-bot-untested-tree": {
+    "customTimeouts": null,
+    "deleteBeforeReplace": false,
+    "dependsOn": [],
+    "ignoreChanges": [],
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:sns:us-west-2:000000000000:example-deployment-eng-alerts"
+      ],
+      "alarmDescription": "A merge of the merge bot gave the default branch a tree that its staging did not test (`dispatch: merge bot: a merge gave an untested tree`). The merge stands and the landing goes on. Read /ecs/example-dispatch for the pull request, its commit and both trees, and compare the trees: no test read the difference before the merge. Each repository pages on its own: the alarm counts the line under its repository, the `repo` of the line.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1.0,
+      "metricQueries": [
+        {
+          "expression": "SELECT SUM(MergeBotUntestedTree) FROM SCHEMA(\"ExampleDeployment/Dispatch\", Repository) GROUP BY Repository ORDER BY SUM() DESC",
+          "id": "repositories",
+          "period": 300.0,
+          "returnData": true
+        }
+      ],
+      "name": "example-dispatch-merge-bot-untested-tree",
+      "okActions": [
+        "arn:aws:sns:us-west-2:000000000000:example-deployment-eng-alerts"
+      ],
+      "tags": {
+        "env": "example",
+        "managed-by": "pulumi",
+        "project": "example-deployment",
+        "service": "dispatch"
+      },
+      "threshold": 1.0,
+      "treatMissingData": "notBreaching"
+    },
+    "parent": null,
+    "protect": null,
+    "replaceOnChanges": [],
+    "retainOnDelete": false,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
+  },
+  "dispatch-merge-bot-untested-tree-filter": {
+    "customTimeouts": null,
+    "deleteBeforeReplace": false,
+    "dependsOn": [],
+    "ignoreChanges": [],
+    "inputs": {
+      "logGroupName": "/ecs/example-dispatch",
+      "metricTransformation": {
+        "dimensions": {
+          "Repository": "$repo"
+        },
+        "name": "MergeBotUntestedTree",
+        "namespace": "ExampleDeployment/Dispatch",
+        "value": "1"
+      },
+      "pattern": "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=a, w5=merge, w6=gave, w7=an, w8=untested, w9=tree*, repo=repo*, ...]"
+    },
+    "parent": null,
+    "protect": null,
+    "replaceOnChanges": [],
+    "retainOnDelete": false,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "dispatch-merge-bot-untested-tree-json-filter": {
+    "customTimeouts": null,
+    "deleteBeforeReplace": false,
+    "dependsOn": [],
+    "ignoreChanges": [],
+    "inputs": {
+      "logGroupName": "/ecs/example-dispatch",
+      "metricTransformation": {
+        "dimensions": {
+          "Repository": "$.repo"
+        },
+        "name": "MergeBotUntestedTree",
+        "namespace": "ExampleDeployment/Dispatch",
+        "value": "1"
+      },
+      "pattern": "{ $.severity = \"ERROR\" && $.message = \"dispatch: merge bot: a merge gave an untested tree\" }"
+    },
+    "parent": null,
+    "protect": null,
+    "replaceOnChanges": [],
+    "retainOnDelete": false,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
   "dispatch-migration-bucket": {
     "customTimeouts": null,
     "deleteBeforeReplace": false,

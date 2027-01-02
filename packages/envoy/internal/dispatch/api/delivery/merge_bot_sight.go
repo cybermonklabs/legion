@@ -15,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const mergeBotUnseenRefusal = "The words of this refusal can name a pull request that you do not see."
+const (
+	mergeBotUnseenRefusal = "The words of this refusal can name a pull request that you do not see."
+	mergeBotUnseenReason  = "This reason can name a pull request that you do not see."
+)
 
 type mergeBotSight struct {
 	viewer        model.Viewer
@@ -123,6 +126,17 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 		}
 		for i := range staging.MainRuns {
 			blankMergeBotBuildRun(&staging.MainRuns[i].Build)
+		}
+	}
+	if batchHidden || s.missesProject {
+		if staging.LandingFailure != "" {
+			staging.LandingFailure = mergeBotUnseenReason
+		}
+		if staging.DiscardReason != "" {
+			staging.DiscardReason = mergeBotUnseenReason
+		}
+		if staging.LandingWait != nil {
+			staging.LandingWait.Reason = mergeBotUnseenReason
 		}
 	}
 	for i := range staging.Left {

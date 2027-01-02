@@ -106,6 +106,7 @@ type windowTestGitHub struct {
 	stackRefused         bool
 	directRefused        bool
 	refuseDirectReads    int
+	refuseBatchOf        int
 	readinessRepos       map[string]bool
 	readinessPages       map[string]map[string]any
 	readinessQueryTime   func(repo, query string)
@@ -398,9 +399,9 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
 			object := map[string]any{"__typename": "Commit", "statusCheckRollup": state.readinessPages[key]}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"object": object}, nil)
-		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, windowCorePullSelection) &&
-			!strings.Contains(body.Query, "statusCheckRollup"):
-			if !state.directRefused {
+		case state.directRefused || slices.Contains(windowAliasNumbers(body.Variables), state.refuseBatchOf) ||
+			state.refuseDirectReads > 0 && strings.Contains(body.Query, windowCorePullSelection) && !strings.Contains(body.Query, "statusCheckRollup"):
+			if !state.directRefused && state.refuseDirectReads > 0 {
 				state.refuseDirectReads--
 			}
 			state.directReads++

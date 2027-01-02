@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -540,5 +541,226 @@ func TestATestMergeOfAnOlderCommitOfAnotherBaseBranchStaysPending(t *testing.T) 
 	if got := readGitHubReadinessTest(t, r); got["conflict"] != "UNKNOWN" || got["mergeability_pending"] != true ||
 		got["base"] != "base" || got["merge_commit"] != nil {
 		t.Fatalf("a test merge of an older commit of release counted as a conflict result: %v", got)
+	}
+}
+
+// The two kinds of wait share no count: a pull request whose conflict result GitHub left open for
+// many reads, and whose next read stays uncovered, is read again as after a first uncovered read.
+// The first open question after that uncovered read starts its own count again too.
+//
+// Fails where an uncovered read goes on with the count of the open questions before it: it then
+// waits up to an hour (windowReadinessRetry's cap), not a minute.
+func TestReadinessRepairCountsUncoveredReadsApartFromConflictQuestions(t *testing.T) {
+	t.Parallel()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	primeReadiness(t, r)
+	wait := readinessConflictAsked(t, r, clk)
+	for range 8 {
+		clk.Advance(wait)
+		wait = readinessConflictAsked(t, r, clk)
+	}
+	if wait != windowReadinessSweepInterval {
+		t.Fatalf("setup: after nine open questions the repair asks again in %v, want %v", wait, windowReadinessSweepInterval)
+	}
+	deliverRulesetWake(t, r)
+	settleRulesetWake(t, r)
+	read := func(refused bool) time.Duration {
+		t.Helper()
+		fake.mu.Lock()
+		fake.rulesRefused = refused
+		fake.mu.Unlock()
+		reads := readinessReadsOfSeven(fake)
+		next, _ := r.refreshGitHubReadiness(t.Context())
+		if readinessReadsOfSeven(fake) == reads {
+			t.Fatal("setup: the repair did not read #7, whose facts are owed")
+		}
+		return next.Sub(clk.Now())
+	}
+	wait = read(true)
+	if wait <= 0 || wait > windowReadinessRetry.Base {
+		t.Fatalf("the first uncovered read after the open questions asks again in %v, want within %v", wait, windowReadinessRetry.Base)
+	}
+	clk.Advance(wait)
+	if got := read(false); got <= 0 || got > windowConflictRetry.Base {
+		t.Fatalf("the first open question after an uncovered read asks again in %v, want within %v", got, windowConflictRetry.Base)
+	}
+}
+
+// A title edit at the same head and base makes the pull request's facts unread again, and the first
+// conflict question after it asks again 5 seconds later, as the first question did.
+//
+// Fails where the questions before the edit keep their count: the question after the edit then
+// waits longer than each question before it, up to 5 minutes.
+func TestAnEditStartsTheConflictQuestionsAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	primeReadiness(t, r)
+	wait := readinessConflictAsked(t, r, clk)
+	for range 4 {
+		clk.Advance(wait)
+		wait = readinessConflictAsked(t, r, clk)
+	}
+	if wait <= windowConflictRetry.Base {
+		t.Fatalf("setup: after five open questions the repair asks again in %v, want later than %v", wait, windowConflictRetry.Base)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
+		windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "edited-7", "pr.7", "pull_request",
+		windowPullRequestBody("edited", 7, "head-7", "2026-09-03T12:03:00Z", 3, 40, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGitHubReadinessTest(t, r); got["mergeability_pending"] == true || got["head"] != "head-7" || got["base"] != "base" {
+		t.Fatalf("setup: after the edit #7's observation is %v, want head-7 at base with no open question", got)
+	}
+	reads := readinessReadsOfSeven(fake)
+	got := readinessConflictAsked(t, r, clk)
+	if readinessReadsOfSeven(fake) == reads {
+		t.Fatal("setup: the repair did not read #7 after the edit")
+	}
+	if got <= 0 || got > windowConflictRetry.Base {
+		t.Fatalf("the first open question after an edit asks again in %v, want within %v", got, windowConflictRetry.Base)
+	}
+}
+
+// One batch that GitHub fails leaves the pull requests of the other batches of a run of the
+// readiness repair with their answers. The run still reports the failure.
+//
+// Fails where any failed batch but one that leaves a pull request uncovered ends the run: the
+// batches after it are not read.
+func TestReadinessRepairReadsTheOtherBatchesAfterOneFails(t *testing.T) {
+	t.Parallel()
+	const first, pulls = 7, windowReadinessCheckBatch + 5
+	ctx := t.Context()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = nil
+	for n := first; n < first+pulls; n++ {
+		seedWindowHead(t, ctx, r.pool, "acme/widgets", n, "main")
+		head := fmt.Sprintf("head-%d", n)
+		p := readinessTestPull("MERGEABLE", "base")
+		p["number"], p["headRefOid"], p["headRefName"] = n, head, fmt.Sprintf("branch-%d", n)
+		p["potentialMergeCommit"] = map[string]any{"oid": "test-merge-" + head, "statusCheckRollup": nil,
+			"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
+		fake.pulls = append(fake.pulls, p)
+	}
+	primeReadiness(t, r)
+	coverage := readinessCoverage(t, r)
+	var before time.Time
+	if err := r.pool.QueryRow(ctx, `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+		where repo = 'acme/widgets' and number >= $1 returning clock_timestamp()`, first).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.refuseBatchOf = first
+	fake.mu.Unlock()
+	if _, err := r.refreshGitHubReadiness(ctx); err == nil {
+		t.Fatal("a run whose first batch failed reported no error")
+	}
+	var again, failed int
+	if err := r.pool.QueryRow(ctx, `select count(*) filter (where (github_readiness->>'read_at')::timestamptz > $2),
+		count(*) filter (where (github_readiness->>'read_at')::timestamptz <= $2)
+		from pull_request_window_facts where repo = 'acme/widgets' and number >= $1`, first, before).Scan(&again, &failed); err != nil {
+		t.Fatal(err)
+	}
+	if again != pulls-windowReadinessCheckBatch || failed != windowReadinessCheckBatch {
+		t.Fatalf("beside a failed batch %d pull requests were read again and %d were not, want %d and %d",
+			again, failed, pulls-windowReadinessCheckBatch, windowReadinessCheckBatch)
+	}
+	if after := readinessCoverage(t, r); coverage == nil || after == nil || !after.Equal(*coverage) {
+		t.Fatalf("a run with a failed batch moved the coverage from %v to %v", coverage, after)
+	}
+}
+
+// A landing's member is read again after windowWakeGap while GitHub computes its conflict result, but
+// not where GitHub fails the batch: the run asks again after windowReadinessRetryAfter.
+//
+// Fails where a failed batch that no longer ends the run asks for the landing's next read as a read
+// that GitHub answered does: a batch that GitHub keeps failing is then asked for every 2 seconds.
+func TestALandingsBatchThatGitHubFailsIsNotReadAgainAtOnce(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		refuse int
+		want   time.Duration
+	}{
+		"GitHub answers UNKNOWN": {0, windowWakeGap},
+		"GitHub fails the batch": {7, windowReadinessRetryAfter},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			clk := clocktest.New(windowTestStart)
+			r, fake := newReadinessTestReconcileWithClock(t, clk)
+			fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+			primeReadiness(t, r)
+			if _, err := r.pool.Exec(t.Context(), `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+				values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base', '[{"number":7,"head":"head-7"}]', '[]', 'passed')`); err != nil {
+				t.Fatal(err)
+			}
+			clk.Advance(windowConflictRetry.Base)
+			fake.mu.Lock()
+			fake.refuseBatchOf = tc.refuse
+			fake.mu.Unlock()
+			next, err := r.refreshGitHubReadiness(t.Context())
+			if got := next.Sub(clk.Now()); (err != nil) != (tc.refuse != 0) || got != tc.want {
+				t.Fatalf("the repair asks again in %v, want %v (error %v)", got, tc.want, err)
+			}
+		})
+	}
+}
+
+// A run in which a batch of a landing failed asks for no run after windowWakeGap, also where another
+// batch of the landing got UNKNOWN: the failed batch is still due and sorts first at the next run.
+//
+// Fails where only the failed batch itself asks for no run after windowWakeGap: the batch that GitHub
+// keeps failing is then read every 2 seconds while a member of the other batch waits for its result.
+func TestALandingsFailedBatchIsNotReadAgainAtOnceBesideAnotherBatchOfIt(t *testing.T) {
+	t.Parallel()
+	const first, pulls = 7, windowReadinessCheckBatch + 1
+	const last = first + pulls - 1
+	ctx := t.Context()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = nil
+	for n := first; n <= last; n++ {
+		seedWindowHead(t, ctx, r.pool, "acme/widgets", n, "main")
+		head := fmt.Sprintf("head-%d", n)
+		p := readinessTestPull("MERGEABLE", "base")
+		p["number"], p["headRefOid"], p["headRefName"] = n, head, fmt.Sprintf("branch-%d", n)
+		p["potentialMergeCommit"] = map[string]any{"oid": "test-merge-" + head, "statusCheckRollup": nil,
+			"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
+		fake.pulls = append(fake.pulls, p)
+	}
+	primeReadiness(t, r)
+	if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+		select 'acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base',
+			jsonb_agg(jsonb_build_object('number', n, 'head', 'head-' || n) order by n), '[]', 'passed'
+		from generate_series($1::int, $2::int) n`, first, last); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+		where repo = 'acme/widgets' and number >= $1`, first); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.pulls[pulls-1]["mergeable"] = "UNKNOWN"
+	fake.refuseBatchOf = first
+	reads := fake.initialReads[last]
+	fake.mu.Unlock()
+	next, err := r.refreshGitHubReadiness(ctx)
+	fake.mu.Lock()
+	again := fake.initialReads[last] - reads
+	fake.mu.Unlock()
+	if err == nil || again == 0 {
+		t.Fatalf("setup: the run read #%d %d times beside the failed batch (error %v), want a read and the failure", last, again, err)
+	}
+	if got := next.Sub(clk.Now()); got <= windowWakeGap {
+		t.Fatalf("a run with a failed batch of a landing asks again in %v, want later than %v", got, windowWakeGap)
 	}
 }

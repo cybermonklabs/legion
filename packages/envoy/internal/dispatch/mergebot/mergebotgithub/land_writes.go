@@ -215,10 +215,13 @@ func (c grantCall) failure(err error) error {
 func (c grantCall) mergeFailure(err error) error {
 	var status *githubapp.StatusError
 	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&
-		!status.ProxyNotForwarded && !status.ProxyOutcomeUnknown &&
-		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
-		status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
-		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}
+		!status.ProxyNotForwarded && !status.ProxyOutcomeUnknown {
+		switch status.Status {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+			return fmt.Errorf("%w: %w", mergebot.ErrMergeAuthorization, c.failure(err))
+		case http.StatusMethodNotAllowed, http.StatusConflict, http.StatusUnprocessableEntity:
+			return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}
+		}
 	}
 	return c.failure(err)
 }
@@ -231,3 +234,16 @@ type grantCallError struct {
 func (e grantCallError) Error() string { return e.message }
 
 func (e grantCallError) Is(target error) bool { return e.end != nil && target == e.end }
+
+// CommitOnBranch checks whether sha belongs to the history of the observed branch tip.
+func (r Reads) CommitOnBranch(ctx context.Context, repo, tip, sha string) (bool, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return false, err
+	}
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return false, err
+	}
+	return r.client.CommitOnBranch(ctx, token, owner, name, tip, sha)
+}
