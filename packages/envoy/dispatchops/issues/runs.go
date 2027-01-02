@@ -28,7 +28,7 @@ var Runs = routing.Declare(Operations, routing.Operation[RunsInput, RunsAnswer]{
 			"made, then by id: neither changes, so a run that starts or ends moves no other run. A run's task, generation, kind and step " +
 			"say where it belongs. " + incompleteRunText + "Of each run, " + runAttemptText + issuekit.StepMembersText +
 			". plan_document is the plan's {artifact_id, version} in force when the run started, or null if no plan was in force or it has no " +
-			"document; without a start it is the newest plan of that generation. " + issuekit.HiddenRunText + issuekit.ContinuedRunText +
+			"document; without a start it is the newest plan of that generation. " + issuekit.HiddenRunText + issuekit.ContinuedRunText + runSummaryText +
 			"tasks holds the tasks of the issue's newest plan, in the plan's order, whether a step of them ran or not, and [] with no plan: " +
 			"document, the plan's {artifact_id, version} or null for a plan with no document; needs, the ids of the tasks that the task " +
 			"needs, less each need of an issue the caller cannot see, [] for a task with no other, and null where the plan recorded none; and " +
@@ -71,12 +71,19 @@ type IssueRunTask struct {
 	Planned  []model.PlannedStep     `json:"planned" nullable:"false"`
 }
 
+// IssueRun is one run of a step with the text of its report. Summary is null where the run has no report
+// and where Dispatch holds only its step record, which keeps no text.
+type IssueRun struct {
+	model.StepRecord
+	Summary *string `json:"summary"`
+}
+
 // IssueRuns is every run of the steps of an issue with the tasks of its newest plan and, for a full member, its
 // attestations and the sessions that hold its roles.
 type IssueRuns struct {
 	Issue                string                               `json:"issue"`
 	Tasks                []IssueRunTask                       `json:"tasks" nullable:"false"`
-	Runs                 []model.StepRecord                   `json:"runs" nullable:"false"`
+	Runs                 []IssueRun                           `json:"runs" nullable:"false"`
 	Attestations         []model.AttestationRecord            `json:"attestations,omitzero" nullable:"false"`
 	Holders              []legionkit.IssueRoleHolderSetRecord `json:"holders,omitzero" nullable:"false"`
 	HoldersRevision      *int64                               `json:"holders_revision,omitempty"`
@@ -89,8 +96,8 @@ const (
 		"so no record gives the sessions that held the issue's roles at the cut."
 	nativeRunAtTheCut = "No record gives the time at which a launch of a native run was confirmed, retired or given its execution model, " +
 		"or at which its task was decided, and a report that an import stored can have no time of its own."
-	requiredByStepRecord = "The writes of a step answer this same schema, and the web app and packages/envoy-client read a run from a type " +
-		"that requires this member, and ask for no past time."
+	requiredByStepRecord = "The web app and packages/envoy-client read a run from a type that requires this member, as the record of a step does, " +
+		"and ask for no past time."
 )
 
 func runsAbsentFields() []asof.AbsentField {
@@ -99,7 +106,11 @@ func runsAbsentFields() []asof.AbsentField {
 		{Pointer: "/holders_revision", Reason: roleHolderAtTheCut},
 	}
 	for _, member := range workflowstore.UndatedNativeMembers() {
-		fields = append(fields, asof.AbsentField{Pointer: "/runs/*/" + member, Reason: nativeRunAtTheCut, StillRequired: requiredByStepRecord})
+		field := asof.AbsentField{Pointer: "/runs/*/" + member, Reason: nativeRunAtTheCut}
+		if member != "summary" {
+			field.StillRequired = requiredByStepRecord
+		}
+		fields = append(fields, field)
 	}
 	return fields
 }
@@ -114,6 +125,9 @@ const incompleteRunText = "A run is in runs from the moment it is made, and what
 	"failed report or check or after its issue's repository was corrected, or either of these brought by an import. Its step is 1, or 0 for " +
 	"the kinds merge and retro. "
 
+const runSummaryText = "summary is the text of the run's report: null for a run without a report, " +
+	"and for a run of the older form until an import carries it on as a taken run and that run's report ends it. "
+
 const runAttemptText = "attempt its place from 1, for a taken run among the taken runs of its generation, task and kind, and for every other run " +
 	"among the others of its task, step and kind, "
 
@@ -126,7 +140,7 @@ const runsAtACutText = "At a cut the route reads the runs, the plan and the atte
 	"the rest of a taken run, so a past answer leaves those members out of that run and never gives the present value for them: model where " +
 	"the run has one; result where the run has a report by then, has no launch or its launch is retired now; for a run with a launch and no report by then, " +
 	"session, agent, type, start_commit, repo and pull_request, and with more than one launch model, ended_at and result too; and for a run " +
-	"whose report has no time of its own, report, end_commit, rating, rating_reason, repo, pull_request and result. " +
+	"whose report has no time of its own, report, summary, end_commit, rating, rating_reason, repo, pull_request and result. " +
 	"Dispatch keeps no history of the sessions that hold an issue's roles, so a past answer has no holders and no holders_revision. " +
 	"include=conversation_sessions is 400 AS_OF_NOT_SERVED at a cut. An issue made after the cut is 404 ISSUE_NOT_FOUND. " +
 	"What the caller may see is decided by what they may see now."
