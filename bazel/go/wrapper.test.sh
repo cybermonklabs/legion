@@ -123,8 +123,8 @@ records=("$work/native-outputs"/casecap/go-*.jsonl)
 cat >"$work/filter-inner" <<'SH'
 #!/bin/sh
 if [ "${1:-}" = -test.list ]; then
-  case '^TestFirst$' in
-    "$2") printf '%s\n' TestFirst ;;
+  case $2 in
+    '^TestFirst$'|'^(Test|Fuzz|Example)'|.) printf '%s\n' TestFirst ;;
   esac
   exit 0
 fi
@@ -245,7 +245,7 @@ while (($#)); do
     *=*) value=${flag#*=}; flag=${flag%%=*} ;;
     test.run|test.skip|test.list|test.outputdir|test.count)
       shift
-      value=${1:?missing flag value} ;;
+      value=${1?missing flag value} ;;
     test.paniconexit0|test.v) value=true ;;
     *) printf 'unknown flag %s\n' "$1" >&2; exit 2 ;;
   esac
@@ -267,7 +267,7 @@ if ((${TEST_TOTAL_SHARDS:-0} > 1)); then
 fi
 if [[ -n $list ]]; then
   [[ '' =~ $list ]] || [[ $? != 2 ]] || { echo 'invalid list regexp' >&2; exit 1; }
-  if [[ -n ${SELECT_LIST_NOISE:-} ]]; then printf '%s\n' "$SELECT_LIST_NOISE"; fi
+  if [[ $list == '.*' && -n ${SELECT_LIST_NOISE:-} ]]; then printf '%s\n' "$SELECT_LIST_NOISE"; fi
   for i in "${indices[@]}"; do
     name=${tests[i]}
     [[ ! $name =~ $list ]] || printf '%s\n' "$name"
@@ -446,11 +446,15 @@ disjoint_status() {
     [[ $(<"$outputs/casecap/go-cases.jsonl") == '{"complete":true}' ]]
 }
 unknown_on_all_shards() {
-  local i
+  local i failed=0
   for i in 0 1 2; do
-    bazel_shards=3 bazel_index=$i observe 1 "$@" &&
-      grep -Fq 'no tests matched filter' "$work/select.err" || return 1
+    if ! { bazel_shards=3 bazel_index=$i observe 1 "$@" &&
+      grep -Fq 'no tests matched filter' "$work/select.err"; }; then
+      printf 'shard %s did not reject the globally unknown name\n' "$i"
+      failed=1
+    fi
   done
+  return "$failed"
 }
 nested=("$work/select-inner" -test.run '^TestMine$/^left$')
 nested_skip=("$work/select-inner" -test.skip '^TestMine$/^left$')
@@ -471,6 +475,11 @@ selection_row whole-parent-skip-beats-partial-skip observe_run 'TestOther TestTh
   2 "${nested_skip[@]}" -test.skip '^TestMine$'
 selection_row shorter-nested-skip-beats-partial-skip observe_children right \
   2 "$work/select-inner" -test.skip '^TestMine$/^left$/deep' -test.skip '^TestMine$/^left$'
+empty_skip_preserves_order() {
+  observe_children '' 2 "$work/select-inner" -test.skip '^TestMine$/^left$|^TestMine$' -test.skip= &&
+    grep -qxF 'ran=TestMine TestOther TestThird' "$work/select.out"
+}
+selection_row empty-caller-skip-preserves-alternative-order empty_skip_preserves_order
 list_ignores_noise() {
   SELECT_LIST_NOISE='TestOther is setup output' observe_run TestMine 3 "${own[@]}" -test.run '.*' &&
     grep -qxF 'skip=^(TestOther|TestThird)$' "$work/select.out"
