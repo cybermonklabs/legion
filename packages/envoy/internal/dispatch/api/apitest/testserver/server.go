@@ -224,7 +224,7 @@ type TestServerOptions struct {
 	DashboardAssets        core.DashboardAssets
 	Relay                  bool
 	Metrics                *metrics.Registry
-	Serve                  func(*api.ServerForTest) http.Handler
+	Serve                  func(served *api.ServerForTest, mounted http.Handler) http.Handler
 	Shares                 *accesslog.Shares
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
@@ -496,7 +496,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		runRelayOnWake(served, publisher, relayWake, atEnd)
 	}
 	if options.Serve != nil {
-		return options.Serve(served), database, deps, served
+		return options.Serve(served, mux), database, deps, served
 	}
 	return mux, database, deps, served
 }
