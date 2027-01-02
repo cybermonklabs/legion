@@ -276,7 +276,9 @@ test("t o right after a load, with Details and People shut, opens People and lea
   drawAt(1440, `/issues/${KEY}/plan${NEW}`);
   await bodyOpens(/^Plan/);
   expect(details()).toHaveAttribute("hidden");
-  await user.keyboard("to");
+  await act(async () => {
+    await user.keyboard("to");
+  });
   await waitFor(() => expect(address()).toBe(`/issues/${KEY}/collaborators${NEW}`));
   await collaboratorsReached("t o");
   for (let frame = 0; frame < 4; frame += 1) await act(() => nextFrame());
