@@ -58,6 +58,7 @@ import type { OutlineRequest } from "../IssueTree";
 import type { BriefCounts } from "../in-short-counts";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
+import { NoTooltips } from "../NoTooltips";
 import { TWO_THREADS } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
 import { AUTHOR_TEXT_ATTRIBUTE, KEY_REPORTS } from "../page-structure";
@@ -320,7 +321,7 @@ function drawBody(
       </ReferenceNamesProvider>
     </QueryClientProvider>
   );
-  const view = render(page(true));
+  const view = render(page(true), { wrapper: NoTooltips });
   return {
     client,
     read,
