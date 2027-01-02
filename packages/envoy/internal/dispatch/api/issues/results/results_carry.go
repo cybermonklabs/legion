@@ -84,9 +84,19 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 type resultCarryRange struct {
 	pull       report.ResultPullRequest
+	shared     []report.ResultPullRequest
 	resultRepo string
 	branch     string
 	base       string
+}
+
+func (r resultCarryRange) same(other resultCarryRange) bool {
+	return r.pull == other.pull && slices.Equal(r.shared, other.shared) && r.resultRepo == other.resultRepo &&
+		r.branch == other.branch && r.base == other.base
+}
+
+func (r resultCarryRange) pulls() []report.ResultPullRequest {
+	return append([]report.ResultPullRequest{r.pull}, r.shared...)
 }
 
 type resultCarryProof struct {
@@ -121,20 +131,33 @@ func (s *Server) readResultCarryRange(ctx context.Context, q core.Queryer, issue
 		pull:       report.ResultPullRequest{Repository: pull.RowRepo(), Number: pull.Number},
 		resultRepo: pull.Repo, branch: pull.BaseRef,
 	}
-	err = q.QueryRow(ctx, `
-		select case when not base_sha_unordered and base_sha_head = head_sha and base_sha_ref = base_ref
-		                   and base_sha_event_at is not distinct from event_at
-		            then coalesce(base_sha, '') else '' end,
-		       coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
-		from pull_request_heads
-		where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4
-		  and state in ('open', 'merged')`,
-		r.pull.Repository, r.pull.Number, head, r.branch).Scan(&r.base, &r.pull.RepositoryID, &r.pull.PullID)
+	err = q.QueryRow(ctx, carryPullAtHead, r.pull.Repository, r.pull.Number, head, r.branch).Scan(&r.base, &r.pull.RepositoryID, &r.pull.PullID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return resultCarryRange{resultRepo: r.resultRepo}, nil
 	}
-	return r, err
+	if err != nil {
+		return resultCarryRange{}, err
+	}
+	for _, other := range pulls[1:] {
+		shared := report.ResultPullRequest{Repository: other.RowRepo(), Number: other.Number}
+		var base string
+		err := q.QueryRow(ctx, carryPullAtHead, shared.Repository, shared.Number, head, r.branch).Scan(&base, &shared.RepositoryID, &shared.PullID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return resultCarryRange{}, err
+		}
+		r.shared = append(r.shared, shared)
+	}
+	return r, nil
 }
+
+const carryPullAtHead = `
+	select case when not base_sha_unordered and base_sha_head = head_sha and base_sha_ref = base_ref
+	                   and base_sha_event_at is not distinct from event_at
+	            then coalesce(base_sha, '') else '' end,
+	       coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
+	from pull_request_heads
+	where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4
+	  and state in ('open', 'merged')`
 
 func (s *Server) confirmResultCarry(ctx context.Context, q core.Queryer, issue string, actor model.Actor, check ResolvedCheck, input *checkkit.ResultWrite, recording bool) (resultCarryProof, error) {
 	if err := refuseUncarryableCheck(check, input.Commit); err != nil {
@@ -295,7 +318,7 @@ func (s *Server) prepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 		return nil, core.Errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)
 	}
-	if err := refuseCarryByItsImplementer(ctx, q, []string{issueKey, check.IssueKey}, r.pull, from, core.SessionOf(actor), containsHistoricalCommit); err != nil {
+	if err := refuseCarryByItsImplementer(ctx, q, []string{issueKey, check.IssueKey}, r.pulls(), from, core.SessionOf(actor), containsHistoricalCommit); err != nil {
 		return nil, err
 	}
 	var source *displaymodel.CheckResult
@@ -322,7 +345,7 @@ func (s *Server) prepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 	return nil, nil
 }
 
-func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []string, pull report.ResultPullRequest, from, session string,
+func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []string, pulls []report.ResultPullRequest, from, session string,
 	containsHistoricalCommit func(string) (bool, error),
 ) error {
 	if session == "" {
@@ -334,17 +357,21 @@ func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []s
 			return fmt.Errorf("read whether session %s delivered %s on %s: %w", session, from, issue, err)
 		}
 		var carried []string
-		if pull.Number != 0 {
+		for _, pull := range pulls {
+			if pull.Number == 0 {
+				continue
+			}
 			rows, err := q.Query(ctx, `select receipt_id::text from workflow_task_carried_heads
 				where issue_key = $1 and repository = lower($2) and pull_request = $3
 				  and head_sha = $4 and not joined_withdrawn`, issue, pull.Repository, pull.Number, from)
 			if err != nil {
 				return err
 			}
-			carried, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			receipts, err := pgx.CollectRows(rows, pgx.RowTo[string])
 			if err != nil {
 				return err
 			}
+			carried = append(carried, receipts...)
 		}
 		for i := range w.Attempts {
 			a := &w.Attempts[i]
@@ -354,7 +381,7 @@ func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []s
 			historical := !strings.EqualFold(a.Report.Commit, from) && !slices.Contains(carried, a.Report.ID)
 			if historical {
 				reported := w.RecordedResultPull(a)
-				if reported == nil || !sameReportedCarryPull(*reported, pull) {
+				if reported == nil || !slices.ContainsFunc(pulls, func(pull report.ResultPullRequest) bool { return sameReportedCarryPull(*reported, pull) }) {
 					continue
 				}
 			}

@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -528,7 +527,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 ) (recordedCheckResult, error) {
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if carry.pull.Number > 0 {
-			if err := delivery.LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{carry.pull}); err != nil {
+			if err := delivery.LockPullRequestHeadWrites(ctx, tx, carry.pulls()); err != nil {
 				return err
 			}
 		}
@@ -578,7 +577,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 		if err != nil {
 			return recordedCheckResult{}, err
 		}
-		if currentRange != carry.resultCarryRange {
+		if !currentRange.same(carry.resultCarryRange) {
 			return recordedCheckResult{}, core.ErrStaleResolution
 		}
 		resolved.commitRepo, err = s.prepareResultCarry(ctx, tx, issueKey, actor, current, carry.resultCarryRange, &input, carry.containsHistoricalCommit)
