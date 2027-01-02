@@ -22,8 +22,11 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 
 ## Open
 
-- Nine more tests were red in the daemon's suite at 18b49ad3e (`legion-rt-sk5sw`): `TestAPersonCanStopAReopenedRootDuringItsArchitectsTurn` (70 s against a cap of 60 s), `TestAForgedDispatchEventAppliesNothing`, `TestStateEventsGolden`, `TestTheOwedPassTimer`, `TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound`, `TestAParkedTaskEndWhoseIssueIsGoneComesBackWithoutStoppingTheBootAndRunsAsAnyEndOfAGoneIssue`, `TestParentMoveOfADoneIssueKeepsTheCloseReadFailure`, `TestTheGoalCheckFollowsTheRootsLifecycle`, `TestTheDaemonEndsAnExpiredOrARefusedNotice`. `ten.sh` runs them at a commit. They run now at 876c1a546 and at the base 6c544c329.
-- The daemon's whole suite at f2b58ad1d: 157 of 159 targets pass (`legion-rt-cxjvk`). Only the two tests of the rights are red, in shards 80 and 88, until #22220 is in. None of the nine tests above is red there.
+- Settled: the eleven other failures of the daemon's suite at 18b49ad3e (`legion-rt-sk5sw`). Each test ran in 26 ordinary shards at 876c1a546 (`legion-rt-trx78`) and in 42 at the base 6c544c329 (`legion-rt-l49cw`); both Jobs were stopped after that.
+  - Ours, red every time at the head and green every time at the base: the two tests of the daemon's rights. They need #22220.
+  - `main`'s, red every time at both, green in the suite on PR B's newer base: `TestAForgedDispatchEventAppliesNothing`, `TestAParkedTaskEndWhoseIssueIsGoneComesBackWithoutStoppingTheBootAndRunsAsAnyEndOfAGoneIssue`, `TestParentMoveOfADoneIssueKeepsTheCloseReadFailure`, `TestStateEventsGolden`, `TestTheDaemonEndsAnExpiredOrARefusedNotice`, `TestTheGoalCheckFollowsTheRootsLifecycle`.
+  - By chance, green every time at both: `TestTheOwedPassTimer`, `TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound`, `TestAPersonCanStopAReopenedRootDuringItsArchitectsTurn`.
+- The daemon's whole suite at f2b58ad1d: 157 of 159 targets pass (`legion-rt-cxjvk`). Only the two tests of the rights are red, in shards 80 and 88, until #22220 is in. None of the other nine is red there.
 - #22269's whole suite has to pass at its final head, after the merge of `main` with #22220.
 - Both descriptions are up to date; `body.md` and `body-b.md` are their sources.
 
