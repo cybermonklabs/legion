@@ -15,8 +15,17 @@ import (
 
 func TestEveryNodeTypeSaysWhatItIs(t *testing.T) {
 	t.Parallel()
-	refusals := func(tx pgx.Tx) []string {
+	database := openTestStore(t)
+	refusals := func(name, change string) []string {
 		t.Helper()
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		if _, err := tx.Exec(t.Context(), change); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 		rows, err := tx.Query(t.Context(), `select id from graph_nodes where kind = 'supertag'`)
 		if err != nil {
 			t.Fatalf("read the types of nodes of the schema: %v", err)
@@ -30,30 +39,20 @@ func TestEveryNodeTypeSaysWhatItIs(t *testing.T) {
 		}
 		return statements.SchemaTypeRefusals(types)
 	}
-	database := openTestStore(t)
+	if problems := refusals("the schema", ``); len(problems) != 0 {
+		t.Fatalf("the schema: %q", problems)
+	}
 	newType := func(name string) string {
 		return `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			values ('supertag', '` + name + `', 'supertag', 'project', 'live', now(), '{"kind": "system", "id": "test"}', 0)`
 	}
 	for _, row := range []struct{ name, change, want string }{
-		{"the schema", ``, ""},
 		{"a type with no statement", newType("parcel"), "node/parcel has no line"},
 		{"a type with the name of a kind", newType("step"), "node/step is only a kind"},
 		{"a type with the name of a kind that only the lines of its types give", newType("artifact"), "node/artifact is only a kind"},
 		{"a type that is gone", `delete from graph_nodes where kind = 'supertag' and id = 'callout'`, "node/callout is a type"},
 	} {
-		tx, err := database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(t.Context(), row.change); err != nil {
-			t.Fatalf("%s: %v", row.name, err)
-		}
-		problems := refusals(tx)
-		if err := tx.Rollback(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		if len(problems) != min(1, len(row.want)) || !strings.Contains(strings.Join(problems, "\n"), row.want) {
+		if problems := refusals(row.name, row.change); len(problems) != 1 || !strings.Contains(problems[0], row.want) {
 			t.Errorf("%s: %q, want %q", row.name, problems, row.want)
 		}
 	}
