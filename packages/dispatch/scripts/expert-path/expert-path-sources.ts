@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import { shellQuote } from "@legion/envoy-client/shell-quote";
 import { RUM_MARKS } from "../../web/src/lib/timing-contract";
 import { matchDeliveryRequests } from "./expert-path-delivery";
@@ -563,13 +564,23 @@ async function readAskIssues(
 ): Promise<ReadonlyMap<string, string>> {
   const askIssues = new Map<string, string>();
   for (const issue of issues) {
-    const url = new URL(`/api/v1/issues/${issue}/asks?state=all`, origin);
-    addIssueAskAttribution(
-      await readAPI(url, request, "Dispatch issue ask list"),
-      issue,
-      askIssues
+    const url = new URL(`/api/v2/issues/${issue}/asks?state=all`, origin);
+    const asks = await everyRow(
+      async ({ limit, offset }) => {
+        const page = new URL(url);
+        page.searchParams.set("limit", String(limit));
+        page.searchParams.set("offset", String(offset));
+        return (await readAPI(page, request, "Dispatch issue ask list")) as ListPage<{
+          id: string;
+        }>;
+      },
+      (ask) => ask.id,
+      `The asks of ${issue} kept changing while they were read.`
     );
-    queries.push(`- Issue ask attribution: GET ${url.href}. Used only \`id\` and \`issue_key\`.`);
+    addIssueAskAttribution(asks, issue, askIssues);
+    queries.push(
+      `- Issue ask attribution: GET ${url.href}, every page. Used only \`id\` and \`issue_key\`.`
+    );
   }
   return askIssues;
 }
