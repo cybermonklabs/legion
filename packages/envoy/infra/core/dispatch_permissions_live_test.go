@@ -61,6 +61,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 		t.Parallel()
 
 		requireConsumerPushBound(t, live.js, bus.DispatchDeliveryDurable)
+		requireConsumerPushBound(t, live.js, bus.DispatchAuthorityDurable)
 		requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
 		requireDurablesAcknowledge(t, live.js)
 		requireIssueEventPublished(t, live.process, live.conn, live.port)
@@ -107,6 +108,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 		t.Parallel()
 
 		requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, deliveryFallbackCreate)
+		requireConsumerPushBound(t, live.js, bus.DispatchAuthorityDurable)
 		requireConsumerMissing(t, live, bus.DispatchDeliveryDurable, deliveryFallbackCreate)
 		refused := [][]string{{"Publish", deliveryCreate}, {"Publish", deliveryFallbackCreate}}
 		violationsOnceLogged(t, live.server, deliveryCreate)
@@ -184,6 +186,7 @@ func testClientPermissions() core.Permissions {
 	redelivery := "KV_" + bus.WebhookRedeliveryBucket
 	client.Publish.Allow = append(client.Publish.Allow,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable,
+		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchAuthorityDurable,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchLegionStateDurable,
 		"$JS.API.STREAM.INFO."+redelivery,
 		"$JS.API.DIRECT.GET."+redelivery+".>",
@@ -320,10 +323,13 @@ func requireDurablesAcknowledge(t *testing.T, js natsgo.JetStreamContext) {
 	ctx := testnats.Context(t)
 	jobAck, err := js.Publish("notifications.github.acme.widgets.job.1.completed", []byte("not an envelope"), natsgo.Context(ctx))
 	require.NoError(t, err)
+	authorityAck, err := js.Publish("notifications.github.acme.widgets.repository", []byte("not an envelope"), natsgo.Context(ctx))
+	require.NoError(t, err)
 	stateAck, err := js.Publish(contracts.LegionStateSubject("example"), []byte("not an envelope"), natsgo.Context(ctx))
 	require.NoError(t, err)
 	for durable, sequence := range map[string]uint64{
 		bus.DispatchDeliveryDurable:    jobAck.Sequence,
+		bus.DispatchAuthorityDurable:   authorityAck.Sequence,
 		bus.DispatchLegionStateDurable: stateAck.Sequence,
 	} {
 		testwait.Until(t, fmt.Sprintf("consumer %s to acknowledge stream sequence %d", durable, sequence), func() (string, bool) {

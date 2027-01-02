@@ -720,6 +720,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	appEnv = append(appEnv, secretListEnv("DISPATCH_SIGNING_KEY", s.signingKeys)...)
 	appEnv = append(appEnv, secretEnv("DISPATCH_PUSH_VAPID_KEY", s.pushKey.name, s.pushKey.key))
+	if args.AuthorityOnShared {
+		appEnv = append(appEnv, valueEnv("DISPATCH_AUTHORITY_ON_SHARED", "1"))
+	}
 	if args.MergeWindowImage != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))
 	}

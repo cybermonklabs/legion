@@ -410,6 +410,7 @@ func TestAnAddedRepositoryWaitsForItsNextArchitectureRead(t *testing.T) {
 	}
 	pushes.publishGitHub(t, "installation_repositories", "grant-1", "grant-1", body)
 	pushes.awaitHandedOver(t)
+	awaitAuthorityEffect(t, database, "grant-1")
 	drainOwed(t, importer)
 	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
 		t.Fatalf("the grant caused eager GitHub reads: %+v", made)
