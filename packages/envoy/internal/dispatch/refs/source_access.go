@@ -135,20 +135,25 @@ func itemSourceReadable(kind ItemKind) sourceAccessRule {
 func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id string, _ bool, viewer func() string) string {
-		return `exists (select 1 from ` + tables.blocks + ` source_block
+		return `exists (select 1 from ` + store.RowByKey(tables.blocks, `source_block`, `node_id`, id) + `
 			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + `
-			where source_block.node_id = ` + id + itemAccess(kind, "source_item", viewer) + ` offset 0)`
+			where true` + itemAccess(kind, "source_item", viewer) + ` offset 0)`
 	}
+}
+
+func movedPostBlockSourceReadable(id string, byRefKey bool, viewer func() string) string {
+	return itemBlockSourceReadable(ItemComment)(commentBlockSpelling(id), byRefKey, viewer)
 }
 
 func itemAccess(kind ItemKind, alias string, viewer func() string) string {
 	if viewer == nil {
 		return ""
 	}
-	if kind == ItemMessage {
-		return ` and ` + access.MessageClause(alias, viewer())
+	owned := access.ItemClause(alias, viewer())
+	if kind == ItemComment {
+		owned = access.CommentClause(alias, owned, viewer())
 	}
-	return ` and ` + access.ItemClause(alias, viewer())
+	return ` and ` + owned
 }
 
 func documentAccess(alias string, viewer func() string) string {

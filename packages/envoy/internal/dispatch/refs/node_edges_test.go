@@ -23,13 +23,11 @@ var nodeEdgesReads = []nodeEdgesRead{
 	{"from", "ask", []string{"anchored_to artifact", "owned_by artifact", "followed_by session"}},
 	{"from", "comment", []string{"anchored_to artifact", "owned_by artifact", "replies_to comment", "replies_to ask",
 		"replies_to comment_block", "replies_to ask_block", "answers comment"}},
-	{"from", "message", []string{"replies_to message", "replies_to message_block"}},
 	{"from", "artifact", []string{"attached_to issue"}},
 	{"from", "component", []string{"part_of component", "depends_on component"}},
 	{"to", "artifact", []string{"anchored_to ask", "anchored_to comment"}},
 	{"to", "ask", []string{"replies_to comment", "part_of ask_block"}},
-	{"to", "comment", []string{"replies_to comment", "answers comment", "part_of comment_block"}},
-	{"to", "message", []string{"replies_to message", "part_of message_block"}},
+	{"to", "comment", []string{"replies_to comment", "answers comment", "part_of comment_block", "mentions comment at its message"}},
 	{"to", "component", []string{"part_of component", "depends_on component", "affects issue"}},
 	{"from", "issue", nil},
 	{"to", "issue", nil},
@@ -43,6 +41,8 @@ func (r nodeEdgesRead) other() string {
 	return "from"
 }
 
+const ownedStoredComment = "00000000-0000-4000-8000-00000000c0de"
+
 const nodeEdgesColumns = `g.from_kind, g.from_id, g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, g.dependency_kind`
 
 func (r nodeEdgesRead) keyed() string {
@@ -50,13 +50,25 @@ func (r nodeEdgesRead) keyed() string {
 }
 
 func (r nodeEdgesRead) viewed() string {
-	return `select ` + nodeEdgesColumns + ` from graph_edges g where g.` + r.end + `_kind = '` + r.kind + `' and g.` + r.end + `_id = $1`
+	ends := `g.from_kind = '` + r.kind + `' and g.from_id = $1`
+	if r.end == "to" {
+		ends = movedPostEnds("g", r.kind, "$1")
+	}
+	return `select ` + nodeEdgesColumns + ` from graph_edges g where ` + ends
+}
+
+func (r nodeEdgesRead) kinds() []string {
+	if r.end == "from" {
+		return []string{r.kind}
+	}
+	kinds, _ := EndsAt(r.kind, "")
+	return kinds
 }
 
 // TestNodeEdgesReadsTheLinksThatTheViewHolds holds nodeEdges to graph_edges: for each kind of node that it reads
-// by key, and each end, it answers the view's rows, each as often. It compares them over links written in bulk and
-// over links that the store's own writers made, as the tables' owner and as a request, while everything is public
-// and for a reader who misses one of two projects.
+// by key, and each end, it answers the view's rows, each as often. It compares them over links written in bulk, over
+// links that the store's own writers made, and over links of rows that name their node, one of them retracted, as the
+// tables' owner and as a request, while everything is public and for a reader who misses one of two projects.
 func TestNodeEdgesReadsTheLinksThatTheViewHolds(t *testing.T) {
 	t.Parallel()
 	seen := map[string]bool{}
@@ -82,10 +94,32 @@ func TestNodeEdgesReadsTheLinksThatTheViewHolds(t *testing.T) {
 	bulk := newEdgesFixture(t).database
 	written := storetest.Open(t)
 	SeedStoreThroughItsWriters(t, context.Background(), written)
+	stated := newBacklinkFixture(t).database
+	for _, statement := range []string{
+		`insert into comments (id, issue_key, author, body) select id, issue_key, author, body from messages`,
+		`insert into comments (issue_key, author, body, reply_to) select issue_key, author, 'a reply', id from messages where in_reply_to is null`,
+		`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('comment', '` + ownedStoredComment + `', 'comment', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`,
+		`insert into comments (id, issue_key, author, body, node_kind, node_address)
+			values ('` + ownedStoredComment + `', 'CORE-1', '{"kind":"user","id":"alice"}', 'owned', 'comment', '` + ownedStoredComment + `')`,
+		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select distinct on (t.kind) 'comment', '` + ownedStoredComment + `', t.kind, t.to_kind, t.to_id, now(), t.who, 0, true
+			from graph_tuples t where t.from_kind = 'comment' and t.kind in ('anchored_to', 'owned_by')`,
+	} {
+		if _, err := stated.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("write %s: %v", statement, err)
+		}
+	}
+	if standing := texts(t, context.Background(), stated.Pool, `
+		select g.from_kind || ' ' || g.kind from graph_edges g join graph_tuples t on t.from_kind = g.from_kind and t.from_id = g.from_id and t.kind = g.kind
+		where g.from_kind in ('ask', 'comment') and g.kind in ('anchored_to', 'owned_by', 'followed_by') group by 1 order by 1`); !slices.Equal(standing,
+		[]string{"ask anchored_to", "ask followed_by", "ask owned_by", "comment anchored_to", "comment owned_by"}) {
+		t.Errorf("the rows that name their node state the links %v; want each of the five that nodeEdges reads for such a row", standing)
+	}
 	for _, world := range []struct {
 		name     string
 		database *store.Store
-	}{{"links written in bulk", bulk}, {"links of the store's writers", written}} {
+	}{{"links written in bulk", bulk}, {"links of the store's writers", written}, {"links of rows that name their node", stated}} {
 		if rows, _ := compare(t, context.Background(), world.name, "the owner", world.database.Pool, world.database.Pool); rows == 0 {
 			t.Errorf("%s: no node has a link, so nothing is compared", world.name)
 		}
@@ -120,15 +154,16 @@ func nodeEdgesNodes(t *testing.T, owner *store.Pool, read nodeEdgesRead) []strin
 	t.Helper()
 	return texts(t, context.Background(), owner, fmt.Sprintf(`
 		select distinct ranked.id from (
-			select g.%[1]s_id as id, row_number() over (partition by g.kind, g.%[2]s_kind order by count(*) desc, g.%[1]s_id) as place
-			from graph_edges g where g.%[1]s_kind = $1 group by g.%[1]s_id, g.kind, g.%[2]s_kind
-		) ranked where ranked.place <= 3 order by 1`, read.end, read.other()), read.kind)
+			select g.%[1]s_id as id, row_number() over (partition by g.kind, g.%[1]s_kind, g.%[2]s_kind order by count(*) desc, g.%[1]s_id) as place
+			from graph_edges g where g.%[1]s_kind = any($1) group by g.%[1]s_id, g.%[1]s_kind, g.kind, g.%[2]s_kind
+		) ranked where ranked.place <= 3 order by 1`, read.end, read.other()), read.kinds())
 }
 
 func nodeEdgesRelations(t *testing.T, owner *store.Pool, read nodeEdgesRead) []string {
 	t.Helper()
 	return texts(t, context.Background(), owner, fmt.Sprintf(
-		`select distinct g.kind || ' ' || g.%s_kind from graph_edges g where g.%s_kind = $1`, read.other(), read.end), read.kind)
+		`select distinct g.kind || ' ' || g.%[1]s_kind || case g.%[2]s_kind when $2 then '' else ' at its message' end
+		from graph_edges g where g.%[2]s_kind = any($1)`, read.other(), read.end), read.kinds(), read.kind)
 }
 
 func edgeTexts(t *testing.T, ctx context.Context, pool *store.Pool, statement, id string) []string {
