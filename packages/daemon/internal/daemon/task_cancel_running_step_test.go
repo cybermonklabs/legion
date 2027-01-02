@@ -218,12 +218,15 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 	t.Parallel()
 	const cut, other = "review", "test"
 	const cutAttempt, otherAttempt = "0f4c3f0e-8f43-4a8e-9a55-0d6f3b1c2a71", "5b7e2d14-3c6a-4f0b-8e1d-9a2c4b6d8e03"
+	const newAttempt = "c2b1a7de-64f0-4b0e-9f0c-2f6f3f0f9a15"
 	const agent, otherAgent = claim.Agent("task-reviewer"), claim.Agent("second-reviewer")
 	for name, tc := range map[string]struct {
 		neverRan    bool
 		noNext      bool
 		second      bool
 		secondEnded bool
+		replaced    bool
+		reported    bool
 		movesTo     claim.Agent
 		owes        bool
 	}{
@@ -232,6 +235,8 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 		"the plan cancels the task of an agent that has another one":                      {second: true, owes: true},
 		"the plan cancels the task of an agent that finished another one in that process": {second: true, secondEnded: true},
 		"the plan cancels a task that waits for an agent whose own turn was cut":          {neverRan: true, owes: true},
+		"the task gets a new attempt, and this one has no report":                         {noNext: true, replaced: true},
+		"the task gets a new attempt after the report of this one":                        {noNext: true, replaced: true, reported: true, owes: true},
 		"the task goes to another agent":                                                  {movesTo: otherAgent},
 		"the task goes to another agent, and the agent before has another one":            {second: true, movesTo: otherAgent, owes: true},
 		"the same agent goes on with the task":                                            {movesTo: agent, owes: true},
@@ -328,9 +333,18 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 			}
 
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Revision: 6, Status: "in_progress", Open: true, Labeled: true,
-				Tasks: []dispatch.WorkflowTaskSlot{{ID: cut, Key: cut, Role: "reviewer", Attempt: cutAttempt, TeamRun: team, Cancelled: tc.movesTo == ""}},
+				Tasks: []dispatch.WorkflowTaskSlot{{ID: cut, Key: cut, Role: "reviewer", Attempt: cutAttempt, TeamRun: team, Cancelled: tc.movesTo == "" && !tc.replaced}},
 				Attempts: []dispatch.WorkflowAttempt{{ID: cutAttempt, Task: cut, TaskKey: cut, Current: true, TeamRun: team,
 					Definition: dispatch.WorkflowTask{ID: cut, Role: "reviewer"}}}}
+			if tc.reported {
+				snapshot.Attempts[0].Report = &report.Receipt{ID: "cut-result", Issue: custodyTestIssue, Run: cutAttempt, Launch: 1, Session: c.Session, Status: report.Accepted}
+			}
+			if tc.replaced {
+				next := snapshot.Attempts[0]
+				next.ID, next.Report, next.Previous = newAttempt, nil, cutAttempt
+				snapshot.Tasks[0].Attempt, snapshot.Attempts[0].Current = newAttempt, false
+				snapshot.Attempts = append(snapshot.Attempts, next)
+			}
 			if tc.second {
 				attempt := dispatch.WorkflowAttempt{ID: otherAttempt, Task: other, TaskKey: other, Current: true, TeamRun: team,
 					Definition: dispatch.WorkflowTask{ID: other, Role: "reviewer"}}
