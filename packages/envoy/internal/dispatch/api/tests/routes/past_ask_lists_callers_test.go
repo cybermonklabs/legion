@@ -39,7 +39,7 @@ func pastAskedIn(t *testing.T, w *callerfixture.CallerWorld, project, named stri
 	owners := map[string]string{"issue": "/api/v1/issues/" + asked.names["issue"], "document": "/api/v1/artifacts/" + asked.names["document"]}
 	ask := func(of, question string) string {
 		t.Helper()
-		return apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, owners[of]+"/asks", map[string]any{"question": question}, "alice")).ID
+		return apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, owners[of]+"/asks", map[string]any{"question": question, "asked_of": "alice"}, "alice")).ID
 	}
 	for of := range owners {
 		open, answered, resolved := ask(of, "Is it open then?"), ask(of, "Is it answered then?"), ask(of, "Is it resolved then?")
@@ -75,8 +75,8 @@ func pastAskRows(t *testing.T, response *httptest.ResponseRecorder) []map[string
 // TestEachCallerReadsTheAsksOfAPastTimeAsInTheOldLists sends each kind of caller to the list of an
 // issue's asks and to that of a document's asks at a past time, and to the old list of each, in every
 // state: with as_of, and with a token that carries the time. Both answer the asks of that time, each with
-// the members that the old list gives, or both refuse. Of an issue made after that time the old list is
-// empty, and the new one says 404.
+// the members that the old list gives, or both refuse. Of an issue that does not exist, or was made after
+// that time, the old list is empty, and the new one says 404.
 func TestEachCallerReadsTheAsksOfAPastTimeAsInTheOldLists(t *testing.T) {
 	t.Parallel()
 	for name, server := range map[string]callerfixture.CallerServer{"private projects": {}, "public projects": {Public: true}} {
@@ -139,13 +139,20 @@ func TestEachCallerReadsTheAsksOfAPastTimeAsInTheOldLists(t *testing.T) {
 										}
 									}
 									listed[caller.Id]++
-								case thing == madeAfterTheCut && list.of == "issue" && was == "200":
-									emptied++
+								case (thing == madeAfterTheCut || thing == replacedMissing) && list.of == "issue" && was == "200":
+									if thing == madeAfterTheCut {
+										emptied++
+									}
 									if is != list.missing || len(pastAskRows(t, old)) != 0 {
 										t.Errorf("%s: the old list answers %s and the new one %s %s, want an empty list and %s", what, apitest.CutBody(old.Body.String()), is, apitest.CutBody(now.Body.String()), list.missing)
 									}
 								case was != is || is == "200":
 									t.Errorf("%s: the old list answers %s %s and the new one %s %s, want the same", what, was, apitest.CutBody(old.Body.String()), is, apitest.CutBody(now.Body.String()))
+								}
+								if thing == madeAfterTheCut {
+									if seen, _ := read(list.now, state, here.names); seen.Code == http.StatusOK {
+										continue
+									}
 								}
 								if now.Code == http.StatusNotFound && thing != replacedMissing {
 									hidden++

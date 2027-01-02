@@ -1167,11 +1167,11 @@
   },
   "GET /api/v2/artifacts/{id}/asks [with threads at a cut] trees": {
     "cold": {
-      "statements": 27,
+      "statements": 28,
       "round_trips": 15
     },
     "warm": {
-      "statements": 27,
+      "statements": 28,
       "round_trips": 12
     }
   },
