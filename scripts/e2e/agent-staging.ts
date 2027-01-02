@@ -2,11 +2,11 @@
 import { Database } from "bun:sqlite";
 import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
 const usage = `agent-staging.ts: faults in the network of a staging deployment of Legion, and readings of its agents
@@ -18,9 +18,11 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts off ISSUE [DOOR]
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
-  agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
-  agent-staging.ts do ISSUE pause-pod
+  agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved|pause-pod
   agent-staging.ts do ISSUE copy-saved agent|daemon
+  agent-staging.ts do ISSUE controller delete-pod|retry|hold|go-on|pause-pod|end-pod
+  agent-staging.ts do ISSUE controller exec WORD...
+  agent-staging.ts do ISSUE bar|unbar ROLE
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
@@ -343,6 +345,7 @@ class PassThrough {
   private streamDoor({ door, listen, upstream }: Entrance): net.Server {
     const server = net.createServer({ allowHalfOpen: true }, async (socket) => {
       socket.on("error", () => socket.destroy());
+      socket.setKeepAlive(true, 140_000);
       const address = (socket.remoteAddress ?? "").replace(/^::ffff:/, "");
       this.open.set(socket, { door, address });
       socket.on("close", () => this.open.delete(socket));
@@ -835,11 +838,14 @@ async function copySaved(issue: string, who: string, role: string) {
   const copy = (pem: string) => copyBy(url, report.key, report.launch, pem);
   if (who === "daemon") return kubectl("exec", daemonName(), "--", "bun", "-e", copy(""));
   if (who !== "agent") throw new Error(`nobody is called ${who}`);
-  const keys = agentsIn(await workOf(issue), role);
+  const work = await workOf(issue);
+  const keys = agentsIn(work, role);
   const processes = processesIn(await inPod(pod, "bun", "-e", listing));
-  const running = programsIn(processes).find((each) => keys.includes(each.agent));
+  const running = (await runningIn(issue, work, processes)).find((each) =>
+    keys.includes(each.agent)
+  );
   if (!running) throw new Error(`no agent of the ${role} runs`);
-  return inPod(pod, "bun", "-e", copy(`${brokerKeys}/${running.agent}/key.pem`));
+  return inPod(pod, "bun", "-e", copy(`${brokerKeys}/${running.slot}/key.pem`));
 }
 
 type Process = {
@@ -895,7 +901,7 @@ type Listed = {
 function processesIn(text: string): Process[] {
   const listed = JSON.parse(text) as Listed[] | null;
   if (!listed) throw new Error("no process of the pod can be read");
-  return listed.map(({ settings, ...process }) => {
+  const read = listed.map(({ settings, ...process }) => {
     const env = new Map(
       settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
     );
@@ -908,6 +914,14 @@ function processesIn(text: string): Process[] {
       agent: home.startsWith(`${stateDir}/`) ? home.slice(stateDir.length + 1).split("/")[0] : "",
       claude: env.has("CLAUDE_CONFIG_DIR"),
     };
+  });
+  const byPid = new Map(read.map((each) => [each.pid, each]));
+  return read.map((each) => {
+    let above: Process | undefined = each;
+    while (above?.hidden) above = byPid.get(above.parent);
+    if (!each.hidden || !above?.agent) return each;
+    const { role, generation, agent, claude } = above;
+    return { ...each, role, generation, agent, claude, hidden: false };
   });
 }
 
@@ -966,7 +980,8 @@ function startedIn(processes: Process[]): Program[] {
       .filter(({ parent }) => parent === top.pid)
       .flatMap((each) => (["claude", "omp"].includes(each.name) ? [each] : below(each)));
   return processes.flatMap((top) => {
-    const relayed = top.word.endsWith(adapter);
+    const claude = top.word.endsWith(adapter);
+    const relayed = claude || (top.name === "omp" && top.word === "acp");
     if (top.agent === "" || (!relayed && top.word !== "worker-shim")) return [];
     const found = below(top);
     if (!relayed && found.length === 0) return [];
@@ -976,7 +991,7 @@ function startedIn(processes: Process[]): Program[] {
       role,
       generation,
       way: relayed ? "v2" : "v1",
-      claude: relayed || found.some(({ name }) => name === "claude"),
+      claude: claude || found.some(({ name }) => name === "claude"),
       pids: [...(relayed ? [top.pid] : []), ...found.map(({ pid }) => pid)],
     };
   });
@@ -1027,6 +1042,45 @@ function claimSaid(claim: Claim) {
 function slotOf(claim: Claim, issue: string): string | undefined {
   if (claim.role === "controller") return claim.role;
   return claim.token.split(`-${issue.toLowerCase()}-`)[1];
+}
+
+// An agent that starts while the pod of its issue runs takes a free place of that pod, and its directory has the name of
+// the place. Only the session says which agent of the plan that is, and a place can get another agent later.
+const place = /^place-[1-9]\d*$/;
+function namedBy(
+  slots: string[],
+  work: Workflow,
+  claims: Claim[],
+  issue: string
+): Map<string, string> {
+  const launches = work.attempts.flatMap((attempt) => attempt.launches);
+  const keys = [...new Set(launches.flatMap(({ agent_key }) => agent_key || []))];
+  const nameOf = (slot: string) => {
+    const session = claims.find((each) => slotOf(each, issue) === slot)?.session;
+    return keys.find((key) => session && sessionOf(work, key) === session) ?? slot;
+  };
+  return new Map(slots.map((slot) => [slot, place.test(slot) ? nameOf(slot) : slot]));
+}
+async function runningIn(issue: string, work: Workflow, processes: Process[]) {
+  const running = programsIn(processes);
+  const slots = running.map(({ agent }) => agent);
+  const claims = slots.some((slot) => place.test(slot)) ? await claimsOf("--issue", issue) : [];
+  const names = namedBy(slots, work, claims, issue);
+  return running.map((each) => ({
+    ...each,
+    slot: each.agent,
+    agent: names.get(each.agent) ?? each.agent,
+  }));
+}
+
+function talksOf(agents: string[], sessions: string[]): string {
+  if (sessions.some((session) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(session)))
+    throw new Error("a session has an ID that is no name");
+  const paths = [
+    ...agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`),
+    ...sessions.map((session) => `-path './place-*/claude/projects/*/${session}.jsonl'`),
+  ];
+  return `find . \\( ${paths.join(" -o ")} \\) -type f`;
 }
 
 async function agentsOf(issue: string): Promise<{ claims: Claim[]; pods: Pod[] }> {
@@ -1189,6 +1243,97 @@ function pausedOf({ stopped, left }: Paused): number {
   return stopped;
 }
 
+function endPrograms(role: string, seconds: number, file: string) {
+  const fs = require("node:fs") as typeof import("node:fs");
+  fs.writeFileSync(file, "");
+  const until = Date.now() + seconds * 1000;
+  while (Date.now() < until && fs.existsSync(file)) {
+    for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
+      try {
+        if (!/^(claude|omp|codex)/.test(fs.readFileSync(`/proc/${pid}/comm`, "utf8"))) continue;
+        const settings = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+        if (!settings.includes(`LEGION_ROLE=${role}`)) continue;
+        const start = settings.find((each) => each.startsWith("LEGION_GENERATION=")) ?? "=0";
+        process.kill(Number(pid), "SIGKILL");
+        const ended = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND);
+        fs.writeSync(ended, `${Date.now() / 1000} ${start.split("=")[1]}\n`);
+        fs.closeSync(ended);
+      } catch {}
+    Bun.sleepSync(100);
+  }
+}
+
+const barFile = (role: string) => `/tmp/agent-staging-bar-${role}`;
+
+function barring(role: string, seconds: number, file: string): string[] {
+  const code = `(${endPrograms})(${[role, seconds, file].map((each) => JSON.stringify(each)).join()})`;
+  const script = 'f=$1; shift; setsid "$@" >/dev/null 2>&1 & until [ -e "$f" ]; do sleep 0.1; done';
+  return ["sh", "-c", script, "sh", file, "bun", "-e", code];
+}
+
+function runAsController(words: string[]) {
+  const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+    let settings: string[] = [];
+    try {
+      settings = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").filter(Boolean);
+    } catch {}
+    const env = Object.fromEntries(
+      settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
+    );
+    if (env.LEGION_CONTROLLER !== "1" || !env.LEGION_BOOT_TOKEN_FILE) continue;
+    env.LEGION_BOOT_TOKEN_FILE = env.LEGION_BOOT_TOKEN_FILE.replace(
+      /\/private\/(?=[^/]+\/[^/]+$)/,
+      "/roles/controller/private/"
+    );
+    const order = ["sh", "-c", 'exec legion controller "$@"', "sh", ...words];
+    const { exitCode, stdout, stderr } = Bun.spawnSync(order, { env, stdin: "ignore" });
+    process.stdout.write(stdout);
+    process.stderr.write(stderr);
+    process.exit(exitCode);
+  }
+  console.error("no controller runs in its pod");
+  process.exit(1);
+}
+
+function asController(...words: string[]): string[] {
+  return ["bun", "-e", `(${runAsController})(${JSON.stringify(words)})`];
+}
+
+const holdSeconds = 3600;
+
+async function controllerDoes(issue: string, order: string, words: string[]): Promise<unknown> {
+  const pod = (await agentsOf(issue)).pods.find((each) => each.issue === "");
+  if (!pod) throw new Error("the project has no controller");
+  const reason = `a run of agent-staging.ts for ${issue}`;
+  switch (order) {
+    case "delete-pod":
+      return inPod(pod, ...asController(order, "--issue", issue, "--reason", reason));
+    case "retry":
+      return inPod(pod, ...asController(order, "--issue", issue));
+    case "exec": {
+      const at = ["--namespace", required("AGENT_STAGING_NAMESPACE"), "--container", "roles"];
+      const { name } = await needPod(issue);
+      return inPod(pod, ...asController(order, ...at, "--pod", name, "--", ...words));
+    }
+    case "hold":
+    case "go-on": {
+      const pids = (await programsOf(pod)).flatMap((each) => each.pids).join(" ");
+      if (pids === "") throw new Error("no program of the controller runs");
+      const signal = order === "hold" ? freeze(pids, holdSeconds) : `kill -CONT ${pids}`;
+      await inPod(pod, "sh", "-c", signal);
+      return;
+    }
+    case "pause-pod":
+      return pausedOf(JSON.parse(await inPod(pod, "bun", "-e", pausing(1))));
+    case "end-pod":
+      await kubectl("delete", "pod", pod.name, "--wait=false");
+      return;
+    default:
+      throw new Error(`the controller has no order ${order}`);
+  }
+}
+
 async function restart(issue: string, token: string, generation: number) {
   const until = Date.now() + turnWait;
   const { claims, pods } = await agentsOf(issue);
@@ -1268,7 +1413,7 @@ function recordsIn(files: [string, string][]) {
   };
   return {
     older:
-      textOf("saved conversation", /\/claude\/projects\/.*\.jsonl$/) +
+      textOf("saved conversation", /\/claude\/projects\/(?:.*\/)?[^./][^/]*\.jsonl$/) +
       textOf("record file of the older plugin", /\/envoy-host-records-[^/]*\.ndjson$/),
     launcher: textOf("journal of the launcher", /\/agent\/journal\/state\.json$/),
   };
@@ -1339,7 +1484,8 @@ function conversationIn(files: [string, string][]): Line[] {
   const known = new Set<string>();
   const tools = new Map<string, string>();
   const lines: Line[] = [];
-  for (const entry of files.flatMap(([, text]) => text.split("\n").map(entryOf))) {
+  const kept = files.filter(([path]) => !path.split("/").at(-1)?.startsWith("."));
+  for (const entry of kept.flatMap(([, text]) => text.split("\n").map(entryOf))) {
     if (!entry?.uuid || known.has(entry.uuid) || entry.isSidechain) continue;
     known.add(entry.uuid);
     const at = entry.timestamp ? Date.parse(entry.timestamp) / 1000 : null;
@@ -1701,6 +1847,13 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return (await itemsWith(`legion.dev/issue=${issue}`)).map(lookAt);
     case "claims":
       return (await claimsOf("--issue", issue)).map(claimSaid);
+    case "barred": {
+      const said = await inPod(await needPod(issue), "cat", barFile(role));
+      return said.split("\n").flatMap((line) => {
+        const [at, start] = line.split(" ").map(Number);
+        return line === "" ? [] : [{ at, start }];
+      });
+    }
     case "agents": {
       const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
       if (!pod) return [];
@@ -1708,7 +1861,7 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       const hidden = processes.find((each) => each.hidden);
       if (hidden)
         throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
-      return programsIn(processes).map((each) => ({
+      return (await runningIn(issue, work, processes)).map(({ slot: _slot, ...each }) => ({
         ...each,
         conversation: sessionOf(work, each.agent),
       }));
@@ -1716,9 +1869,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
     case "conversation": {
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
       const agents = agentsIn(work, role);
-      const paths = agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`);
-      const files = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
       const { all, runs } = sessionsOf(work, agents);
+      const files = await filesOf(pod, talksOf(agents, all));
       const claimed = runs
         ? []
         : await claimsOf("--issue", issue).then(
@@ -1911,6 +2063,14 @@ async function call(argv: string[]): Promise<unknown> {
       const [what, who = "", role = "implementer"] = words;
       if (what === "kill") return kill(issue, who, role);
       if (what === "say") return say(issue, who, role);
+      if (what === "controller") return controllerDoes(issue, who, words.slice(2));
+      if (what === "bar" || what === "unbar") {
+        if (!/^[a-z]+$/.test(who)) throw new Error(`${what} wants a role`);
+        const order =
+          what === "bar" ? barring(who, holdSeconds, barFile(who)) : ["rm", "-f", barFile(who)];
+        await inPod(await needPod(issue), ...order);
+        return;
+      }
       if (what === "daemon" && (who === "pause" || who === "resume")) {
         const reason =
           who === "pause" ? ["--reason", `a run of agent-staging.ts for ${issue}`] : [];
@@ -2394,7 +2554,6 @@ async function selfTest() {
     (await run(says, { PATH: `${daemonFiles}:${process.env.PATH}` })).split("\n"),
     [...words, "--config", config, "--operator-token-file", "/run/token", ""]
   );
-  rmSync(daemonFiles, { recursive: true });
 
   const home = (agent: string) => ({ XDG_STATE_HOME: `${stateDir}/${agent}` });
   const settings = { LEGION_ROLE: "implementer", LEGION_GENERATION: "3" };
@@ -2441,6 +2600,67 @@ async function selfTest() {
   same("and stops the other", await stopped(true), true);
   same("which goes on by itself", await stopped(false), false);
   stays.kill("SIGKILL");
+
+  const ordered = asController("delete-pod", "--reason", "two words");
+  const secretless = await asleep({ LEGION_CONTROLLER: "1" });
+  let noController = "";
+  await run(ordered).catch((error) => {
+    noController = String(error);
+  });
+  same("an order without a controller", /no controller runs in its pod/.test(noController), true);
+  const ofStart = join("private", "g1", "LEGION_BOOT_TOKEN");
+  const secret = join(daemonFiles, "roles", "controller", ofStart);
+  mkdirSync(dirname(secret), { recursive: true });
+  writeFileSync(secret, "start\n");
+  writeFileSync(
+    join(daemonFiles, "legion"),
+    '#!/bin/sh\nprintf "%s\\n" "$@"; cat "$LEGION_BOOT_TOKEN_FILE"\n'
+  );
+  const started = await asleep({
+    LEGION_CONTROLLER: "1",
+    LEGION_BOOT_TOKEN_FILE: join(daemonFiles, ofStart),
+    PATH: `${daemonFiles}:${process.env.PATH}`,
+  });
+  same("an order of the controller", (await run(ordered)).split("\n"), [
+    "controller",
+    "delete-pod",
+    "--reason",
+    "two words",
+    "start",
+    "",
+  ]);
+  started.kill();
+  secretless.kill();
+
+  const program = join(daemonFiles, "omp");
+  copyFileSync("/bin/sleep", program);
+  const barred = `selftest${process.pid}`;
+  const agentOf = (role: string, start: string) =>
+    Bun.spawn([program, "900"], { env: { LEGION_ROLE: role, LEGION_GENERATION: start } });
+  const spared = agentOf(`${barred}x`, "1");
+  const killed = agentOf(barred, "1");
+  const bars = join(daemonFiles, "bar");
+  await run(barring(barred, 60, bars));
+  await killed.exited;
+  const killedToo = agentOf(barred, "2");
+  await killedToo.exited;
+  same(
+    "who is barred",
+    [killed, killedToo, spared].map((each) => each.signalCode),
+    ["SIGKILL", "SIGKILL", null]
+  );
+  while (readFileSync(bars, "utf8").split("\n").length < 3) await Bun.sleep(10);
+  same("the starts that were ended", readFileSync(bars, "utf8").match(/ \d+$/gm), [" 1", " 2"]);
+  rmSync(bars);
+  await Bun.sleep(500);
+  const later = agentOf(barred, "3");
+  await Bun.sleep(500);
+  same("who starts after the bar", later.signalCode, null);
+  for (const each of [spared, later]) {
+    each.kill();
+    await each.exited;
+  }
+  rmSync(daemonFiles, { recursive: true });
 
   const parent = Bun.spawn(["sh", "-c", "sleep 900 & sleep 900 & wait"], { detached: true });
   const beside = await asleep({});
@@ -2596,6 +2816,45 @@ async function selfTest() {
       programsIn([tree(6, 1, "claude")])[0].program,
     ],
     [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
+  );
+
+  const shimSettings = [
+    "LEGION_ROLE=implementer",
+    "LEGION_GENERATION=3",
+    `XDG_STATE_HOME=${stateDir}/task-1f/state`,
+  ];
+  const masked = { word: "", settings: [], hidden: true };
+  const behind = processesIn(
+    JSON.stringify([
+      { pid: 1, parent: 0, name: "legion", word: "launcher", settings: [], hidden: false },
+      {
+        pid: 8,
+        parent: 1,
+        name: "legion",
+        word: "worker-shim",
+        settings: shimSettings,
+        hidden: false,
+      },
+      { pid: 9, parent: 8, name: "omp", ...masked },
+      { pid: 10, parent: 9, name: "omp", ...masked },
+      { pid: 11, parent: 1, name: "omp", ...masked },
+      { pid: 12, parent: 77, name: "omp", ...masked },
+    ])
+  );
+  same(
+    "a program that hides whose it is",
+    [
+      behind.map(({ agent }) => agent),
+      behind.filter(({ hidden }) => hidden).map(({ pid }) => pid),
+      startedIn(behind).map(({ agent, generation, pids }) => [agent, generation, pids]),
+      programsIn(behind).map(({ program, pids, processes }) => [program, pids, processes]),
+    ],
+    [
+      ["", "task-1f", "task-1f", "task-1f", "", ""],
+      [11, 12],
+      [["task-1f", 3, [9]]],
+      [["omp", [8, 9], 3]],
+    ]
   );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
@@ -2865,6 +3124,44 @@ async function selfTest() {
     ["s5"]
   );
 
+  const namesIn = (work: Workflow, slots: string[], ...claims: Claim[]) => [
+    ...namedBy(slots, work, claims, "X-1").values(),
+  ];
+  const agentOne = { agent_key: "one", session: "s1" };
+  const inPlace1 = claimOf("place-1", "implementer", "s1");
+  same(
+    "the names of the agents in the places of a pod",
+    [
+      namesIn(launched(agentOne), ["place-1"], inPlace1),
+      namesIn(
+        launched({ ...agentOne, ended_at: "x" }, { ...agentOne, session: "s2" }),
+        ["place-1", "place-2"],
+        inPlace1,
+        claimOf("place-2", "implementer", "s2")
+      ),
+      namesIn(launched(agentOne), ["place-1"], claimOf("place-1", "implementer", "s3")),
+      namesIn(launched(agentOne), ["place-1"], claimOf("place-1", "implementer")),
+      namesIn(launched(agentOne), ["one", "architect", "task-1f"]),
+    ],
+    [["one"], ["place-1", "one"], ["place-1"], ["place-1"], ["one", "architect", "task-1f"]]
+  );
+  const volume = mkdtempSync(join(tmpdir(), "agent-staging-"));
+  for (const path of ["place-1/s1", "place-1/s9", "place-2/s2", "one/s0", "two/s1"]) {
+    const [slot, session] = path.split("/");
+    const folder = join(volume, slot, "claude/projects/-work");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${session}.jsonl`), "");
+  }
+  const talks = await run(["sh", "-c", `cd '${volume}' && ${talksOf(["one"], ["s1", "s2"])}`]);
+  same(
+    "the files with the conversation of an agent",
+    talks.trimEnd().split("\n").sort(),
+    ["one/s0", "place-1/s1", "place-2/s2"].map((path) =>
+      `./${path}.jsonl`.replace("/s", "/claude/projects/-work/s")
+    )
+  );
+  rmSync(volume, { recursive: true });
+
   same("a conversation", conversationIn(files), [
     { at: 9.5, id: "1", kind: "message", name: "", text: "do it" },
     { at: 9.5, id: "3", kind: "answer", name: "", text: "I do." },
@@ -2872,6 +3169,17 @@ async function selfTest() {
     { at: 9.5, id: "t", kind: "result", name: "Bash", text: "a" },
     { at: null, id: "5", kind: "message", name: "", text: "more" },
   ]);
+  same(
+    "a conversation beside the rows that Claude Code's Envoy plugin keeps",
+    conversationIn([
+      [
+        "./task-1f/claude/projects/.s.envoy-stream.jsonl",
+        JSON.stringify({ at: 1, uuid: "1", visible: true }),
+      ],
+      ...files,
+    ]),
+    conversationIn(files)
+  );
   same(
     "the agents of a role",
     agentsIn(
@@ -2920,11 +3228,13 @@ async function selfTest() {
       tree(12, 1, "legion", { ...shim, ...other }),
       tree(13, 12, "omp", other),
       tree(14, 1, "legion", { ...shim, agent: "tester" }),
+      tree(15, 1, "omp", { word: "acp", agent: "controller", role: "controller", claude: false }),
     ]).map(({ agent, way, claude, pids }) => [agent, way, claude, pids]),
     [
       ["task-1f", "v1", true, [7]],
       ["task-1f", "v2", true, [9, 10]],
       ["architect", "v1", false, [13]],
+      ["controller", "v2", false, [15]],
     ]
   );
 
@@ -3011,6 +3321,9 @@ async function selfTest() {
     older: '{"a":1}\n{"b":2}\n',
     launcher: '{"v":1}\n',
   });
+  const stream: [string, string] = ["./task-1f/claude/projects/p/.1.envoy-stream.jsonl", '{"c":3}'];
+  same("the records beside the rows of the plugin", recordsIn([stream, ...disk]), recordsIn(disk));
+  refused("the rows of the plugin alone", () => recordsIn([stream, ...disk.slice(1)]));
   for (const [path] of disk)
     refused(`the records without ${path}`, () => recordsIn(disk.filter(([one]) => one !== path)));
 

@@ -1,0 +1,81 @@
+name: Agent cases in kind
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The commit whose system and scripts run
+        required: true
+        type: string
+      program:
+        description: omp, claude-code or codex
+        required: true
+        type: string
+      cases:
+        description: 'A JSON list of cases, each CASE, CASE:RUN or CASE:RUN:CONTROL, for example ["frozen-pod:paused"]'
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+      program:
+        required: true
+        type: string
+      cases:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  case:
+    name: ${{ matrix.case }} ${{ inputs.program }}
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(inputs.cases) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      KIND_CASE_EVIDENCE_DIR: /home/runner/evidence
+      PROGRAM: ${{ inputs.program }}
+      CASE: ${{ matrix.case }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: The case
+        shell: bash
+        run: |
+          mkdir -p "$KIND_CASE_EVIDENCE_DIR"
+          IFS=: read -r name run control <<<"$CASE"
+          scripts/e2e/kind-case.sh --program "$PROGRAM" --case "$name" ${run:+--run "$run"} \
+            ${control:+--patch "scripts/e2e/controls/$control.patch"} 2>&1 | tee "$KIND_CASE_EVIDENCE_DIR/run.log"
+          exit "${PIPESTATUS[0]}"
+      - name: The name of the evidence
+        if: always()
+        run: echo "ARTIFACT=$(tr -c 'a-z0-9\n' '-' <<<"$CASE-$PROGRAM")" >>"$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: /home/runner/evidence
+          if-no-files-found: warn

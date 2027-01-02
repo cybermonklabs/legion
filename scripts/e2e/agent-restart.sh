@@ -14,8 +14,10 @@
 #                 report. The script puts a file of its own for {{TURN}}
 #   save-failure  the store that keeps the agent's conversation outside its pod refuses each write, first for
 #                 30 seconds and then for 3 minutes, while the agent works. FILE asks for work of 15 minutes or more
-#   frozen-pod    the pod of the issue stops answering, or only seems to. It has one run for each entry of RUNS below,
-#                 each with an issue of its own in DIR/RUN. --run RUN does that run alone
+#   frozen-pod    the pod of the issue stops answering, or only seems to. It has one run for each entry of RUNS below
+#                 and of stops and bars in lib/agent-restart-stop.sh and lib/agent-restart-bar.sh, and of kinds and
+#                 microvms in lib/agent-restart-kind.sh and lib/agent-restart-microvm.sh, each with an issue of its own
+#                 in DIR/RUN. --run RUN does that run alone
 #   hung-call     a call of an agent never ends, or only takes long. It has one run for each entry of CALLS below, each
 #                 with an issue of its own in DIR/RUN. The deployment has tool_call_limit_seconds 120,
 #                 model_call_limit_seconds 240 and wait_call_limit_seconds 480. --run RUN does that run alone
@@ -24,10 +26,11 @@
 #                 alone
 #
 # On pods, for each case but save-failure FILE is scripts/e2e/agent-restart-texts/RUN.md, or RUN-omp.md where NAME is
-# omp, also when --spec-file is missing. They need claude-code or omp as NAME, since no other conversation can be read,
-# and frozen-pod has texts for claude-code alone. AGENT_STAGING is the absolute path of scripts/e2e/agent-staging.ts on
-# staging, or of a stand-in, which causes each fault and reads what happened. Its head has its calls. The runs
-# daemon-down, daemon-stops, daemon-rollout and no-daemon end the daemon of the whole project, so no other run may go on
+# omp, also when --spec-file is missing, and the runs of stops and bars take the text of paused. The cases need
+# claude-code or omp as NAME, since no other conversation can be read, and AGENT_STAGING: the absolute path of
+# scripts/e2e/agent-staging.ts on staging or on a copy, or of a stand-in, which causes each fault and reads what
+# happened. Its head has its calls. The runs daemon-down, daemon-stops, daemon-rollout, no-daemon and cannot-start end
+# the daemon of the whole project, and cannot-start and no-controller hold its controller, so no other run may go on
 # beside them.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
@@ -54,6 +57,14 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=scripts/e2e/lib/agent-restart-stop.sh
+. "$root/scripts/e2e/lib/agent-restart-stop.sh"
+# shellcheck source=scripts/e2e/lib/agent-restart-kind.sh
+. "$root/scripts/e2e/lib/agent-restart-kind.sh"
+# shellcheck source=scripts/e2e/lib/agent-restart-microvm.sh
+. "$root/scripts/e2e/lib/agent-restart-microvm.sh"
+# shellcheck source=scripts/e2e/lib/agent-restart-bar.sh
+. "$root/scripts/e2e/lib/agent-restart-bar.sh"
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
 
 runtime=pods config='' down='' turn_dir='' port='' before='' sender=''
@@ -581,10 +592,10 @@ runs='paused tool-call no-daemon'
 
 # shellcheck disable=SC2016
 resumed='
-  def resumed:
+  def resumed: any((.calls // [])[]; .broken) as $shown |
     (.prompts | join("\n") | if . == "" then "no new turn of the agent began, so it stays idle"
       elif contains("A turn of yours was interrupted") | not then "the first request to the model does not say that a turn was interrupted"
-      elif contains("agent-restart-call") | not then "the first request to the model does not name the command that had no result" else empty end),
+      elif $shown or contains("agent-restart-call") | not then "the first request to the model does not name the command that had no result" else empty end),
     (if .goes_on then empty else "the agent did nothing after the end of its pod" end);'
 
 # shellcheck disable=SC2016
@@ -813,10 +824,11 @@ self_test_hung() {
 talk='
   def tools($run): {"tool-call-hangs": ["Read", "bash"], "daemon-down": ["Read", "bash"], "architect-hangs": ["Read", "bash"],
     "subagent-hangs": ["Agent", "eval"], "slow-subagent": ["Agent", "eval"], "own-deadline": ["Bash", "bash"],
-    "paused": ["Bash", "bash"], "tool-call": ["Read", "bash"], "no-daemon": ["Bash", "bash"]}[$run];
+    "paused": ["Bash", "bash"], "tool-call": ["Read", "bash"], "no-daemon": ["Bash", "bash"],
+    "cannot-start": ["Bash", "bash"], "no-controller": ["Bash", "bash"]}[$run];
   def cut_off: . // "" | test("^The user doesn.t want to proceed with this tool use|^\\[Request interrupted by user");
-  def broken: .name as $name | .text // "" | cut_off or
-    ({bash: "[Command cancelled]", eval: "KeyboardInterrupt: Execution interrupted"}[$name // ""] as $mark | $mark != null and startswith($mark));
+  def broken: .name as $name | .text // "" | . as $text | cut_off or
+    ({bash: ["[Command cancelled]", "[cancelled]"], eval: ["KeyboardInterrupt: Execution interrupted"]}[$name // ""] // [] | any(.[] as $mark | $text | startswith($mark); .));
   def said: .kind == "message" and (.name // "") == "" and (.text | cut_off | not);
   def commands: [.[] | select(.kind == "call" and (.name | IN("Bash", "bash")) and (.text | contains("agent-restart-call")))];
   def acts: .kind == "call" or .kind == "answer" and (.text // "" | test("^(No response requested[.]$|API Error)") | not);
@@ -841,9 +853,9 @@ talk='
   def sent($published; $agents; $from):
     [[$published[] | select($from != null and .at >= $from and
         (.to | startswith("notifications.role.") or (startswith("notifications.") | not)))] |
-      group_by([.to, .key // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
+      group_by([.to, (.key // "" | select(. != "")) // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
         {took: ($taken != null), waits: ($taken == null and any(.[]; .status == null))} |
-      {to: (.to | receiver($agents)), kind: (.payload.kind? // null), text: (.payload.reason? // .text), took, waits}];
+      {at, to: (.to | receiver($agents)), kind: (.payload.kind? // null), text: (.payload.reason? // .text), took, waits}];
   def told($published; $agents; $from): [sent($published; $agents; $from)[] | select(.took)];'
 
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
@@ -986,7 +998,10 @@ self_test_pod_restart() {
     says("so it stays idle"; "pod-ends"; .prompts = [] | .goes_on = false),
     says("the agent did nothing"; "pod-ends"; .goes_on = false),
     says("does not say that a turn was interrupted"; "pod-ends"; .prompts = ["Go on with your work: agent-restart-call"]),
-    says("does not name the command"; "pod-ends"; .prompts = ["A turn of yours was interrupted"])'
+    says("does not name the command"; "pod-ends"; .prompts = ["A turn of yours was interrupted"]),
+    says("does not name the command"; "pod-ends"; .prompts = ["A turn of yours was interrupted"] | .calls[0].ended = 1151),
+    says("does not say that a turn was interrupted"; "pod-ends"; .prompts = ["Go on"] | .calls[0] += {ended: 1151, broken: true}),
+    says(""; "pod-ends"; .prompts = ["A turn of yours was interrupted"] | .calls[0] += {ended: 1151, broken: true})'
 }
 
 # The conversation of a cancelled tool call, of a call of the model that took long, and of an agent whose pod ended.
@@ -1077,6 +1092,13 @@ self_test_readings() {
   down_at=1002.5 up_at=1905
   looks 1003 1940 null && sed -i 's/"O"/"P"/' "$work/looks.jsonl"
   frozen_reading tool-call "$work" >"$work/run.json" && judge_frozen tool-call "$work/run.json"
+  cp "$work/conversation.json" "$work/claude.json"
+  jq -cn '[{at: 1002.5, kind: "call", id: "2", name: "bash", text: ": agent-restart-call; sleep 930"}, {at: 1905, kind: "result", id: "2", name: "bash", text: "done"}]' >"$work/conversation.json"
+  frozen_reading tool-call "$work" >"$work/run.json" && judge_frozen tool-call "$work/run.json"
+  jq -c '.[1].text = "[Command cancelled]\n"' "$work/conversation.json" >"$work/cut.json" && mv "$work/cut.json" "$work/conversation.json"
+  frozen_reading tool-call "$work" >"$work/run.json"
+  says "the call of the agent was cancelled" "$(judge_frozen tool-call "$work/run.json")"
+  mv "$work/claude.json" "$work/conversation.json"
   up_at=1890
   frozen_reading tool-call "$work" >"$work/run.json"
   says "UNKNOWN the fault held 887 seconds" "$(judge_frozen tool-call "$work/run.json")"
@@ -1116,6 +1138,15 @@ self_test_readings() {
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"},
     {at: 1310, kind: "result", id: "1", name: "Bash", text: "[Command cancelled]\nis what the command printed"}]' >"$work/conversation.json"
   hung_reading own-deadline implementer X-1 "$work" >"$work/run.json" && judge_hung own-deadline "$work/run.json"
+  printf '{"task":"T","conversation":"C","pod":"P"}' >"$work/before.json"
+  printf '{"uid":"Q"}' >"$work/pod.json"
+  jq -cn '[{at: 1000, kind: "call", id: "1", name: "bash", text: ": agent-restart-call; for"}, {at: 1021, kind: "result", id: "1", name: "bash", text: "[cancelled]\n1001"},
+    {at: 1030, kind: "message", name: "", text: "A turn of yours was interrupted"}, {at: 1031, kind: "call", id: "2", name: "bash", text: "for"}]' >"$work/conversation.json"
+  up_at=''
+  restart_reading "$work" >"$work/run.json" && judge_pod_restart pod-ends "$work/run.json"
+  jq -c '.[1].text = "1001"' "$work/conversation.json" >"$work/cut.json" && mv "$work/cut.json" "$work/conversation.json"
+  restart_reading "$work" >"$work/run.json"
+  says "does not name the command" "$(judge_pod_restart pod-ends "$work/run.json")"
 }
 
 self_test() {
@@ -1174,6 +1205,30 @@ self_test() {
     printf 'FAIL self-test of frozen-pod: %s\n' "$frozen" >&2
     faults=1
   fi
+  local kind
+  kind=$(self_test_kind) || kind='the judge of the runs on a kind copy does not run'
+  if [ -n "$kind" ]; then
+    printf 'FAIL self-test of the runs on a kind copy: %s\n' "$kind" >&2
+    faults=1
+  fi
+  local microvm
+  microvm=$(self_test_microvm) || microvm='the judge of the runs in a microVM does not run'
+  if [ -n "$microvm" ]; then
+    printf 'FAIL self-test of the runs in a microVM: %s\n' "$microvm" >&2
+    faults=1
+  fi
+  local stop
+  stop=$(self_test_stop) || stop='the judge of a pod that cannot start does not run'
+  if [ -n "$stop" ]; then
+    printf 'FAIL self-test of a pod that cannot start: %s\n' "$stop" >&2
+    faults=1
+  fi
+  local bar
+  bar=$(self_test_bar) || bar='the judge of an agent that cannot start does not run'
+  if [ -n "$bar" ]; then
+    printf 'FAIL self-test of an agent that cannot start: %s\n' "$bar" >&2
+    faults=1
+  fi
   local hung
   hung=$(self_test_hung) || hung='the judge of hung-call does not run'
   if [ -n "$hung" ]; then
@@ -1211,16 +1266,15 @@ while [ $# -gt 0 ]; do
     *) unknown "argument $1" ;;
   esac
 done
-on_staging=''
 case $runtime:$case in
   pods:save-failure | tmux:daemon-restart) each='' ;;
-  pods:frozen-pod) each=$runs on_staging=yes ;;
-  pods:hung-call) each=$calls on_staging=yes ;;
-  pods:daemon-restart) each=$restarts on_staging=yes ;;
+  pods:frozen-pod) each="$runs $stops $bars $kinds $microvms" ;;
+  pods:hung-call) each=$calls ;;
+  pods:daemon-restart) each=$restarts ;;
   *) unknown "case '$case' with --runtime $runtime" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] || unknown "--program and --run-dir are needed"
-if [ -n "$on_staging" ]; then
+if [ -n "$each" ]; then
   case $program in
     omp | claude-code) ;;
     *) unknown "the conversation of $program cannot be read, only those of omp and claude-code" ;;
@@ -1228,12 +1282,13 @@ if [ -n "$on_staging" ]; then
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
   if [ -z "$spec" ] && [ -n "$only" ]; then
     spec=$root/scripts/e2e/agent-restart-texts/$only.md
+    [[ " $stops $bars $kinds $microvms " != *" $only "* ]] || spec=${spec%/*}/paused.md
     [ "$program" != omp ] || spec=${spec%.md}-omp.md
   fi
 else
   [ -x "${AGENT_RESTART_FAULT:-}" ] || unknown "AGENT_RESTART_FAULT names no executable"
 fi
-[ -r "$spec" ] || { [ -n "$on_staging" ] && [ -z "$only" ] && [ -z "$spec" ]; } || unknown "--spec-file names no file"
+[ -r "$spec" ] || { [ -n "$each" ] && [ -z "$only" ] && [ -z "$spec" ]; } || unknown "--spec-file names no file"
 [ "$runtime" != tmux ] || [ -r "$config" ] || unknown "--runtime tmux needs --config, the legion.yaml of the daemon of this machine"
 
 self_test >/dev/null || unknown "the judge does not see its own faults"
@@ -1253,7 +1308,7 @@ if [ -n "$each" ] && [ -z "$only" ]; then
     if [ "$said" = 1 ] || { [ "$said" != 0 ] && [ "$status" = 0 ]; }; then status=$said; fi
   done
   [ -n "$ran" ] || exit 3
-  [ "$case" != frozen-pod ] || echo 'not shown: a sandbox frozen from outside, a launcher that never releases its lock, a pod or an agent that cannot start, a node that does not report, a suspended pod'
+  [ "$case" != frozen-pod ] || echo 'not shown: a sandbox frozen from outside, a launcher that never releases its lock, an old pod that does not go away, a pod that Kubernetes cannot create, a node that does not report, a suspended pod'
   exit "$status"
 fi
 what=$case
@@ -1262,14 +1317,23 @@ if [ -n "$each" ]; then
   [[ " $each " == *" $only "* ]] || unknown "run '$only'"
 fi
 
-runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
+if [[ " $kinds " == *" $what "* ]] && [ -z "${KIND_CASE_NODE:-}" ]; then
+  printf 'skipped %s %s: only a kind copy of the system has its fault\n' "$program" "$what" >&2
+  exit 3
+fi
+if [[ " $microvms " == *" $what "* ]] && { [ -z "${KIND_CASE_NODE:-}" ] || [ "${KIND_CASE_RUNTIME:-}" != microvm ]; }; then
+  printf 'skipped %s %s: only a kind copy of the system whose pods are microVMs has its fault\n' "$program" "$what" >&2
+  exit 3
+fi
+
+runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "${place:-$dir}" "${@:2}"; }
 fault() { env "$AGENT_RESTART_FAULT" "$1" "$what" "$issue"; }
 works() {
   if [ "$role" = architect ]; then
     staging read agents >"$dir/agents.json" && jq -e 'any(.[]; .role == "architect")' "$dir/agents.json" >/dev/null
     return
   fi
-  if [ -n "$on_staging" ]; then staging read work; else fault work; fi >"$dir/workflow.json" &&
+  if [ -n "$each" ]; then staging read work; else fault work; fi >"$dir/workflow.json" &&
     jq -e 'any(.attempts[]; .definition.role == "implementer" and (.launches | length) > 0 and .report == null)' "$dir/workflow.json" >/dev/null
 }
 
@@ -1300,7 +1364,7 @@ refuses() {
   fault told >"$dir/told$2.json" || unknown "nobody can read who was told"
 }
 
-staging() { env STAGING_RUN_MANIFEST="$dir/manifest.json" "$AGENT_STAGING" "$1" "$issue" "${@:2}"; }
+staging() { env STAGING_RUN_MANIFEST="${place:-$dir}/manifest.json" "$AGENT_STAGING" "$1" "$issue" "${@:2}"; }
 
 # take READING... writes each reading to DIR/READING.json. A pod that just started cannot be read yet.
 take() {
@@ -1384,7 +1448,7 @@ watches() {
     at=$(date +%s)
     ! staging read pods >"$dir/pods.json" || jq -c --argjson at "$at" '{at: $at, pods: .}' "$dir/pods.json" >>"$dir/looks.jsonl"
     watched=$(date +%s)
-    if jq -es --slurpfile before "$dir/before.json" --argjson from "$down_at" "$2" "$dir/looks.jsonl" >/dev/null; then return; fi
+    if jq -es --slurpfile before "$dir/before.json" --argjson from "${down_at:-null}" "$2" "$dir/looks.jsonl" >/dev/null; then return; fi
     [ "$SECONDS" -lt "$end" ] || return 1
     sleep 5
   done
@@ -1503,36 +1567,42 @@ show() {
 
 [ ! -e "$dir" ] || unknown "$dir is there already"
 issue='' faulty='' down='' down_at='' up_at='' heard_at='' met='' word='' watched='' role=implementer
-[ "$what" != architect-hangs ] || role=architect
+parent='' place='' barred='' held='' silent='' gone_at='' held_at='' back_at='' order_at=''
+[[ $what != *architect* ]] || role=architect
 finish() {
   trap '' INT TERM HUP
   trap - EXIT
   local status=$1
-  [ -z "$on_staging" ] || show || true
+  [ -z "$each" ] || show || true
   if [ -n "$sender" ]; then
     kill -TERM -- "-$sender" 2>/dev/null || :
     wait "$sender" 2>/dev/null || :
     kill -KILL -- "-$sender" 2>/dev/null || :
   fi
-  if [ -n "$faulty" ] && ! if [ -n "$on_staging" ]; then staging off; else fault off; fi; then
+  if [ -n "$faulty" ] && ! if [ -n "$each" ]; then staging off; else fault off; fi; then
     printf 'the fault is still on for %s\n' "$issue" >&2
   fi
-  if [ -n "$down" ] && [ -n "$on_staging" ]; then
+  if [ -n "$down" ] && [ -n "$each" ]; then
     staging "do" daemon start || printf 'the daemon of the project is still down\n' >&2
   elif [ -n "$down" ] && ! recover; then
     printf 'the daemon is still down or does not answer: start it with legion start --config %s\n' "$config" >&2
   fi
+  [ -z "$held" ] || staging "do" controller go-on || printf 'the controller of the project is still held\n' >&2
+  [ -z "$silent" ] || staging "do" controller end-pod || printf 'the pod of the controller is still paused\n' >&2
+  kind_off
   if [ -n "$turn_dir" ]; then
     [ ! -d "$dir" ] || cp -- "$turn_dir/turn" "$dir/turn.txt" 2>/dev/null || true
     rm -rf -- "$turn_dir"
   fi
-  if [ -e "$dir/manifest.json" ]; then
+  [ -z "$barred" ] || staging "do" unbar "$barred" || printf 'the program of the %s can still be ended at each start, for up to an hour\n' "$barred" >&2
+  for place in "$dir/child" "$dir"; do
+    [ -e "$place/manifest.json" ] || continue
     # A signal can end staging-run.ts before it removes its lock, and each later command then fails.
-    rmdir "$dir/.lock" 2>/dev/null || true
-    timeout --signal=KILL 120 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$dir" --label end >/dev/null ||
-      rmdir "$dir/.lock" 2>/dev/null || true
-    runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
-  fi
+    rmdir "$place/.lock" 2>/dev/null || true
+    timeout --signal=KILL 120 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$place" --label end >/dev/null ||
+      rmdir "$place/.lock" 2>/dev/null || true
+    runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$place/manifest.json" >&2
+  done
   exit "$status"
 }
 trap 'finish $?' EXIT
@@ -1544,9 +1614,11 @@ trap 'finish 130' INT
 trap 'finish 143' TERM
 [ "$runtime" != tmux ] || restart_on_tmux
 
-runner create --case "agent-restart-$program-$what" --spec-file "$spec" || unknown "the issue was not made"
+planned=()
+[ "${STAGING_RUN_TARGET:-}" != scratch ] || planned=(--plan-file "$root/scripts/e2e/agent-restart-texts/plan.md")
+runner create --case "agent-restart-$program-$what" --spec-file "$spec" "${planned[@]}" || unknown "the issue was not made"
 issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
-if [ -n "$on_staging" ]; then
+if [ -n "$each" ]; then
   take setting
   if ! jq -e --arg role "$role" '.acp_roles | index($role) != null' "$dir/setting.json" >/dev/null; then
     printf 'skipped %s %s: acp_roles of the project has no %s\n' "$program" "$what" "$role" >&2
@@ -1572,11 +1644,23 @@ case $what in
 esac
 runner start || unknown "the issue was not started"
 end=$((SECONDS + 3600))
-until works; do
-  [ "$SECONDS" -lt "$end" ] || unknown "no implementer started"
+until [[ $what == worker-fails || $what == architect-fails ]] || works; do
+  [ "$SECONDS" -lt "$end" ] || unknown "no $role started"
   sleep 5
 done
-if [ "$case" = frozen-pod ]; then
+if [[ " $kinds " == *" $what "* ]]; then
+  kind_run
+  wrong=$(judge_kind "$what" "$dir/run.json") || unknown "the observations cannot be read"
+elif [[ " $microvms " == *" $what "* ]]; then
+  microvm_run
+  wrong=$(judge_microvm "$what" "$dir/run.json") || unknown "the observations cannot be read"
+elif [[ " $bars " == *" $what "* ]]; then
+  bars_agent
+  wrong=$(judge_bar "$what" "$dir/run.json") || unknown "the observations cannot be read"
+elif [[ " $stops " == *" $what "* ]]; then
+  stops_starting
+  wrong=$(judge_stop "$what" "$issue" "$dir/run.json") || unknown "the observations cannot be read"
+elif [ "$case" = frozen-pod ]; then
   freezes
   wrong=$(judge_frozen "$what" "$dir/run.json") || unknown "the observations cannot be read"
 elif [ "$case" = hung-call ]; then

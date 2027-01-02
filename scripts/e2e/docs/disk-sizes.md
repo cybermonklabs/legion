@@ -12,7 +12,8 @@ The script reads the size of the disk before it writes, and exits 2 where it is 
 For the control, build the daemon and the launcher with `scripts/e2e/controls/disk-sizes/no-path-limit.patch`, which measures the paths in the order of their names without a limit for each.
 The run must then fail.
 
-The run puts a file in each of the four paths that hold what a sweep can free, eight more paths, and one path with `DISK_SIZES_DIRS` directories (1000000 by default) of 20 links each, whose name comes first.
+The run puts a file in each of the four paths that hold what a sweep can free, eight more paths, and one path with `DISK_SIZES_DIRS` directories (1000000 by default) of `DISK_SIZES_LINKS` links each (20 by default), whose name comes first.
+Each thousand of those directories link to one file, and ext4 gives a file at most 65000 links, so `DISK_SIZES_LINKS` is at most 65.
 It then fills the disk to `DISK_SIZES_PERCENT` percent (92 by default), which must be above the project's `high_percent`, and waits for the first report whose sizes were measured after that.
 Each of the four paths must show at least the bytes that the run put there and must not be cut short.
 The large path must be cut short, with the bytes counted until then, and each of the other eight must have its size or be cut short.
