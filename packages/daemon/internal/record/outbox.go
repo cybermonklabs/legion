@@ -282,6 +282,7 @@ type OutboxRow struct {
 	FirstPublishErr error
 	// FirstAttemptAt is when the outbox first took the row to run it (claimRowSQL), nil until then.
 	FirstAttemptAt *time.Time
+	PublishNonce   string
 }
 
 // FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role

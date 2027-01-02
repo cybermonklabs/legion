@@ -1300,13 +1300,14 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 // outbox has no first_reading, which the kept and the restored rows have as null.
 const v34OutboxSnapshot = `jsonb_build_object('row', jsonb_strip_nulls(jsonb_build_object('first_reading', to_jsonb(o)->'first_reading')) || (to_jsonb(o) - 'first_reading'), 'first_publish_is_sql_null', o.first_publish is null)::text`
 
-// joinedWayBack rolls back, newest first, the migrations that add outbox.first_attempt_at,
-// issues.resumed_goal_spec, step_starts.ended_at and outbox.first_reading, the later changes to retained task history,
+// joinedWayBack rolls back, newest first, the migrations that add outbox.publish_nonce,
+// outbox.first_attempt_at, issues.resumed_goal_spec, step_starts.ended_at and outbox.first_reading, the later changes to retained task history,
 // outbox send faults and refusal keys, and the two branch-removal migrations.
 // The live schema has retired write_mark, which a full rollback recreates with new
-// values. Compare the original and restored rows without it. The first-attempt migration puts
-// first_attempt_at on the two tables that keep the removed rows, null on each, and its way back
-// drops it from them and from outbox, so a kept row carries it as null and a restored row lacks it.
+// values. Compare the original and restored rows without it. The migrations of first_attempt_at and
+// publish_nonce put their column on the two tables that keep the removed rows, null on each, and
+// their ways back drop it from them and from outbox, so a kept row carries both as null and a
+// restored row lacks them.
 func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
 	t.Helper()
 	pool := st.Pool()
@@ -1320,7 +1321,7 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 		t.Fatalf("after the boot the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)
 	}
 	for id, whole := range queuedBeforeBoot {
-		want := textRows(t, pool, `select jsonb_set($1::jsonb, '{row,first_attempt_at}', 'null')::text`, whole)
+		want := textRows(t, pool, `select jsonb_set($1::jsonb, '{row}', $1::jsonb->'row' || '{"first_attempt_at":null,"publish_nonce":null}')::text`, whole)
 		if got := textRows(t, pool, `select `+v34OutboxSnapshot+` from daemon_task_writes_removed o
 			where id = $1::bigint and ($2::jsonb #>> '{row,kind}') = 'issue_branch'
 			union all
@@ -1330,6 +1331,7 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 		}
 	}
 	waysBack := []string{
+		"_outbox_publish_nonce.up.sql",
 		"_outbox_first_attempt.up.sql",
 		"_resumed_goal_spec.up.sql",
 		"_step_starts_ended_at.up.sql",

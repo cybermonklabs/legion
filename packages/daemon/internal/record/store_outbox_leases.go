@@ -25,9 +25,13 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	if leaseFor <= 0 {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: lease duration must be positive", id)
 	}
-	token, err := leaseToken()
+	token, err := randomHex(24)
 	if err != nil {
-		return OutboxRow{}, false, err
+		return OutboxRow{}, false, fmt.Errorf("mint the lease token of outbox row %d: %w", id, err)
+	}
+	nonce, err := randomHex(16)
+	if err != nil {
+		return OutboxRow{}, false, fmt.Errorf("mint the publish nonce of outbox row %d: %w", id, err)
 	}
 	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxLifecycle, id, lifecycleKindNames); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
@@ -35,7 +39,7 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxCatchUp, id, string(OutboxKindNotice)); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
-	row, err := scanOutbox(tx.QueryRow(ctx, string(claimRowSQL), outboxDueArgs(now, id, token, now.Add(leaseFor))...))
+	row, err := scanOutbox(tx.QueryRow(ctx, string(claimRowSQL), outboxDueArgs(now, id, token, now.Add(leaseFor), noncedKindNames, nonce)...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil
 	}
@@ -659,10 +663,10 @@ func (s *Postgres) RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token 
 	return true, nil
 }
 
-func leaseToken() (string, error) {
-	var raw [24]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", fmt.Errorf("mint outbox lease token: %w", err)
+func randomHex(bytes int) (string, error) {
+	raw := make([]byte, bytes)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
 	}
-	return hex.EncodeToString(raw[:]), nil
+	return hex.EncodeToString(raw), nil
 }
