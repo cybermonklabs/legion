@@ -484,13 +484,13 @@ class Seen:
     def takes_reads(self, found: Iterable[tuple[str, _Look, list[int]]]) -> None:
         """What the table had, as `read` puts it down where nothing was told of the path before: how
         the file looked, and the places in the code that read it."""
-        for path, look, places in found:
+        for path, look, read_from in found:
             self.reads[path] = None
             self.looks[path] = {look: None}
             if not path.startswith(_places.root):
                 self.dated[path] = look[3]
             if not _places.is_installed(path + "/"):
-                _kept.is_asked_from(places, path)
+                _kept.is_asked_from(read_from, path)
 
     def _knows_places(self, path: str) -> None:
         """The next file that is read from where this one was goes into the table."""
