@@ -1501,6 +1501,7 @@ export function ProofDocument({
       <UnsentEditsLine
         artifactId={artifact.id}
         busy={busy}
+        connection={connection}
         hasConnectionDot={hasConnectionDot}
         pending={pending}
         refused={refusedEdits}

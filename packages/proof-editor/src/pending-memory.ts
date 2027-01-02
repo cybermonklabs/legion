@@ -235,6 +235,10 @@ export function memoryPendingEdits(
         .filter((row) => restorable(row, deleteCount))
         .map(restored);
     },
+    async parkedOf(keys) {
+      const parked = readable().filter(rowParks);
+      return keys.filter((key) => parked.some((row) => sameKey(row, key))).length;
+    },
     drop(keys) {
       forgetMemoryRows(artifactId, (row) => keys.some((key) => sameKey(row, key)));
       return changed();

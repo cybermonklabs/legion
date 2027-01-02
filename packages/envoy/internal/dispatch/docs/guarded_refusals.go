@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,42 +22,167 @@ type refusalDecision struct {
 	rest     []guardedRange
 	waits    map[crdt.ID][]guardedRange
 	applied  crdt.StateVector
+	repeats  []guardedRange
+	sender   *schemaAdmission
 }
 
-func (d refusalDecision) refused(messages []waitingMessage, landed crdt.StateVector) map[crdt.ClientID]uint64 {
-	from := refusedClocks(firstClocks(rangesFrom(d.rest, landed)))
+type editClock struct {
+	clock uint64
+	edit  int
+}
+
+func itemsBesideWaiting(repeats []guardedRange, holds crdt.StateVector, waiting [][]guardedRange) []crdt.ID {
+	kept := make(crdt.StateVector, len(holds))
+	maps.Copy(kept, holds)
+	refusedFrom := func(client crdt.ClientID) uint64 {
+		at := firstReaching(repeats, guardedRange{client: client, clock: kept[client]})
+		if at == len(repeats) || repeats[at].client != client {
+			return math.MaxUint64
+		}
+		return max(repeats[at].clock, kept[client])
+	}
+	starts := make(map[crdt.ClientID][]editClock)
+	var undecided []int
+	for edit, ranges := range waiting {
+		if _, whole := rangesIn(repeats, ranges); !whole {
+			undecided = append(undecided, edit)
+			continue
+		}
+		for _, span := range ranges {
+			starts[span.client] = append(starts[span.client], editClock{clock: span.clock, edit: edit})
+		}
+	}
+	rise := func(client crdt.ClientID) {
+		from, left := refusedFrom(client), starts[client]
+		for len(left) > 0 && left[0].clock < from {
+			undecided = append(undecided, left[0].edit)
+			left = left[1:]
+		}
+		starts[client] = left
+	}
+	for client, of := range starts {
+		slices.SortFunc(of, func(a, b editClock) int { return cmp.Compare(a.clock, b.clock) })
+		rise(client)
+	}
+	decided := make([]bool, len(waiting))
+	for len(undecided) > 0 {
+		edit := undecided[len(undecided)-1]
+		undecided = undecided[:len(undecided)-1]
+		if decided[edit] {
+			continue
+		}
+		decided[edit] = true
+		if !slices.ContainsFunc(waiting[edit], func(span guardedRange) bool { return span.clock+span.length > refusedFrom(span.client) }) {
+			continue
+		}
+		for _, span := range waiting[edit] {
+			if end := span.clock + span.length; end > kept[span.client] {
+				kept[span.client] = end
+				rise(span.client)
+			}
+		}
+	}
+	return firstClocks(rangesFrom(repeats, kept))
+}
+
+func takesAPart(from map[crdt.ClientID]uint64, repeats, waiting []guardedRange) bool {
+	_, whole := rangesIn(repeats, waiting)
+	return anyRefused(from, waiting) && (!whole || slices.ContainsFunc(waiting, func(span guardedRange) bool {
+		clock, refused := from[span.client]
+		return !refused || span.clock < clock
+	}))
+}
+
+func fallenWith(from map[crdt.ClientID]uint64, edits [][]guardedRange, stands func(edit int) bool) (fallen []int) {
+	ends := make(map[crdt.ClientID][]editClock)
+	for edit, ranges := range edits {
+		for _, span := range ranges {
+			ends[span.client] = append(ends[span.client], editClock{clock: span.clock + span.length, edit: edit})
+		}
+	}
+	for _, of := range ends {
+		slices.SortFunc(of, func(a, b editClock) int { return cmp.Compare(b.clock, a.clock) })
+	}
+	decided := make([]bool, len(edits))
+	lowered := slices.Collect(maps.Keys(from))
+	for len(lowered) > 0 {
+		client := lowered[len(lowered)-1]
+		lowered = lowered[:len(lowered)-1]
+		for len(ends[client]) > 0 && ends[client][0].clock > from[client] {
+			edit := ends[client][0].edit
+			ends[client] = ends[client][1:]
+			if decided[edit] {
+				continue
+			}
+			decided[edit] = true
+			if stands(edit) {
+				continue
+			}
+			fallen = append(fallen, edit)
+			for _, id := range firstClocks(edits[edit]) {
+				if before, refused := from[id.Client]; !refused || id.Clock < before {
+					from[id.Client] = id.Clock
+					lowered = append(lowered, id.Client)
+				}
+			}
+		}
+	}
+	return fallen
+}
+
+func inOrder(items []crdt.ID) []crdt.ID {
+	return slices.SortedFunc(slices.Values(items), compareIDs)
+}
+
+func compareIDs(a, b crdt.ID) int {
+	return cmp.Or(cmp.Compare(a.Client, b.Client), cmp.Compare(a.Clock, b.Clock))
+}
+
+func itemsWithin(ordered []crdt.ID, span guardedRange) []crdt.ID {
+	start, _ := slices.BinarySearchFunc(ordered, crdt.ID{Client: span.client, Clock: span.clock}, compareIDs)
+	end, _ := slices.BinarySearchFunc(ordered, crdt.ID{Client: span.client, Clock: span.clock + span.length}, compareIDs)
+	return ordered[start:end]
+}
+
+func holdsAny(ordered []crdt.ID, ranges []guardedRange) bool {
+	return slices.ContainsFunc(ranges, func(span guardedRange) bool { return len(itemsWithin(ordered, span)) > 0 })
+}
+
+func (d refusalDecision) refused(messages []waitingMessage, landed crdt.StateVector) (from map[crdt.ClientID]uint64, waiting []waitingMessage) {
+	from = refusedClocks(firstClocks(rangesFrom(d.rest, landed)))
+	edits, versions := make([][]guardedRange, len(messages)), make(map[int64][]guardedRange, len(messages))
+	for index, message := range messages {
+		edits[index], versions[message.version] = rangesFrom(message.ranges, d.applied), message.ranges
+	}
 	for _, item := range d.items {
 		left := []crdt.ID{item}
 		if waits, open := d.waits[item]; open {
 			left = firstClocks(rangesFrom(waits, landed))
 		} else if version, stored := d.stored[item]; stored {
-			left = nil
-			for _, message := range messages {
-				if message.version == version {
-					left = firstClocks(rangesAfter(message.ranges, item))
-				}
-			}
+			left = firstClocks(rangesAfter(versions[version], item))
 		}
 		lowerRefusedClocks(from, left)
 	}
-	for more := true; more; {
-		more = false
-		messages = slices.DeleteFunc(messages, func(message waitingMessage) bool {
-			left := rangesFrom(message.ranges, d.applied)
-			if !slices.Contains(d.versions, message.version) {
-				if !anyRefused(from, left) {
-					return false
-				}
-				if ids := idsForRanges(message.ranges); d.alone && !message.unfinished() && slices.ContainsFunc(d.items, ids.HasID) {
-					return false
-				}
-			}
-			lowerRefusedClocks(from, firstClocks(left))
-			more = true
-			return true
-		})
+	fell, given := make([]bool, len(messages)), slices.Sorted(slices.Values(d.versions))
+	for index, message := range messages {
+		if _, falls := slices.BinarySearch(given, message.version); falls {
+			fell[index] = true
+			lowerRefusedClocks(from, firstClocks(edits[index]))
+			edits[index] = nil
+		}
 	}
-	return from
+	items := inOrder(d.items)
+	for _, index := range fallenWith(from, edits, func(index int) bool {
+		return d.alone && !messages[index].unfinished() && holdsAny(items, messages[index].ranges)
+	}) {
+		fell[index] = true
+	}
+	for index, message := range messages {
+		if !fell[index] {
+			waiting = append(waiting, message)
+		}
+	}
+	return from, waiting
 }
 
 func rangesAfter(ranges []guardedRange, item crdt.ID) []guardedRange {
@@ -149,6 +275,9 @@ func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision r
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
 		return storedRefusal{}, err
 	}
+	if err := decision.sender.checkProject(ctx, tx, room, roomCursorFrom(ctx)); err != nil {
+		return storedRefusal{}, err
+	}
 	_, known, err := readRefusedSuffixes(ctx, tx, room)
 	if err != nil {
 		return storedRefusal{}, err
@@ -168,7 +297,15 @@ func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision r
 	if err != nil {
 		return storedRefusal{}, err
 	}
-	from := decision.refused(waiting, landedClocks(held))
+	from, left := decision.refused(waiting, landedClocks(held))
+	if decision.repeats != nil {
+		for _, message := range waiting {
+			if takesAPart(from, decision.repeats, rangesFrom(message.ranges, decision.applied)) {
+				return storedRefusal{}, fmt.Errorf("%w: room %s refuses a message that repeats a part of document update %d, which waits and which the room has not read",
+					ErrRoomBehindHead, room, message.version)
+			}
+		}
+	}
 	var won []crdt.ID
 	for _, client := range slices.Sorted(maps.Keys(from)) {
 		clock, why := max(from[client], heldClock(held, client)), withThem
@@ -195,7 +332,7 @@ func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision r
 				repeated = append(repeated, guardedRange{client: id.Client, length: end})
 			}
 		}
-		separate, err := repeatedGuardRewrites(ctx, tx, room, math.MaxInt64, waiting, repeated)
+		separate, err := repeatedGuardRewrites(ctx, tx, room, math.MaxInt64, left, repeated)
 		if err != nil {
 			return storedRefusal{}, err
 		}

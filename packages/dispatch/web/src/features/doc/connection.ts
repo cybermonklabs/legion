@@ -111,6 +111,10 @@ export function readOnlyNotice(pending: PendingState | undefined): string | unde
     : undefined;
 }
 
+export function unconfirmedNotice(pending: PendingState): string {
+  return `${savedEdits(pending.count)} saved in this browser, not confirmed by Dispatch yet.`;
+}
+
 function standingNotice(pending: ShownPending): string | undefined {
   if (pending.readOnly) {
     return readOnlyNotice(pending);
@@ -135,7 +139,7 @@ export function pendingNotice(
     (pending.count > 0 && (connection === "offline" || connection === "connecting")) ||
     (awaitsAcknowledgement(connection, pending) && acknowledgementLate)
   ) {
-    return `${savedEdits(pending.count)} saved in this browser, not confirmed by Dispatch yet.`;
+    return unconfirmedNotice(pending);
   }
   return refusal;
 }

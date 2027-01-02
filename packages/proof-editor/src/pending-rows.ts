@@ -82,6 +82,7 @@ export interface PendingEdits {
   clear(seq: number): Promise<void>;
   clearThrough(seq: number): Promise<void>;
   restoreRows(): Promise<readonly RestoredEdit[]>;
+  parkedOf(keys: readonly PendingKey[]): Promise<number>;
   drop(keys: readonly PendingKey[]): Promise<void>;
   replace(change: { park: readonly PendingKey[]; add: readonly NewPendingRow[] }): Promise<void>;
   park(keys: readonly PendingKey[]): Promise<void>;

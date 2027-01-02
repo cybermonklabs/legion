@@ -30,7 +30,7 @@ import {
   pressClearanceAbove,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { SCHEMA_REFUSAL_DELAYS_MS } from "../doc/connection";
+import { refusalNotice, SCHEMA_REFUSAL_DELAYS_MS } from "../doc/connection";
 import { DispatchBusy } from "../doc/DispatchBusy";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "../doc/schema";
@@ -301,6 +301,7 @@ function useCurrentDocument({
   applied: () => void;
   busy: boolean;
   current: DocumentConnection["doc"] | undefined;
+  refused: string | undefined;
   unopened: boolean;
 } {
   const runtime = useContext(DocumentRuntime);
@@ -309,6 +310,7 @@ function useCurrentDocument({
   const [sending, setSending] = useState(false);
   const [opened, setOpened] = useState(0);
   const [unopened, setUnopened] = useState(false);
+  const [refused, setRefused] = useState<{ artifactId: string; notice: string | undefined }>();
   const [busy, setBusy] = useState(false);
   const writerDocument = useRef(document);
   writerDocument.current = document;
@@ -373,7 +375,8 @@ function useCurrentDocument({
             if (stopped) return;
             writable = false;
             show();
-            void outcome.then(() => {
+            void outcome.then((refusal) => {
+              setRefused({ artifactId, notice: refusalNotice(refusal) });
               if (!stopped) void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
             });
           },
@@ -416,11 +419,13 @@ function useCurrentDocument({
   }, [artifactId, deleteCount, login, opened, opens, queryClient, runtime]);
   return {
     applied: () => {
+      setRefused(undefined);
       setSending(true);
       setOpened((count) => count + 1);
     },
     busy,
     current,
+    refused: refused?.artifactId === artifactId ? refused.notice : undefined,
     unopened,
   };
 }
@@ -487,7 +492,7 @@ export function KeptEditsPanel({
         : { kind: answerKind };
     return keptGroups(rows, said, waitingReadOnly);
   }, [rows, answerKind, answerDeleteCount, waitingReadOnly]);
-  const { applied, busy, current, unopened } = useCurrentDocument({
+  const { applied, busy, current, refused, unopened } = useCurrentDocument({
     artifactId,
     deleteCount: answerDeleteCount,
     document: recorded,
@@ -512,9 +517,16 @@ export function KeptEditsPanel({
     }));
   }, [transport.data, groups, current, documentRevision]);
   const failure = readFailure(kept);
+  const refusal =
+    refused === undefined ? null : (
+      <p className={dangerText} role="status">
+        {refused}
+      </p>
+    );
   if (grouped.length === 0) {
     return (
       <>
+        {refusal}
         {busy ? <DispatchBusy /> : null}
         {failure}
       </>
@@ -540,6 +552,7 @@ export function KeptEditsPanel({
   return (
     <section aria-label="Unsent edits" className="space-y-4 text-sm" data-testid="kept-edits">
       <p className={textSecondaryOnSurface}>{name}</p>
+      {refusal}
       {busy ? <DispatchBusy /> : null}
       {failure}
       {unopened ? (

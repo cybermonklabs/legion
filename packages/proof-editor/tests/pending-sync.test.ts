@@ -2496,6 +2496,23 @@ test("a page that restores another tab's refused row sends it once, parks it at 
   );
 });
 
+test("an edit that another tab sent too, and set apart at its refusal, counts as kept in the tab that made it", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  await admit(page.sync, false);
+  const refusedAt = Y.getState(page.doc.store, page.doc.clientID);
+  changeOf(page.doc, (doc) => appendParagraph(doc, "refused"));
+  await eventually("the row of the edit", async () =>
+    expect(await rowsOf(artifact)).toHaveLength(1)
+  );
+  const other = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  await admit(other.sync, false);
+  expect(await refuse(other.sync, [[page.doc.clientID, refusedAt]])).toEqual(outcome(1));
+
+  expect(await refuse(page.sync, [[page.doc.clientID, refusedAt]])).toEqual(outcome(1));
+});
+
 test("a page with no IndexedDB keeps its rows in memory through a refusal: the next admission sends the independent row and nothing of the refused row or the row after it", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);

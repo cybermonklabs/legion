@@ -185,6 +185,9 @@ func (instance *roomInstance) notePeer(origin any, admission *schemaAdmission) {
 }
 
 func (instance *roomInstance) senderAdmission(origin any) *schemaAdmission {
+	if instance == nil {
+		return nil
+	}
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
 	return instance.delivery.peers[origin]

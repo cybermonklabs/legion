@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -18,6 +19,7 @@ import (
 type refusalWrite struct {
 	instance *roomInstance
 	clients  map[crdt.ClientID]uint64
+	earlier  []*refusalWrite
 	ended    chan struct{}
 }
 
@@ -26,12 +28,34 @@ func (instance *roomInstance) beginRefusal(items []crdt.ID) *refusalWrite {
 	if instance != nil {
 		instance.refusingMu.Lock()
 		defer instance.refusingMu.Unlock()
+		write.earlier = slices.Clone(instance.refusing)
 		instance.refusing = append(instance.refusing, write)
 	}
 	return write
 }
 
+func awaitWrites(writes []*refusalWrite, pairs [][2]uint64) {
+	for _, write := range writes {
+		if slices.ContainsFunc(pairs, func(pair [2]uint64) bool {
+			_, refuses := write.clients[crdt.ClientID(pair[0])]
+			return refuses
+		}) {
+			<-write.ended
+		}
+	}
+}
+
+func (write *refusalWrite) awaitCause(cause error) error {
+	var again *refusedSuffixError
+	if !errors.As(cause, &again) {
+		return nil
+	}
+	awaitWrites(write.earlier, again.pairs)
+	return write.instance.deliveryFailure()
+}
+
 func (write *refusalWrite) end() {
+	write.earlier = nil
 	if instance := write.instance; instance != nil {
 		instance.refusingMu.Lock()
 		instance.refusing = slices.DeleteFunc(instance.refusing, func(other *refusalWrite) bool { return other == write })
@@ -47,14 +71,7 @@ func (instance *roomInstance) awaitRefusals(pairs [][2]uint64) error {
 	instance.refusingMu.Lock()
 	writes := slices.Clone(instance.refusing)
 	instance.refusingMu.Unlock()
-	for _, write := range writes {
-		if slices.ContainsFunc(pairs, func(pair [2]uint64) bool {
-			_, refuses := write.clients[crdt.ClientID(pair[0])]
-			return refuses
-		}) {
-			<-write.ended
-		}
-	}
+	awaitWrites(writes, pairs)
 	return instance.deliveryFailure()
 }
 
@@ -77,9 +94,20 @@ func (s *Service) storeRefusal(room string, write *refusalWrite, decision refusa
 	}
 	go func() {
 		defer s.refusals.Done()
+		if err := write.awaitCause(decision.cause); err != nil {
+			s.log().Info("dispatch: stored no refusal that follows from one that was not stored", "room", room, "error", LoggedFault(err))
+			write.end()
+			done <- err
+			s.serviceSeams.runAfterGuardedRefusal(room, nil, err)
+			return
+		}
 		s.serviceSeams.runBeforeGuardedRefusal(room, decision.items)
 		stored, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, decision)
-		if err != nil {
+		switch {
+		case errors.Is(err, errSocketProjectAccess):
+			s.closeRefusedAppend(room, write.instance, appendCloseAccess, err, time.Time{})
+			s.log().Info("dispatch: stored no refusal for a page that no longer has the document's project", "room", room, "error", LoggedFault(err))
+		case err != nil:
 			s.failRefusal(room, write.instance, err)
 			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
 		}

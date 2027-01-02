@@ -162,7 +162,7 @@ func (r *roomRendering) judgeArrival(view *crdt.ApplyView) error {
 		if !inserted.overflows() &&
 			(inserted.shown == 0 ||
 				before < pmdoc.MaxDocumentBytes+typingHeadroomBytes && inserted.shown <= maxTypedInsertBytes ||
-				r.textAfter(view, nil) <= max(pmdoc.MaxDocumentBytes, before)) {
+				r.textFits(view, nil, 0)) {
 			return nil
 		}
 	}
@@ -321,7 +321,7 @@ func (r *roomRendering) judgeMessage(view *crdt.ApplyView, ids *crdt.IDSet, mess
 	if !size.overflows() &&
 		(size.visible == 0 || text+int64(measured.visible) <= pmdoc.MaxDocumentBytes ||
 			size.visible <= maxTypedInsertBytes && prior < pmdoc.MaxDocumentBytes+typingHeadroomBytes ||
-			int64(r.textAfter(view, landing.gone)-landing.withheld) <= max(pmdoc.MaxDocumentBytes, prior)) {
+			r.textFits(view, landing, text-prior)) {
 		r.acceptLanding(messages, landing)
 		return nil
 	}
