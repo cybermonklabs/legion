@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -317,4 +318,47 @@ func (l *PG) OpenLaunchTickets(ctx context.Context, sid uuid.UUID, executorID st
 		return nil, fmt.Errorf("sessionlog: read the open launch rights of %s/%s in %s: %w", executorID, incarnation, sid, err)
 	}
 	return open, nil
+}
+
+// LaunchRight is the log's row for one attempt's launch right, with the epoch of its reservation.
+type LaunchRight struct {
+	AttemptID    uuid.UUID
+	ExecutorID   string
+	Incarnation  uuid.UUID
+	Generation   int64
+	LauncherID   uuid.UUID
+	Kind         string // "call", "reaper" or "helper"
+	CallID       string
+	State        string // "reserved", "consumed" or "closed"
+	ClosedReason string // the row's closed_reason verbatim; "" unless State is "closed"
+	Seq          int64  // seq of the right's launch_reserved event (launch_tickets.seq)
+	Epoch        int64  // epoch of that launch_reserved event (events.epoch at that seq)
+}
+
+// LaunchRight reads one attempt's right in session sid, in one read-committed read.
+// It returns ErrNoTicket when the session holds no right for the attempt.
+//
+// A closed right is never reopened: a close and an adoption move only a consumed right to closed,
+// and a fence, a drain, a revocation and a not_started end update only rights that are not closed.
+// So a closed row read once stays as it was read.
+func (l *PG) LaunchRight(ctx context.Context, sid, attempt uuid.UUID) (LaunchRight, error) {
+	var right LaunchRight
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		right = LaunchRight{}
+		return tx.QueryRow(ctx, pg.Read(`select t.attempt_id, t.executor_id, t.incarnation, t.generation,
+				t.launcher_id, t.launch_kind, coalesce(t.call_id, ''), t.state, coalesce(t.closed_reason, ''),
+				t.seq, coalesce(ev.epoch, 0)
+			from public.launch_tickets t
+			left join public.events ev on ev.session_id = t.session_id and ev.seq = t.seq
+			where t.session_id = $1 and t.attempt_id = $2`, sid, attempt)).Scan(&right.AttemptID, &right.ExecutorID,
+			&right.Incarnation, &right.Generation, &right.LauncherID, &right.Kind, &right.CallID, &right.State,
+			&right.ClosedReason, &right.Seq, &right.Epoch)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return LaunchRight{}, fmt.Errorf("sessionlog: session %s holds no launch right for attempt %s: %w", sid, attempt, ErrNoTicket)
+	}
+	if err != nil {
+		return LaunchRight{}, fmt.Errorf("sessionlog: read the launch right %s in %s: %w", attempt, sid, err)
+	}
+	return right, nil
 }

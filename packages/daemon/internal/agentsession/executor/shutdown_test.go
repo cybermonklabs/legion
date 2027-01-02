@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -104,8 +105,16 @@ func TestAStopCompletesOnTheEvidenceTheExecutorAppends(t *testing.T) {
 		})
 
 		r.run("one", `true`)
-		if res := r.result("one"); res.Status != event.StatusOK {
-			t.Fatalf("the tool did not run: %+v", res)
+		testwait.Eventually(t, "the tool of call one to exit", func() bool {
+			rec, err := toolwrap.ReadRecord(recordPath(r.dir, r.sid, "one"))
+			return err == nil && rec != nil && rec.State == toolwrap.StateExited
+		})
+		// The follower holds the result while the right is open, trying the handoff again.
+		if testwait.Holds(time.Second, testwait.Poll, func() bool {
+			_, _, ok := r.log.result(t, r.sid, "one")
+			return ok
+		}) {
+			t.Fatal("the result of call one was sent while its right was still open")
 		}
 		incarnation, err := uuid.Parse(r.e.incarnation)
 		if err != nil {
@@ -124,9 +133,7 @@ func TestAStopCompletesOnTheEvidenceTheExecutorAppends(t *testing.T) {
 		if state := openTicketState(t, r, incarnation, attempt); state != "consumed" {
 			t.Fatalf("the log holds call one's right %s as %q; want it consumed after its handoff was refused", attempt, state)
 		}
-		if kept := keptCloses(r); kept != 1 {
-			t.Fatalf("the executor keeps %d closes for the session after its handoff was refused; want 1", kept)
-		}
+		testwait.Eventually(t, "the follower to try the refused handoff again", func() bool { return refused.Load() >= 2 })
 
 		request := r.requestStop(t)
 		// The hold: the right is open and no evidence is written, so the log refuses the stop.
@@ -145,8 +152,9 @@ func TestAStopCompletesOnTheEvidenceTheExecutorAppends(t *testing.T) {
 		if err != nil {
 			t.Fatalf("EndProcesses: %v", err)
 		}
-		if refused.Load() < 2 {
-			t.Fatal("EndProcesses reported on the incarnation without trying its kept close again")
+		// The follower's settle reads the right closed by the discharge and sends the result.
+		if res := r.result("one"); res.Status != event.StatusOK {
+			t.Fatalf("the tool's result after the discharge is %+v; want its normal result", res)
 		}
 		if len(outcomes) != 1 || outcomes[0].Incarnation != incarnation || outcomes[0].Status != command.OutcomeEnded {
 			t.Fatalf("EndProcesses answered %+v; want incarnation %s ended on its evidence", outcomes, incarnation)

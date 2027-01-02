@@ -494,6 +494,10 @@ func (l *execLog) OpenLaunchTickets(ctx context.Context, sid uuid.UUID, executor
 	return l.log.OpenLaunchTickets(ctx, sid, executorID, incarnation)
 }
 
+func (l *execLog) LaunchRight(ctx context.Context, sid, attempt uuid.UUID) (sessionlog.LaunchRight, error) {
+	return l.log.LaunchRight(ctx, sid, attempt)
+}
+
 // The stop path goes to the executor's own login too, unanswered by the wrapper: a pending stop,
 // a drain challenge and each evidence row are the log's to accept or refuse.
 func (l *execLog) StopStatus(ctx context.Context, sid uuid.UUID) (sessionlog.StopStatus, error) {

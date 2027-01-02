@@ -5,6 +5,8 @@ package executor
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"math"
 	"slices"
 	"sync"
@@ -33,6 +35,9 @@ type pgLog struct {
 	// afterConsume, when set, runs after the log granted a launch right and before the consume
 	// returns, so a test can hold a consumer paused past its consume and before its fork.
 	afterConsume func(attempt uuid.UUID)
+	// beforeResult, when set, runs before any tool_result reaches the log, through either result
+	// door, so a test can read the call's launch right as it stood when its result was sent.
+	beforeResult func(sid uuid.UUID, call string)
 	// adopted is every adoption close the log took, by attempt, with its reason.
 	adopted map[uuid.UUID]string
 }
@@ -108,11 +113,55 @@ func (p *pgLog) setFailClose(hook func(reason, detail string) error) {
 	p.failClose = hook
 }
 
+// errLostAfterCommit, answered by the failClose hook, makes the close commit in the log and then
+// lose its answer: the call waits out its context, closeTimeout in tryClose, and answers that
+// context's error. It is a handoff slower than closeTimeout whose commit the caller never hears of.
+var errLostAfterCommit = errors.New("test: commit the close, then lose its answer past its deadline")
+
 func (p *pgLog) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error {
-	if err := p.closeRefused("handoff", detail); err != nil {
+	err := p.closeRefused("handoff", detail)
+	if errors.Is(err, errLostAfterCommit) {
+		if err := p.PG.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if err != nil {
 		return err
 	}
 	return p.PG.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child)
+}
+
+// resultSent runs the beforeResult hook for each tool_result among evs.
+func (p *pgLog) resultSent(sid uuid.UUID, evs []event.Event) {
+	p.mu.Lock()
+	hook := p.beforeResult
+	p.mu.Unlock()
+	if hook == nil {
+		return
+	}
+	for _, ev := range evs {
+		if ev.Kind != event.KindToolResult {
+			continue
+		}
+		var res event.ToolResult
+		if err := json.Unmarshal(ev.Body, &res); err == nil {
+			hook(sid, res.CallID)
+		}
+	}
+}
+
+// setBeforeResult sets or clears the beforeResult hook.
+func (p *pgLog) setBeforeResult(hook func(sid uuid.UUID, call string)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.beforeResult = hook
+}
+
+func (p *pgLog) AppendFileResult(ctx context.Context, sid uuid.UUID, ev event.Event) (int64, error) {
+	p.resultSent(sid, []event.Event{ev})
+	return p.PG.AppendFileResult(ctx, sid, ev)
 }
 
 func (p *pgLog) AbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, proof string) error {
@@ -151,6 +200,7 @@ func (p *pgLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...ev
 }
 
 func (p *pgLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error) {
+	p.resultSent(sid, evs)
 	seqs, err := p.PG.AppendResult(ctx, sid, evs...)
 	if err == nil {
 		kinds := make([]event.Kind, len(evs))

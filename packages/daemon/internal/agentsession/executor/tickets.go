@@ -66,6 +66,26 @@ func (t *ticketCloses) take(session uuid.UUID) []ticketClose {
 	return owed
 }
 
+// takeAttempt takes the one kept close of an attempt, so no other caller tries it while the
+// caller holds it. The caller keeps it again when it cannot close it.
+func (t *ticketCloses) takeAttempt(session, attempt uuid.UUID) (ticketClose, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	owed := t.pending[session]
+	for i, c := range owed {
+		if c.attempt == attempt {
+			owed = append(owed[:i:i], owed[i+1:]...)
+			if len(owed) == 0 {
+				delete(t.pending, session)
+			} else {
+				t.pending[session] = owed
+			}
+			return c, true
+		}
+	}
+	return ticketClose{}, false
+}
+
 // closeLaunch closes one launch right now, and keeps the close to try again when the log or the
 // reaper cannot take it yet.
 func (e *Executor) closeLaunch(ctx context.Context, c ticketClose) {
@@ -154,6 +174,11 @@ func (e *Executor) tryClose(ctx context.Context, c ticketClose) error {
 	}
 	if c.child != nil {
 		return e.cfg.Log.HandoffLaunchTicket(ctx, c.session, reporter, c.attempt, c.launcher, c.what, forkerOf(*c.child))
+	}
+	if c.gen == nil || c.gen.launcher == nil {
+		// A close rebuilt from the log's row after this executor gave up the generation has no
+		// reaper to ask. Nothing that reaper recorded can be read, so the right stays open.
+		return fmt.Errorf("executor: no reaper of the generation of %s (attempt %s) is held here, so the launch cannot be closed against its record", c.what, c.attempt)
 	}
 	if c.refused != nil && !errors.Is(c.refused, reaper.ErrStarted) {
 		proof, err := noForkProof(c.gen.launcher, c.attempt, c.what+" was refused before any clone: "+c.refused.Error())

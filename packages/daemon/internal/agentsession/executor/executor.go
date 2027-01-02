@@ -102,6 +102,9 @@ type Log interface {
 	// OpenLaunchTickets lists an incarnation's rights the log does not hold as closed. Any one
 	// of them keeps that incarnation's evidence owed.
 	OpenLaunchTickets(ctx context.Context, sid uuid.UUID, executorID string, incarnation uuid.UUID) ([]sessionlog.OpenTicket, error)
+	// LaunchRight reads one attempt's right in the session, open or closed, with the epoch of its
+	// reservation. It answers sessionlog.ErrNoTicket when the session holds no right for it.
+	LaunchRight(ctx context.Context, sid, attempt uuid.UUID) (sessionlog.LaunchRight, error)
 	// StopStatus reads the session's pending stop and what still owes evidence for it.
 	StopStatus(ctx context.Context, sid uuid.UUID) (sessionlog.StopStatus, error)
 	// ConfirmDrained issues the challenge a trusted observer must hold before it reads
@@ -185,6 +188,10 @@ type Executor struct {
 	namespaced      bool
 	namespaceNotice string
 	told            map[uuid.UUID]struct{}
+
+	// skipResultSettle is set by tests only. It is the control for settleBeforeResult: a follower
+	// that sends its result without settling the call's launch right first.
+	skipResultSettle bool
 
 	directoryFallback sync.Once
 
