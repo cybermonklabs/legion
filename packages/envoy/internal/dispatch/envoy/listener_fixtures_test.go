@@ -107,6 +107,14 @@ func clientRequests(t *testing.T) map[string]listenerRequest {
 				DirectSend: &listenerwire.DirectSend{MessageID: frameMessage, Attempt: 1}, ControllerDelivery: contracts.ControllerDeliveryDeliberate})
 			return err
 		},
+		"a Search send": func() error {
+			_, err := client.Send(t.Context(), searchSendInput(t, true))
+			return err
+		},
+		"a Search send from a Dispatch whose gate is off": func() error {
+			_, err := client.Send(t.Context(), searchSendInput(t, false))
+			return err
+		},
 	} {
 		if err := call(); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -114,6 +122,37 @@ func clientRequests(t *testing.T) map[string]listenerRequest {
 		requests[name] = testwait.Receive(t, "the listener to receive the client's request for "+name, made)
 	}
 	return requests
+}
+
+const searchCapture = "A Search capture for the session"
+
+func searchSendInput(t *testing.T, guarded bool) SendInput {
+	t.Helper()
+	frame := frameJSON(t, struct {
+		Event    model.Event `json:"event"`
+		Delivery any         `json:"delivery"`
+	}{frameAPIEvent("PUB-1", "message.created", frameMessagePayload("PUB-1", searchCapture, "session:"+requestTarget)), map[string]any{"attempt": 1, "mode": "aside"}})
+	return SendInput{TargetSession: requestTarget, Message: searchCapture, Payload: json.RawMessage(frame),
+		IdempotencyKey: frameMessage + ":search", ExpectsReply: contracts.ExpectsReplyOptional,
+		ControllerDelivery: contracts.ControllerDeliverySearch, GuardAutomaticDelivery: guarded}
+}
+
+func queuedCopyFrame(t *testing.T, input SendInput) string {
+	t.Helper()
+	item := contracts.AgentSendEnvelope(input.TargetSession, input.IdempotencyKey, input.EnvelopeMessage())
+	item.ControllerDelivery = input.ControllerDelivery
+	item.EventID, item.SourceEventID, item.TraceID, item.IssuedAt = "queued-event", "queued-source-event", "queued-trace", frameCreated.UnixMilli()
+	return frameJSON(t, item)
+}
+
+func queuedCopyFrames(t *testing.T) map[string]string {
+	t.Helper()
+	deliberate := searchSendInput(t, true)
+	deliberate.Message, deliberate.IdempotencyKey, deliberate.ControllerDelivery = "A deliberately addressed message", frameMessage+":aside", contracts.ControllerDeliveryDeliberate
+	return map[string]string{
+		"a Search copy Dispatch queues for a session no store holds":     queuedCopyFrame(t, searchSendInput(t, true)),
+		"a deliberate copy Dispatch queues for a session no store holds": queuedCopyFrame(t, deliberate),
+	}
 }
 
 type queuedMessage struct {
@@ -572,6 +611,17 @@ func listenerEvents(t *testing.T) map[string]string {
 	)
 	body := phrase + "\n\nThe rest of the post."
 	target := "session:" + frameSession
+	ttFeed := func(id int64, title string) string {
+		return frameJSON(t, model.Event{
+			ID: id, ProjectKey: new("TT"), Project: "TT", Seq: 1, Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor, Notify: true, CreatedAt: stored,
+			Payload: model.ControllerFeedEventPayload{
+				Project: "TT",
+				Write:   model.ControllerFeedWrite{EventType: "issue.created", EventID: 42, Actor: alice},
+				Changes: []model.ControllerFeedChange{{Kind: "created", Issue: "TT-1", Title: title}},
+				Text:    "Created TT-1: " + title,
+			},
+		})
+	}
 	return map[string]string{
 		"dead letter: a Dispatch message": frameJSON(t, model.Event{
 			ID: 41, IssueKey: new("CORE-12"), Type: "message.created", Actor: alice, Notify: true, CreatedAt: stored,
@@ -614,6 +664,19 @@ func listenerEvents(t *testing.T) map[string]string {
 			frameAPIEvent("PUB-1", "message.created", frameMessagePayload("PUB-1", "PUB's message", target))),
 		"a person's direct message, as the API's frame carries it": frameJSON(t,
 			frameAPIEvent("", "message.created", frameMessagePayload("", "Take this as my next turn.", target))),
+		"a controller feed of PRIV": frameJSON(t, model.Event{
+			ID: 41, Project: "PRIV", Seq: 1, Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor, Notify: true, CreatedAt: stored,
+			Payload: model.ControllerFeedEventPayload{
+				Project: "PRIV",
+				Write:   model.ControllerFeedWrite{EventType: "issue.created", EventID: 40, Actor: alice},
+				Changes: []model.ControllerFeedChange{{Kind: "created", Issue: "PRIV-41", Title: "Issue created"}},
+				Text:    "Issue created",
+			},
+		}),
+		"a controller feed of TT: Unread past broker retention":           ttFeed(41, "Unread past broker retention"),
+		"a controller feed of TT: Earlier unread feed":                    ttFeed(43, "Earlier unread feed"),
+		"a controller feed of TT: Later acknowledged feed":                ttFeed(44, "Later acknowledged feed"),
+		"a controller feed of TT: Feed ended without acceptance evidence": ttFeed(45, "Feed ended without acceptance evidence"),
 	}
 }
 
@@ -637,8 +700,10 @@ func queuedCopyMessage() queuedMessage {
 func TestTheListenersDispatchFramesAreWhatDispatchWrites(t *testing.T) {
 	t.Parallel()
 	types, payloads := listenerPayloads(t)
+	frames := edgeVerdictFrames(t)
+	maps.Copy(frames, queuedCopyFrames(t))
 	holdListenerFixture(t, listenerFramesFixture, listenerFrames{
-		Frames:        edgeVerdictFrames(t),
+		Frames:        frames,
 		Events:        listenerEvents(t),
 		QueuedMessage: queuedCopyMessage(),
 		Requests:      clientRequests(t),

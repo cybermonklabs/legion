@@ -1,0 +1,8 @@
+{
+  "status": 503,
+  "retry_after": "",
+  "body": {
+    "code": "controller_delivery_unavailable",
+    "error": "controller delivery authority is unavailable for search Dispatch event \"fixture-event\" to \"notifications.agent.ses_fixture_target\""
+  }
+}

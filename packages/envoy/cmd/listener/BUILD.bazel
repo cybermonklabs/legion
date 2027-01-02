@@ -1861,6 +1861,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/addressedtest",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/bus/controllerdeliverytest",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/config",
@@ -1888,12 +1889,10 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
-        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
-        "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -2591,9 +2590,14 @@ exports_files(
     [
         "testdata/dispatch-frames.json",
         "testdata/dispatch-role-sends.json",
+        "testdata/search-send-claimed-answer.json",
+        "testdata/search-send-gate-off-answer.json",
         "testdata/send-maybe-stored-answers.json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/envoy:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api/tests/delivery:__pkg__",
+        "//packages/envoy/internal/dispatch/envoy:__pkg__",
+    ],
 )
 
 # keep

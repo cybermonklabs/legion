@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/controllerdeliverytest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -315,9 +316,9 @@ func checkDeployedDispatchTargetedMessages(t *testing.T) {
 	info.Config.AllowAtomicPublish = true
 	_, err = js.UpdateStream(ctx, info.Config)
 	require.NoError(t, err)
-	gate := dispatchstore.NewControllerDeliveryGate(rig.database.Pool)
+	gate := controllerdeliverytest.New()
 	require.NoError(t, gate.Initialize(ctx, nil))
-	serveKeptControllerDelivery(t, reader, gate)
+	serveControllerAuthority(t, reader, gate)
 	registry, err := store.Open(t.Context(), reader.Conn, store.WithReplicas(1), store.WithControllerDeliveryClaims(reader))
 	require.NoError(t, err)
 	t.Cleanup(registry.StopWatch)

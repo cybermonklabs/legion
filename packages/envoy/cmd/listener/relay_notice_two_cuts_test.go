@@ -15,11 +15,10 @@ import (
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/controllerdeliverytest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -73,11 +72,11 @@ func crossedStored(subject string, data []byte) *natsgo.Msg {
 func serveCrossedEpoch(t *testing.T, relay *relayRig, session string) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	gate := controllerdeliverytest.New()
 	if err := gate.Initialize(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	serveKeptControllerDelivery(t, relay.harness.client, gate)
+	serveControllerAuthority(t, relay.harness.client, gate)
 	authority, err := bus.Connect([]string{relay.url})
 	if err != nil {
 		t.Fatal(err)
