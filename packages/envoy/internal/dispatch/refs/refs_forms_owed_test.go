@@ -328,6 +328,32 @@ func TestAVersionThatLeavesItsBlocksToTheBlockIndexStaysOwed(t *testing.T) {
 	}
 }
 
+func TestTheNextVersionRestoresALostEdgeOfABlockItKeeps(t *testing.T) {
+	t.Parallel()
+	tx := formsOwedFixture(t)
+	document, _ := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
+	parts := []part{{"b1", "paragraph", "See dispatch://CORE-2/plan."}}
+	edges, blockEdges := []string{"issue CORE-2"}, []string{"b1 issue CORE-2"}
+	holds := func(when string, blocks []string) {
+		t.Helper()
+		if got := edgesFrom(t, tx, "artifact", document); !slices.Equal(got, edges) {
+			t.Fatalf("the document's edges are %v %s, want %v", got, when, edges)
+		}
+		if got := blockEdgesOf(t, tx, "block_refs", "artifact_id", document); !slices.Equal(got, blocks) {
+			t.Fatalf("the document's blocks hold %v %s, want %v", got, when, blocks)
+		}
+	}
+	indexDocumentVersion(t, tx, document, 1, parts)
+	holds("after version 1", blockEdges)
+
+	execAll(t, tx, []any{document}, `delete from block_refs where artifact_id = $1::uuid`)
+	settleFormsQueue(t, tx)
+	holds("with the block's edge lost and nothing owed", nil)
+
+	indexDocumentVersion(t, tx, document, 2, parts)
+	holds("after version 2 wrote the same block", blockEdges)
+}
+
 func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 	t.Parallel()
 	tx := askPartFixture(t)
