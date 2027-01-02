@@ -309,14 +309,18 @@ func (s *Server) stopRefusalIn(
 ) (func(http.ResponseWriter), error) {
 	ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
 	if err != nil {
-		return nil, core.ViewerReadRefusal(err)
+		failed := core.ViewerReadRefusal(err)
+		return func(w http.ResponseWriter) { s.WriteHandlerError(w, r, failed) }, nil
 	}
 	if err := core.HeldMemberRefusal(ctx, viewer); err != nil {
 		return func(w http.ResponseWriter) { s.WriteHandlerError(w, r, err) }, nil
 	}
 	seen, err := s.SeesAgentIn(ctx, tx, sessionID, before)
-	if err != nil || seen {
-		return nil, err
+	if err != nil {
+		return func(w http.ResponseWriter) { s.WriteHandlerError(w, r, err) }, nil
+	}
+	if seen {
+		return nil, nil
 	}
 	return refuseUnseenStop(r), nil
 }
