@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -118,7 +119,9 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	webhook := "webhook-listener/example-webhook/*=" + webhookListenerAccount
 	broker := "broker-wake/-/*=system:serviceaccount:example-ns:broker"
 	otherBroker := "broker-wake/-/*=system:serviceaccount:example-ns:other-broker"
-	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook+" "+broker+" "+otherBroker, noIssuers)
+	const role = "arn:aws:iam::111122223333:role/envoy/example-listener"
+	task := "listener/example-task/*=" + role
+	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook+" "+broker+" "+otherBroker+" "+task, noIssuers)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
 		{Kind: NATSListener, MachineID: "dev-stack", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
@@ -128,6 +131,7 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 		{Kind: NATSWebhookListener, MachineID: "example-webhook", Account: inCluster(webhookListenerAccount), AllProjects: true, Text: webhook},
 		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:broker"), AllProjects: true, Text: broker},
 		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:other-broker"), AllProjects: true, Text: otherBroker},
+		{Kind: NATSListener, MachineID: "example-task", Account: identity.Account{Kind: aws.Kind, Address: role}, AllProjects: true, Text: task},
 	}, services)
 	none, err := ParseNATSServices("  ", noIssuers)
 	require.NoError(t, err)
@@ -590,6 +594,23 @@ func TestParseNATSServicesReadsTheRoleStorageKind(t *testing.T) {
 	} {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+func TestOnlyFanoutAndTheReadServiceTakeTheRoleOfTheirTasks(t *testing.T) {
+	const role = "arn:aws:iam::111122223333:role/example-service"
+	for entry, taken := range map[string]bool{
+		"fanout/-/*": true, "fanout-answer/-/*": true, "catchup-store/-/*": true, "catchup-answer/-/*": true,
+		"capture-read/-/*": false, "audit-read/-/*": false, "audit-drill/-/*": false, "audit-drill-control/-/*": false,
+		"connection-cut/-/*": false, "session-watch/-/*": false, "proof-frontier/-/EXAMPLE": false,
+	} {
+		services, err := ParseNATSServices(entry+"="+role, noIssuers)
+		if !taken {
+			require.ErrorContains(t, err, "must name a Kubernetes ServiceAccount", entry)
+			continue
+		}
+		require.NoError(t, err, entry)
+		require.Equal(t, identity.Account{Kind: aws.Kind, Address: role}, services[0].Account, entry)
 	}
 }
 

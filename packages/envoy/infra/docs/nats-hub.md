@@ -606,6 +606,12 @@ The broker does not start with a second entry of either kind, or with two entrie
 `fanout-answer` gets `natsgrant.FanoutAnswer()`, which hears `envoy.fanout.ask`, answers under `_INBOX_envoy._dispatch.fanout` and reaches no store.
 Each of the two logins ends at the latest ten minutes after the hub's request (`natsgrant.MailLoginLife`).
 
+On AWS, the account of fan-out is the role of its ECS tasks, and so is the account of the read service.
+Give each of the two services a role that ECS alone can take on and that no other task uses.
+The broker sees only the role's name, so it cannot check this.
+The role of an EC2 instance does not do, since every program on the machine has it.
+Neither does a role that a person or a CI job can assume.
+
 The provisioning Job that runs `envoy-infra topology apply` is admitted the same way, by its
 service identity: the broker's entry `topology/-/*=system:serviceaccount:<namespace>:<name>`
 answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
@@ -1139,8 +1145,8 @@ that is not offered to every session, or with session ids named and no offer.
 
 **The requests.** The operator's entry of `BROKER_NATS_SERVICES` may send them, and so may the entry
 of the tool that moves sessions, `session-move/-/*=<account>`, except where the table says otherwise.
-Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` or
-`BROKER_NATS_GOOGLE_AUDIENCE`.
+Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE`,
+`BROKER_NATS_GOOGLE_AUDIENCE` or `BROKER_NATS_AWS_AUDIENCE`.
 
 | Request | What it does |
 | --- | --- |

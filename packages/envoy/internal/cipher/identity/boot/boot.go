@@ -41,6 +41,7 @@ type entry struct {
 	parseServiceAccount func(setting, text, account string) (string, error)
 	accountForm         string
 	holdReader          bool
+	taskRole            bool
 	bindingSettings     []string
 	parseBindings       func(getenv func(string) string) (Bindings, error)
 	loadWithBindings    func(getenv func(string) string, bindings Bindings) (identity.ProviderConfig, error)
@@ -317,6 +318,12 @@ func IsPodKind(kind identity.Kind) bool {
 		}
 	}
 	return false
+}
+
+// IsTaskRoleKind says whether an account of kind can be the role of one service's tasks, which nothing
+// else can take on. The broker sees the role's name alone, so the operator sees to the rest.
+func IsTaskRoleKind(kind identity.Kind) bool {
+	return slices.ContainsFunc(entries, func(e entry) bool { return e.kind == kind && e.taskRole })
 }
 
 func IsHoldReaderKind(kind identity.Kind) bool {

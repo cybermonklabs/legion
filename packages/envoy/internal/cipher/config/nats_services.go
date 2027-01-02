@@ -71,14 +71,20 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
 
-func (kind NATSServiceKind) RequiresKubernetes() bool {
+// RefusesAccount says what an entry of kind has to name in place of an account of this identity kind,
+// and is empty for an account that it takes. The kinds here need an account that belongs to one program.
+func (kind NATSServiceKind) RefusesAccount(account identity.Kind) string {
 	switch kind {
-	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl,
-		NATSCatchupStore, NATSCatchupAnswer, NATSConnectionCut, NATSFanout, NATSFanoutAnswer, NATSSessionWatch:
-		return true
-	default:
-		return false
+	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut, NATSSessionWatch:
+		if !boot.IsPodKind(account) {
+			return "a Kubernetes ServiceAccount"
+		}
+	case NATSCatchupStore, NATSCatchupAnswer, NATSFanout, NATSFanoutAnswer:
+		if !boot.IsPodKind(account) && !boot.IsTaskRoleKind(account) {
+			return "a Kubernetes ServiceAccount or the AWS role of its tasks"
+		}
 	}
+	return ""
 }
 
 func onlyOne(kind NATSServiceKind) bool {
@@ -320,8 +326,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 	if err != nil {
 		return NATSService{}, err
 	}
-	if entry.Kind.RequiresKubernetes() && !boot.IsPodKind(parsed.Kind) {
-		return NATSService{}, fmt.Errorf("%s entry %q must name a Kubernetes ServiceAccount", NATSServicesVariable, text)
+	if takes := entry.Kind.RefusesAccount(parsed.Kind); takes != "" {
+		return NATSService{}, fmt.Errorf("%s entry %q must name %s", NATSServicesVariable, text, takes)
 	}
 	entry.Account = parsed
 	if entry.Issuers, err = identities.EntryIssuers(parsed, NATSServicesVariable, text, names); err != nil {
