@@ -2,10 +2,10 @@
  *  the list the broker kept; an expired machine login's record is the one the broker answers for
  *  its typed code */
 import { pressFaults } from "./design-audits";
-import type { FakePendingRequest } from "./fake-broker";
 import {
   expiredCredentialRequest,
   expiredMachineLogin,
+  type FakePendingRequest,
   setMachineLogins,
   setPendingCredentialRequests,
 } from "./fake-broker-helpers";

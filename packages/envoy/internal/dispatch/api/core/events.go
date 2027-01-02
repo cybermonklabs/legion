@@ -411,7 +411,7 @@ func (s *Server) fillEventPage(ctx context.Context, reads eventReads, who model.
 		if planViewer == nil {
 			planViewer = &viewer
 		}
-		if err := s.projectEventPage(ctx, events, viewer, *planViewer); err != nil {
+		if err := s.projectEventPage(ctx, events, viewer, *planViewer, s.EventSeesUnknownReplySource(ctx, viewer)); err != nil {
 			return err
 		}
 	}

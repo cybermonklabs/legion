@@ -6,6 +6,7 @@ go_library(
         "calls.go",
         "conversation.go",
         "ohmypi.go",
+        "saves.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -15,6 +16,7 @@ go_library(
         "//packages/daemon/internal/agentrun/rows",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/rolefile",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
         "//packages/envoy/legionacp",
@@ -29,6 +31,7 @@ go_test(
     srcs = [
         "calls_test.go",
         "ohmypi_test.go",
+        "saves_test.go",
     ],
     services = ["postgres"],
     deps = [

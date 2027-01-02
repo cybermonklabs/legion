@@ -15,12 +15,13 @@ import (
 
 // TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate counts the rows of every table with row security as the
 // tables' owner, whom no policy judges, and as each kind of login that reads or dumps the database. pg_dump
-// --enable-row-security leaves out the rows that a policy hides and names none of them.
+// --enable-row-security leaves out the rows that a policy hides and names none of them. The parsed trees of texts are not counted:
+// their table takes no row before a server has made a partition.
 func TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	tables := readNames(t, database.Pool, `select relname::text from pg_class where relnamespace = 'public'::regnamespace
-		and relkind in ('r', 'p') and relrowsecurity order by 1`)
+		and relkind in ('r', 'p') and relrowsecurity and relname <> all(array['text_trees', 'text_trees_legacy']) order by 1`)
 	for _, asked := range []string{"projects", "project_privacy_preparations"} {
 		if !slices.Contains(tables, asked) {
 			t.Fatalf("%s has no row security, so this test does not show that a read login finds a private project past it", asked)
