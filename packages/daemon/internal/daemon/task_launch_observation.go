@@ -134,6 +134,15 @@ func (w *workflowRuntime) noticeUnprovedTaskEnd(ctx context.Context, launch stor
 			storetext.FarSideError(cause.Error()))})
 }
 
+const owedStopNoticeAfter = 10 * time.Minute
+
+func (w *workflowRuntime) noticeTaskStartBehindStop(ctx context.Context, c supervise.Claim, launch store.SavedTaskLaunch, owed store.OwedStop) error {
+	return w.noticeTaskLaunchOnce(ctx, c.Issue, "task-start-behind-stop", fmt.Sprintf("%s/%d", launch.BindingID, owed.Row), record.Notice{Kind: "worker-died", Role: c.Role,
+		Reason: fmt.Sprintf("Task %s of %s, attempt %s, launch %d does not start yet: its worker has to be stopped first, and that stop has not gone through. "+
+			"Legion goes on trying, and the task starts once the stop is done. The stop: %s",
+			launch.Task, launch.Issue, launch.Attempt, launch.Launch, storetext.FarSideError(owed.String()))})
+}
+
 // deletePodToGoOn is the way out for a person when a pod does not prove the end of what ran in it.
 func deletePodToGoOn(loc *runtime.Locator) string {
 	if loc == nil || loc.Sandbox == nil {
