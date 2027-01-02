@@ -603,7 +603,12 @@ export function FolderTree({
     <Acts.Provider value={acts}>
       <TreeOf.Provider value={tree}>
         {/* biome-ignore lint/a11y/noStaticElementInteractions: Escape here ends the selection, as the list's own keys do, and Shift+F10 or the Menu key opens the focused row's menu */}
-        <div className="min-w-0 space-y-2" onKeyDown={onKeyDown} onKeyUp={onKeyUp} ref={box}>
+        <div
+          className="min-w-0 space-y-2 sm:pb-[var(--selection-bar-top,0px)]"
+          onKeyDown={onKeyDown}
+          onKeyUp={onKeyUp}
+          ref={box}
+        >
           <SelectionBar
             count={selection.size}
             label={FOLDER_WORDS.selection}
