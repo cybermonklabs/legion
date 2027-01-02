@@ -2,6 +2,7 @@ package store
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,7 +37,7 @@ func TestEachUnfinishedMeaningVectorsFillGoesOnByItself(t *testing.T) {
 			seedAVectorOfEachKind(t, ctx, db)
 			execFixture(t, ctx, db, "take every copy away", `truncate meaning_vectors`)
 			execFixture(t, ctx, db, "set the fill", `update meaning_vectors_fill set `+test.fill)
-			row := func() (at string, progress any) {
+			row := func() (at string, progress time.Time) {
 				t.Helper()
 				if err := db.Pool.QueryRow(ctx, `select kind || '|' || id || ', done ' || done || ', paused ' || paused, progress_at from meaning_vectors_fill`).Scan(&at, &progress); err != nil {
 					t.Fatal(err)
@@ -51,7 +52,7 @@ func TestEachUnfinishedMeaningVectorsFillGoesOnByItself(t *testing.T) {
 			if after != test.want {
 				t.Errorf("the fill stood at %q and now at %q, want %q", before, after, test.want)
 			}
-			if before == after && progress != progressAfter {
+			if before == after && !progress.Equal(progressAfter) {
 				t.Errorf("the migration set progress_at of the row it leaves from %v to %v", progress, progressAfter)
 			}
 			for range 20 {
