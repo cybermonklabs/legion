@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -222,6 +223,68 @@ func TestTaskCustodySurvivesRemovalOfTheIssueProjection(t *testing.T) {
 	if err != nil || len(issues) != 1 || issues[0] != saved.Issue {
 		t.Fatalf("read custody for the startup roster: %v, %v", issues, err)
 	}
+}
+
+func TestTheWorkOfATaskIsFoundByTheProcessesThatItsLaunchesHad(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	saves := func() {
+		t.Helper()
+		if _, err := st.PutClaim(ctx, worker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saves()
+	process := worker.Generation
+	launch := func(task string, bound bool) SavedTaskLaunch {
+		t.Helper()
+		take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt := uuid.NewString()
+		if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1}, take.TeamRun, worker.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bound {
+			if err := st.BindTaskProcess(ctx, saved, process); err != nil {
+				t.Fatal(err)
+			}
+			saved.ProcessGeneration = process
+		}
+		return saved
+	}
+	work := launch("work", true)
+	launch("beside", true)
+	launch("waits", false)
+	wants := func(when string, want []string, found []SavedTaskLaunch, err error) {
+		t.Helper()
+		var got []string
+		for _, one := range found {
+			got = append(got, one.Task)
+		}
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: the launches of the tasks %v, %v; want %v", when, got, err, want)
+		}
+	}
+	found, err := st.TaskLaunchesBeside(ctx, work)
+	wants("in the process of the task work", []string{"beside", "work"}, found, err)
+	worker.Generation++
+	saves()
+	found, err = st.UnstoppedTaskLaunches(ctx, worker.Issue, []string{"work", "waits"})
+	wants("with work that nobody stopped, after a start that bound no launch", []string{"work"}, found, err)
+	worker.SessionRun.StoppedGeneration = process
+	saves()
+	found, err = st.UnstoppedTaskLaunches(ctx, worker.Issue, []string{"work", "waits"})
+	wants("with work that nobody stopped, after the stop of the work of that process", nil, found, err)
 }
 
 func TestOutsideTaskLaunchKeepsSourceAndExecutingTeamSeparate(t *testing.T) {

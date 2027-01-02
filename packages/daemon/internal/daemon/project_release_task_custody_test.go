@@ -42,6 +42,7 @@ type projectReleaseCustodyFixture struct {
 	closeID atomic.Pointer[string]
 	closeAt time.Time
 	outage  bool
+	ran     supervise.SessionRun
 }
 
 func newProjectReleaseCustodyFixture(t *testing.T, withPod, outage bool) *projectReleaseCustodyFixture {
@@ -176,7 +177,7 @@ func (f *projectReleaseCustodyFixture) process(state supervise.ClaimState, saveL
 	}
 	const boot = "project-release-worker-boot"
 	c := supervise.Claim{Token: f.launch.Claim, Project: f.rig.project, Tree: custodyTestIssue,
-		Issue: custodyTestIssue, Role: claim.RoleImplementer, State: state, Generation: 1, BootTokenHash: supervise.HashBootToken(boot)}
+		Issue: custodyTestIssue, Role: claim.RoleImplementer, State: state, Generation: 1, BootTokenHash: supervise.HashBootToken(boot), SessionRun: f.ran}
 	loc, err := f.rig.rt.Spawn(ctx, runtime.SpawnSpec{Claim: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
 		Role: c.Role, Generation: c.Generation, BootToken: boot})
 	if err != nil {
@@ -274,6 +275,24 @@ func TestProjectReleaseClosesTaskBeforeItsOldLaunchCanReenter(t *testing.T) {
 	launches, err := f.store.TaskLaunches(t.Context(), custodyTestIssue, "build")
 	if err != nil || len(launches) != 1 || launches[0].BindingID != f.launch.BindingID || launches[0].EndedAt == nil {
 		t.Fatalf("saved launches after release = %+v, %v, want just the original ended binding", launches, err)
+	}
+}
+
+func TestAProjectReleaseKeepsTheTurnThatTheAgentOfATaskOwes(t *testing.T) {
+	t.Parallel()
+	f := newProjectReleaseCustodyFixture(t, false, false)
+	f.ran.OwedTurnGeneration = 1
+	c, _ := f.process(supervise.StateReady, true)
+	f.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	f.start()
+	f.result()
+	if !f.opened.Load() {
+		t.Fatal("UNKNOWN: the release did not open the task again, so the agent does not go on with it")
+	}
+	after, found, err := f.store.ReadClaim(t.Context(), c.Token)
+	if err != nil || !found || !after.SessionRun.OwesTurn() || after.SessionRun.StoppedGeneration != 0 {
+		t.Errorf("after the release the agent's claim is found %t, %v, owes its turn: %t, with the work stopped up to process %d; want it to owe the turn, and no stopped work",
+			found, err, after.SessionRun.OwesTurn(), after.SessionRun.StoppedGeneration)
 	}
 }
 
