@@ -731,7 +731,7 @@ func (r *StoreWriterRig) DocumentEdit() apitest.StoreWriter {
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			paragraph := r.fresh("A paragraph the lock steps edit adds, number")
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+r.Document+"/edits", map[string]any{
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/artifacts/"+r.Document+"/edits", map[string]any{
 					"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": paragraph + "."}},
 				}, "alice"), http.StatusOK)
 			}}

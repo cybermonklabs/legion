@@ -659,9 +659,13 @@ func (w *clearedAnchorWorld) ask(t *testing.T, quote string) model.Ask {
 	return created
 }
 
-func (w *clearedAnchorWorld) edit(t *testing.T, what string, ops ...map[string]any) {
+func (w *clearedAnchorWorld) edit(t *testing.T, what string, precondition map[string]string, ops ...map[string]any) {
 	t.Helper()
-	response := apitest.EditDocument(t, w.handler, w.spec, map[string]any{"ops": ops})
+	body := map[string]any{"ops": ops}
+	if precondition != nil {
+		body["precondition"] = precondition
+	}
+	response := apitest.EditDocument(t, w.handler, w.spec, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
@@ -669,7 +673,7 @@ func (w *clearedAnchorWorld) edit(t *testing.T, what string, ops ...map[string]a
 
 func (w *clearedAnchorWorld) deleteTheBlock(t *testing.T, id string) {
 	t.Helper()
-	w.edit(t, "delete the anchored block", map[string]any{"op": "delete", "block": id})
+	w.edit(t, "delete the anchored block", apitest.UploadBase(t, w.handler, w.spec), map[string]any{"op": "delete", "block": id})
 }
 
 func (w *clearedAnchorWorld) editBody(t *testing.T, id, body string) {
@@ -833,7 +837,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutAfterTheClear(t *testing.T) {
 
 		world.deleteTheBlock(t, held)
 		afterTheClear := world.cut(t)
-		world.edit(t, "write a callout under the deleted block's id",
+		world.edit(t, "write a callout under the deleted block's id", nil,
 			map[string]any{"op": "insert", "markdown": apitest.CalloutHolding(held, "beta"), "after": "end"})
 		afterTheInsert := world.cut(t)
 
@@ -999,7 +1003,7 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutBeforeTheClear(t *testing.T) {
 		world.orphanWithNoEvent(t, "comments", comment.ID)
 		afterTheOrphaning := world.cut(t)
 
-		world.edit(t, "edit the document elsewhere",
+		world.edit(t, "edit the document elsewhere", nil,
 			map[string]any{"op": "replace", "find": "Outro.", "with": "Outro, revised."})
 
 		world.requireOrphanedLeftOutAtTheCut(t, "at a cut between the orphaning and the restoration",

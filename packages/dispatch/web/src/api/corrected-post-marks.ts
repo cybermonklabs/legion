@@ -1,6 +1,7 @@
 import type {
   Actor,
   Artifact,
+  ArtifactVersionBlob,
   ArtifactVersionContent,
   AskThread,
   AskThreadPage,
@@ -94,7 +95,7 @@ export function renamedVersionInIssue(
 }
 
 export function renamedVersionRead(
-  read: ArtifactVersionContent,
+  read: ArtifactVersionContent | ArtifactVersionBlob,
   post: CorrectedPost,
   queryKey: QueryKey
 ): ArtifactVersionContent | undefined {

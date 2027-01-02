@@ -44,6 +44,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Otherwise the plugin of Oh My Pi receives: exactly one of the two does, so that no message is lost or comes twice.
   Codex has no plugin that receives, so the daemon refuses its start there, or waits for a pod of the newest worker image.
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
+  Codex gets no tool server for Envoy: it runs the command `envoy` in its shell, which finds the program in the same way.
 
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.

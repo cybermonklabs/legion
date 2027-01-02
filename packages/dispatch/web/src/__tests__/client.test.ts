@@ -1546,33 +1546,46 @@ test("a raw response refusal stalled before its first byte still settles at thir
   });
 });
 
-for (const attachment of [false, true]) {
-  test(`an artifact ${attachment ? "attachment" : "document"} stream keeps its null deadline while waiting for bytes`, async () => {
+for (const [name, read, answered] of [
+  [
+    "text",
+    (api: ReturnType<typeof createApiClient>) => api.getArtifactVersion("artifact-1", 2),
+    { markdown: "", number: 2 },
+  ],
+  [
+    "download",
+    async (api: ReturnType<typeof createApiClient>) => {
+      const { blob, ...file } = await api.getArtifactVersionBytes("artifact-1", 2);
+      return { ...file, text: await blob.text() };
+    },
+    {
+      mime: "application/json",
+      text: '{"markdown":"","selected_version":{"number":2}}',
+      version: 2,
+    },
+  ],
+] as const) {
+  test(`a version's ${name} stream keeps its null deadline while waiting for bytes`, async () => {
     await onFakeClock(async () => {
       const stub = streamedFetch({
         headers: {
           "Content-Type": "application/json",
-          ...(attachment ? { "Content-Disposition": 'attachment; filename="version.json"' } : {}),
+          ...(name === "download"
+            ? { "Content-Disposition": 'attachment; filename="version.json"' }
+            : {}),
         },
       });
-      const reading = createApiClient(stub.fetch).getArtifactVersion("artifact-1", 2);
+      const reading = read(createApiClient(stub.fetch));
       await settle();
       jest.advanceTimersByTime(10 * 60_000);
       expect(stub.signal).toBeUndefined();
-      const text = '{"markdown":"","number":2}';
+      const text = '{"markdown":"","selected_version":{"number":2}}';
       stub.give(text.slice(0, 12));
       await settle();
       jest.advanceTimersByTime(10 * 60_000);
       stub.give(text.slice(12));
       stub.close();
-      const version = await reading;
-      expect(isText(version)).toBe(!attachment);
-      if (isText(version)) {
-        expect(version).toMatchObject({ markdown: "", number: 2 });
-      } else {
-        expect(version).toMatchObject({ mime: "application/json", version: 2 });
-        expect(await version.blob.text()).toBe(text);
-      }
+      expect<object>(await reading).toEqual(answered);
     });
   });
 }
@@ -1600,10 +1613,21 @@ test("a version download carries no deadline, and a file saved as JSON stays its
     expect(await file.blob.text()).toBe(storedFile);
   });
 
-  const texts = createApiClient(stubFetch(() => Response.json({ markdown: "", number: 2 })).fetch);
-  const empty = await texts.getArtifactVersion("artifact-1", 2);
+  const answering = (answer: object) =>
+    createApiClient(stubFetch(() => Response.json(answer)).fetch).getArtifactVersion(
+      "artifact-1",
+      2
+    );
+  const record = { number: 2, summary: "The first cut" };
+  const empty = await answering({ latest_version: 3, markdown: "", selected_version: record });
   expect(isText(empty)).toBe(true);
-  expect(empty).toMatchObject({ markdown: "", number: 2 });
+  expect<object>(empty).toEqual({ ...record, markdown: "" });
+  const file = await answering({ latest_version: 3, selected_version: record });
+  expect(isText(file)).toBe(false);
+  expect<object>(file).toEqual(record);
+  await expect(answering({ latest_version: 3, markdown: "" })).rejects.toThrow(
+    "the document answered no selected version"
+  );
 });
 
 test("API client does not invoke its default fetch as a client method", async () => {
@@ -2741,6 +2765,9 @@ test("API client reaches every remaining documented endpoint", async () => {
         replies: [],
       });
     }
+    if (request.path.startsWith("/api/v2/artifacts/artifact-1?")) {
+      return Response.json({ selected_version: { number: 3 } });
+    }
     return Response.json({});
   });
   const api = createApiClient(stub.fetch);
@@ -2864,7 +2891,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v2/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1/text"],
-    ["GET", "/api/v1/artifacts/artifact-1/versions/3"],
+    ["GET", "/api/v2/artifacts/artifact-1?include=text&version=3"],
     ["GET", "/api/v2/artifacts/artifact-1/versions/3"],
     ["POST", "/api/v2/artifacts/artifact-1/versions"],
     ["GET", "/api/v1/artifacts/artifact-1/reviews"],
