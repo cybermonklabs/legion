@@ -1,5 +1,5 @@
+import type { PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PriorityRow } from "../../api/types";
 import {
   DataTable,
   type DataTableNames,
