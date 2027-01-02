@@ -2156,12 +2156,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/me/agreements", {}, query);
   }
 
-  #nodePage(query: object, signal?: AbortSignal): Promise<NodePage> {
-    return this.json(routeUrl("/api/v2/nodes", {}, query), { signal });
-  }
-
-  listPersonNodes(person: string, limit: number, signal?: AbortSignal): Promise<NodePage> {
-    return this.#nodePage({ limit, person }, signal);
+  listPersonNodes(person: string, limit: number, signal?: AbortSignal) {
+    return this.read("/api/v2/nodes", {}, { limit, person }, { signal });
   }
 
   nextNodes(next: string, signal?: AbortSignal): Promise<NodePage> {
@@ -2544,7 +2540,7 @@ export class DispatchApiClient {
 
   async getIssueDecisions(key: string, view?: "spec-marks"): Promise<IssueDecisions> {
     const same = sameRead();
-    let page = await this.#nodePage(decisionsOf(key, view));
+    let page = await this.read("/api/v2/nodes", {}, decisionsOf(key, view));
     const pages = [page];
     while (page.next !== null) {
       const { next } = page;
@@ -2672,7 +2668,11 @@ export class DispatchApiClient {
   }
 
   async getReferenceTargets(refs: readonly string[]): Promise<ReferenceTargetsAnswer> {
-    const { items } = await this.#nodePage({ ...BY_ADDRESS, ref: [...refs] });
+    const { items } = await this.read(
+      "/api/v2/nodes",
+      {},
+      { ...BY_ADDRESS, include: [...BY_ADDRESS.include], ref: [...refs] }
+    );
     return { targets: items.map(referenceTargetOf) };
   }
 

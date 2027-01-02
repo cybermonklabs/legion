@@ -6,9 +6,11 @@ package nodes
 import (
 	"context"
 	"fmt"
+	"time"
 
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -20,6 +22,8 @@ import (
 func Operations(server func() *core.Server) []routing.Binding {
 	return []routing.Binding{routing.Bind(ops.List, handlers{server}.list, routing.Hooks{})}
 }
+
+const personReadBound = 80 * time.Second
 
 type handlers struct{ server func() *core.Server }
 
@@ -49,6 +53,10 @@ func (h handlers) list(ctx context.Context, in *ops.ListInput) (*ops.ListAnswer,
 	if !ok {
 		return nil, fmt.Errorf("the admitted caller of GET /nodes is a %T", admitted)
 	}
+	request, _ := routing.RequestOf(ctx)
+	if way == ofPerson {
+		httpanswer.DeclareReadBound(request.Writer(), personReadBound)
+	}
 	server := h.server()
 	ctx = core.WithRequestViewer(refs.WithResultNodes(ctx), caller)
 	who, err := server.GraphReader(ctx, caller)
@@ -60,7 +68,6 @@ func (h handlers) list(ctx context.Context, in *ops.ListInput) (*ops.ListAnswer,
 			return nil, err
 		}
 	}
-	request, _ := routing.RequestOf(ctx)
 	wantsTrees := texttrees.WantedBy(request.Headers)
 	read := reading{
 		Server: server, in: in, page: page, caller: caller, who: who.Reader(),

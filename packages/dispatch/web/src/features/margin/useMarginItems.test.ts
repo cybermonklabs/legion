@@ -1390,7 +1390,12 @@ const issueDecisions: IssueDecisions = {
   ],
 };
 
-function askOf(id: string, state: string, to: string, declined = false): DecisionEntry {
+function askOf(
+  id: string,
+  state: DecisionEntry["answer_state"],
+  to: string,
+  declined = false
+): DecisionEntry {
   const answered = state === "answered";
   return {
     ...decisionOf(id, [decisionLink(id, to)]),

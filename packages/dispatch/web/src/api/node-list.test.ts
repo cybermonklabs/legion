@@ -87,7 +87,15 @@ const cited: readonly (readonly [string, Partial<ListedNode>, object])[] = [
   ],
   [
     "a finding",
-    { finding: { text: "It is slow.", text_tree: displayTree("It is slow.") }, kind: "finding" },
+    {
+      finding: {
+        lens: "dispatch://CORE-1/lens/lens-1",
+        rank: 1,
+        text: "It is slow.",
+        text_tree: displayTree("It is slow."),
+      },
+      kind: "finding",
+    },
     { gone: false, kind: "block", name: "It is slow.", text_tree: displayTree("It is slow.") },
   ],
   [

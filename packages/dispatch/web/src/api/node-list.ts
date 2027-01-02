@@ -1,57 +1,14 @@
+import type { IndexOwed, ReferenceTarget } from "@legion/contracts";
 import type {
-  Actor,
-  DisplayTree,
-  IndexOwed,
-  DecisionEntry as OldDecisionEntry,
-  ReferenceTarget,
-} from "@legion/contracts";
+  Node as ListedNode,
+  NodeDecision,
+  NodeList as NodePage,
+} from "@legion/contracts/dispatch-api-v2";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 import { compareTimestamps } from "../lib/timestamps";
 
-type NodeDecision = Omit<OldDecisionEntry, "document" | "node" | "ref" | "state">;
-
-export interface ListedNode {
-  readonly address: string;
-  readonly ambiguous?: boolean;
-  readonly ask?: { readonly part?: "answer" | "option" | "question" };
-  readonly block?: {
-    readonly index_owed?: boolean;
-    readonly pin?: { readonly text: string; readonly text_tree?: DisplayTree };
-    readonly text: string;
-    readonly text_tree?: DisplayTree;
-  };
-  readonly created_at: string | null;
-  readonly decision?: NodeDecision;
-  readonly deleted_at?: string;
-  readonly deleted_by?: Actor;
-  readonly document: {
-    readonly address: string;
-    readonly artifact_id: string;
-    readonly block_id?: string;
-    readonly name: string;
-  } | null;
-  readonly edited_at?: string;
-  readonly finding?: { readonly text: string; readonly text_tree?: DisplayTree };
-  readonly href: string;
-  readonly id: string;
-  readonly issue?: { readonly status: string };
-  readonly kind: string;
-  readonly made_by?: Actor;
-  readonly question_document?: string | null;
-  readonly ref?: string;
-  readonly relations?: readonly ("authored_by" | "delivered_to")[];
-  readonly state: "gone" | "live" | "overtaken" | "proposed" | "settled";
-  readonly title: string;
-  readonly title_tree?: DisplayTree;
-}
-
-export interface NodePage {
-  readonly index_owed?: IndexOwed;
-  readonly items: readonly ListedNode[];
-  readonly next: string | null;
-  readonly total: number;
-}
+export type { ListedNode, NodePage };
 
 export type DecisionEntry = NodeDecision & {
   readonly document: { readonly artifact_id: string; readonly block_id: string } | null;

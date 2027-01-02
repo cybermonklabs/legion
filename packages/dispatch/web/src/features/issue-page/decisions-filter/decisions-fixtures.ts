@@ -236,7 +236,7 @@ export function entryOf(row: MadeDecision, spec: SpecDocument = SPEC_DOCUMENT): 
     kept: row.kept,
     kept_by: row.kept?.kept_by ?? null,
     kept_text_sum: row.kept === null ? null : row.text_sha256,
-    kind: row.kind,
+    kind: person ? "person" : "agent",
     multiple: null,
     node: person ? { id: row.asks?.[0] ?? "", kind: "ask" } : { id: block, kind: "block" },
     options: null,

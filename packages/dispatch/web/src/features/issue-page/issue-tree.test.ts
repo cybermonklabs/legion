@@ -1839,7 +1839,7 @@ test("a person's decision is the answered ask's own node, which carries what it 
     options: [],
     question: ask.question,
     selected: [],
-    urgency: ask.urgency,
+    urgency: "med",
   }));
   const root = buildIssueTree({
     asks: [own, inSpec],
@@ -1954,7 +1954,7 @@ test("a reading sits under the ask or the decision it reads", () => {
         question: inSpec.question,
         readings: [reading("q1-reading"), reading("q2-reading")],
         selected: [],
-        urgency: inSpec.urgency,
+        urgency: "med",
       },
       { ...entryOf(decided), readings: [reading("d1-reading")] },
     ],

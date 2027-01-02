@@ -94,7 +94,12 @@ test("every spec block a stale link names is stale, each once, in the order the 
 });
 
 test("an open and a declined ask mark nothing stale, and an answered one does", () => {
-  const ask = (id: string, state: string, to: string, declined = false): DecisionEntry => ({
+  const ask = (
+    id: string,
+    state: DecisionEntry["answer_state"],
+    to: string,
+    declined = false
+  ): DecisionEntry => ({
     ...entry(id, [link(to, true)]),
     answer_state: state,
     declined,

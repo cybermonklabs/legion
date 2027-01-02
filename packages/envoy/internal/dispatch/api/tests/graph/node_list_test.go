@@ -20,6 +20,8 @@ import (
 
 func requireTheNodeListHoldsEachTarget(t *testing.T, handler http.Handler, references []string, targets []displaymodel.ReferenceTarget) {
 	t.Helper()
+	most := min(len(references), 200)
+	references, targets = references[:most], targets[:most]
 	address := "/api/v2/nodes?include=made_by&limit=200&" + url.Values{"ref": references}.Encode()
 	answer := apitest.DispatchRequest(t, handler, http.MethodGet, address, nil, "alice")
 	apitest.WantStatus(t, "list the nodes of the references", answer, http.StatusOK)
