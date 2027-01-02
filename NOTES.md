@@ -32,3 +32,8 @@ An address helper must not be used in a file that runs in an archive: composed_w
 - INFRA-10463's #22098 is approved at 3f45a00c77 and merges cleanly with both changes.
 - From 04:40Z on 453d5c19b6 (same tree as the last change 38d2c414aa): live.sh and composed.sh run again with `--pr-base main --omp`, in the Job's own TMPDIR (/work is not writable for uid 1000).
 - The bodies of the two pull requests are drafts in pr-first.md and pr-last.md; FILL marks what the runs must give.
+- 04:50Z: both changes stand on main 454c76d704 (has #22054, #22098 and the repair #22244): first 3c8494a1eb, last f10d9794c2. bin/all.sh runs every target of labels.txt for each (first-all, last-all).
+- On the older base, first 60b834eae6: run 20270102T042012Z-60b834eae6e4-a7d2, all part targets passed but composed_workflows_test, which main's migration 20270101135900 broke (repaired by #22244).
+- Asked the architect (04:55Z) whether the last pull request may open without waiting for INFRA-10463's next one: one conflict, in dispatch_board_test.go, against their snapshot f6b5b1a6e1.
+- 05:05Z: daemon_test and composed_cancel_last_task_test were red by my change: POST /api/v2/artifacts/{id}/edits refuses a block delete without the document's token (428, since #20911). Repaired in four places. New heads: first a26e820c3b (scratch-first), last 2aaf30800f (scratch-last). Vet clean. Runs started: first-all2, last-all2 (all targets), last-size (plan-task-size.sh), last-late (late-completion.sh).
+- Architect's answer (plan v4): open the last pull request as soon as its tests pass, from legion/INFRA-10568 with base INFRA-10568/first, ready for review. When the first has landed, set the base to main and join main; where main has the first one's text, keep the last one's.

@@ -1,4 +1,4 @@
-**Outcome:** 98 test files of the daemon call `/api/v2` of a real Dispatch where they called `/api/v1`, so a deleted `/api/v1` route no longer turns them red.
+**Outcome:** In 91 test files of the daemon, the calls that went to `/api/v1` of a real Dispatch go to `/api/v2`, so a deleted `/api/v1` route no longer turns those calls red.
 
 **Why:** Teams delete Dispatch's `/api/v1` routes now. Many of the daemon's tests start a real Dispatch and still created issues, uploaded documents and read events through the old routes. This is the first of two pull requests for INFRA-10568. The second one moves the calls that are left.
 
@@ -7,6 +7,7 @@
 - A test that creates an issue sends `"force": true`, because `POST /api/v2/issues` answers `409 POSSIBLE_DUPLICATE` to an issue that nearly copies another one.
 - A test that reads a list decodes the page through a type in the new file `dispatch_lists_test.go`. `wholeList` fails the test when the page is not the whole list. `pageRows` takes one page.
 - Some calls have another address or form on `/api/v2`: `/whoami` is `/me`, `/results/{id}/retract` is `/results/{id}/state`, `/artifacts/{id}/text` is `/artifacts/{id}?include=text`, `GET /issues/{key}/results` is `/issues/{key}/checks`, and `GET /issues/{key}/steps` is `/issues/{key}/step-tasks`.
+- `/api/v2` refuses an edit that deletes a block when the edit does not name the version that the caller read (`428 PRECONDITION_REQUIRED`, since #20911). `carrier_authored_cancellation_live_test.go` and `plan_task_size_helpers_test.go` now read the document's token first and send it.
 - One test created each issue on `/api/v1` and then on `/api/v2` (`issue_create_scope_live_test.go`). It keeps the `/api/v2` half, with the same assertions.
 - The stand-in for GitHub in `check_states_live_github_test.go` answers the read of a workflow's state, which Dispatch now makes before it lists the workflow's runs.
 - No test is new or switched off, and no assertion is gone.
@@ -16,6 +17,7 @@
 - A conflict with `main` in 17 files: `check_states_live_done_reads_checks_test.go`, `check_states_live_github_test.go`, `check_states_live_test.go`, `composed_workflows_live_test.go`, `done_by_checks_rig_test.go`, `done_by_checks_test.go`, `issue_stop_live_test.go`, `outbox_scratch_dispatch_test.go`, `owner_steps_rig_test.go`, `person_handover_scratch_dispatch_test.go`, `plan_one_plan_test.go`, `plan_roles_test.go`, `rig_daemon_pane_live_test.go`, `step_records_rig_test.go`, `task_backlog_reopen_test.go`, `tasks_live_test.go` and `tasks_release_rig_test.go`. In `plan_roles_test.go` and `tasks_live_test.go`, `main` already had the change, so they are not in this diff.
 - `main` deleted `checker_wait_test.go` and `handoff_report_live_test.go`, so they stay deleted.
 - Changed without a conflict, because the code around them had moved: `late_count_recovery_test.go` and `step_models_boundary_test.go`. `/api/v2` names the issue on each step, so each test checks it there.
+- Added after that review, for the edits with a token: `documentToken`, `deleteBlock` and `sendEdit` in `person_handover_scratch_dispatch_test.go`, the one call of `deleteBlock` in `carrier_authored_cancellation_live_test.go`, and `sizeEdits` in `plan_task_size_helpers_test.go`.
 - `dispatch_broker_live_test.go` gets only the helper `pathPastVersion`, which `issue_create_production_kind_live_test.go` calls.
 - The other changes of that range to 16 files come with the second pull request, because INFRA-10463's own pull request changes those files too.
 
