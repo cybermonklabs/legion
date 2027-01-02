@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -53,7 +53,7 @@ var UnmarkedGates = []string{
 	"select exists (select from projects p where p.key = any($1::text[])",
 	"select count(*) from issues i join readable_projects p on p.key = i.project_key",
 	"select " + access.SessionOfAnotherPersonSQL("$1", "$2"),
-	issues.GoneNodeUnderIssueQueryForTest,
+	nodes.GoneNodeUnderIssueQueryForTest,
 	core.ProjectNamedPeopleSQLForTest,
 	core.OwnedPodSessionsStatementForTest,
 	"select team_project, coalesce(task->>'team_issue', '')",

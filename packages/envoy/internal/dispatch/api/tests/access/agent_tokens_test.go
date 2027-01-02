@@ -255,7 +255,7 @@ func mintReader(t *testing.T, handler http.Handler, database *store.Store, older
 	return apitest.MintPersonalToken(t, handler, "alice", name, scopes)
 }
 
-const readTokensMoveVersion = 20270102031500
+const readTokensMoveVersion = 20270102060100
 
 func TestTheReadOnlyTokensMoveToAgentTokens(t *testing.T) {
 	t.Parallel()
