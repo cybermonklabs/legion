@@ -19,6 +19,7 @@ import {
   takeDirectPost,
 } from "./api";
 import { readsDocument } from "./document-reads";
+import { insertItems } from "./hand-written-rows";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, openFootConversation, selectRow as openRow, readingView } from "./inbox-pane";
 import { inboxAt, restingColumn } from "./inbox-pane-scroll";
@@ -26,6 +27,7 @@ import { seedOpenPage } from "./inbox-reading-pane";
 import {
   agentRowId,
   asSession,
+  authorLiteral,
   holdReadMarks,
   replyRowId,
   seedAgentThread,
@@ -33,6 +35,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openInboxDrawer } from "./pick-writes";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -853,6 +856,51 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
         return (sent?.deliveries ?? []).map(({ delivery, target }) => ({ delivery, target }));
       })
       .toEqual([{ delivery: "aside", target: `session:${THREAD_SESSION.session_id}` }]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): an Agent thread behind fifty later posts is opened, answered by its session and written to
+test("an Agent thread behind the fifty newest conversations of its session opens with its replies, draws a new one without a reload and takes a reply from the pane", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  const session = THREAD_SESSION.session_id;
+  const older = await seedAgentThread({
+    body: "What is the rollout status?",
+    delivery: "aside",
+    replies: ["Green."],
+  });
+  const [read] = await listAgentComments(session);
+  await putAgentState(session, { read_replies: (read?.replies ?? []).map((reply) => reply.id) });
+  await insertItems(`
+    insert into comments (direct_session_id, author, body)
+    select ${sqlLiteral(session)}, ${authorLiteral({ id: "alice", kind: "user" })}, 'Later post ' || n
+    from generate_series(1, 50) n
+  `);
+  const newest = (await listAgentComments(session)).map((row) => row.id);
+  expect(newest).toHaveLength(50);
+  expect(newest).not.toContain(older);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto("/");
+    await selectRow(page, agentRowId(older));
+    const pane = inboxPane(page);
+    await openFootConversation(pane);
+    const turns = pane.locator("[data-inbox-thread-turn]");
+    await expect(turns.filter({ hasText: "Green." })).toBeVisible();
+
+    await replyToDirectPost(older, { attempt: 1, body: "Green on both mirrors." }, sessionActor(), {
+      followUp: true,
+    });
+    await expect(turns.filter({ hasText: "Green on both mirrors." })).toBeVisible();
+
+    await pane.getByRole("textbox", { name: "Reply" }).fill("Hold the mirror for an hour.");
+    await pane.getByRole("button", { name: "Send" }).click();
+    await expect(turns.filter({ hasText: "Hold the mirror for an hour." })).toBeVisible();
   } finally {
     await alice.close();
   }
