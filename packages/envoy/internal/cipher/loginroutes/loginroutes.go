@@ -1,5 +1,6 @@
 // Package loginroutes is what the routes for a session's mail path and for the end of a pod or an account say and
-// take, in one form for each program that answers them.
+// take, in one form for each program that answers them. TokenFault and EntryNames also judge the callers of the
+// writer hold's routes, and TokenFault the readers of its row.
 package loginroutes
 
 import (
@@ -18,7 +19,8 @@ const longestToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 // TokenFault is why the age of a caller's verified platform token refuses it at now, and nil where it does not.
 // Such a token may live as long as a token login from its issue, beside the proof clock skew, which is the bound
-// of every service's token at the hub. The operator's commands mint ten minutes.
+// of every service's token at the hub (longestServiceToken in internal/cipher/natscallout). The operator's
+// commands mint ten minutes.
 func TokenFault(verified identity.Caller, now time.Time) error {
 	switch {
 	case verified.IssuedAt.IsZero() || verified.Expiry.Sub(verified.IssuedAt) > longestToken:
@@ -233,7 +235,8 @@ type End struct {
 	// account this one.
 	EndedAt string `json:"ended_at"`
 	// The halves of the end that stand: broker, by which the broker's own routes refuse the ended one, and hub, by
-	// which the NATS hub refuses it and its connections are cut.
+	// which the NATS hub refuses it and its connections are cut. The broker's own 200 has both, and so cut and the
+	// two counts too.
 	Confirms []string `json:"confirms"`
 	// The number of this end among the connections to cut, which the log names with each one; absent in an answer
 	// that does not confirm hub.
@@ -271,6 +274,7 @@ type EndCutOff struct {
 	Error string `json:"error"`
 	// What stands, and which settings switch the cut on.
 	Message string `json:"message"`
-	// The halves of the end that stand: broker, or an empty list where none does.
+	// The halves of the end that stand: broker, or an empty list where none does. The broker's own 409 always has
+	// broker.
 	Confirms []string `json:"confirms"`
 }
