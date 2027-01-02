@@ -23,6 +23,7 @@ type planFromDocumentRig struct {
 func newPlanFromDocumentRig(t *testing.T) planFromDocumentRig {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
+	rig.ServeRepositoryRead("acme/widgets")
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), "acme/widgets")
 	return planFromDocumentRig{rig}
 }
@@ -81,7 +82,6 @@ func TestAPlanReadFromItsDocumentIsThePlanWrittenOut(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	rig := newPlanFromDocumentRig(t)
 	apitest.ActivateQualifiedNeedFixture(t, rig.Database)
-	rig.ServeRepositoryRead("acme/widgets")
 	testserver.ServeOriginalPull(t, rig.TaskWorkflowRig, http.StatusOK, "acme/widgets")
 	rig.starts(t)
 	architect := rig.architect(t, rig.TaskWorkflowRig, "session-architect")
