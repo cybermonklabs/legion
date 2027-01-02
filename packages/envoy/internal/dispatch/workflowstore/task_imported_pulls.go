@@ -2,7 +2,6 @@ package workflowstore
 
 import (
 	"context"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,9 +9,7 @@ import (
 )
 
 func (w *TaskWorkflow) readImportedReportPulls(ctx context.Context, q store.Queryer) error {
-	var receipts, repositories []string
-	var numbers []int
-	var repositoryIDs, pullIDs []int64
+	var names []ImportedPullName
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		state := w.byAttempt[a.ID]
@@ -23,42 +20,25 @@ func (w *TaskWorkflow) readImportedReportPulls(ctx context.Context, q store.Quer
 		if repositoryID, pullID := launchAnchor(a); repositoryID != 0 || pullID != 0 {
 			continue
 		}
-		receipts = append(receipts, a.Report.ID)
-		repositories = append(repositories, strings.ToLower(pull.Repository))
-		numbers = append(numbers, pull.Number)
-		repositoryIDs = append(repositoryIDs, pull.RepositoryID)
-		pullIDs = append(pullIDs, pull.PullID)
+		var before bool
+		if err := q.QueryRow(ctx, `
+			select exists (select from workflow_run_reports r join workflow_task_imports i on i.issue_key = r.issue_key
+				where r.issue_key = $1 and r.id = $2::uuid and (not r.pull_identity_checked or r.received_at <= i.imported_at))`,
+			w.Issue, a.Report.ID).Scan(&before); err != nil {
+			return err
+		}
+		if before {
+			names = append(names, ImportedPullName{Record: a.ID, Pull: *pull})
+		}
 	}
-	if len(receipts) == 0 {
-		return nil
+	identities, err := ReadImportedPullIdentities(ctx, q, w.Issue, w.Project, names)
+	for attempt, id := range identities {
+		state := w.byAttempt[attempt]
+		state.pullRepositoryID, state.pullRequestID, state.identityChecked = id.RepositoryID, id.PullID, true
+		w.byAttempt[attempt] = state
 	}
-	rows, err := q.Query(ctx, importedReportPullsQuery, w.Issue, w.Project, receipts, repositories, numbers, repositoryIDs, pullIDs)
-	if err != nil {
-		return err
-	}
-	var run string
-	var repositoryID, pullID int64
-	_, err = pgx.ForEachRow(rows, []any{&run, &repositoryID, &pullID}, func() error {
-		state := w.byAttempt[run]
-		state.pullRepositoryID, state.pullRequestID, state.identityChecked = repositoryID, pullID, true
-		w.byAttempt[run] = state
-		return nil
-	})
 	return err
 }
-
-var importedReportPullsQuery = `
-	select r.run_id::text, h.pull_repository_id, min(h.pull_request_id)
-	from unnest($3::text[], $4::text[], $5::integer[], $6::bigint[], $7::bigint[])
-		named(receipt, repo, number, repository_id, pull_id)
-	join workflow_task_imports i on i.issue_key = $1
-	join workflow_run_reports r on r.issue_key = $1 and r.id = named.receipt::uuid and r.received_at <= i.imported_at
-	join project_repository_ids p on p.project = $2 and p.repo = named.repo and p.recorded_at <= i.imported_at
-	join pull_request_heads h on h.number = named.number and h.pull_repository_id = p.repository_id and h.pull_request_id > 0
-	where named.repository_id in (0, h.pull_repository_id)
-	group by r.run_id, named.pull_id, h.pull_repository_id
-	having count(distinct h.pull_request_id) = 1 and named.pull_id in (0, min(h.pull_request_id))
-		and bool_or(not ` + commitReadMarked("h") + `)`
 
 // ImportedPullsToRead returns the address of each merged pull request that an imported report of issue names
 // and whose stored observation lacks GitHub's ids or the proof of its own repository.
