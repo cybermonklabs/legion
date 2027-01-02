@@ -542,6 +542,7 @@ It also refuses each message from or to a task subagent's address, of which the 
 Once it has judged the session's projects, `sends_resolve` asks the stream for the message under the send's id, as the route does for a keyed send (`storedRepeat`).
 It answers a stored hand-off `handed_off`, and a stored copy with the state that the session has now, both with `stored: true`; beside such a copy it hands nothing off.
 Where that look gets no answer, or the stored copy cannot be read, the answer is `unavailable` with the reason `failed`, and nobody is woken.
+The route wakes a stopped session before its 503 for such a copy, since its callers may give up after it; Dispatch asks again, and the repeat wakes the session once the copy can be read.
 Where the hand-off to the session's Legion daemon went out and the stream's answer did not come back, or the call failed after it could hand off, `sends_resolve` answers `unavailable` with the reason `maybe_stored`, as the route answers its code `maybe_stored`: the stream may hold the hand-off, so a caller that sends the message another way can show it twice.
 A request with `read_only` never has that reason, since it hands nothing off.
 A read of a stopped move answers `still_registered` where the route answers its 409 `still_registered`, and `not_found` where the route answers a 404.
