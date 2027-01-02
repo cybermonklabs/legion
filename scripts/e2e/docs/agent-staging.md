@@ -89,14 +89,14 @@ It gives the same bytes only where the line had the form `acp_roles: [implemente
 A comment, quotes or other spaces on that line are lost, and a list on more than one line is refused.
 It writes with the field manager that applied the file before, because the next deployment would otherwise meet a conflict with this program.
 It fails when the file changed between its reading and its writing.
-The daemon does not start with a role in `acp_roles` that does not run Claude Code, so the program refuses such a role before it writes.
+The daemon does not start with a role in `acp_roles` whose program is neither Oh My Pi, the default, nor Claude Code, so the program refuses such a role before it writes.
 
 `project roles set [ROLE...] --lose ISSUE` also makes the daemon lose the open tasks of that issue.
 It stops the daemon, calls the function `public.agent_report_lose_task` in the daemon's database, which ends the open launches of the issue there, and starts the daemon.
 A daemon that runs would see the ended launch at once, and give the task again on the old way.
 The order fails when the issue has no open launch, and the daemon starts again in that case too.
 
-`project roles immovable ROLE...` prints those of the roles that do not run Claude Code, and writes nothing.
+`project roles immovable ROLE...` prints those of the roles that run neither Oh My Pi nor Claude Code, and writes nothing.
 
 ## The readings
 
