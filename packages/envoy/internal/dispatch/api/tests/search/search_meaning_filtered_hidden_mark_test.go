@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -130,7 +129,7 @@ func (w *filteredWorld) forgetSearches(t *testing.T) {
 func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks {
 	t.Helper()
 	var each []filteredMarks
-	completesFrom := 0
+	edges := map[string][]int{}
 	for _, kind := range filteredKinds {
 		for _, filter := range filteredFilters {
 			named := filter
@@ -152,19 +151,30 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 				one, four := read(1, 0), read(4, 0)
 				one.first = true
 				bounded := map[int]filteredMarks{}
-				completes := func(rows int) bool {
-					if _, held := bounded[rows]; !held {
-						bounded[rows] = read(4, rows)
+				cut, complete := 0, filteredRowsBound+1
+				try := func(rows int) {
+					if rows <= cut || rows >= complete {
+						return
 					}
-					return bounded[rows].completes
+					bounded[rows] = read(4, rows)
+					if bounded[rows].completes {
+						complete = rows
+					} else {
+						cut = rows
+					}
 				}
-				if completesFrom < 2 || !completes(completesFrom) || completes(completesFrom-1) {
-					completesFrom = 1 + sort.Search(filteredRowsBound, func(rows int) bool { return completes(1 + rows) })
+				for _, edge := range slices.Backward(edges[scope.name]) {
+					try(edge)
+					try(edge - 1)
 				}
-				if completesFrom == 1 || completesFrom > filteredRowsBound {
-					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, completesFrom, filteredRowsBound)
+				for complete-cut > 1 {
+					try((cut + complete) / 2)
 				}
-				each = append(each, one, four, bounded[completesFrom-1], bounded[completesFrom])
+				if cut == 0 || complete > filteredRowsBound {
+					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, complete, filteredRowsBound)
+				}
+				edges[scope.name] = append(edges[scope.name], complete)
+				each = append(each, one, four, bounded[cut], bounded[complete])
 			}
 		}
 	}
@@ -204,18 +214,24 @@ func requireFilteredMarksOfRows(t *testing.T, rows []filteredMarksRow) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			subject := newFilteredWorld(t)
-			row.add(t, subject)
-			subject.takeAdded(t)
 			var without []filteredMarks
-			if row.twin != nil || row.login != filteredAuthor {
+			onBothSides(t, func(t *testing.T) {
+				row.add(t, subject)
+				subject.takeAdded(t)
+			}, func(t *testing.T) {
+				if row.twin == nil && row.login == filteredAuthor {
+					without = untouched(t)
+					return
+				}
 				twin := newFilteredWorld(t)
 				if row.twin != nil {
 					row.twin(t, twin)
 				}
 				twin.takeAdded(t)
 				without = twin.marksOfEach(t, row.login)
-			} else {
-				without = untouched(t)
+			})
+			if t.Failed() {
+				t.FailNow()
 			}
 			compared, marked, differed := 0, 0, 0
 			for _, want := range without {
