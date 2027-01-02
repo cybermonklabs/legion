@@ -237,7 +237,7 @@ func requireTurnScene(t *testing.T, build func(t *testing.T, process *turnProces
 
 	holder := process.sendHeld(t, scene.holds)
 	waiting := process.sendAll(t, scene.wait)
-	count := process.awaitPlaces(t, "each writer of the busy owner to wait somewhere", waiting...)
+	count := process.awaitOffTheDatabase(t, "each writer of the busy owner to wait", waiting...)
 	if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
 		t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
 	}

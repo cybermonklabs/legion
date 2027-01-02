@@ -83,7 +83,7 @@ func TestARebuildThatWaitedJudgesTheDocumentItFindsThen(t *testing.T) {
 		breakTurnDocument(t, process.seen, document)
 		holder := process.sendHeld(t, turnComment(busy.Key, "the comment that holds the issue"))
 		rebuilds := process.sendAll(t, []turnRequest{turnRebuild(document, "one rebuild"), turnRebuild(document, "the other rebuild")})
-		if places := process.awaitPlaces(t, "both rebuilds to answer or to wait", rebuilds...); places.InMemory != 2 {
+		if places := process.awaitOffTheDatabase(t, "both rebuilds to answer or to wait", rebuilds...); places.InMemory != 2 {
 			t.Errorf("behind a writer of their issue the rebuilds are not both in memory: %s", places)
 		}
 		holder.holds.release()
@@ -108,7 +108,7 @@ func TestARebuildThatWaitedJudgesTheDocumentItFindsThen(t *testing.T) {
 			t.Errorf("behind a writer of its issue the removal is not in memory: %s", place)
 		}
 		rebuild := process.send(t, turnRebuild(document, "the rebuild"))
-		if places := process.awaitPlaces(t, "the rebuild to answer or to wait", removal, rebuild); places.InMemory != 2 {
+		if places := process.awaitOffTheDatabase(t, "the rebuild to answer or to wait", removal, rebuild); places.InMemory != 2 {
 			t.Errorf("behind the removal the rebuild is not in memory: %s", places)
 		}
 		holder.holds.release()

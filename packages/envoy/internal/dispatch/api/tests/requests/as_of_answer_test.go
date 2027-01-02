@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -200,5 +203,126 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	api.ServerDetachedForTest(served).Wait()
 	if logged := logs.String()[mark:]; strings.Contains(logged, "store display trees failed") {
 		t.Errorf("the read at the cut tried to store its display trees:\n%s", logged)
+	}
+}
+
+type pathRows struct{ project, issue, artifact, slug, number, comment, message, ask string }
+
+func (rows pathRows) path(pattern string) string {
+	return strings.NewReplacer("/projects/{key}", "/projects/"+rows.project, "/issues/{key}", "/issues/"+rows.issue,
+		"/artifacts/{id}", "/artifacts/"+rows.artifact, "/artifacts/{slug}", "/artifacts/"+rows.slug, "/versions/{number}", "/versions/"+rows.number,
+		"/comments/{id}", "/comments/"+rows.comment, "/messages/{id}", "/messages/"+rows.message, "/asks/{id}", "/asks/"+rows.ask).Replace(pattern)
+}
+
+func (rows pathRows) unnamed(body string) string {
+	return strings.NewReplacer(rows.project, "<project>", rows.issue, "<issue>", rows.artifact, "<artifact>", rows.slug, "<slug>",
+		rows.comment, "<comment>", rows.message, "<message>", rows.ask, "<ask>", "version "+rows.number, "version <number>").Replace(body)
+}
+
+func TestARowMadeAfterTheCutReadsAsOneThatDoesNotExist(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	upload := func(owner, name, text string) model.Artifact {
+		return apitest.AsOfUpload(t, rig.Handler, "/api/v1/"+owner, name, "# Notes\n\n"+text+"\n")
+	}
+	write := func(issue, kind string, body map[string]any) string {
+		return apitest.DecodeBody[struct {
+			ID string `json:"id"`
+		}](t, apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/"+kind, body, apitest.BrokerTestPerson)).ID
+	}
+	made := func(project, title string) pathRows {
+		rows := pathRows{project: project, issue: rig.Issue(t, apitest.BrokerTestProject, title, nil), number: "1"}
+		document := upload("projects/"+project, "notes.md", "The first text.")
+		if linked := upload("issues/"+rows.issue, "notes.md", "The first text."); linked.Slug != document.Slug {
+			t.Fatalf("the issue's document has the slug %s and the project's %s, want one slug for both paths", linked.Slug, document.Slug)
+		}
+		rows.artifact, rows.slug = document.ID, document.Slug
+		rows.comment = write(rows.issue, "comments", map[string]any{"body": "A comment."})
+		rows.message = write(rows.issue, "messages", map[string]any{"body": "A message."})
+		rows.ask = apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rows.issue+"/asks",
+			map[string]any{"question": "Does it stand?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}})).ID
+		return rows
+	}
+
+	before := made(apitest.BrokerTestProject, "Made before the cut")
+	testserver.SettleServed(t, rig.Served)
+	cut := apitest.DatabaseCut(t, rig.Database)
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "LATER", "name": "Made after the cut"}, apitest.BrokerTestPerson)
+	after := made("LATER", "Made after the cut")
+	missing := pathRows{project: "NEVER", issue: apitest.MissingIssue, artifact: uuid.NewString(), slug: after.slug, number: after.number,
+		comment: uuid.NewString(), message: uuid.NewString(), ask: uuid.NewString()}
+	within, withinMissing := before, before
+	within.slug, within.number = upload("issues/"+before.issue, "later.md", "A later document.").Slug, "2"
+	upload("projects/"+before.project, "later.md", "A later document.")
+	upload("projects/"+before.project, "notes.md", "The second text.")
+	within.message = write(before.issue, "messages", map[string]any{"body": "A later message."})
+	withinMissing.slug, withinMissing.number, withinMissing.message = "never-md", "99", uuid.NewString()
+	apitest.AsOfWrite(t, rig.Handler, http.MethodPatch, "/api/v1/artifacts/"+before.artifact, map[string]any{"name": "renamed.md"}, apitest.BrokerTestPerson)
+	testserver.SettleServed(t, rig.Served)
+
+	refusedBeforeTheRow := map[string]string{
+		"GET /api/v1/issues/{key}/results":  "?at=" + apitest.HeadCommit,
+		"GET /api/v1/issues/{key}/comments": "?order=newest",
+		"GET /api/v2/issues/{key}":          "?include=legion",
+	}
+	for _, reader := range []struct {
+		name, person string
+		prepare      func(*testing.T)
+	}{
+		{name: "a caller who sees every row", person: apitest.BrokerTestPerson, prepare: func(*testing.T) {}},
+		{name: "a caller with limited sight", person: apitest.UnlistedPerson, prepare: rig.MakePrivate},
+	} {
+		reader.prepare(t)
+		read := func(target string) (int, string) {
+			answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, testserver.WithAsOf(t, target, cut), nil, reader.person)
+			return answer.Code, answer.Body.String()
+		}
+		walked := 0
+		for _, route := range apptest.Table(false) {
+			if _, addressed := core.SightRowsForTest[route.ProjectOf]; !testserver.RowAnswersAsOf(route) || !addressed || strings.Contains(route.Pattern, "{session_id}") {
+				continue
+			}
+			name := route.Method + " " + route.Pattern
+			if status, body := read(before.path(route.Pattern)); status != http.StatusOK {
+				t.Errorf("%s by %s: a row that existed at the cut answers %d %s, want 200", name, reader.name, status, apitest.AbbreviateAnswer([]byte(body)))
+			}
+			forms := []string{""}
+			if form, held := refusedBeforeTheRow[name]; held {
+				forms = append(forms, form)
+			}
+			for _, form := range forms {
+				for _, pair := range []struct {
+					what        string
+					later, none pathRows
+				}{
+					{"a row made after the cut", after, missing},
+					{"a row made after the cut in one that existed at it", within, withinMissing},
+				} {
+					later, none := pair.later.path(route.Pattern), pair.none.path(route.Pattern)
+					if strings.ContainsAny(later, "{}") {
+						t.Fatalf("%s: the path %s names a row that this test makes none of", name, later)
+					}
+					if later == none {
+						continue
+					}
+					laterStatus, laterBody := read(later + form)
+					noneStatus, noneBody := read(none + form)
+					if noneStatus/100 != 4 && strings.TrimSpace(noneBody) != "[]" {
+						t.Errorf("GET %s by %s names no row and answers %d %s, want a refusal or an empty list", none+form, reader.name, noneStatus, noneBody)
+					}
+					if laterStatus != noneStatus || pair.later.unnamed(laterBody) != pair.none.unnamed(noneBody) {
+						t.Errorf("%s%s by %s: %s answers %d %s\nand one that does not exist answers %d %s", name, form, reader.name, pair.what,
+							laterStatus, strings.TrimSpace(laterBody), noneStatus, strings.TrimSpace(noneBody))
+					}
+				}
+			}
+			walked++
+		}
+		if walked == 0 {
+			t.Fatal("no route that answers a past time names a row in its path, so this test proves nothing")
+		}
+		t.Logf("%s: read %d routes", reader.name, walked)
 	}
 }

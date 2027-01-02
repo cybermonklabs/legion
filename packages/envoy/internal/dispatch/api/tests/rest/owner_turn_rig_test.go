@@ -449,6 +449,14 @@ func (p *turnProcess) awaitOneAtLock(t *testing.T, what string, calls ...*turnCa
 	})
 }
 
+func (p *turnProcess) awaitOffTheDatabase(t *testing.T, what string, calls ...*turnCall) turnCount {
+	t.Helper()
+	return testwait.Until(t, what, func() (turnCount, bool) {
+		count := p.count(t, calls)
+		return count, count.Answered+count.InMemory == len(calls)
+	})
+}
+
 func (p *turnProcess) requireAnswered(t *testing.T, call *turnCall, when string) {
 	t.Helper()
 	testwait.Until(t, call.name+" to answer "+when, func() (string, bool) {
