@@ -9,7 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-const firstLineRunes = 160
+// FirstLineRunes is how long the first line of a text is shown.
+const FirstLineRunes = 160
 
 const excerptRunes = 240
 
@@ -22,20 +23,26 @@ func itemExcerptWindowSQL(body string) string {
 }
 
 func FirstLine(body string, origins text.Origins) (line string, piece bool) {
-	return FirstLineWithin(body, origins, firstLineRunes)
+	return FirstLineWithin(body, origins, FirstLineRunes)
 }
 
 func FirstLineWithin(body string, origins text.Origins, runes int) (line string, piece bool) {
+	cut := FirstLineCut(body, runes)
+	return cut.Head(origins), cut.Piece
+}
+
+// FirstLineCut is the first line of body, to cut to runes.
+func FirstLineCut(body string, runes int) mentions.Cut {
 	rest, mark := text.WithoutLeadingMark(body)
-	line = contracts.FirstNonEmptyLine(rest)
+	line := contracts.FirstNonEmptyLine(rest)
 	if !strings.HasPrefix(rest, line) {
-		return mentions.HeadRefsOfPiece(line, runes, "…", origins), true
+		return mentions.Cut{Text: line, Limit: runes, Ellipsis: "…", Piece: true}
 	}
-	return mentions.HeadRefs(body[:mark+len(line)], runes, "…", origins), false
+	return mentions.Cut{Text: body[:mark+len(line)], Limit: runes, Ellipsis: "…"}
 }
 
 func firstLineOfPiece(piece string, origins text.Origins) string {
-	return mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), firstLineRunes, "…", origins)
+	return mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), FirstLineRunes, "…", origins)
 }
 
 func ItemExcerpt(body string, origins text.Origins) string {

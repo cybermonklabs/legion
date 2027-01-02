@@ -42,7 +42,7 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 func TestAFirstLineIsAPieceUnlessItStartsItsText(t *testing.T) {
 	t.Parallel()
 	line := "\ufeffdispatch://CORE-1/artifact/" + strings.Repeat("a", 200)
-	whole := string([]rune(line)[:firstLineRunes-1]) + "…"
+	whole := string([]rune(line)[:FirstLineRunes-1]) + "…"
 	block := blockCandidate("p1", line, documentParent{}, text.Origins{})
 	if block.FirstLine != "\ufeff…" || !block.FirstLinePiece {
 		t.Errorf("the block candidate of %q has the first line %q (a piece: %v), want %q, a piece", line, block.FirstLine, block.FirstLinePiece, "\ufeff…")

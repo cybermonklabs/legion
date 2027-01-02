@@ -11,4 +11,6 @@ type DocumentsDeps struct {
 	Text     doctext.Codec
 	// Texts reads the texts of comments, questions and messages with Text.
 	Texts *doctext.Texts
+	// Display reads what is only shown with Text.
+	Display *doctext.Display
 }

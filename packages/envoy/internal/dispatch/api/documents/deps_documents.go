@@ -1,12 +1,16 @@
 package documents
 
 import (
+	"time"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+var displayLimits = doctext.DisplayLimits{Calls: 2, Wait: 150 * time.Millisecond, Text: 256 << 10, Bytes: 512 << 10}
 
 type DocumentsDepsInput struct {
 	// SpecForm is the form of The Spec the process built (NewSpecForm), which set the gate of Docs.
@@ -30,5 +34,7 @@ func NewDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents 
 	if codec == nil {
 		codec = doctext.Go()
 	}
-	return core.DocumentsDeps{SpecForm: *specForm, Text: codec, Texts: doctext.NewTexts(codec)}, nil
+	return core.DocumentsDeps{
+		SpecForm: *specForm, Text: codec, Texts: doctext.NewTexts(codec), Display: doctext.NewDisplay(codec, displayLimits),
+	}, nil
 }

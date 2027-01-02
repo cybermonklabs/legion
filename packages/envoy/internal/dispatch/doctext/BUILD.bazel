@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "doctext",
     srcs = [
+        "display.go",
+        "display_turns.go",
         "doctext.go",
         "gocopy.go",
         "places.go",
@@ -15,6 +17,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
+        "//packages/envoy/poolguard",
     ],
 )
 
@@ -23,6 +26,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "display_test.go",
         "gocopy_test.go",
         "places_test.go",
         "texts_test.go",
@@ -37,6 +41,7 @@ go_test(
         "//packages/envoy/internal/dispatch/doctext/doctexttest",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/text/smalltextcases",
     ],
 )
