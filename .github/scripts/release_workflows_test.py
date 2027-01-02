@@ -1256,8 +1256,6 @@ class ReleaseWorld:
 
 def expected_effects(sha):
     return {
-        "legion_cli": [*(("npm", package, CLI_FAMILY[1]) for package in cli_packages()),
-                       ("release", "legion-cli-v88.9.10")],
         "pi_envoy": [("npm", "@sjawhar/pi-envoy", "33.4.5"), ("release", "pi-envoy-v33.4.5")],
         "pi_legion": [("npm", "@sjawhar/pi-legion", "44.5.6"), ("release", "pi-legion-v44.5.6")],
         "pi_dispatch": [("npm", "@sjawhar/pi-dispatch", "77.8.9"), ("release", "pi-dispatch-v77.8.9")],
@@ -1803,7 +1801,10 @@ class WorkflowRun:
             raise AssertionError(f"{self.name}: template error: {self.ledger('template-error')}")
         if self.ledger("unanswered"):
             raise AssertionError(f"{self.name}: a release asks GitHub for more than tags and releases: {self.ledger('unanswered')}")
-        wanted = Counter(effect for group in groups for effect in expected_effects(self.sha)[group])
+        effects = expected_effects(self.sha)
+        effects["legion_cli"] = [*(("npm", package, CLI_FAMILY[1]) for package in self.world.cli_platform_npm),
+                                 ("release", "legion-cli-v88.9.10")]
+        wanted = Counter(effect for group in groups for effect in effects[group])
         seen = Counter(row[:3] if row[0] == "npm" else row for row in self.ledger("npm", "release", "image", "index"))
         if seen != wanted:
             raise AssertionError(f"{self.name}: missing={wanted - seen} unexpected={seen - wanted} failures={self.ledger('failure')}")
