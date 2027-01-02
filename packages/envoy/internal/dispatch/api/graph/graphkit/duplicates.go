@@ -395,9 +395,18 @@ func (s *Server) readDuplicateCandidates(
 	}
 	seen, sees := refs.VisibilityArg(who), access.VisibilityArgument(viewer)
 	scores := len(lexemes) >= duplicateMinTerms && picked.TextLexemes > duplicateMinTerms
-	if picked.Cut || !scores {
-		equal, err := queryDuplicateCandidates(ctx, tx, duplicateEqualLexemesQuery,
-			project, title, storedMarkdown(spec), ancestors, seen, sees)
+	err = store.AsOwner(ctx, tx, store.OwnerReadsNearCopies, func(tx pgx.Tx) (err error) {
+		candidates, err = readNearCopies(ctx, tx, picked.Cut, scores,
+			[]any{project, title, storedMarkdown(spec), ancestors, seen, sees},
+			[]any{project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees})
+		return err
+	})
+	return candidates, err
+}
+
+func readNearCopies(ctx context.Context, tx pgx.Tx, cut, scores bool, equalArguments, scoreArguments []any) (candidates []scoredDuplicate, err error) {
+	if cut || !scores {
+		equal, err := queryDuplicateCandidates(ctx, tx, duplicateEqualLexemesQuery, equalArguments...)
 		if err != nil || !scores || len(equal) > 0 {
 			return equal, err
 		}
@@ -405,12 +414,11 @@ func (s *Server) readDuplicateCandidates(
 	if _, err := tx.Exec(ctx, core.SearchCustomPlans); err != nil {
 		return nil, err
 	}
-	arguments := []any{project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees}
-	if !picked.Cut {
-		return queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, arguments...)
+	if !cut {
+		return queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, scoreArguments...)
 	}
 	_, err = core.ReadWithin(ctx, tx, core.DuplicateCutScoreBound, func(tx pgx.Tx) (err error) {
-		candidates, err = queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, arguments...)
+		candidates, err = queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, scoreArguments...)
 		return err
 	})
 	for index := range candidates {

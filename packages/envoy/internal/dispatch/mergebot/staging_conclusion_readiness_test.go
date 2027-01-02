@@ -2,7 +2,9 @@ package mergebot_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -303,5 +305,189 @@ func TestStagingConclusionWithoutAJudgedWindowStillStalls(t *testing.T) {
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
 	if got := r.first(t); got.Verdict != mergebot.StagingStalled || len(got.Pushes) != 1 {
 		t.Fatalf("an unavailable boot judgement defeated the database stall bound: %+v", got)
+	}
+}
+
+func moveWindowOn(t *testing.T, r *stagingRig, input string) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `update merge_window_passes set pending=$2 where repo=$1`, stagingRepo, input); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ageCompletion(t *testing.T, r *stagingRig, s mergebot.Staging, age string) time.Time {
+	t.Helper()
+	var completed time.Time
+	if err := r.p.QueryRow(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-$2::interval where staging=$1 returning completed_at`,
+		s.ID, age).Scan(&completed); err != nil {
+		t.Fatal(err)
+	}
+	return completed
+}
+
+func verdictAtTheStall(t *testing.T, r *stagingRig, s mergebot.Staging) mergebot.StagingVerdict {
+	t.Helper()
+	ageCompletion(t, r, s, "31 minutes")
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	return r.first(t).Verdict
+}
+
+// A finished run is judged with an evaluation whose facts the window read after the run's end, also
+// after the window's input has moved on. On 2027-01-01 the window of cybermonklabs/legion judged a
+// new input about every two seconds, on two replicas in turn, so the evaluation a bot held was
+// almost never of the window's latest input: staging 01a2d19c's red run and 01a2d23f's green run
+// got no verdict and ended stalled 30 minutes after they finished. The controls: an evaluation read
+// before the run's end does not decide it while the window's input has moved on, also where the
+// window stamped its judgement after the end, since its questions can take minutes.
+func TestStagingFinishedRunIsJudgedWithFactsReadAfterItsEnd(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	moveWindowOn(t, r, "a-pass-before-the-end")
+	r.g.jobs[100] = greenStagingJobs()
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	st := r.first(t)
+	if st.Verdict != "" || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("control: an evaluation read before the run's end decided it after the window's input moved on: %+v", st)
+	}
+	completed := ageCompletion(t, r, st, "5 minutes")
+	for _, row := range []struct {
+		name   string
+		readAt time.Duration
+		want   mergebot.StagingVerdict
+	}{
+		{"control_read_before_the_end_stamped_after_it", -time.Second, ""},
+		{"read_after_the_end", time.Second, mergebot.StagingPassed},
+	} {
+		r.readiness.Evaluation.InputFingerprint = row.name
+		r.readiness.Evaluation.InputReadAt = completed.Add(row.readAt)
+		r.readiness.Evaluation.PassAt = completed.Add(time.Minute)
+		r.evaluate(t, r.b)
+		moveWindowOn(t, r, row.name+"-then-a-later-pass")
+		mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+		if got := r.first(t); got.Verdict != row.want || len(got.Pushes) != 1 {
+			later := got.Verdict
+			if got.Verdict == "" {
+				later = verdictAtTheStall(t, r, got)
+			}
+			t.Fatalf("%s: 5 minutes after its end the finished green run is %q, want %q; at 30 minutes it ends %q: %+v", row.name, got.Verdict, row.want, later, got)
+		}
+	}
+}
+
+// A finished run waits for a conflict answer only while the evaluation that waits for it is of the
+// window's recorded input. Once another pass has judged a newer input, the wait of an evaluation
+// read after the run's end no longer holds the run past its 30-minute stall. The control: the same
+// wait at the recorded input still holds the run, as a wait for conflict answers has no bound.
+func TestStagingSupersededConflictWaitStillStalls(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		moved bool
+		want  mergebot.StagingVerdict
+	}{
+		{"control_wait_at_the_recorded_input", false, ""},
+		{"wait_superseded_by_a_later_pass", true, mergebot.StagingStalled},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			for i := range r.readiness.Evaluation.Admissions {
+				if a := &r.readiness.Evaluation.Admissions[i]; a.Number == 1 {
+					a.Kind = mergewindow.NotJudged
+				}
+			}
+			r.readiness.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{
+				{Number: 1, Kind: mergewindow.NotJudged, ConflictReadPending: true}}}}
+			r.evaluate(t, r.b)
+			r.g.jobs[100] = greenStagingJobs()
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			st := r.first(t)
+			if st.Verdict != "" || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() {
+				t.Fatalf("control: a pending conflict answer did not hold the finished run: %+v", st)
+			}
+			completed := ageCompletion(t, r, st, "31 minutes")
+			r.readiness.Evaluation.InputFingerprint = "a-wait-read-after-the-end"
+			r.readiness.Evaluation.InputReadAt = completed.Add(time.Minute)
+			r.readiness.Evaluation.PassAt = completed.Add(time.Minute)
+			r.evaluate(t, r.b)
+			recorded := r.readiness.Evaluation.InputFingerprint
+			if row.moved {
+				recorded = "a-later-pass-that-answers-it"
+			}
+			moveWindowOn(t, r, recorded)
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			if got := r.first(t); got.Verdict != row.want || len(got.Pushes) != 1 {
+				t.Fatalf("31 minutes after its end the finished run is %q, want %q: %+v", got.Verdict, row.want, got)
+			}
+		})
+	}
+}
+
+func landsRedFailures(t *testing.T) mergebot.RunFailures {
+	t.Helper()
+	var file mergebot.FailedTargetsFile
+	if err := json.Unmarshal(stagingFile(t, "staging-failed-targets.json"), &file); err != nil {
+		t.Fatal(err)
+	}
+	target := &file.Targets[0]
+	target.Status, target.Class, target.Infrastructure, target.Log = "FAILED_TO_BUILD", "spawn.REMOTE_CACHE_EVICTED", true, "pkg/w.go: blob not found"
+	target.Inputs, target.FailedInputKeys = []string{"pkg/BUILD.bazel", "pkg/w.go"}, nil
+	file.Infrastructure = "//pkg:x_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mergebot.RunFailures{Jobs: failureEntries(data)}
+}
+
+// A red run's verdict goes ahead of the readiness wait: the member whose change its failed test
+// reads leaves while the window's input moves on and the bot holds no evaluation that can judge the
+// members' readiness. Before, the red run waited for readiness and ended stalled, as staging
+// 01a2d19c did. A red run whose cause lets the group land (R5) is a merge, and readiness still
+// decides it as it decides a green run: the control row, whose member #1 failed a required check,
+// ends not ready.
+func TestStagingRedRunVerdictGoesAheadOfTheReadinessWait(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		lands bool
+		want  mergebot.StagingVerdict
+		left  map[int]string
+	}{
+		{"culprit_leaves_while_the_window_moves_on", false, mergebot.StagingLeaves, map[int]string{2: mergebot.LeftOwnFailure}},
+		{"control_lands_after_readiness", true, mergebot.StagingNotReady, map[int]string{1: mergebot.LeftNotReady}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			r.g.jobs[100] = redStagingJobs()
+			if row.lands {
+				r.g.failures[100] = landsRedFailures(t)
+				observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
+				r.evaluate(t, r.b)
+			} else {
+				r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
+				moveWindowOn(t, r, "a-pass-the-bot-holds-no-evaluation-of")
+			}
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			st := r.first(t)
+			left := map[int]string{}
+			for _, l := range recoveryLeft(t, r) {
+				left[l.Number] = l.Reason
+			}
+			if st.Verdict != row.want || len(st.Pushes) != 1 || !maps.Equal(left, row.left) {
+				later := st.Verdict
+				if st.Verdict == "" {
+					later = verdictAtTheStall(t, r, st)
+				}
+				t.Fatalf("the red run is %q with departures %v at its end, want %q with %v; at 30 minutes it ends %q: %+v; logs %s", st.Verdict, left, row.want, row.left, later, st, r.logs.String())
+			}
+		})
 	}
 }

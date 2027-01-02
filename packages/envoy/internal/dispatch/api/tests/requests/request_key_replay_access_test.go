@@ -176,7 +176,7 @@ func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 				http.StatusCreated, []string{"advice", "suggestions"}}
 		}},
 		{"a document edit that adds a decision block", func(_, document string) write {
-			return write{http.MethodPost, "/api/v1/artifacts/" + document + "/edits",
+			return write{http.MethodPost, "/api/v2/artifacts/" + document + "/edits",
 				apitest.InsertAtEnd(":::ask{#rounding}\n" + question + "\n:::"),
 				http.StatusOK, []string{"advice", "decision_block_checks", "0", "suggestions"}}
 		}},
