@@ -180,8 +180,8 @@ func (s wakeStore) subjects(project wakeProject, role string) ([]string, error) 
 	return append([]string{bus.LegionWakeTopic}, own...), nil
 }
 
-// privateToken is the token of the private project that the wake is of, by its role or else by its
-// session's entry, and empty for a wake of no private project.
+// privateToken is the token of the private project that the wake is of, by its session's entry or by
+// its role, and empty for a wake of no private project.
 func (s wakeStore) privateToken(project wakeProject, role string) (string, error) {
 	ofRole, _, _ := contracts.CanonicalRole(role)
 	if s.private == nil || project.token == "" && ofRole == contracts.NoProject {
@@ -191,12 +191,8 @@ func (s wakeStore) privateToken(project wakeProject, role string) (string, error
 	if !known {
 		return "", errPrivateProjectsUnknown
 	}
-	if slices.Contains(private, ofRole) {
-		token, _ := listenerwire.LegionProjectToken(ofRole)
-		return token, nil
-	}
 	for _, key := range private {
-		if token, _ := listenerwire.LegionProjectToken(key); token == project.token {
+		if token, _ := listenerwire.LegionProjectToken(key); token == project.token || key == ofRole {
 			return token, nil
 		}
 	}
@@ -292,54 +288,16 @@ func readLegionEntry(ctx context.Context, clk clock.Timeouts, agents *legionAgen
 	return entryRead(entry, err)
 }
 
-// unreadEntryStands is how long one failed read answers for the entry of every wake's session, where a
-// wake waits for its entry. A registry that does not answer takes 2 s of each read, and the durable's
-// handler and the keeper's pass take one wake after another.
-const unreadEntryStands = 5 * time.Second
-
-var unreadWakeProject = wakeProject{cause: wakeCauseUnread, mayRead: true}
-
-func (h *legionHandoff) entriesUnread(clk clock.Clock) bool {
-	if h == nil || h.agents == nil {
-		return false
-	}
-	until := h.agents.unreadUntil.Load()
-	return until != nil && clk.Now().Before(*until)
-}
-
-func (s wakeStore) agentWakeProject(ctx context.Context, clk clock.Clock, h *legionHandoff, sessionID string, read legionEntryRead) wakeProject {
-	waits := s.waitsForEntry(unreadWakeProject)
-	stands := waits && h.entriesUnread(clk)
+func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff, sessionID string, read legionEntryRead) wakeProject {
 	if !read.made {
-		if stands {
-			return unreadWakeProject
-		}
 		var agents *legionAgentRegistry
 		if h != nil {
 			agents = h.agents
 		}
 		read = readLegionEntry(ctx, clk, agents, sessionID)
 	}
-	project := read.project()
-	if project.mayRead && waits && !stands && h != nil && h.agents != nil {
-		until := clk.Now().Add(unreadEntryStands)
-		h.agents.unreadUntil.Store(&until)
-	}
-	return project
+	return read.project()
 }
-
-// unnamedSubjectError keeps the wake subject of a project that may be private out of the error's text,
-// which goes to the log.
-type unnamedSubjectError struct {
-	err     error
-	subject string
-}
-
-func (e unnamedSubjectError) Error() string {
-	return strings.ReplaceAll(e.err.Error(), e.subject, "the project's own wake subject")
-}
-
-func (e unnamedSubjectError) Unwrap() error { return e.err }
 
 func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject, report wakeReport) (subjects []string, held bool, err error) {
 	subjects, undecided := s.subjects(project, report.Role)
@@ -355,12 +313,7 @@ func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client 
 		projectCopy.Topic = subject
 		own, ownErr := publishWithinBudget(ctx, clk, client, subject, projectCopy, bus.ForwardMsgID(item.DedupeKey, subject))
 		if ownErr != nil {
-			err = fmt.Errorf("store the copy on %s: %w", subject, ownErr)
-			// A public project's wake goes on the shared subject too.
-			if len(subjects) == 1 {
-				err = unnamedSubjectError{err: err, subject: subject}
-			}
-			return nil, false, err
+			return nil, false, fmt.Errorf("store the copy on %s: %w", subject, ownErr)
 		}
 		held = own.Duplicate
 	}
@@ -419,11 +372,11 @@ func (s wakeStore) newWakeReport(keeper *reportKeeper, client *bus.Client, logge
 		send: func(ctx context.Context) (err error) {
 			if project == nil {
 				decided := wakeProject{cause: wakeCauseUnread}
-				leaving := keeper.leaving()
-				if !leaving || !read {
+				waits := !keeper.leaving() && keeper.clock.Now().Before(readUntil)
+				if waits || !read {
 					decided, read = decide(ctx), true
 				}
-				if !leaving && keeper.clock.Now().Before(readUntil) && s.waitsForEntry(decided) {
+				if waits && s.waitsForEntry(decided) {
 					return errWakeProjectUnread
 				}
 				project = &decided
@@ -549,7 +502,7 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, 
 	}
 	sessionID = strings.Clone(sessionID)
 	project := func(ctx context.Context, clk clock.Clock) wakeProject {
-		return d.wakes.store.agentWakeProject(ctx, clk, d.handoff, sessionID, legionEntryRead{})
+		return agentWakeProject(ctx, clk, d.handoff, sessionID, legionEntryRead{})
 	}
 	if made := read.project(); read.made && !made.mayRead {
 		made.token = strings.Clone(made.token)
@@ -598,3 +551,5 @@ func startListenerReadyReports(ctx context.Context, wakes *wakeReporter, logger 
 		}
 	}()
 }
+
+const unreadEntryStands = 5 * time.Second

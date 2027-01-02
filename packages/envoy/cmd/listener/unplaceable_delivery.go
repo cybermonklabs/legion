@@ -241,10 +241,6 @@ func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message delive
 		reportNoRecordWake(cfg, message, item, sessionID, sessionID, legionEntryRead{}, attempt)
 		return
 	}
-	// The offer reads the registry too.
-	if cfg.handoff.entriesUnread(cfg.clk()) && sentBackForEntry(cfg, message, item, sessionID, unreadWakeProject, attempt) {
-		return
-	}
 	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID, attempt)
 	if offered {
 		return
@@ -300,8 +296,9 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	project := cfg.wakeStore().agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, woken, read)
-	if sentBackForEntry(cfg, message, item, sessionID, project, attempt) {
+	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, woken, read)
+	if cfg.wakeStore().waitsForEntry(project) && sendBackBeforeLast(cfg, message, item, sessionID, attempt) {
+		logWakeRetry(cfg, message, item, sessionID, errWakeProjectUnread)
 		return
 	}
 	project.count(cfg.wakesWithoutProject, wakeKindAgent)
@@ -327,14 +324,6 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		slog.String("error", err.Error()))
 	cfg.ledger.Keep(attempt)
 	message.answer(durableGiveUp, 0)
-}
-
-func sentBackForEntry(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, project wakeProject, attempt dedupe.Attempt) bool {
-	if !cfg.wakeStore().waitsForEntry(project) || !sendBackBeforeLast(cfg, message, item, sessionID, attempt) {
-		return false
-	}
-	logWakeRetry(cfg, message, item, sessionID, errWakeProjectUnread)
-	return true
 }
 
 const wakeRetriedLine = "listener sends a message back until its wake is stored"
