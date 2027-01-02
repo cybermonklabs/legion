@@ -24,6 +24,15 @@ After each run:
 
 **A paused fill, with the older build writing again: no fault in the one state that was tried.** The fill of 103.0.0 was paused just after the step `decision_keeps` had started, with `agreements` already filled. No document was without keys then. For one minute, people used both 103.0.0 and `42f3fd732fbc`, the build that production ran at 04:55Z: 12,394 writes, 0 refused, 0 over 3 s, 0 deadlocks. Then the older build was stopped, and the fill went on and ended, with the same result as above. A rollback while the fill runs, or in an earlier step, was not tried.
 
+**The next release may arrive while the fill of 103.0.0 runs: no fault.** This is [#22250](https://github.com/cybermonklabs/legion/pull/22250) at `ec4ef1a3907c`, which takes `decision_keeps` out of the fill. A server of 103.0.0 filled while people used it. Then the migration ran, both releases served for 20 s, and the old server left.
+
+| The migration came during the step | It took | Writes | Refused | Over 3 s | Longest | Deadlocks | Who ended the fill |
+|---|---|---|---|---|---|---|---|
+| `agreements` | 3.6 s | 16,840 | 0 | 0 | 0.91 s | 0 | the new server, with 129 steps open when the old one left |
+| `decision_keeps`, 1,712 of 30,000 rows filled | 2.2 s | 17,761 | 0 | 0 | 0.58 s | 0 | the old server, before it left |
+
+No agreement was lost or changed, and both servers showed them alike. Most rows of `decision_keeps` stay without keys then, as the change intends. The pace of the fill was lowered from just before the migration until the old server left, so that the migration met an open step. The run is marked red, because my test wrongly demanded open steps in the second case too.
+
 **Not shown:**
 
 - **The same for a person's old row of `decision_keeps`.** The test looked for missing keys only in `agreements`. The step `decision_keeps` filled 30,000 of the 30,800 rows. The other 800 got their keys in another way, and the test did not record when, or whether somebody changed one of them before that. All 30,800 were right at the end.
@@ -31,7 +40,7 @@ After each run:
 - **Most steps with rows to fill.** Only 13 or 14 of the 170 steps had any on this database, and nobody wrote a comment, a message or a new question during the fill.
 - **The amount of data in production:** how long the fill takes there, and its load on the disk and the replica.
 - **Many edits of documents without keys while the fill runs.** There were 14 to 22 in each run of the table, because so small a table is filled within seconds.
-- **The second server taking over the fill,** or a restart in the middle of it.
+- **A second server of the same release taking over the fill,** or a restart in the middle of it. Only the takeover by the next release was seen, once.
 - **Taking back an agreement with a decision over HTTP.** There is no route for it yet, so the test called the store function.
 - **The fault that INFRA-10019 repairs:** an agreement keeps its person as owner when its question's file gets a first project between the two steps. No run did that.
 
@@ -39,7 +48,7 @@ After each run:
 
 **The first two runs stopped at the step `embedding_issue_sources`, and that was the test's fault.** It had opened a step that Dispatch closes for good when it drops that table. In production that step is closed (read at 04:12Z). The same stop would follow if somebody opened every step again after a restore. Logs: [the two stopped runs](dispatch://INFRA-10514/artifact/tester-first-fill-runs-tar-gz).
 
-**To run it again:** take the branch `wip/INFRA-10514-tester` and see `tester-runs/README.md`, or apply [the test as a patch](dispatch://INFRA-10514/artifact/tester-fill-test-patch). One run is `legion-remote-test.sh --ref <commit> --bazel //packages/envoy/cmd/dispatch:tester_fill_full_test --cpus 12 --mem 24Gi --test-disk 32Gi`, with `tester_fill_pace_test` for the default pace and `tester_fill_rollback_test` for the paused fill. The logs are in `gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz`:
+**To run it again:** take the branch `wip/INFRA-10514-tester` and see `tester-runs/README.md`, or apply [the test as a patch](dispatch://INFRA-10514/artifact/tester-fill-test-patch). One run is `legion-remote-test.sh --ref <commit> --bazel //packages/envoy/cmd/dispatch:tester_fill_full_test --cpus 12 --mem 24Gi --test-disk 32Gi`, with `tester_fill_pace_test` for the default pace `tester_fill_rollback_test` for the paused fill, and `tester_fill_rollout_test` with `--two-builds-previous <older release>` for the roll-out. The logs are in `gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz`:
 
 | Run | Id |
 |---|---|
@@ -50,3 +59,4 @@ After each run:
 | 102.7.0, full pace | `20270102T041821Z-4afdfc57c565-bd77` |
 | `c1d2d269b0fa`, full pace | `20270102T041434Z-a00b60623f13-1f93` |
 | 103.0.0 paused, with `42f3fd732fbc` beside it | `20270102T041821Z-c85e7b260496-07cb` |
+| #22250 rolled out into the fill of 103.0.0 | `20270102T071542Z-1489b1176679-cd96` |

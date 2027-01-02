@@ -916,7 +916,7 @@ func rollOutInARunningFill(t *testing.T, step string) {
 	w.readLogs(t, logs)
 	found := w.deadlocksAfter(t) - deadlocks
 	t.Logf("RUN 3 %s RESULT: %d writes refused, %d writes over 3 s, %d deadlocks, %d steps open at the handover, fill ended %t", step, refused, slow, found, open, ended)
-	if refused > 0 || slow > 0 || found > 0 || !ended || open == 0 {
+	if refused > 0 || slow > 0 || found > 0 || !ended || step == "agreements" && open == 0 {
 		t.Errorf("FAULT run 3 %s: refused %d, slow %d, deadlocks %d, open at the handover %d, ended %t", step, refused, slow, found, open, ended)
 	}
 }
