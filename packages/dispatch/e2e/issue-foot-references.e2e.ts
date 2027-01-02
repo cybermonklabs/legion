@@ -123,7 +123,9 @@ async function expectTheFootOfEachView(
     });
     const controls = page.getByRole("button", { name: /^Referenced by/u });
     if (footless) {
-      await expect(controls, `${view} draws the foot`).toHaveCount(view === "artifacts" ? 1 : 0);
+      await expect(controls, `${view} draws the foot`).toHaveCount(
+        view.startsWith("artifacts") ? 1 : 0
+      );
       await expect(
         page.getByText(/^Referenced by/u).filter({ visible: true }),
         `${view} draws not its own lists alone`
@@ -324,10 +326,10 @@ test("on a wide window the foot of the new page starts where the page's own colu
   const issue = await createIssue({ project: project.key, title: "A wide window" });
   const traffic = watchApiRequests(page);
   for (const [view, column] of [
-    ["conversation", "[data-conversation-tree]"],
-    ["dashboard", "[data-dashboard]"],
+    ["conversation?conversation=tree&issue_page=new", "[data-conversation-tree]"],
+    ["dashboard?issue_page=new", "[data-dashboard]"],
   ] as const) {
-    await page.goto(`/issues/${issue.key}/${view}?issue_page=new`);
+    await page.goto(`/issues/${issue.key}/${view}`);
     await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
     const sides = (at: Locator) =>
       at.evaluate((box) => {
