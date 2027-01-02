@@ -1609,14 +1609,16 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       }
     };
     const handled = handle();
-    entry.ended = handled.then(
-      () => undefined,
-      async (error: unknown) => {
-        if (!entry.isOwed) return;
-        failed("a saved card did not show", error);
-        if (entry.isQuiet) await showSaved(mail, entry.identity);
-      }
-    );
+    entry.ended = handled
+      .then(
+        () => undefined,
+        async (error: unknown) => {
+          if (!entry.isOwed) return;
+          failed("a saved card did not show", error);
+          if (entry.isQuiet) await showSaved(mail, entry.identity);
+        }
+      )
+      .catch((error: unknown) => failed("a saved card was not shown", error));
     return Promise.race([handled, entry.answered.promise]);
   };
 

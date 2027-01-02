@@ -2278,6 +2278,22 @@ describe("the order before the agent", () => {
     expect(world.read).toEqual([card]);
   });
 
+  test("a saved card that failed twice shows at the next start, where the session closes before the third try", async () => {
+    const { world, process } = await heldCards(false);
+    const card = `${HANDLED_ELSEWHERE}\n(card) words m-14`;
+    world.rejectsOnce.add(card);
+    world.onPlace = () => world.rejectsOnce.add(card);
+    await world.becomeFree();
+    await process.mail.close();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(world.read).not.toContain(card);
+    world.onPlace = () => undefined;
+    world.rejectsOnce.clear();
+    await world.start();
+    await world.settle();
+    expect(world.read.filter((line) => line === card)).toEqual([card]);
+  });
+
   test("mail of a replaced session says that it may be a repeat, unless this process ended that session", async () => {
     const world = new World();
     const process = await world.start({ earlierHere: ["old-b"] });
