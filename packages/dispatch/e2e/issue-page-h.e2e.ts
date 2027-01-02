@@ -107,6 +107,8 @@ import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
+test.use({ conversation: "rule" });
+
 const ONE_GROUP_ROWS: Readonly<Record<(typeof PROPERTY_GROUPS)[number], readonly string[]>> = {
   people: [
     PROPERTY_LABELS.assignee,

@@ -29,6 +29,8 @@ import { expectOpenTab } from "./issue-views";
 import { expect, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
+test.use({ conversation: "rule" });
+
 const COUNT_READER = "alice";
 
 interface WaitingWalkSeed {

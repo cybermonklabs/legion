@@ -33,6 +33,8 @@ import { atRest, topsOf } from "./settled";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
+test.use({ conversation: "rule" });
+
 declare global {
   interface Window {
     __footTops?: number[];

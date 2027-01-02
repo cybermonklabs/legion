@@ -36,6 +36,8 @@ import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 
+test.use({ conversation: "rule" });
+
 const SPEC = `:::requirement{#r1}
 The frame keeps the page's width.
 :::

@@ -210,6 +210,8 @@ import { ask as placedAsk } from "./tree-arrivals";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
+test.use({ conversation: "rule" });
+
 async function reader(browser: Browser, login: string): Promise<BrowserContext> {
   const context = await asUser(browser, login);
   await withIssuePage(context, login);

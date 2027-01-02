@@ -12,6 +12,8 @@ import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser, signIn, withAlice } from "./users";
 
+test.use({ conversation: "rule" });
+
 declare global {
   interface Window {
     __issuePageMarker?: true;
