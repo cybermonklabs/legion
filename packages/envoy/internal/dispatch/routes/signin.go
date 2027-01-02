@@ -208,6 +208,7 @@ type whoamiAnswer struct {
 	Former              bool     `json:"former,omitempty"`
 	Kind                string   `json:"kind"`
 	Login               string   `json:"login"`
+	MemberKind          *string  `json:"member_kind,omitempty"`
 	Origins             []string `json:"origins,omitempty"`
 	PrincipalKey        string   `json:"principal_key,omitempty"`
 }
@@ -218,12 +219,13 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if former {
 		formerHostOrigins = r.ctx.hosts.origins[:1]
 	}
-	email, signIn, ok := r.pageLogin(w, req, formerHostOrigins)
+	page, ok := r.pageLogin(w, req, formerHostOrigins)
 	if !ok {
 		return
 	}
+	email := page.Person().ID
 	answer := whoamiAnswer{ConversationTreeOff: r.ctx.conversationTreeOff, Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
-	if signIn {
+	if page.Human {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {
 			core.WriteSignInRefusal(w, req, routing.FormOfPath(req), err)
@@ -247,6 +249,9 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	answer.EventHead = strconv.FormatInt(head, 10)
+	if answer.MemberKind, ok = r.memberKind(w, req, page); !ok {
+		return
+	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
