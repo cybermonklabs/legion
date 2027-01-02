@@ -913,6 +913,8 @@ The question whether the credential of the request still stands (`WithBeforeWrit
 A keyed write installs its mark with `WithBatchableBeforeCommit`: where the mark is the only ordinary step and no request-write step stands, the first write batch (`WriteBatch.Send`) with which the record holds a write ends with the mark's statement, in that batch's round trip.
 `COMMIT` then skips the mark while that batch is the last thing the transaction sent, and takes it again after any later statement, batch, copy, or a savepoint's begin, release or rollback, since one of them can write or take the batch's mark back.
 The fence's step and the credential's question still run at `COMMIT`, and a refusal of either rolls the batch's mark back with the write.
+`COMMIT` asks whether that batch is still the last thing sent in the mark's own place, after both of them, so a statement or a savepoint's rollback that either sends makes it take the mark again too.
+So the mark can run twice in one transaction, and the second run changes nothing the first left: its update keeps the first `committed_at` that survived (`coalesce`) and matches only the row of the same attempt and creation time.
 The check before a request's write (`WithBeforeWrite`) follows no record: it runs before the transaction takes a connection, unless the transaction begins read-only.
 The step of the Legion fence (`WithFenceStep`) does not follow the record: it runs first, in each transaction that did not begin read-only, and asks PostgreSQL whether the transaction wrote, so a transaction of bookkeeping alone is fenced too.
 The transaction stays open until `COMMIT` returns, so where a step panics the caller's deferred `Rollback` still ends it and gives its connection back.

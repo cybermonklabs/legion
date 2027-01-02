@@ -25,7 +25,8 @@ import (
 // check judges what ended during those waits, so it follows them. The fence's step runs in each
 // transaction that did not begin read-only, whatever the record holds, since it asks PostgreSQL whether
 // the transaction wrote. The others run only where the record holds a write. An ordinary step that a
-// write batch carried (WithBatchableBeforeCommit) ran before all of them, as the batch's last statement.
+// write batch carried (WithBatchableBeforeCommit) ran before all of them, as the batch's last statement,
+// and runs again in its place where anything was sent after that batch, by the steps before it too.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 // BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
@@ -138,9 +139,10 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // statement. Commit then skips step while that batch is the last thing the transaction sent: a
 // statement, a batch, a copy or a savepoint's begin, release or rollback after it makes Commit take
 // step again, so step must be one that can run twice. The steps of the fence and of the write check
-// (WithFenceStep, WithBeforeWrite) still run at commit. A keyed write marks its Idempotency-Key
-// committed this way (api/core/requestkit/request_keys.go), in the round trip of the write itself and
-// not in one of its own while the write holds its locks.
+// (WithFenceStep, WithBeforeWrite) still run at commit, and Commit asks whether the batch was the last
+// thing sent only after them, in step's own place, so what they send counts too. A keyed write marks
+// its Idempotency-Key committed this way (api/core/requestkit/request_keys.go), in the round trip of
+// the write itself and not in one of its own while the write holds its locks.
 func WithBatchableBeforeCommit(ctx context.Context, step BeforeCommit, queue func(*WriteBatch) bool) context.Context {
 	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	ctx = WithBeforeCommit(ctx, step)
@@ -205,30 +207,29 @@ type classedTx struct {
 }
 
 type transactionState struct {
-	root            classedTx
-	active          *classedTx
-	attempt         *Attempt
-	conflict        transactionConflict
-	fenceStep       BeforeCommit
-	beforeCommit    BeforeCommit
-	queueStep       func(*WriteBatch) bool
-	stepsAfterBatch BeforeCommit
-	stepInBatch     bool
-	committed       func()
-	turnRequest     *turnRequest
-	forget          func()
-	release         func()
-	releaseConn     func()
-	readOnly        bool
-	sending         bool
-	snapshot        bool
-	viewed          bool
-	role            *txRole
-	viewerContext   context.Context
-	viewer          *PreparedViewer
-	observer        txObserver
-	oracle          oracleStatements
-	savepoints      int
+	root          classedTx
+	active        *classedTx
+	attempt       *Attempt
+	conflict      transactionConflict
+	fenceStep     BeforeCommit
+	beforeCommit  BeforeCommit
+	queueStep     func(*WriteBatch) bool
+	stepInBatch   bool
+	committed     func()
+	turnRequest   *turnRequest
+	forget        func()
+	release       func()
+	releaseConn   func()
+	readOnly      bool
+	sending       bool
+	snapshot      bool
+	viewed        bool
+	role          *txRole
+	viewerContext context.Context
+	viewer        *PreparedViewer
+	observer      txObserver
+	oracle        oracleStatements
+	savepoints    int
 }
 
 var _ pgx.Tx = (*classedTx)(nil)
@@ -420,16 +421,21 @@ func (s *transactionState) takeSteps(ctx context.Context) {
 	if s.readOnly || requestWrite != nil || queue == nil {
 		return
 	}
-	s.queueStep, s.stepsAfterBatch = queue, stepsAround(ctx, takenInBatch)
+	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	s.queueStep, s.beforeCommit = queue, stepsAround(ctx, s.unlessInBatch(ordinary))
 }
 
-func takenInBatch(context.Context, pgx.Tx) error { return nil }
+func (s *transactionState) unlessInBatch(step BeforeCommit) BeforeCommit {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if s.stepInBatch {
+			return nil
+		}
+		return step(ctx, tx)
+	}
+}
 
 func (s *transactionState) stepBefore(wrote bool) BeforeCommit {
 	step := s.beforeCommit
-	if s.stepInBatch {
-		step = s.stepsAfterBatch
-	}
 	if !wrote {
 		step = nil
 	}
