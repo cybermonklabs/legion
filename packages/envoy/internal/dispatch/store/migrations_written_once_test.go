@@ -101,6 +101,12 @@ var writtenAgain = map[string]string{
 	"view workflow_review_checks_owed":                               "a view holds no row, so nothing keeps what the first one answered",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":      "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"trigger zz_row_security_stamp_unfilled on document_block_texts": "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
+	"function check_states_owe_commit":                               "each mark that the first one gives the later one gives too, and the arms that it lacks need a head_repo, which no row has before the build of 20270101233006 serves",
+	"function ci_check_map_heads_owe":                                "each head that the first one owes the later one owes too, and the arm that it lacks needs a head_repo, which no row has before the build of 20270101233006 serves",
+	"function pull_request_head_in_repo":                             "the first one also answers true for a pull request whose head is a fork's, and the function only reads",
+	"function pull_request_moves_owe":                                "the later one only also sets owed_again, which its own file adds in the same step, so no row has that column while the first one stands",
+	"trigger check_states_owe_head_update on pull_request_heads":     "the first one is the release before's, which writes no head_repo, and each update that it owes for the later one owes for too",
+	"view ci_repair_needs":                                           "a view holds no row, and the later one answers a superset of the first one's rows in the same columns",
 }
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
