@@ -95,6 +95,7 @@ function world(): Map<string, unknown> {
     answers.set(route, text);
     answers.set(`${route}?blocks=true`, { ...text, blocks });
   }
+  answers.set("/api/v1/artifacts/file-21", document("file-21", "file"));
   answers.set("/api/v1/artifacts/file-21/versions/1", { markdown: "File content." });
   return answers;
 }

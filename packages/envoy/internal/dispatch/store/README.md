@@ -24,6 +24,11 @@ It runs the plain build, because the server runs neither the parser nor the rend
 `store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableIsClassedForRowSecurity`, `TestEveryTableStatesWhatItHolds` and the other tests in its list under the race detector.
 A new check of the entries that the required `ci` must run goes on one of these lists: on `_GENERATED_SQL` when it parses or renders SQL, and else on `_TABLE_CLASSES`.
 
+**A new migration runs the checks of the migration set in the required `ci`.**
+`store_migration_files_test` (`_MIGRATION_FILES` in [`BUILD.bazel`](BUILD.bazel)) runs the checks of the set of migrations in `migrations/` that need no database, such as `TestNoMigrationWritesAgainWhatAnotherWrote`.
+It is small and starts no PostgreSQL server, so the required `ci` runs it for each change of this package, a new migration too.
+A new check of the migration set that needs no database goes on that list.
+
 **A row whose required source nobody stores is closed, and its trigger never refuses its save.**
 A foreign key that holds the source still refuses it, as for an entry with `Unfound: heldByForeignKey`.
 An entry says in `Required` when a row names a source. Where no such row is stored, the trigger writes the closed mark `!` (`NobodyTarget`), which no reader has among their projects.
@@ -396,12 +401,13 @@ After pg_textsearch has said that an index has none to join, the process asks it
 
 One step runs at a time over all the indexes and all the processes, under the lease `search-index-compaction`, which each step takes for its own transaction.
 PostgreSQL ends the session of a step that sits idle inside its transaction for 15 seconds, as it does each session of the store (`store.IdleTransactionTimeout`), and a session whose statement still runs is not idle.
-So a process that freezes between two statements of a step keeps the lease for about 15 seconds, and one that freezes while a statement runs keeps it until 15 seconds after that statement ends, up to about 4 minutes and 15 seconds in all.
+So a process that freezes between two statements of a step keeps the lease for about 15 seconds, and one that freezes while a statement runs keeps it until 15 seconds after that statement ends, up to about 20 minutes and 15 seconds in all, and longer by the clean-up of a step that its `statement_timeout` ended.
 `pg_stat_activity` shows a running step by its `application_name`, `dispatch-search-index-compaction`.
-Add nothing to a step's transaction that writes a row, because the reads that wait for the open transactions of all clients, or count them, pass over a session with that name and that lease (`store.WritingClientBackend`).
+A write-out between two steps has that name too, and `envoy-dispatch end-search-index-step` leaves it alone and says that there is no step to end.
+Add nothing to a step's transaction that writes a row, because the reads that wait for the open transactions of all clients, or count them, pass over a session with that name and that lease (`store.WritingClientBackend`), and the owner repair of the meaning vectors passes over one with that name (`store.MaintenanceBackend`).
 
 A step of more than five seconds logs `dispatch: joined segments of a search index`, with its time and the index's segments at each level before and after it.
-A step that is cut off logs a warning, and its join starts again from the beginning.
+A step that its limit cuts off logs a warning, and its join starts again from the beginning.
 After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
 A step that gives up on a lock before it joins anything logs an INFO line, and a later poll tries again.
 Where an index's segments cannot be counted, or its question or its step fails otherwise, an ERROR line names the index, and the process goes on with the other indexes.
@@ -418,15 +424,58 @@ A step can still end an automatic one in two moments, and a later poll then sees
 
 After 30 minutes in which a process has left one index to them, a WARNING line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
-A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too.
-The build of an owed index waits with the longest bound that PostgreSQL takes, almost 25 days ([Background index builds](background-index-builds.md)).
-A small build of a migration run waits no longer than what is left of the run's 30-second budget, and is then recorded as owed.
-A meaning graph build waits up to 24 hours for each lock (`meaningGraphLockTimeout`).
-Every other concurrent build gives up after 5 minutes (`pgmigrate.IndexBuildLockTimeout`), and a step normally ends before that, because its join has at most 4 minutes (`store.SearchIndexStepTimeout`).
-But no limit holds for the whole step: the 4 minutes hold for each of its statements alone, 40 seconds for each wait for a lock, and 15 seconds for each gap between two statements.
-So in a rare case a step lasts longer than 5 minutes, and a build that has that limit and waits for the step gives up.
-Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take both leases in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction')), pg_advisory_lock(1280266064, hashtext('search-index-write-out'))`.
-Without them the `REINDEX` can wait for a step for minutes, or for a write-out, and every search and every write of `search_items` waits behind it.
+A join has at most 15 minutes (`store.SearchIndexStepTimeout`), and a step holds a snapshot all that time.
+Meanwhile nothing that was deleted or updated after the step began can be vacuumed, so each read and each update of the small busy tables (`issue_facts_cursor`, `backlink_pending`, `check_states_owed`, `search_coverage_deltas`, `dpop_proofs`) passes over the dead rows too, and takes the longer the longer the step runs.
+A concurrent build of an index of any table waits for that snapshot, each kind for as long as it may:
+- The build of an owed index waits with the longest bound that PostgreSQL takes, almost 25 days ([Background index builds](background-index-builds.md)).
+- A small build of a migration run waits no longer than what is left of the run's 30-second budget (`store.SmallIndexBuildBudget`), and is then recorded as owed.
+- A meaning graph build waits up to 24 hours for each lock (`meaningGraphLockTimeout`).
+- Every other concurrent build gives up after 5 minutes (`pgmigrate.IndexBuildLockTimeout`).
+
+A drop does not wait for it: only a drop of the very index that the step joins waits, for the index's lock, which no look sees.
+So the step's process looks every 2 seconds, and cancels the step at its limit, or before it as soon as a session waits for the step's transaction.
+The step gives back the pages that it wrote before its transaction ends, and the build waits for that too: after 110 seconds of work it took about a second, and after 625 seconds of work and 10 GB it took 107.
+A step that was cancelled before its limit logs `dispatch: a step that joins segments of a search index was cancelled`, does not count towards the two cuts in a row, and starts from the beginning at a later poll.
+
+The limit is measured for a step that writes one segment, which has at most 4,095 MB.
+A step takes 8 segments of a level that holds 8, and writes several where they do not fit into one.
+That needs 8 segments of more than 512 MB, which is 8 at the fourth place of `bm25_level_counts`.
+The clean-up after the cancel of such a step took 88 to 139 seconds, and the search items worker's writes beside it took up to 27 seconds of the 30 that they have.
+So before an index comes to 8 there, measure again.
+
+No limit holds for the whole step: the 15 minutes hold for its join, 20 minutes for each of its statements, 40 seconds for each wait for a lock, and 15 seconds for each gap between two statements.
+
+A process that stops leaves its step to PostgreSQL, which goes on with it as with the step of a process that was killed.
+The step keeps the lease until it ends, so no other process begins one, and its join stands once it is published.
+Each process with the role `worker` looks at each of its polls, about every 5 seconds and up to a minute apart while it cannot list the indexes, whether a session waits for the running step, of whichever process, and cancels it then (`store.EndSearchIndexStepWaitedFor`).
+No process cancels a step that is older than 16 minutes (a minute past the limit), its own process included.
+The step's `statement_timeout`, at 20 minutes, also counts through the clean-up after a cancel and would end it, so an older step is left to that timeout.
+An index build that comes to wait for so old a step waits for up to 4 minutes and the clean-up, or until its own limit.
+Nor does a process cancel one of the short steps that `DISPATCH_SEARCH_INDEX_JOINS=steps` takes after a large join: its own limit, of 1 or 5 seconds, ends it anyway, and would end the clean-up after a cancel too.
+With `io_method = sync` no step is short, so an index build that waits can cancel a step that gives old pages back, and up to 16 MB of them are then lost to the index until a `REINDEX`.
+Where no process with the role `worker` runs, nobody looks: the step ends by itself, or after 20 minutes (its `statement_timeout`, a third longer than the limit) and its clean-up, and an index build waits for that or until its own limit.
+A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step to its end, and so does `pg_repack`, which waits for old snapshots by asking for them again and again, where no look can see it.
+The script in agent-infra that repacks `search_items` (`legion/search-items-repack.sh`) first takes the lease `search-index-compaction` in shared mode and gives it back once it has ended, so no step begins meanwhile.
+
+To end a step by hand, run `envoy-dispatch end-search-index-step` with the server's `DATABASE_URL`.
+It cancels the running step as the processes do, whoever waits for it, and returns once the step has ended.
+Do not use `pg_cancel_backend` for that.
+After a cancel pg_textsearch gives back the pages that the join wrote, and a second cancel in the middle of that ends it, so the rest of those pages is lost to the index until a `REINDEX`.
+A process that finds a build waiting would send that second cancel, because a cancel by hand takes no lease.
+`pg_terminate_backend` loses all of the pages at once.
+The command and the processes cancel under the lease `search-index-compaction-end`, which the session that cancelled holds until the step has ended (20 minutes at most, also where its process stops or is killed).
+Each look of a process has that lease for a moment too, so the command tries for it for about five seconds before it says that another session has cancelled the step already.
+Like the processes, the command cancels no short step and none that is older than 16 minutes, and says then that there is no step to end: the older one ends at its `statement_timeout`, after 20 minutes, which would end the clean-up after a cancel too.
+
+Nothing bounds the clean-up after that timeout, and a disk that stands still can keep it from its end.
+After 30 minutes each `worker` process logs one WARN line for such a step, `dispatch: a step that joins segments of a search index still runs long after its time limit`, with the `pid` of its session.
+First read which index it is, for the `REINDEX` afterwards: `select distinct relation::regclass from pg_locks where locktype = 'relation' and pid = <pid>`.
+Then `select pg_terminate_backend(<pid>)` ends the step, and the pages that it has not given back by then are lost to the index until a `REINDEX`.
+A step that fails by itself, as at a lock timeout, gives its pages back in the same way, and a process that cancels it in that time ends this too: nothing shows from outside that it is no longer joining.
+
+Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take both leases in the same session, with `statement_timeout` at 0: `select pg_advisory_lock_shared(1280266064, hashtext('search-index-compaction')), pg_advisory_lock_shared(1280266064, hashtext('search-index-write-out'))`.
+In shared mode they keep every step and every write-out away too, and whoever ends a step to make room for them does not wait behind them.
+Taking them can wait for a step as long as a join may take, and without them the `REINDEX` waits that long, or for a write-out, and every search and every write of `search_items` waits behind it.
 
 **The notes of rows that an index still holds in its memory.**
 Statement triggers on `search_items` note each saved row in `search_items_unwritten`, in the transaction of the save, and the one keyword list scores every noted row by its text.
@@ -440,7 +489,9 @@ Where a key fill moves rows, the trigger moves the sequence `search_items_moved`
 Until then, about five seconds, the one keyword list can score such a row up to one ninth too low.
 
 The processes whose roles include `worker` write every bm25 index of `search_items` out and then clear the notes (`store.WriteOutSearchIndexes`), with `DISPATCH_SEARCH_INDEX_JOINS=writes`, the default, in the job `search index compaction`: before its joins and after each of their steps, at 200 notes or ten minutes after the first, under the lease of the steps.
-A step takes up to 4 minutes, and the notes of all saves gather meanwhile.
+A step takes up to 15 minutes, and the notes of all saves gather meanwhile.
+pg_textsearch ends such a write-out with a join where one is due, unless the index has the option below.
+Each statement of a write-out has 4 minutes (`store.searchIndexWriteOutTimeout`), so that join can be cut off, and no process ends it for an index build that waits.
 With `steps` the job `search index write-out` (`search.RunSearchIndexWriteOut`) does it beside the steps, at 1,000 notes, under the lease `search-index-write-out`.
 Before each of its passes the job `search index compaction` then sets the option `compaction` to `manual` on each bm25 index that lacks it, under the lease of the steps, so an index that was built anew gets it without a hand. Until then nothing is written out.
 Back at `writes` the option stays, and the steps make every join. A person takes it off with `alter index <name> reset (compaction)`.
@@ -459,6 +510,23 @@ After an hour without a worker, a search for one word takes about 0.5 s at the m
 These times are of made-up rows on a build machine, read off a straight line between measured counts of notes.
 The lists of each kind read no note, so a server without `DISPATCH_SEARCH_KEYWORD_LIST=one` keeps its speed.
 Do not let the count of notes choose between the two ways: it counts rows that the reader may not see, so hidden rows would then change what a search answers.
+
+The job `search index report` (`search.RunSearchIndexReport`), in each process whose roles include `worker` and with no lease, writes every five minutes what makes searches slow or late without an error: a line `dispatch: segments of a search index` for each index, one for the notes, one for the search items queue, and then `dispatch: segments of the search indexes reported`.
+`small` counts the segments on the three lowest levels, and is a warning once each report that could read found more than 100 for 20 minutes: the joins do not keep up, or nobody makes any.
+Each process counts for itself, and a release often ends a worker after little more than half an hour, so a longer time would leave some workers that can never warn.
+At ten times production's usual saves an index had at most 84 of them, and fewer than 20 again 40 seconds later.
+Beside a join of several gigabytes, which takes minutes, several hundred can gather without a fault, so the first sight of 100 is no warning.
+At 1.48 million characters saved in a second an index gets 10 to 16 more a minute while a large join is open, so a join of more than about ten minutes passes 100.
+Levels are no sizes: after a build of an index its large segments stand on the lowest level until eight are there, and count as `small` until their first join.
+Each index is written out by itself, and one that fails gets no segment, while the others do and every note stays.
+So the notes have a count of their own, a warning above 2,000 in two reports in a row with `DISPATCH_SEARCH_KEYWORD_LIST=one`.
+It counts every note up to 5,000 (`store.SearchItemsUnwrittenRows`), since a search scores the row of a note too that an open transaction keeps from being cleared.
+The queue has no column of time, so the report remembers the smallest id that names no text file (`store.SearchItemsQueueHead`), and `stands=true` says that the next round found the same one: the worker takes that row first, and has not.
+`large` counts the segments on the fourth level or above, and above 100 in an index the report writes the warning `dispatch: too many large segments of a search index`.
+The joins do not bring their number down for good: a new segment has at most 4,095 MB, so an index with much more than 20 GB always has six or more.
+A join also writes a large segment anew once half of its texts or more are dead, which makes it smaller and leaves it on its level.
+So that warning asks a person to build the index anew.
+An operator's alerts read these lines, so change the alerts before you change the words or the fields ([the operator's page](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
 
 **The count of the texts' lengths.**
 The job `search item lengths` counts how many items of each kind `search_items` holds and how many words their texts have, and writes one row for each kind to `search_item_lengths` (`store.CountSearchItemLengths`).
@@ -1108,6 +1176,11 @@ Before it:
 
 - Allow no other build or large rewrite, and no deploy that changes `search_items`, until repacking ends; pg_repack's lock between its exclusive phases does not prevent all DDL.
 
+- One session takes the lease `search-index-compaction` in shared mode and stays open until pg_repack has ended: `select pg_advisory_lock_shared(1280266064, hashtext('search-index-compaction'))`, with `statement_timeout` at 0.
+  No step joins segments meanwhile, and no worker changes the option `compaction` of an index.
+  Once that session has the lease, take the option off each index that has `compaction=manual` ([the keyword indexes](#rolling-releases)).
+  Without the lease a worker with `DISPATCH_SEARCH_INDEX_JOINS=steps` sets it again within seconds, on the old indexes alone, and pg_repack ends without its exchange after it has built everything.
+
 - Free disk is at least twice `pg_total_relation_size('search_items')`, read from Cloud Monitoring's disk bytes used against the disk's size: the new copy, and WAL of about its size.
 
 - The login is a superuser or, on Cloud SQL, a member of `cloudsqlsuperuser` and of the role that owns `search_items` (`select tableowner from pg_tables where tablename = 'search_items'`), and itself the role that owns the extension `pg_repack`, where it exists (`select extowner::regrole from pg_extension where extname = 'pg_repack'`).
@@ -1115,10 +1188,6 @@ Before it:
 
 - No index on `search_items` is `INVALID`: from 1.5.2 pg_repack refuses such a table.
   Let `search.RunSearchIndexBuild` finish its build; drop only a leftover that `store.SearchIndexes` does not list.
-
-- Where an index has the option `compaction=manual` ([the keyword indexes](#rolling-releases)), a session of its own takes the lease of the steps first, `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`, and stays open until pg_repack has ended.
-  Only then take the option off each index.
-  Without the lease a worker with `DISPATCH_SEARCH_INDEX_JOINS=steps` sets it again within seconds, on the old indexes alone, and pg_repack ends without its exchange after it has built everything.
 
 - The client is the extension's version: pg_repack refuses a client and a library that differ.
   Both are 1.5.3 or newer: an older one holds a weaker lock on the table, by which the worker does not see the rebuild, and then searches can pass over rows saved during it.
@@ -1268,6 +1337,7 @@ So the hourly HNSW freeze pass also vacuums each partition that holds 150 dead r
 It also vacuums a partition for which the statistics hold no vacuum, because a crash of the database takes the count of dead rows away too.
 The reads that wait for the open transactions of all clients pass over a VACUUM and a concurrent index build (`store.WritingClientBackend`), so one that runs for an hour holds back no search at a past time.
 PostgreSQL does not cancel that VACUUM for another session's lock: a step of the partition pass that meets it gives up, and a later pass goes on.
+A migration run does cancel it, as it cancels a background index build ([`background-index-builds.md`](background-index-builds.md)), and the next hourly pass takes the partition again if it is still due.
 Until a vacuum's index pass, such a group of deletes costs every reader alike the meaning hits near its topic, because no part of the server rebuilds a valid graph.
 
 A row hidden from a reader must change no count and no rank that reader sees.
@@ -1439,7 +1509,8 @@ With a second such login the tables' owner needs `pg_read_all_stats`: without it
 A transaction that is just beginning shows its lock before its start, so a claim that meets a hidden start looks again after 20 ms.
 It compares the transactions (`virtualxid`) and not the sessions, because one session can begin several short transactions in that time.
 It keeps the bound of the first look, because a transaction that only the second look finds hidden took its snapshot after the first.
-The claim leaves out of its wait for older transactions a `VACUUM`, a concurrent index build and its parallel workers, and each session of the claim's own login with no assigned transaction id whose application name begins with `store.MaintenanceApplicationPrefix` or is `store.IndexBuildApplication`, because these maintenance operations write no vectors and can run for hours.
+The claim leaves out of its wait for older transactions a `VACUUM`, a concurrent index build and its parallel workers, and each session of the claim's own login with no assigned transaction id whose application name begins with `store.MaintenanceApplicationPrefix` or is `store.IndexBuildApplication`, `store.SearchBM25BuildApplication` or `store.SearchIndexStepApplicationName`, because these maintenance operations write no vectors and can run for minutes or hours.
+A step of the search index compaction gets such an id only as it publishes its join, so a claim waits for no more than the end of a step.
 A claim waits for a session of the other login under such a name as for any other session of that login.
 Give such a name to no session that writes vectors.
 

@@ -3,14 +3,18 @@ package legionkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"slices"
-	"strings"
-	"time"
 )
 
 const TaskFixFindingIntentPrefix = "task-ci-finding:"
@@ -65,6 +66,21 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 		return nil, err
 	}
 	messages = append(messages, untraced...)
+	if len(findings) == 0 {
+		for _, receipt := range workflow.NewCIFixFindings(before) {
+			finding := TaskFixNoticeSource{Receipt: receipt}
+			err := tx.QueryRow(ctx, `select id, seq from events
+				where issue_key = $1 and type = $2 and payload @> jsonb_build_object('run', $3::text, 'receipt', $4::text)
+				order by seq limit 1`, issue, report.Event, receipt.Run, receipt.ID).Scan(&finding.Event.ID, &finding.Event.Seq)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			findings = append(findings, finding)
+		}
+	}
 	for _, finding := range findings {
 		receipt := finding.Receipt
 		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID) {
