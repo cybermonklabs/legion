@@ -207,9 +207,10 @@ function writtenAlone(
   };
   const [written, escaped] = text.writeRuns([run, { ...run, everyEscape: true }]);
   if (written.kind !== "written" || !written.same || escaped.kind !== "written") return undefined;
-  const own = written.markdown.slice(
+  const whole = written.markdown.replace(/\n$/, "");
+  const own = whole.slice(
     inside.starts ? 0 : END.length,
-    written.markdown.length - (inside.ends ? 0 : END.length)
+    whole.length - (inside.ends ? 0 : END.length)
   );
   const texts = words.sent === undefined ? [own] : [own, words.sent];
   const given = { was: stored.line, line, texts, everyEscape: escaped.markdown };
