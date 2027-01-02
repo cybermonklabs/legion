@@ -626,19 +626,7 @@ func (c Claim) openRoundHoldsTask() bool {
 	if updatesRound(c.Pending, c.UpdateRound) {
 		return false
 	}
-	return c.answeredOpenRound() || c.podRoundHoldsNextTask()
-}
-
-// podRoundHoldsNextTask says that an open update round replaces the pod of this claim's process, and
-// that its pending delivery is a task its agent has not begun. That task starts in the new pod. A
-// task already begun goes on.
-func (c Claim) podRoundHoldsNextTask() bool {
-	p := c.Pending
-	return c.InOpenPodRound() && p != nil && p.TaskLaunch != nil && !p.Begun()
-}
-
-func (m *Machine) podRoundHoldsNextTask() bool {
-	return m.claim.podRoundHoldsNextTask() && (m.deps.PodRoundYields == nil || !m.deps.PodRoundYields(m.claim.Issue))
+	return c.answeredOpenRound()
 }
 
 // Begun says that the daemon has begun to send this delivery to its agent, or that the agent has it.
@@ -654,13 +642,13 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
-	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.launchWaits() || m.processGone || m.podReplacementHolds() {
+	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.launchWaits() || m.processGone {
 		return nil
 	}
 	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
 		return nil
 	}
-	if m.claim.answeredOpenRound() || m.podRoundHoldsNextTask() {
+	if m.claim.answeredOpenRound() {
 		return nil
 	}
 	p := m.claim.Pending
@@ -703,14 +691,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 			}
 		}
 		return deliver(ctx, conn)
-	}
-	reviews, err := m.reviewsRecordedHead(ctx)
-	if err != nil {
-		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the task waits", "delivery", p.ID, "error", err)
-		return nil
-	}
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, reviews, PendingTaskHold) != nil {
-		return nil
 	}
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
 		return nil
@@ -1414,9 +1394,6 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		m.askConfirmed = ""
 	}
 	m.claim, m.unsaved = retired, false
-	if m.deps.DeliveryHoldEnds != nil {
-		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
-	}
 	if err == nil {
 		m.confirmWork(writtenWork)
 	}
@@ -1625,23 +1602,6 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 	return commits, nil
 }
 
-func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
-	commits, err := m.roleCommits(ctx)
-	if err != nil {
-		return false, err
-	}
-	if !plan.ReviewWorker(m.claim.Role, commits) {
-		return false, nil
-	}
-	c := m.claim
-	if m.deps.TaskProcessHeld == nil || c.Locator == nil ||
-		(c.Pending != nil && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch()) {
-		return true, nil
-	}
-	held, err := m.deps.TaskProcessHeld(ctx, c)
-	return !held && err == nil, err
-}
-
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	p := m.claim.Pending
 	p.ConfirmedAt = m.deps.Clock.Now()
@@ -1770,7 +1730,7 @@ func (m *Machine) retireEndedDelivery(ctx context.Context) error {
 	if p.TaskLaunch != nil {
 		return nil
 	}
-	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
+	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending()
 	ended := m.endRetires != "" && p.ID == m.endRetires
 	if !turnOver && !ended {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||

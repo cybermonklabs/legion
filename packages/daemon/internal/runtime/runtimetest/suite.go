@@ -23,17 +23,15 @@ type Fixture struct {
 	Runtime      runtime.Runtime
 	Spec         func(role claim.Role, generation uint64) runtime.SpawnSpec
 	AwaitStarted func(runtime.SpawnSpec, runtime.Locator) runtime.Backend
-	CheckFrozen  func(context.Context, runtime.Locator, bool) error
 	StopGrace    time.Duration
 }
 
 // Run checks the role lifecycle with one harness: start a tester and an implementer, stop the
-// tester, replace it with a new incarnation of the same claim, fence the old incarnation, and
-// freeze and thaw where the runtime implements runtime.Freezer. Control checks that the same
-// steps catch a planted fault. Call Run for each harness, and Control for each Fault, each from a
-// top-level test of its own, and give the Bazel target a shard for each such test, so that each
-// has a deadline that no other test shares: under Bazel, a test process that runs a second suite
-// test fails it. The lifecycle runs in a child process of this test binary, as a control's does,
+// tester, replace it with a new incarnation of the same claim, and fence the old incarnation.
+// Control checks that the same steps catch a planted fault. Call Run for each harness, and Control
+// for each Fault, each from a top-level test of its own, and give the Bazel target a shard for
+// each such test, so that each has a deadline that no other test shares: under Bazel, a test
+// process that runs a second suite test fails it. The lifecycle runs in a child process of this test binary, as a control's does,
 // so that its waits keep childMargin before its deadline, not testwait.Margin's 30 s.
 func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, backend runtime.Backend) {
 	t.Helper()
@@ -92,10 +90,6 @@ func aloneInProcess(t *testing.T) {
 
 func lifecycle(t *testing.T, f Fixture, backend runtime.Backend, plant func(trackedRuntime) runtime.Runtime) {
 	t.Helper()
-	freezer, canFreeze := f.Runtime.(runtime.Freezer)
-	if !canFreeze && f.CheckFrozen != nil {
-		t.Fatal("fixture supplies CheckFrozen but its runtime does not implement Freezer")
-	}
 	if plant != nil {
 		f.Runtime = plant(trackedRuntime{Runtime: f.Runtime})
 	}
@@ -114,31 +108,6 @@ func lifecycle(t *testing.T, f Fixture, backend runtime.Backend, plant func(trac
 	stop(t, ctx, f.Runtime, first)
 	holdAlive(t, ctx, f.Runtime, f.StopGrace, "a stop of the replaced incarnation", next, peer)
 	observeLive(t, ctx, f.Runtime, f.StopGrace, next, peer)
-	if canFreeze {
-		freezeAndThaw(t, ctx, f, freezer, next)
-		holdAlive(t, ctx, f.Runtime, f.StopGrace, "a thaw", next, peer)
-		observeLive(t, ctx, f.Runtime, f.StopGrace, next, peer)
-	}
-}
-
-func freezeAndThaw(t *testing.T, ctx context.Context, f Fixture, freezer runtime.Freezer, loc runtime.Locator) {
-	t.Helper()
-	if f.CheckFrozen == nil {
-		t.Fatal("runtime implements Freezer but the fixture cannot observe whether the place is frozen")
-	}
-	if err := freezer.Freeze(ctx, loc); err != nil {
-		t.Fatalf("freeze place of %s: %v", loc.Claim, err)
-	}
-	frozenErr := f.CheckFrozen(ctx, loc, true)
-	if err := freezer.Thaw(ctx, loc); err != nil {
-		t.Fatalf("thaw place of %s: %v (frozen check: %v)", loc.Claim, err, frozenErr)
-	}
-	if frozenErr != nil {
-		t.Fatalf("place of %s did not freeze: %v", loc.Claim, frozenErr)
-	}
-	if err := f.CheckFrozen(ctx, loc, false); err != nil {
-		t.Fatalf("place of %s did not thaw: %v", loc.Claim, err)
-	}
 }
 
 func spawn(t *testing.T, ctx context.Context, f Fixture, backend runtime.Backend, role claim.Role, generation uint64) runtime.Locator {

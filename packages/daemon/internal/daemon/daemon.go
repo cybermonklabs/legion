@@ -509,7 +509,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot))
-		workflow.noteRepositoryCachesOf(s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
 		err := bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
@@ -519,16 +518,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if err == nil && plan.roleService != nil {
 			err = plan.askRoleService(probing, cfg.EnvoyURL, st.Pool(), log)
 		}
-		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
 		var callers *callerrecord.Keeper
 		if err == nil {
 			callers, err = callerRecordsOf(cfg, s.runtime, st, plan.callerRecords, log)
 		}
-		if (writesMarks || callers != nil) && err == nil {
+		if callers != nil && err == nil {
 			lane, endLane := context.WithCancel(ctx)
 			defer endLane()
 			context.AfterFunc(s.stopping, endLane)
-			err = workflow.startGatewayClassLane(lane, marks, callers)
+			err = workflow.startGatewayClassLane(lane, callers)
 		}
 		if err == nil {
 			bound := o.admissionReconcileBound
@@ -536,12 +534,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				bound = admissionReconcileBound
 			}
 			err = workflow.admitAtBoot(probing, log, bound)
-		}
-		if writesMarks && err == nil {
-			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
-				readinessAttempt(func(attempt context.Context) error {
-					return workflow.queueGatewayClassBoot(attempt, marks)
-				}, bootTimeoutOf(probing), func(error) bool { return true }))
 		}
 		if err == nil && o.holdCatchUp != nil {
 			o.holdCatchUp(probing)

@@ -89,7 +89,7 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 // staleForTheLane says whether the stale-plugin lane moves c to this daemon's plugin: its process
 // speaks another contract and owes work it has not taken. A process that owes none stays as it is.
 func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
-	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() ||
+	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) ||
 		!supervise.PluginWorkOwed(c) {
 		return false
 	}
@@ -194,10 +194,6 @@ func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, map[c
 		}
 		listed[published.Token] = struct{}{}
 		unread[published.Token] = true
-		if pod, _ := m.AwaitsPod(); pod != nil {
-			claims = append(claims, m.View().Claim)
-			continue
-		}
 		claims = append(claims, supervise.Claim{
 			Token: published.Token, Project: published.Project, Tree: published.Tree, Issue: published.Issue,
 			Role: published.Role, Generation: published.Generation, State: supervise.StateQueued,

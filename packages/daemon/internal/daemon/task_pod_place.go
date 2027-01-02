@@ -1,25 +1,13 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
-	"errors"
-	"slices"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-)
-
-const freePodPlaces = 16
-
-var (
-	errPodPlacesBusy  = errors.New("each free place of the issue's pod has an agent whose task is not over")
-	errIssuePodStarts = errors.New("a launch builds the issue's pod, and the slots of that pod are not known yet")
 )
 
 type takenPodPlaces map[string]claim.Agent
@@ -79,58 +67,7 @@ func (w *workflowRuntime) slotForTaskAgent(ctx context.Context, snapshot dispatc
 	if err != nil {
 		return "", err
 	}
-	slot := uses.taken(snapshot).slotOf(agent)
-	pods, ok := w.outbox.supervisor.deps.Runtime.(runtime.IssuePodSlots)
-	if !ok {
-		return slot, nil
-	}
-	built, building := pods.IssuePodSlots(snapshot.Issue)
-	if building && !claim.IsPodPlace(slot) && !slices.Contains(claim.Roles, claim.Role(slot)) {
-		return "", errIssuePodStarts
-	}
-	places := slices.DeleteFunc(slices.Clone(built), func(name claim.Agent) bool { return !claim.IsPodPlace(name) })
-	if len(places) == 0 || slices.Contains(built, slot) {
-		return slot, nil
-	}
-	if unused := slices.IndexFunc(places, func(place claim.Agent) bool { return len(uses[place]) == 0 }); unused >= 0 {
-		return places[unused], nil
-	}
-	return w.leftPodPlace(ctx, snapshot, places, uses)
-}
-
-func (w *workflowRuntime) leftPodPlace(ctx context.Context, snapshot dispatch.WorkflowSnapshot, places []claim.Agent, uses podPlaceUses) (claim.Agent, error) {
-	claims, err := w.bootStore.IssueClaims(ctx, w.projectID, snapshot.Issue)
-	if err != nil {
-		return "", err
-	}
-	planned := plannedTaskAgents(snapshot)
-	var left claim.Agent
-	for _, c := range claims {
-		place, _ := c.Token.Slot()
-		if !slices.Contains(places, place) || !mayLeavePodPlace(c) ||
-			slices.ContainsFunc(uses[place], func(l store.SavedTaskLaunch) bool { return !launchedTaskReported(snapshot, l) }) {
-			continue
-		}
-		had := launchedTaskAgent(snapshot, uses[place][0])
-		if had == "" {
-			continue
-		}
-		if _, returns := planned[had]; !returns {
-			return place, nil
-		}
-		left = cmp.Or(left, place)
-	}
-	if left == "" {
-		return "", errPodPlacesBusy
-	}
-	return left, nil
-}
-
-func mayLeavePodPlace(c supervise.Claim) bool {
-	if c.Pending != nil || c.StopHolds() || supervise.ClaimOver(&c) {
-		return false
-	}
-	return c.State == supervise.StateReady || c.State == supervise.StateIdle || c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
+	return uses.taken(snapshot).slotOf(agent), nil
 }
 
 func launchedTaskReported(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) bool {

@@ -40,17 +40,12 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", role, "head", notice.Head}
 	if issue == nil {
 		r.log.Info("outbox conflict notice finished undelivered: the workflow no longer owes it", attributes...)
-		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
-	}
-	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, role)
-	if err != nil {
-		return fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)
 	}
 	return r.deliverHeld(ctx, row, heldMessage{token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
 		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or is over",
-		delivered:  "outbox conflict notice delivered", reviews: reviews,
+		delivered:  "outbox conflict notice delivered",
 		end: func(ctx context.Context, delivered bool, told uint64) error {
 			return store.TransactScoped(ctx, r.pool, "finish a conflict notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				if err := r.recordOwedNotice(ctx, tx, row); err != nil {
@@ -94,7 +89,6 @@ type heldMessage struct {
 	claimEnded string
 	delivered  string
 	end        func(ctx context.Context, delivered bool, told uint64) error
-	reviews    bool
 }
 
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
@@ -107,11 +101,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return err
 	}
 	if gone == "" {
-		if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-			if reviewWait := r.supervisor.deps.DeliveryWaits(launch.Claim, m.reviews, outboxHoldSource(row.ID)); reviewWait != nil {
-				return reviewWait
-			}
-		}
 		coming, err := r.deliveryLaunchOf(ctx, m.token)
 		if err != nil {
 			return err
@@ -139,7 +128,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			}
 		}
 		r.log.Info(m.claimEnded, append(m.attributes, "state", launch.State)...)
-		r.releaseReviewHold(row.Issue, m.token, row.ID)
 		return nil
 	}
 	if launch.Generation == 0 {

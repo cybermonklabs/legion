@@ -73,7 +73,6 @@ const (
 
 type outbox struct {
 	pool                  *store.Pool
-	planRole              planRoleReader
 	records               record.Store
 	dispatch              dispatch.Client
 	readRunReport         func(context.Context, string, record.RunReportRead) error
@@ -144,7 +143,6 @@ type outbox struct {
 	refreshPause          func(context.Context) error
 	unheldWarned          sync.Map
 	controllerLaunched    bool
-	marks                 runtime.GatewayClassWriter
 	callers               callerNotes
 	agentRuns             *taskwayRuns
 	runs                  func(record.OutboxLane) bool
@@ -701,7 +699,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 				return err
 			}
 			if retry {
-				return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, r.now(), "", nil)
+				return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, r.now(), "")
 			}
 		}
 		finish := r.records.FinishOutbox
@@ -1086,11 +1084,6 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 }
 
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
-	var awaitsPodAt *time.Time
-	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
-		now := r.now().UTC()
-		awaitsPodAt = &now
-	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
@@ -1121,7 +1114,7 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 				return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
 			}
 		}
-		retried, err := r.records.RetryLeasedOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		retried, err := r.records.RetryLeasedOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error())
 		if err != nil || !retried {
 			return err
 		}
@@ -1428,8 +1421,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	}
 }
 
-const gatewayClassPace = 5 * time.Second
-
 type callerNotes interface {
 	Wake()
 }
@@ -1438,32 +1429,7 @@ func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload
 	if r.callers != nil {
 		r.callers.Wake()
 	}
-	if r.marks == nil {
-		r.finishGatewayClass(ctx, row, nil)
-		return nil
-	}
-	target := runtime.GatewayClassTarget(payload)
-	write, err := r.marks.WriteGatewayClass(ctx, target)
-	if err != nil {
-		return fmt.Errorf("outbox row %d: write the gateway-class mark of %+v: %w", row.ID, target, err)
-	}
-	due := r.now().UTC()
-	switch write.Outcome {
-	case runtime.GatewayClassWritten, runtime.GatewayClassNothingToWrite, runtime.GatewayClassGone:
-		r.finishGatewayClass(ctx, row, nil)
-		return nil
-	case runtime.GatewayClassUnpinned:
-	case runtime.GatewayClassRefused:
-		due = due.Add(gatewayClassPace)
-	default:
-		return fmt.Errorf("outbox row %d: the gateway-class write of %+v answered %s, which no run acts on", row.ID, target, write.Outcome)
-	}
-	target.SandboxUID = write.SandboxUID
-	following, err := gatewayClassRow(r.dispatchProject, target, due)
-	if err != nil {
-		return fmt.Errorf("outbox row %d: the next gateway-class row of %+v: %w", row.ID, target, err)
-	}
-	r.finishGatewayClass(ctx, row, &following)
+	r.finishGatewayClass(ctx, row, nil)
 	return nil
 }
 
@@ -1519,11 +1485,6 @@ const (
 	gatewayClassFinishTry    = 1 * time.Second
 	gatewayClassFinishBudget = 4 * time.Second
 )
-
-func gatewayClassRow(project string, target runtime.GatewayClassTarget, at time.Time) (record.OutboxRow, error) {
-	payload := record.GatewayClass(target)
-	return record.NewOutboxRow(record.GatewayClassKey(project, payload), payload, at)
-}
 
 func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
 	if r.dispatch == nil {
@@ -4170,7 +4131,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 	}
-	token, targetSlot, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
+	token, _, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
@@ -4409,9 +4370,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRun, machine, found, token)
 		if err != nil || finished {
-			return err
-		}
-		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
 		if err := r.stopElsewhere(ctx, issue); err != nil {
@@ -5223,7 +5181,7 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		}
 		return true, nil
 	}
-	settle := func(ctx context.Context, _ runtime.ActRead) error {
+	settle := func(ctx context.Context) error {
 		if nativePod == nil {
 			return nil
 		}
@@ -5236,25 +5194,7 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		}
 		return nil
 	}
-	var err error
-	if resumable, ok := suspender.(runtime.IssueSuspenderWithReceipt); ok && row.LeaseToken != "" {
-		receipt := runtime.IssueSuspensionReceipt{
-			Key:               fmt.Sprintf("%d/%d", row.ID, row.CreatedAt.UnixMicro()),
-			SandboxUID:        value.SandboxUID,
-			SandboxGeneration: value.SandboxGeneration,
-			BindSandbox: func(ctx context.Context, uid string, generation int64) error {
-				return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-					return record.BindIssueSuspensionSandbox(ctx, tx, row, uid, generation)
-				})
-			},
-			Reauthorize: reauthorize,
-		}
-		var resumed bool
-		resumed, err = resumable.SuspendIssueWithReceipt(ctx, row.Issue, value.Tree, receipt, authorize, settle)
-		authorized = authorized || resumed
-	} else {
-		err = suspender.SuspendIssue(ctx, row.Issue, value.Tree, authorize, settle)
-	}
+	err := suspender.SuspendIssue(ctx, row.Issue, value.Tree, authorize, settle)
 	switch {
 	case errors.Is(err, runtime.ErrSandboxChanged):
 		r.log.Info("outbox suspension left a changed Sandbox alone", "issue", row.Issue)
@@ -5883,59 +5823,6 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 		return nil
 	}
 	return wait.Errorf("%s waits for Dispatch to show the approval of each gated document standing: %s", what, strings.Join(held, "; "))
-}
-
-func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
-	pod, made, err := r.missingStartPodRole(ctx, issue, slot, role)
-	if err != nil {
-		if row.AwaitsPodSince == nil {
-			return err
-		}
-		r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
-			"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "error", err)
-		return wait.Errorf("%w", heldPodWait(row.LastError))
-	}
-	if made == "" {
-		return nil
-	}
-	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", pods.StartWaitsForPodPrefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
-}
-
-func (r *outbox) missingStartPodRole(ctx context.Context, issue record.Issue, slot claim.Agent, role claim.Role) (pod, made string, err error) {
-	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
-	if !ok {
-		return "", "", nil
-	}
-	judged := role
-	if runtime.OtherSlot(slot, role) {
-		read := r.planRole
-		if read == nil {
-			read = planRoleOnPool(r.pool)
-		}
-		_, defined, err := read.of(ctx, issue.Key, role)
-		if err != nil {
-			return "", "", fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
-		}
-		judged = runtime.JudgedRole(defined, slot, role)
-	}
-	pod, lack := podRoles.PodLacks(issue.Key, slot, judged)
-	if !lack.Any() {
-		return "", "", nil
-	}
-	return pod, podMade(runtime.JudgedLack(lack, judged, role), slot, role), nil
-}
-
-type heldPodWait string
-
-func (w heldPodWait) Error() string { return string(w) }
-
-func (heldPodWait) Unwrap() error { return runtime.ErrAwaitsPodUpdate }
-
-func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
-	if lack.Slot {
-		return "without " + lack.Names(slot, role)
-	}
-	return "before the issue's plan named " + string(role)
 }
 
 func (r *outbox) whyLookStartActsNot(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (string, error) {

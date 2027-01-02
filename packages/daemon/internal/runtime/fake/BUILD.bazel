@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "conn.go",
         "fake.go",
-        "podupdate.go",
         "sleep.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/fake",

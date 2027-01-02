@@ -197,7 +197,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, req.PlanTask, token))
-	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil && !waitsForPodRound(m, err) {
+	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
 		if errors.Is(err, supervise.ErrStepLeft) {
 			message := fmt.Sprintf("spawn refused: the step %s was read on is another claim's now (%v). This request launched no agent and sent no task, so ask again.", token, err)
 			if created {
@@ -231,11 +231,6 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(PromptNotReadHeader, promptNotRead)
 	}
 	s.writeOperatorClaim(w, r, status, s.operatorAnswer(ctx, m.Claim()))
-}
-
-func waitsForPodRound(m *supervise.Machine, err error) bool {
-	pod, _ := m.AwaitsPod()
-	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)
 }
 
 func (s *server) drawExperiments(tree string) func(ctx context.Context, tx pgx.Tx) error {

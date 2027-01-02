@@ -71,7 +71,6 @@ const claimColumnsTail = `, c.session,
 	c.work_revision, c.work_revision_op, c.completed_phase_revision,
 	c.process_ended_at, c.process_ended_generation, c.process_turn_start, c.process_turn_closed_at,
 	c.process_turn_end_before, c.start_owed_since, c.process_ended_incarnation, c.start_owed_generation,
-	c.pod_replacement_operation, c.pod_replacement_incarnation, c.pod_replacement_pod_uid,
 	coalesce((select l.role_profile from claim_launches l where l.claim = c.token order by l.generation desc limit 1), ''),
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
 	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
@@ -631,16 +630,6 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 				and excluded.last_start_row <= greatest(claims.stopped_start_row, excluded.stopped_start_row, 0))
 			and (claims.boot_relaunch_owed or
 				(excluded.boot_relaunch_owed and claims.state <> 'queued' and excluded.state = 'queued')),
-		-- Preparation has a narrow writer: a stale same-process snapshot must not erase it.
-		pod_replacement_operation = case when excluded.locator->>'incarnation' = claims.pod_replacement_incarnation
-			and excluded.locator#>>'{sandbox,podUid}' = claims.pod_replacement_pod_uid
-			then claims.pod_replacement_operation else '' end,
-		pod_replacement_incarnation = case when excluded.locator->>'incarnation' = claims.pod_replacement_incarnation
-			and excluded.locator#>>'{sandbox,podUid}' = claims.pod_replacement_pod_uid
-			then claims.pod_replacement_incarnation else '' end,
-		pod_replacement_pod_uid = case when excluded.locator->>'incarnation' = claims.pod_replacement_incarnation
-			and excluded.locator#>>'{sandbox,podUid}' = claims.pod_replacement_pod_uid
-			then claims.pod_replacement_pod_uid else '' end,
 		-- The five activity columns (activity_at, activity_background, activity_background_since,
 		-- activity_kinds, activity_next_reminder_at) and the eight step columns (step_at, turn_started_at,
 		-- step_tool, step_call_id, step_args_bytes, step_args_hash, step_started_at,
@@ -1732,7 +1721,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&workRevision, &c.WorkRevisionOp, &completionRevision,
 		&processEnded, &endedGeneration, &endedTurn, &endedTurnClosed, &turnBefore, &startOwed,
 		&c.ProcessEnded.Incarnation, &startOwedGeneration,
-		&c.PodReplacement.Operation, &c.PodReplacement.Incarnation, &c.PodReplacement.PodUID, &c.LaunchProfile,
+		&c.LaunchProfile,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,

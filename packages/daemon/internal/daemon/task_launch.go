@@ -240,44 +240,6 @@ func (w *workflowRuntime) retroLostToCleanup(ctx context.Context, issue, attempt
 	return true, nil
 }
 
-type waitingRetro struct {
-	issue   string
-	attempt string
-	worker  claim.Token
-}
-
-func (w *workflowRuntime) keepWaitingRetro(retro waitingRetro, unpin func()) {
-	if earlier, kept := w.waitingRetros.Swap(retro, unpin); kept {
-		earlier.(func())()
-	}
-}
-
-func (w *workflowRuntime) letWithdrawnRetrosGo(snapshot dispatch.WorkflowSnapshot) {
-	if snapshot.Open {
-		return
-	}
-	standing := make(map[string]bool)
-	for _, slot := range snapshot.Tasks {
-		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found {
-			standing[attempt.ID] = retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject)
-		}
-	}
-	w.letWaitingRetrosGo(snapshot.Issue, func(attempt string) bool { return !standing[attempt] })
-}
-
-func (w *workflowRuntime) letWaitingRetrosGo(issue string, goes func(attempt string) bool) {
-	w.waitingRetros.Range(func(key, _ any) bool {
-		retro := key.(waitingRetro)
-		if retro.issue != issue || !goes(retro.attempt) {
-			return true
-		}
-		if unpin, kept := w.waitingRetros.LoadAndDelete(retro); kept {
-			unpin.(func())()
-		}
-		return true
-	})
-}
-
 func taskCustodyRefusal(err error) bool {
 	var refused *dispatch.Error
 	return errors.As(err, &refused) && (refused.Status == http.StatusConflict || refused.Status == http.StatusNotFound)
@@ -392,7 +354,7 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 }
 
 func onlyTaskStartWait(err error) bool {
-	return wait.OnlyWaits(err, runtime.ErrAwaitingPodRound, runtime.ErrTaskPodHeld,
+	return wait.OnlyWaits(err, runtime.ErrTaskPodHeld,
 		runtime.ErrTaskPreparation, runtime.ErrProcessStartStopped, runtime.ErrPreviousTreeInUse, runtime.ErrLaunchOfLeftTree)
 }
 
@@ -886,15 +848,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		worker = claim.Token(queued.Claim)
 	} else if !outsideTask {
 		name, err := w.slotForTaskAgent(ctx, snapshot, agent)
-		if errors.Is(err, errIssuePodStarts) && w.taskIssues != nil {
-			w.log.Info("task launch: the start of an agent waits for the slots of its issue's new pod", "issue", snapshot.Issue, "task", slot.Key, "agent", agent)
-			w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
-			return nil
-		}
-		if errors.Is(err, errPodPlacesBusy) {
-			w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its agent has no place in the pod yet", err, "task", slot.Key, "agent", agent)
-			return nil
-		}
 		if err != nil {
 			return err
 		}
@@ -968,23 +921,6 @@ func taskRecoveryEndGeneration(c supervise.Claim, ended store.SavedTaskLaunch, n
 		return 0
 	}
 	return generation
-}
-
-// waitsForTheSamePod says whether the claim's start waits for the update round of the issue's pod, and that pod
-// is still the issue's live pod: a pod gets its slots when it is built, so a start now meets the same refusal.
-// A start that only the pod's unsent reports hold back waits for no round: it replaces the pod itself, once they
-// have an answer.
-func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Claim) bool {
-	if c.State != supervise.StateQueued || c.Locator != nil && c.ProcessEndedAt().IsZero() {
-		return false
-	}
-	awaited, _ := m.AwaitsPod()
-	pods, ok := rt.(runtime.IssuePodReader)
-	if awaited == nil || !ok || m.AwaitsReports() {
-		return false
-	}
-	live, read := pods.IssuePod(c.Issue)
-	return read && live != "" && awaited.Sandbox != nil && live == awaited.Sandbox.PodUID
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {

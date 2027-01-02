@@ -176,30 +176,9 @@ type ReportSettled struct {
 	Retired bool
 }
 
-type PodUpdateOpen struct {
-	Claim      claim.Token
-	Round      string
-	Reasons    string
-	Repository ghrepo.Repository
-	Restate    bool
-}
-
 type PodUpdateEnded struct {
 	Claim claim.Token
 	Round string
-}
-
-type RoundHoldReleased struct {
-	Claim claim.Token
-	Hold  PodReplacementHold
-}
-
-type PodUpdateSignalled struct {
-	Claim      claim.Token
-	Generation uint64
-	Session    string
-	Round      string
-	Head       string
 }
 
 type RequestSpawn struct {
@@ -408,10 +387,7 @@ func (Timer) isEvent()                 {}
 func (StalePlugin) isEvent()           {}
 func (RecordedDeath) isEvent()         {}
 func (ReportSettled) isEvent()         {}
-func (PodUpdateOpen) isEvent()         {}
 func (PodUpdateEnded) isEvent()        {}
-func (RoundHoldReleased) isEvent()     {}
-func (PodUpdateSignalled) isEvent()    {}
 func (RequestSpawn) isEvent()          {}
 func (RequestRegister) isEvent()       {}
 func (RequestReady) isEvent()          {}
@@ -488,10 +464,7 @@ const (
 	onRecordedDeath eventKind = "recorded_death"
 	onReportSettled eventKind = "report_settled"
 
-	onPodUpdateOpen      eventKind = "pod_update_open"
-	onPodUpdateEnded     eventKind = "pod_update_ended"
-	onRoundHoldReleased  eventKind = "round_hold_released"
-	onPodUpdateSignalled eventKind = "pod_update_signalled"
+	onPodUpdateEnded eventKind = "pod_update_ended"
 
 	onResumePause eventKind = "resume_pause"
 
@@ -539,14 +512,8 @@ func kindOf(ev Event) eventKind {
 		return onRecordedDeath
 	case ReportSettled:
 		return onReportSettled
-	case PodUpdateOpen:
-		return onPodUpdateOpen
 	case PodUpdateEnded:
 		return onPodUpdateEnded
-	case RoundHoldReleased:
-		return onRoundHoldReleased
-	case PodUpdateSignalled:
-		return onPodUpdateSignalled
 	case RequestSpawn:
 		return onSpawn
 	case RequestRegister:
@@ -627,8 +594,6 @@ func requestName(ev Event) (string, bool) {
 		return "turn outcome", true
 	case RequestCompact:
 		return "compact", true
-	case PodUpdateSignalled:
-		return "ready_for_update", true
 	case SessionConflict:
 		return "fail over a session name not its own", true
 	}
@@ -839,20 +804,8 @@ func fillTable(t *builder) {
 
 	inRound := []ClaimState{StateQueued, StateLaunching, StateShimConnected,
 		StateRegistered, StateReady, StateWorking, StateIdle}
-	t.row(onPodUpdateOpen, "record the update round, and send the task the old round's answer held; the sweep publishes the round's ask", openPodUpdate,
-		[]ClaimState{StateWorking}, inRound...)
-	t.ignore(onPodUpdateOpen, "the claim failed; what happens to it next is not the supervisor's decision, and no process of it would read the ask", StateFailed)
-
 	t.row(onPodUpdateEnded, "the update round is over: clear it, and relaunch the process or release the task it held", endPodUpdate,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, append(slices.Clone(inRound), StateFailed)...)
-	t.row(onRoundHoldReleased, "the update round's replacement took nothing: release its hold, retire a task whose turn ended under it, and send the task that waits", roundHoldReleased,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, slices.Concat(live, processless)...)
-
-	answering := []ClaimState{StateQueued, StateRegistered, StateReady, StateWorking, StateIdle}
-	t.row(onPodUpdateSignalled, "the worker signalled that its work is pushed and its process may be replaced", podUpdateSignalled,
-		nil, answering...)
-	t.ignore(onPodUpdateSignalled, "a claim with no registered agent cannot have signalled", StateLaunching, StateShimConnected)
-	t.ignore(onPodUpdateSignalled, "the claim failed; the process that would have signalled is gone", StateFailed)
 
 	t.row(onSpawn, "launch, resuming the session the claim records unless the start is another agent's", spawn, []ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued)
 	t.ignore(onSpawn, "the claim is already launched", live...)
@@ -2043,7 +1996,6 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	m.sessionBegins(r.Session)
 	m.claim.Session, m.claim.SessionFile = r.Session, r.SessionFile
 	m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, m.claim.SessionRun.Profile, runtime.LegacyRoleProfile)
-	m.registeredPods.add(locatorPod(m.claim.Locator))
 	m.claim.AgentResumeGeneration = 0
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
 	m.claim.PluginContract = r.PluginContract
@@ -2501,38 +2453,6 @@ func (m *Machine) forgetUnproductiveExits() {
 	}
 }
 
-func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
-	open := ev.(PodUpdateOpen)
-	if open.Restate {
-		if m.claim.UpdateRound != open.Round || m.claim.UpdateReasons == open.Reasons {
-			return nil
-		}
-		m.log.Info("supervise: this claim's open update round goes on at the daemon's boot over drift that breaks its pod; its reasons are written again",
-			"round", open.Round, "was", m.claim.UpdateReasons, "reasons", open.Reasons)
-		m.claim.UpdateReasons = open.Reasons
-		return m.persist(ctx)
-	}
-	if m.claim.UpdateRound == open.Round {
-		return nil
-	}
-	m.log.Info("supervise: an update round is open on this claim; a task its agent has not begun waits for the new pod",
-		"round", open.Round, "reasons", open.Reasons)
-	if err := m.dropUpdateTask(ctx); err != nil {
-		return err
-	}
-	opened := m.deps.Clock.Now()
-	m.clearUpdate()
-	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Round, open.Reasons, &opened
-	m.claim.UpdateRepository = open.Repository
-	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
-	// the claim, so it asks for that walk once the round is written rather than at its next sweep.
-	m.wantPodRound()
-	if err := m.persist(ctx); err != nil {
-		return err
-	}
-	return m.sendPending(ctx)
-}
-
 const updateTaskPrefix = "update:"
 
 func updatesRound(d *Delivery, round string) bool {
@@ -2589,30 +2509,7 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.log.Info("supervise: the update round is over for this claim", "round", m.claim.UpdateRound)
-	waited := m.awaitsPod != nil && (m.claim.Locator == nil || !m.claim.ProcessEndedAt().IsZero())
-	if err := m.leaveRound(ctx); err != nil || !waited {
-		return err
-	}
-	return m.startAfterPodRound(ctx)
-}
-
-// startAfterPodRound tries again, as its pod's update round ends, a start that waited for that round, rather
-// than at its next retry or the next read of its task. The round replaced its pod or ended without it, so the
-// start no longer waits for it: the daemon's task roster starts a task claim (TaskStartDue), and holds no start
-// back for the pod that refused it once that wait is cleared.
-func (m *Machine) startAfterPodRound(ctx context.Context) error {
-	if m.podRoundWaiting && m.relaunch != nil {
-		m.disarm(TimerRelaunch)
-		return relaunchAgain(m, ctx, nil)
-	}
-	m.awaitsPod = nil
-	if due := m.deps.TaskStartDue; due != nil && m.claim.State == StateQueued {
-		// The roster's read of the task runs on its own goroutine and holds back a start that still waits for
-		// the pod (View), so the view drops the wait before the roster is asked.
-		m.publish()
-		due(m.current(), func() {})
-	}
-	return nil
+	return m.leaveRound(ctx)
 }
 
 func (m *Machine) leaveRound(ctx context.Context) error {
@@ -2657,50 +2554,6 @@ func (m *Machine) clearUpdate() {
 	m.claim.UpdateOpenedAt, m.claim.UpdateTaskedAt = nil, nil
 	m.claim.UpdateSignalledAt, m.claim.UpdateToldAt = nil, nil
 	m.claim.UpdateLeftRound = ""
-}
-
-func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
-	signal := ev.(PodUpdateSignalled)
-	if signal.Round != m.claim.UpdateRound {
-		m.log.Warn("supervise: the worker answered an update round this claim is not in; the answer is refused",
-			"answered", signal.Round, "round", m.claim.UpdateRound, "head", signal.Head)
-		return foreignRoundRefusal(m.claim, signal.Round)
-	}
-	if m.claim.LeftPodRound(m.claim.UpdateRound) {
-		m.log.Warn("supervise: this claim left its update round when the daemon started it again in another pod; the answer is refused",
-			"round", m.claim.UpdateRound, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil, "head", signal.Head)
-		return leftPodRoundRefusal(m.claim)
-	}
-	at := m.deps.Clock.Now()
-	m.claim.UpdateSignalledAt = &at
-	m.claim.UpdateHead = signal.Head
-	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
-		"round", m.claim.UpdateRound, "head", signal.Head)
-	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
-		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
-	}
-	m.wantPodRound()
-	return m.persist(ctx)
-}
-
-func foreignRoundRefusal(c Claim, answered string) error {
-	in, next := fmt.Sprintf("%q", c.UpdateRound), fmt.Sprintf(
-		"The daemon asks each role one time in each update round. "+
-			"The daemon sends that ask as a message on the role's own topic. "+
-			"Answer with the round that the newest such message names. "+
-			"If no such message names round %q, the daemon has nothing to ask you now. End your turn",
-		c.UpdateRound)
-	if c.UpdateRound == "" {
-		in, next = "no update round", "The daemon asks this claim for no answer now"
-	}
-	return &RefusedError{State: c.State, Request: "ready_for_update", Err: fmt.Errorf(
-		"%w. It answers %q, and this claim is in %s. %s", ErrForeignUpdateRound, answered, in, next)}
-}
-
-func leftPodRoundRefusal(c Claim) error {
-	return &RefusedError{State: c.State, Request: "ready_for_update", Err: fmt.Errorf(
-		"%w. It answers %q. The daemon started this claim in another pod than that round's own. Do not answer %q again. The daemon asks this claim for no answer now",
-		ErrLeftPodRound, c.UpdateLeftRound, c.UpdateLeftRound)}
 }
 
 func nothingToDo(*Machine, context.Context, Event) error { return nil }

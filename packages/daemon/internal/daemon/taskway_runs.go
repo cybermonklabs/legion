@@ -806,7 +806,7 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 		ends.boundWaiting(c)
 }
 
-type agentWay struct{ program, oldPod string }
+type agentWay struct{ program string }
 
 // agentPrograms gives the program that the launcher runs for a role that moves to the way of agent programs, and none
 // for a role that keeps its start.
@@ -819,9 +819,7 @@ func agentPrograms(moves func(claim.Role) bool, backendFor func(claim.Role) runt
 	}
 }
 
-func hasOldWay(program string) bool { return program != shimwire.AgentProgramCodex }
-
-func nextAgentWay(programOf func(claim.Role) string, rt runtime.Runtime, token claim.Token, role claim.Role) agentWay {
+func nextAgentWay(programOf func(claim.Role) string, role claim.Role) agentWay {
 	if programOf == nil {
 		return agentWay{}
 	}
@@ -829,17 +827,12 @@ func nextAgentWay(programOf func(claim.Role) string, rt runtime.Runtime, token c
 	if program == "" {
 		return agentWay{}
 	}
-	if pods, ok := rt.(runtime.IssuePodPrograms); ok && hasOldWay(program) {
-		if pod, lacks := pods.PodLacksProgram(token, program); lacks {
-			return agentWay{oldPod: pod}
-		}
-	}
 	return agentWay{program: program}
 }
 
-func taskByCommand(programOf func(claim.Role) string, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
+func taskByCommand(programOf func(claim.Role) string, runs *taskwayRuns) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
-		way := nextAgentWay(programOf, rt, c.Token, c.ServedRole())
+		way := nextAgentWay(programOf, c.ServedRole())
 		return supervise.TaskByCommand(c, way.program != "", runs.ordered(c.Token, c.Generation))
 	}
 }

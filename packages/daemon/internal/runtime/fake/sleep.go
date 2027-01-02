@@ -186,7 +186,7 @@ func (r *Runtime) keyOf(uid string) (string, bool) {
 		}
 	}
 	for key, pod := range r.issuePods {
-		if now, live := r.podNow(pod); live && now == uid && uid != "" {
+		if pod == uid && uid != "" {
 			return key, true
 		}
 	}
@@ -237,10 +237,7 @@ func (r *Runtime) SleepIssue(ctx context.Context, key string, order runtime.Slee
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	hold, during, admit := r.holdSleep, r.holdSuspend, r.admitter
-	pod, live := r.podNow(r.issuePods[key])
-	if r.issuePods[key] == "" || !live {
-		pod = ""
-	}
+	pod := r.issuePods[key]
 	r.calls = append(r.calls, Call{Method: "SleepIssue", Issue: key, PodUID: pod})
 	prior := r.sleepOf(key)
 	switch {

@@ -431,18 +431,17 @@ func (s *Postgres) RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project str
 	return tag.RowsAffected() > 0, nil
 }
 
-func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
-	_, err := s.RetryLeasedOutbox(ctx, tx, id, leaseToken, nextAt, lastErr, awaitsPodAt)
+func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
+	_, err := s.RetryLeasedOutbox(ctx, tx, id, leaseToken, nextAt, lastErr)
 	return err
 }
 
 // RetryLeasedOutbox schedules the retry of row id, which the caller holds under leaseToken, as
 // RetryOutbox does, and reports whether this call did so. It is false, and the call changed
 // nothing, where the lease was lost or taken by another attempt, or the row is gone.
-func (s *Postgres) RetryLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
-		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt)
+func (s *Postgres) RetryLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4, awaits_pod_since = null,
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr))
 	if err != nil {
 		return false, fmt.Errorf("retry outbox row %d: %w", id, err)
 	}

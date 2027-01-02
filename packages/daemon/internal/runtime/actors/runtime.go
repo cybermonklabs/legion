@@ -617,17 +617,6 @@ func (r *Runtime) ProvisionBound() time.Duration { return r.provisionBound }
 
 func (r *Runtime) LaunchBound() time.Duration { return launchBound }
 
-// PodDrift refuses with runtime.ErrNoPodReplacement: an actor moves to another template by a
-// suspend, an update and a resume at its next suspend, which this runtime does not do yet.
-func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftReasons, error) {
-	return nil, fmt.Errorf("actor runtime: pod drift of %s: %w", k.Claim, runtime.ErrNoPodReplacement)
-}
-
-// ReplacePod refuses with runtime.ErrNoPodReplacement, for the same reason, and never calls due.
-func (r *Runtime) ReplacePod(_ context.Context, k runtime.Known, _ func(context.Context) error) error {
-	return fmt.Errorf("actor runtime: replace the pod of %s: %w", k.Claim, runtime.ErrNoPodReplacement)
-}
-
 // PodRepository is the repository the claim's issue actor was adopted for by this daemon.
 func (r *Runtime) PodRepository(_ context.Context, k runtime.Known) (string, error) {
 	issue, ok := k.Claim.IssueKey()

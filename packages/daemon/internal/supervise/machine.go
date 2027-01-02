@@ -146,14 +146,10 @@ type Claim struct {
 	ProcessEnded                 EndedProcess
 	StartOwedSince               time.Time
 	StartOwedGeneration          uint64
-	PodReplacement               PodReplacementHold `json:"-"`
 	MessageMarkAt                time.Time
 	SignOffMarkRow               int64
 	SignOffMarkAt                time.Time
 	SignOffMarkEntry             int64
-	AwaitsPod                    *runtime.Locator
-	AwaitsPodSince               time.Time
-	RegisteredPods               RegisteredPods
 	PluginContract               int
 	PluginRelaunchFor            int
 	AgentResumeGeneration        uint64
@@ -228,28 +224,11 @@ func (s StepRecord) LastStep() time.Time {
 	return s.At
 }
 
-const (
-	PodRoundPrefix    = "pod:"
-	PluginRoundPrefix = "plugin:"
-)
-
-func PodRound(pod string) string { return PodRoundPrefix + pod }
-
-func (c Claim) InPodRound() bool { return IsPodRound(c.UpdateRound) }
+const PluginRoundPrefix = "plugin:"
 
 func (c Claim) InPluginRound() bool { return IsPluginRound(c.UpdateRound) }
 
-func IsPodRound(round string) bool { return strings.HasPrefix(round, PodRoundPrefix) }
-
 func IsPluginRound(round string) bool { return strings.HasPrefix(round, PluginRoundPrefix) }
-
-func (c Claim) LeftPodRound(round string) bool {
-	return IsPodRound(round) && c.UpdateRound == round && c.UpdateLeftRound == round
-}
-
-// InOpenPodRound says that this claim is in an open update round, which replaces its pod, and that
-// the daemon has not started it again in another pod since.
-func (c Claim) InOpenPodRound() bool { return c.InPodRound() && !c.LeftPodRound(c.UpdateRound) }
 
 func (c Claim) HoldsSession(session string) bool { return c.Session == storetext.Text(session) }
 
@@ -345,8 +324,6 @@ type Store interface {
 	RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error)
 	MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error
 	PutClaimStep(ctx context.Context, token claim.Token, step StepRecord) (bool, error)
-	HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error)
-	ReleasePodReplacement(ctx context.Context, token claim.Token, hold PodReplacementHold) error
 	HoldSessions(ctx context.Context, project string, token claim.Token, holds []Hold) ([]claim.Token, error)
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]Hold, error)
 	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error)
@@ -395,8 +372,6 @@ type Timeouts struct {
 	ClaimWrite            time.Duration
 }
 
-const PendingTaskHold = "the claim's pending task"
-
 type Deps struct {
 	Runtime                 runtime.Runtime
 	Conns                   runtime.Conns
@@ -426,8 +401,6 @@ type Deps struct {
 	Registered              func(ctx context.Context, c Claim)
 	TaskWorkerKeyReady      func(claim.Token)
 	RoleCommits             plan.RoleCommits
-	DeliveryWaits           func(c Claim, reviews bool, source string) error
-	DeliveryHoldEnds        func(c Claim, source string)
 	CommentReviews          bool
 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
@@ -448,11 +421,7 @@ type Deps struct {
 	// the claim's task process start (ErrTaskStartPaced) and its turn has come, or the pod update round that the
 	// start waited for has ended. It runs on the machine, so it must not wait for the roster's pass. The daemon
 	// calls passed once that pass has ended, whatever it started. Nil leaves task process starts unpaced.
-	TaskStartDue func(c Claim, passed func())
-	// PodRoundWanted asks the daemon to decide the update round of the issue's pod now rather than at its next
-	// sweep: a start of the claim waits for that round, the round opened on the claim, or the claim answered it.
-	// It runs after the write of that ask lands and the machine's lock is free. Nil leaves rounds to the sweep.
-	PodRoundWanted          func(issue string)
+	TaskStartDue            func(c Claim, passed func())
 	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
 	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
 	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
@@ -463,7 +432,6 @@ type Deps struct {
 	NoPluginInstall         func(c Claim) bool
 	RefreshHeld             func(ctx context.Context, c Claim, contract int, since time.Time) error
 	ProjectReleaseHolds     func() bool
-	PodRoundYields          func(issue string) bool
 	PaneDataDirs            func(c Claim) []string
 	TaskConfirmed           func(c Claim)
 	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
@@ -558,10 +526,6 @@ func (e *RefusedError) Error() string {
 func (e *RefusedError) Unwrap() error { return e.Err }
 
 var ErrDeliveryPending = wait.New("a delivery is already pending")
-
-var ErrForeignUpdateRound = errors.New("the answer names an update round this claim is not in")
-
-var ErrLeftPodRound = errors.New("the answer comes from a process in another pod than the update round's own")
 
 var ErrRetryNotTheController = errors.New("the operator's retry does not relaunch the daemon's controller")
 
@@ -673,13 +637,8 @@ type Machine struct {
 	cutStartAttempt       string
 	stopRow               int64
 	storeFaultTold        time.Time
-	podRoundWaiting       bool
-	podRoundWakeOwed      bool
-	podRoundWakeDue       bool
-	awaitsPod             *podRoundWait
 	credentialWaits       int
 	credentialSince       time.Time
-	registeredPods        RegisteredPods
 	podLoad               *podHold
 	podPark               *podHold
 	wake                  *wake
@@ -791,7 +750,6 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 
 func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
-	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	early := m.refusedEarly
 	if s := m.lastSend; early == nil || s == nil || early.DeliveryID != s.id || early.SendID != s.request ||
@@ -813,7 +771,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
-	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
+	m.relaunch, m.launchCheckWaiting, m.credentialWaits, m.credentialSince = nil, false, 0, time.Time{}
 	m.wake, m.pluginRelaunch, m.taskStartLet, m.pacedRetro = nil, nil, nil, false
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
@@ -1424,18 +1382,12 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	if nativePod {
 		startBinding = binding
 	}
-	awaited := m.awaitsPod
-	if startBinding != "" && m.claim.NativeTaskStartBinding != startBinding {
-		awaited = nil
-	}
 	m.awaitRecord(m.letGo(ctx, noEnd))
-	m.awaitsPod = awaited
 	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding}, waited)
 	if err != nil {
 		return err
 	}
 	loc, _, repository, err := m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot, prebuilt)
-	freshPodWait := m.recordAwaitedPod(err)
 	if err == nil {
 		m.previous = nil
 		m.claim.Locator = &loc
@@ -1473,7 +1425,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	}
 	held := podFailed || errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
-		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) || errors.Is(err, runtime.ErrProcessStartStopped)
+		errors.Is(err, runtime.ErrReportsWait) || errors.Is(err, runtime.ErrProcessStartStopped)
 	if held {
 		ctx = starting
 	}
@@ -1482,9 +1434,6 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	}
 	if held {
 		m.claim.State = StateQueued
-		if freshPodWait {
-			m.wantPodRound()
-		}
 		if unwritten := m.persist(ctx); unwritten != nil {
 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
 		}
@@ -2086,25 +2035,11 @@ func (m *Machine) RegistrationWatch() (RegistrationWatch, bool) {
 	return p.registration, p.watching
 }
 
-func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
-	view := m.view.Load()
-	return cloneLocator(view.AwaitsPod), view.AwaitsPodSince
-}
-
-// AwaitsReports says that the pod AwaitsPod names refused the start only for the unsent reports it keeps.
-func (m *Machine) AwaitsReports() bool {
-	return m.view.Load().awaitsReports
-}
-
 // LaunchParkedAt says that the claim still has this generation and that its launch only waits for its next try,
 // whatever it waits for; WakeWaiting names only some of these waits.
 func (m *Machine) LaunchParkedAt(generation uint64) bool {
 	view := m.view.Load()
 	return view.launchParked && view.Claim.Generation == generation
-}
-
-func (m *Machine) RegisteredPods() RegisteredPods {
-	return m.view.Load().RegisteredPods.clone()
 }
 
 func (m *Machine) Deciding() Event {
@@ -2123,23 +2058,17 @@ func (m *Machine) current() Claim {
 	c := copyClaim(m.claim)
 	c.Compacting = m.compacting != nil
 	c.ProcessGone = m.processGone
-	c.AwaitsPod, c.AwaitsPodSince = nil, time.Time{}
-	if awaited := m.awaitsPod; awaited != nil {
-		c.AwaitsPod, c.AwaitsPodSince = cloneLocator(&awaited.pod), awaited.since
-	}
-	c.RegisteredPods = m.registeredPods.clone()
 	return c
 }
 
 func StoredClaim(c Claim) Claim {
-	c.Pending, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
-		nil, false, false, nil, time.Time{}, RegisteredPods{}
+	c.Pending, c.Compacting, c.ProcessGone = nil, false, false
 	return c
 }
 
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
-		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports, key: m.helloKey, launchParked: m.launchMet()}
+		key: m.helloKey, launchParked: m.launchMet()}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -2172,9 +2101,8 @@ type publishedView struct {
 	registration RegistrationWatch
 	watching     bool
 
-	awaitsReports bool
-	key           helloKey
-	launchParked  bool
+	key          helloKey
+	launchParked bool
 }
 
 func (p *publishedView) due() time.Time {
@@ -2195,7 +2123,7 @@ func (m *Machine) stoppingProcess() func() {
 func (m *Machine) unlock() {
 	if m.evicted.Load() {
 		m.section = ""
-		m.unlockAndWakePodRound()
+		m.mu.Unlock()
 		return
 	}
 	if m.refusal != nil {
@@ -2221,21 +2149,12 @@ func (m *Machine) unlock() {
 	m.decide(nil)
 	m.section = ""
 	callback := m.quiescentLocked()
-	m.unlockAndWakePodRound()
+	m.mu.Unlock()
 	if tellKeyReady != nil {
 		tellKeyReady(token)
 	}
 	if callback != nil {
 		callback(m)
-	}
-}
-
-func (m *Machine) unlockAndWakePodRound() {
-	due, issue := m.podRoundWakeDue, m.claim.Issue
-	m.podRoundWakeDue = false
-	m.mu.Unlock()
-	if due {
-		m.deps.PodRoundWanted(issue)
 	}
 }
 
@@ -2490,8 +2409,6 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		return m.fenceRequest("ready", ev.Generation, ev.Session)
 	case RequestExit:
 		return m.fenceRequest("exit", ev.Generation, ev.Session)
-	case PodUpdateSignalled:
-		return m.fenceRequest("ready_for_update", ev.Generation, ev.Session)
 	case NewTriesSpent:
 		if ev.Generation != m.claim.Generation {
 			m.dropStale("NewTriesSpent", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
@@ -2580,8 +2497,6 @@ func (m *Machine) fenceAgentRequest(ev Event) (bool, error) {
 		return m.fenceRequest("ready", request.Generation, request.Session)
 	case RequestExit:
 		return m.fenceRequest("exit", request.Generation, request.Session)
-	case PodUpdateSignalled:
-		return m.fenceRequest("ready_for_update", request.Generation, request.Session)
 	case RequestDeliver:
 		if request.ClaimGeneration == 0 {
 			return true, nil
@@ -2821,20 +2736,20 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	}
 	intent := m.pluginRelaunch
 	m.commitPluginRelaunch()
-	waiting, awaits, credentialWaits, credentialSince := m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince
+	credentialWaits, credentialSince := m.credentialWaits, m.credentialSince
 	m.awaitRecord(m.letGo(ctx, cause))
-	m.awaitsPod, m.credentialSince = awaits, credentialSince
+	m.credentialSince = credentialSince
 	m.refusedEarlierRelease = 0
-	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
+	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested,
 		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
 }
 
 type launchTry struct {
-	intent                                                 *pluginIntent
-	charged, exempt, requested, waiting, stopFirst, review bool
-	credentialWaits                                        int
-	sessionKept                                            bool
-	nativeTaskStartBinding                                 string
+	intent                                        *pluginIntent
+	charged, exempt, requested, stopFirst, review bool
+	credentialWaits                               int
+	sessionKept                                   bool
+	nativeTaskStartBinding                        string
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -2936,9 +2851,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.Is(err, runtime.ErrProcessStartStopped) || errors.Is(err, runtime.ErrReportsWait) {
 			err = errors.Join(ErrLaunchWaits, err)
 		}
-		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
-			m.awaitsPod = nil
-		}
 		m.claim.LeakCheckCause = ""
 		if starting.Err() == nil {
 			m.claim.LeakCheckCause = storetext.FarSideText(runtime.LeakCheckCause(err))
@@ -2952,7 +2864,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			profile := m.launchProfiles.Load()
 			m.claim.LaunchProfile = profile.profile
 			m.claim.SessionRun.Backend, m.claim.SessionRun.Role = profile.backend, m.claim.Role
-			m.leftPodRoundAt(loc)
 			m.armBoot()
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
 				"resumed", way != wayNone, "resumedBy", string(way))
@@ -3019,9 +2930,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.Is(err, runtime.ErrProjectReleased) {
 			return m.startWaitsForRelease(starting, err, l.charged, l.exempt)
 		}
-		if errors.Is(err, runtime.ErrAwaitingPodRound) {
-			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting)
-		}
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
@@ -3051,7 +2959,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt))
 		}
 		l.charged = true
-		l.waiting = false
 	}
 }
 
@@ -3277,65 +3184,9 @@ func (m *Machine) startWaitsForRelease(ctx context.Context, cause error, charged
 	return wait.Routine(cause)
 }
 
-const podRoundRetry = time.Minute
-
-const podRoundWaitLine = "supervise: this start waits for its pod's update round; trying it again every minute, charging nothing"
-
-func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charged, exempt, waiting bool) error {
-	err := errors.Join(cause, m.stopPrevious(ctx))
-	var refusal *runtime.AwaitingPodRound
-	if !waiting || errors.As(cause, &refusal) && m.awaitsPod != nil && m.awaitsPod.reason != refusal.Reason {
-		m.log.Warn(podRoundWaitLine, "generation", m.claim.Generation, "retry", podRoundRetry, "error", err)
-	}
-	m.relaunchLater(podRoundRetry, WakeLaunch, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
-	})
-	m.podRoundWaiting = true
-	if m.recordAwaitedPod(cause) {
-		m.wantPodRound()
-	}
-	return errors.Join(err, m.persist(ctx))
-}
-
-// recordAwaitedPod records the pod whose update round the start waits for, and says whether that wait is new.
-func (m *Machine) recordAwaitedPod(cause error) bool {
-	prior := m.awaitsPod
-	m.awaitsPod = nil
-	var refusal *runtime.AwaitingPodRound
-	if !errors.As(cause, &refusal) {
-		return false
-	}
-	since := m.deps.Clock.Now()
-	kept := prior != nil && locatorPod(&prior.pod) == locatorPod(&refusal.Pod)
-	if kept {
-		since = prior.since
-	}
-	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since, reason: refusal.Reason, forReports: refusal.ForReports}
-	return !kept
-}
-
-// wantPodRound asks for the decision of the issue's pod update round once the claim's next whole write lands
-// and the lock is free, so that the decision reads that write and finds no decision of the claim running.
-func (m *Machine) wantPodRound() {
-	if m.deps.PodRoundWanted != nil && m.claim.Issue != "" {
-		m.podRoundWakeOwed = true
-	}
-}
-
 func (m *Machine) rowWritten(state ClaimState) {
 	m.rowState = state
 	m.confirmPodRegistration()
-	if m.podRoundWakeOwed {
-		m.podRoundWakeOwed = false
-		m.podRoundWakeDue = true
-	}
-}
-
-type podRoundWait struct {
-	pod        runtime.Locator
-	since      time.Time
-	reason     string
-	forReports bool
 }
 
 const credentialHoldRetry = time.Minute
@@ -3388,35 +3239,6 @@ func (m *Machine) recordStartFailure(ctx context.Context, err error) {
 	}
 }
 
-type RegisteredPods struct {
-	Pods    []string
-	Unknown bool
-}
-
-func (s *RegisteredPods) add(pod string) {
-	if pod != "" && !slices.Contains(s.Pods, pod) {
-		s.Pods = append(s.Pods, pod)
-	}
-}
-
-func (s RegisteredPods) join(o RegisteredPods) RegisteredPods {
-	joined := s.clone()
-	for _, pod := range o.Pods {
-		joined.add(pod)
-	}
-	joined.Unknown = joined.Unknown || o.Unknown
-	return joined
-}
-
-func (s RegisteredPods) clone() RegisteredPods {
-	s.Pods = slices.Clone(s.Pods)
-	return s
-}
-
-func bootRegisteredPods(c Claim) RegisteredPods {
-	return RegisteredPods{Unknown: c.Session != "" || c.Abandoned.Session != ""}
-}
-
 func locatorPod(loc *runtime.Locator) string {
 	if loc == nil || loc.Sandbox == nil {
 		return ""
@@ -3438,18 +3260,6 @@ func (m *Machine) tellStoreFault(cause error) {
 
 func (m *Machine) launchWaits() bool {
 	return m.wake != nil && StartsProcess(m.wake.kind)
-}
-
-func (m *Machine) leftPodRoundAt(loc runtime.Locator) {
-	if !m.claim.InPodRound() || m.claim.LeftPodRound(m.claim.UpdateRound) {
-		return
-	}
-	if loc.Sandbox == nil || PodRound(loc.Sandbox.PodUID) == m.claim.UpdateRound {
-		return
-	}
-	m.claim.UpdateLeftRound = m.claim.UpdateRound
-	m.log.Warn("supervise: this claim's process came up in another pod than its update round's; its part in that round stands as the round's own pod left it",
-		"round", m.claim.UpdateRound, "pod", loc.Sandbox.PodUID, "answered", m.claim.UpdateSignalledAt != nil)
 }
 
 func (m *Machine) backOff(ctx context.Context) error {
@@ -4154,7 +3964,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.invalidateWork(fmt.Sprintf("loss:%d:%s", m.claim.Generation, m.claim.Locator.Incarnation))
 	}
 	m.disarmAll()
-	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
+	m.relaunch, m.launchCheckWaiting, m.credentialWaits, m.credentialSince = nil, false, 0, time.Time{}
 	m.wake, m.taskStartLet = nil, nil
 	if m.sendUnproven() {
 		cleared, _ := m.takeBackConfirmation(m.claim.Pending)
@@ -4177,7 +3987,6 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	m.claim.ProcessEnded = EndedProcess{}
-	m.claim.PodReplacement = PodReplacementHold{}
 	after := afterRecord{forgetProcess: true}
 	if enrollment := ClearEnrollment(&m.claim); enrollment != nil {
 		after.revoke = []Enrollment{*enrollment}
@@ -4243,7 +4052,7 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		if (observation.EndReading == runtime.PodEndNotOurs || m.claim.recordedFromOutside()) && !m.claim.judgedDeath() {
 			return m.endedFromOutside(ctx, observation)
 		}
-		if (m.claim.recordedDisplaced() || m.podReplacementHolds()) && !m.claim.judgedDeath() {
+		if m.claim.recordedDisplaced() && !m.claim.judgedDeath() {
 			return m.displaced(ctx, observation)
 		}
 		return m.died(ctx, observation)
@@ -4781,9 +4590,6 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	if c.ProcessEnded != (EndedProcess{}) && c.ProcessEndedAt().IsZero() {
 		c.ProcessEnded, changed = EndedProcess{}, true
 	}
-	if c.PodReplacement != (PodReplacementHold{}) && !c.PodReplacement.Matches(c.Locator) {
-		c.PodReplacement, changed = PodReplacementHold{}, true
-	}
 	if c.OwedStartSince().IsZero() &&
 		(!c.StartOwedSince.IsZero() || c.StartOwedGeneration != 0) {
 		c.StartOwedSince, c.StartOwedGeneration, changed = time.Time{}, 0, true
@@ -4890,13 +4696,7 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case ReportSettled:
 		return ev.Claim
-	case PodUpdateOpen:
-		return ev.Claim
 	case PodUpdateEnded:
-		return ev.Claim
-	case RoundHoldReleased:
-		return ev.Claim
-	case PodUpdateSignalled:
 		return ev.Claim
 	case RequestSpawn:
 		return ev.Claim
@@ -4953,8 +4753,6 @@ func claimOf(ev Event) claim.Token {
 func copyClaim(c Claim) Claim {
 	c.WorkAdvance.IDs = slices.Clone(c.WorkAdvance.IDs)
 	c.Locator = cloneLocator(c.Locator)
-	c.AwaitsPod = cloneLocator(c.AwaitsPod)
-	c.RegisteredPods = c.RegisteredPods.clone()
 	if c.WakePlace != nil {
 		place := *c.WakePlace
 		c.WakePlace = &place

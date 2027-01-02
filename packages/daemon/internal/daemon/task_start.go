@@ -179,7 +179,7 @@ func (s *taskStart) read(ctx context.Context) error {
 		}
 		programRole = s.served.typeServes
 	}
-	s.way = nextAgentWay(w.agentProgramOf, rt, s.c.Token, programRole)
+	s.way = nextAgentWay(w.agentProgramOf, programRole)
 
 	s.opening = openingPullForDefaultCheck(s.snapshot, s.attempt)
 	plannedPull := s.opening == nil && taskHasPlannedPull(s.attempt)
@@ -191,7 +191,6 @@ func (s *taskStart) read(ctx context.Context) error {
 
 	f := &s.facts
 	f.Outside = s.outside
-	f.AwaitsPod = waitsForTheSamePod(rt, s.m, s.c)
 	f.PodPlaceOnly = s.tmux != nil && s.expected.Workspace == "pod"
 	f.Unbound = s.bindingErr != nil
 	f.RevisionMissing = s.bindingErr == nil && s.binding.Revision == "" &&
@@ -239,8 +238,8 @@ func (s *taskStart) readWorker() {
 	c, launch, f := s.c, s.launch, &s.facts
 	f.Worker = taskgraph.StartWorker{State: startWorkerState(c.State), Process: startProcess(c), Session: c.Session,
 		OwnsLaunch:   taskSessionOwnsLaunch(c, launch, s.attempt.TeamRun),
-		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound() && !s.w.taskEnds.waitsForOthers(c.Issue),
-		Generation: c.Generation, KeyRegistered: s.m.TaskWorkerKey(c) != ""}
+		HoldsSession: s.session != "" && c.HoldsSession(s.session),
+		Generation:   c.Generation, KeyRegistered: s.m.TaskWorkerKey(c) != ""}
 	f.Launch = taskgraph.StartLaunch{Number: launch.Launch, Outside: isOutsideTaskLaunch(launch), Ended: launch.EndedAt != nil,
 		Session: launch.Session, Generation: launch.ProcessGeneration, Process: launch.ProcessLocator != nil,
 		Prepared:      launch.PreparedPod != nil,
@@ -453,18 +452,6 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		soon = func() { w.taskIssues.readSoon(s.hint()) }
 	}
 	switch step.Missing {
-	case taskgraph.MissingPodRound:
-		if s.facts.Failure == taskgraph.FailureNone && !s.facts.AwaitsPod {
-			return nil
-		}
-		if s.kind != supervise.EndsWithIssue {
-			// Only the retro's machine holds this wait, and a pass that ends with no error lets that machine go
-			// (letWaitingRetrosGo), so no round would open for it.
-			return cmp.Or(s.failed, fmt.Errorf("start %s: %w", s.c.Token, runtime.ErrAwaitingPodRound))
-		}
-		// Only the pod's update round replaces a pod without the slot, and its end asks for this task again.
-		// The later look is for a pod that goes without a round.
-		later()
 	case taskgraph.MissingPreparation:
 		later()
 	case taskgraph.MissingFreePod:
@@ -926,8 +913,6 @@ func (s *taskStart) failureOf(spec taskLaunchSpec, err error) taskgraph.StartFai
 	}
 	if onlyTaskStartWait(err) {
 		switch {
-		case errors.Is(err, runtime.ErrAwaitingPodRound):
-			return taskgraph.FailurePodRound
 		case errors.Is(err, runtime.ErrReportsWait), errors.Is(err, runtime.ErrTaskPreparation), errors.Is(err, runtime.ErrProcessStartStopped):
 			return taskgraph.FailurePreparation
 		case errors.Is(err, runtime.ErrTaskPodHeld):
