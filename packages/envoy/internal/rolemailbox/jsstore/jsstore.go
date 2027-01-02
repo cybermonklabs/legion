@@ -419,6 +419,10 @@ func (s *stream) copyMessage(subject string, meta map[string]string, body []byte
 	}
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(read.Sequence, 10))
 	msg.Header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, s.cutoffs(read.Group))
+	if read.Sequence != math.MaxUint64 {
+		msg.Header.Del(nats.ExpectedLastSubjSeqHdr)
+		msg.Header.Del(jetstream.ExpectedLastSubjSeqSubjHeader)
+	}
 	return msg
 }
 
