@@ -320,6 +320,12 @@ func anOlderBuildsAttempts(t *testing.T, database *store.Store, commentID string
 		t.Fatalf("take the attempts of comment %s out of the queue: %v", commentID, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
+		delete from delivery_intents
+		where post_kind = 'comment' and post_id = $1 and ($2 = 0 or attempt = $2)
+	`, commentID, attempt); err != nil {
+		t.Fatalf("drop the delivery intents of comment %s: %v", commentID, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
 		update comment_deliveries
 		set claimed_at = null, created_at = created_at - make_interval(secs => $2)
 		where comment_id = $1 and state = 'pending' and ($3 = 0 or attempt = $3)

@@ -520,6 +520,7 @@ import {
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 import { FollowSaves } from "../src/follow-saves";
+import { appendOrHold, type HeldEntries, writeHeldEntries } from "../src/held-entries";
 import {
   cardIdentity,
   type HandledOutcome,
@@ -1274,6 +1275,7 @@ interface EnvoyExtensionState {
   settledDuringCheck: AskSettle | undefined;
   askCheckAbort: AbortController | undefined;
   legionManagedTranscript: boolean;
+  heldEntries: HeldEntries;
   olderCommands: ReadonlyMap<string, CommandReceipt>;
   stopDirectRosterWatch: (() => void) | undefined;
   hasRelayedSubagentTopics: boolean;
@@ -1331,6 +1333,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     settledDuringCheck: undefined,
     askCheckAbort: undefined,
     legionManagedTranscript: false,
+    heldEntries: new Map(),
     olderCommands: new Map<string, CommandReceipt>(),
     stopDirectRosterWatch: undefined,
     hasRelayedSubagentTopics: false,
@@ -2028,7 +2031,13 @@ function installMarkLegionManaged(
     legionRoleClaimBridge().managedSessions.add(targetSessionID);
     if (vars.legionManagedTranscript || vars.shuttingDown) return;
     vars.legionManagedTranscript = true;
-    pi.appendEntry(LEGION_MANAGED_ENTRY, { session_id: targetSessionID });
+    appendOrHold(
+      (customType, data) => pi.appendEntry(customType, data),
+      vars.heldEntries,
+      targetSessionID,
+      LEGION_MANAGED_ENTRY,
+      { session_id: targetSessionID }
+    );
   };
 
   const legionRoles = new Map<string, string>();
@@ -9003,17 +9012,25 @@ function installRegistration(
       newest?.role === role &&
       newest.session_id === claimedFor &&
       newest.client_instance_id === clientInstanceID;
-    if (!recorded) {
+    if (recorded) {
+      vars.heldEntries.delete(ROLE_CLAIM_ENTRY);
+    } else {
       const movedOffLaunch =
         sessionRole !== undefined &&
         claimedFor === sessionRoleSession &&
         listenerRoleKey(role) !== listenerRoleKey(sessionRole);
-      pi.appendEntry(ROLE_CLAIM_ENTRY, {
-        role,
-        session_id: claimedFor,
-        client_instance_id: clientInstanceID,
-        ...(movedOffLaunch ? { launch_role: sessionRole } : {}),
-      });
+      appendOrHold(
+        (customType, data) => pi.appendEntry(customType, data),
+        vars.heldEntries,
+        claimedFor,
+        ROLE_CLAIM_ENTRY,
+        {
+          role,
+          session_id: claimedFor,
+          client_instance_id: clientInstanceID,
+          ...(movedOffLaunch ? { launch_role: sessionRole } : {}),
+        }
+      );
     }
     if (vars.activeSessionContext !== undefined) ensureHeartbeat(vars.activeSessionContext);
   };
@@ -12367,6 +12384,16 @@ function installSessionLifecycle(
       void later.admission.started(context, true);
       return;
     }
+    writeHeldEntries(
+      (customType, data) => pi.appendEntry(customType, data),
+      vars.heldEntries,
+      context.sessionManager.getSessionId(),
+      (customType, error) =>
+        logger.warn("envoy: a held session entry could not be written", {
+          customType,
+          error: messageFor(error),
+        })
+    );
     void later.admission.started(context, false);
     cancelStopAtExit ??= postmortem.register("pi-envoy-session-stop", () => stopSession(context), {
       exitOnly: true,

@@ -660,7 +660,10 @@ func TestTheFirstStepOfTheOneRowStopsOnlyWhereSomethingWouldBeLost(t *testing.T)
 	step := readMigrationText(t, readyForOneRowFile)
 	after := func(name, stopsWith string, write func(t *testing.T, tx pgx.Tx)) {
 		t.Run(name, func(t *testing.T) {
-			tx, _ := w.begin(t)
+			tx, err := connectForTest(t, t.Context(), w.database).Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
 			write(t, tx)
 			var pairs, pairsThatWait, triedMessages int
 			if err := tx.QueryRow(t.Context(), pairsSQL).Scan(&pairs, &pairsThatWait, nil); err != nil {
@@ -669,7 +672,7 @@ func TestTheFirstStepOfTheOneRowStopsOnlyWhereSomethingWouldBeLost(t *testing.T)
 			if err := tx.QueryRow(t.Context(), triedMessagesSQL).Scan(&triedMessages, nil); err != nil {
 				t.Fatal(err)
 			}
-			_, err := tx.Exec(t.Context(), step)
+			_, err = tx.Exec(t.Context(), step)
 			for reason, found := range map[string]bool{"earlier row": pairsThatWait > 0, "as a message": triedMessages > 0} {
 				if stops := err != nil && strings.Contains(err.Error(), reason); stops != found {
 					t.Errorf("the step stops for %q: %t, and the statement for production finds one: %t", reason, stops, found)
@@ -705,8 +708,13 @@ func TestTheFirstStepOfTheOneRowStopsOnlyWhereSomethingWouldBeLost(t *testing.T)
 	after("a whole database", "", func(*testing.T, pgx.Tx) {})
 	for _, index := range []string{"comment_deliveries_send_due", "comment_deliveries_send_event", "comment_deliveries_send_key",
 		"comment_deliveries_send_target", "comment_deliveries_queued_no_session"} {
-		after("without "+index, index, func(t *testing.T, tx pgx.Tx) { oneRowExec(t, tx, "drop the index", `drop index `+index) })
+		after("without "+index, index, func(t *testing.T, tx pgx.Tx) {
+			attemptWithoutKey(t, tx, session)
+			oneRowExec(t, tx, "drop the index", `drop index `+index)
+		})
+		after("without "+index+" and without an attempt", "", func(t *testing.T, tx pgx.Tx) { oneRowExec(t, tx, "drop the index", `drop index `+index) })
 		after(index+" is not valid", index, func(t *testing.T, tx pgx.Tx) {
+			attemptWithoutKey(t, tx, session)
 			oneRowExec(t, tx, "leave the index not valid", `update pg_index set indisvalid = false where indexrelid = $1::text::regclass`, index)
 		})
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -36,7 +37,7 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 			} {
 				t.Run(route+", "+kind+", "+row.name, func(t *testing.T) {
 					t.Parallel()
-					gate := newBatchGate()
+					gate := storetest.NewBatchGate()
 					var database *store.Store
 					var served *api.ServerForTest
 					var post string
