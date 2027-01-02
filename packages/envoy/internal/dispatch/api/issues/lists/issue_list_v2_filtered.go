@@ -435,7 +435,7 @@ type v2IssueListRead struct {
 }
 
 func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.include, read.common, &read.viewer)
+	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer)
 	if err != nil || read.ref == nil {
 		return ctx, viewer, err
 	}
