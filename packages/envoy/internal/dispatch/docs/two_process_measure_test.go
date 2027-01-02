@@ -666,7 +666,14 @@ func TestARemovalThatWaitsInTheStoreNamesNobodyWhenAPageSendsItAgain(t *testing.
 				}
 				state := service.lockState(document)
 				defer service.unlockState(document, state)
-				return len(state.parked) > 0 && state.parked[len(state.parked)-1].class.unmeasuredCredit != nil
+				if len(state.parked) == 0 {
+					return false
+				}
+				last := state.parked[len(state.parked)-1]
+				if last.class != nil {
+					return last.class.unmeasuredCredit != nil
+				}
+				return last.update.unmeasuredCredit != nil
 			}
 			if names(removal) {
 				t.Error("the removal that the store already holds names the page's user, want nobody")
