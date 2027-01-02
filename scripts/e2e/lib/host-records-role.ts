@@ -1,4 +1,3 @@
-import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import type { Relay } from "./host-records-relay-wire";
 import { until } from "./host-records-runtime";
@@ -12,7 +11,7 @@ interface RoleHost {
 
 export interface Role {
   readonly name: string;
-  readonly send: (label: string) => Promise<string>;
+  readonly send: (label: string, words?: string) => Promise<string>;
   readonly heldBy: (session: string) => Promise<void>;
 }
 
@@ -22,14 +21,14 @@ export async function claimedRole(host: RoleHost, relay: Relay, listener: string
     const response = await fetch(`${listener}/v1/roles/${name}`, {
       signal: AbortSignal.timeout(10_000),
     });
-    if (response.status === 404) return undefined;
-    assert(response.ok, `GET /v1/roles/${name}: HTTP ${response.status}`);
+    // The listener says 503 while the role service does not answer it.
+    if (response.status === 404 || response.status === 503) return undefined;
+    if (!response.ok) throw new Error(`GET /v1/roles/${name}: HTTP ${response.status}: ${await response.text()}`);
     return ((await response.json()) as { readonly holder?: string }).holder;
   };
   const role: Role = {
     name,
-    async send(label) {
-      const words = `HOST-RECORDS-ROLE-${label}-${randomUUID()}`;
+    async send(label, words = `HOST-RECORDS-ROLE-${label}-${randomUUID()}`) {
       await relay.post(listener, "/v1/messages/publish", {
         source: "agent",
         source_session: "host-records-driver",
@@ -40,8 +39,17 @@ export async function claimedRole(host: RoleHost, relay: Relay, listener: string
       return words;
     },
     async heldBy(session) {
-      await until("the session to hold its role", async () =>
-        (await holder()) === session ? true : undefined
+      const from = Date.now();
+      const held: { readonly afterMs: number; readonly by: string | null }[] = [];
+      await until(
+        "the session to hold its role",
+        async () => {
+          const by = (await holder()) ?? null;
+          if (held.length === 0 || held.at(-1)?.by !== by) held.push({ afterMs: Date.now() - from, by });
+          return by === session ? true : undefined;
+        },
+        60_000,
+        () => ({ wanted: session, held })
       );
     },
   };
