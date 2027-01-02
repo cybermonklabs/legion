@@ -11,6 +11,11 @@
 -- and each trigger goes with the file that locks its table. ended_at tells the job of the release before to stop. It
 -- would find each later link in text_links alone, and the copy would take it away.
 --
+-- A text can still stand open here, because a server of an older build saved it after 20270102083000 had run, or because
+-- its links are too many for one call. Nobody does it again after this file. So this file does, with the function of the
+-- job, and refuses if one stays open. It refuses at once where no comparison shows both sides to be equal, for the reasons
+-- that 20270102083000 names. Until it ends, no save writes a link or opens a text. Both locks wait for the saves that run.
+--
 -- old_links_closed refuses the write that fires it, and names text_links. repeats_text_link says which facts of
 -- graph_tuples repeat a link of a text.
 --
@@ -19,7 +24,36 @@
 set local lock_timeout = '500ms';
 
 update public.table_copies set ended_at = now() where copy = 'text_links';
-delete from public.table_copy_open where copy = 'text_links';
+lock table public.text_links, public.table_copy_open in share row exclusive mode;
+
+do $$
+declare
+  text record;
+  still_open text;
+begin
+  if (exists (select from public.table_copies where copy = 'text_links'
+        and (copied_at is null or compared_at is null or place ->> 'stage' is distinct from 'both-ways'))
+      or exists (select from public.table_copy_open where copy = 'text_links' and why = 'differs')
+      or exists (select from public.text_links where to_kind in ('ask_block', 'comment_block', 'lens_block')))
+    and (exists (select from public.refs) or exists (select from public.block_refs)
+      or exists (select from public.comment_block_refs) or exists (select from public.ask_block_refs)) then
+    raise exception using errcode = 'object_not_in_prerequisite_state',
+      message = 'nothing shows that text_links holds every link of refs, block_refs, comment_block_refs and ask_block_refs',
+      hint = 'Let the servers of legion-envoy-vRELEASE-2 run on this database, with no older one beside them, until table_copies.compared_at holds a time for text_links and its place names the stage both-ways. Where table_copy_open holds a text_links item as differs, find out why the two places differ. Then migrate again.';
+  end if;
+  for text in select kind, id from public.table_copy_open where copy = 'text_links' order by kind, id loop
+    while public.text_links_follow(text.kind, text.id::uuid, true) loop
+    end loop;
+  end loop;
+  select string_agg(format('%s %s %s', kind, id, detail), ', ' order by kind, id) into still_open
+  from (select kind, id, detail from public.table_copy_open where copy = 'text_links' order by kind, id limit 20) item;
+  if still_open is not null then
+    raise exception using errcode = 'object_not_in_prerequisite_state',
+      message = 'text_links does not hold every link of these texts: ' || still_open,
+      hint = 'Each text stands with the code of its error. Repair its cause, then migrate again.';
+  end if;
+end
+$$;
 
 create or replace function public.text_links_back() returns trigger
 language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin return null; end; $$;
