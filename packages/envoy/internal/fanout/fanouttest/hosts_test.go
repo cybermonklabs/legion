@@ -144,6 +144,7 @@ func TestEachSessionHasAllItsMailWithinFiveMinutesOfItsReturnOrOfItsLastCopy(t *
 		name                               string
 		spoil                              func(m *measuredRun, h *Hosts, back time.Time)
 		sessions, late, out, notBack, gone int64
+		notAway, early                     int64
 		most                               time.Duration
 		missed                             []string
 		named                              string
@@ -170,7 +171,10 @@ func TestEachSessionHasAllItsMailWithinFiveMinutesOfItsReturnOrOfItsLastCopy(t *
 		{name: "one that was there all the time", spoil: func(_ *measuredRun, h *Hosts, _ time.Time) {
 			h.returns["a-0"] = nil
 			h.lose("a-0", 99)
-		}, sessions: 3, notBack: 1, most: time.Minute, missed: []string{"1 of 400 stored copies never reached their host"}},
+		}, sessions: 3, notAway: 1, most: time.Minute, missed: []string{"1 of 400 stored copies never reached their host"}},
+		{name: "one that came back before the load's end", spoil: func(m *measuredRun, h *Hosts, _ time.Time) {
+			h.returns["a-0"][1] = m.loaded.Ended.Add(-time.Nanosecond).UnixNano()
+		}, sessions: 4, early: 1, late: 1, most: 11 * time.Minute, missed: []string{late(1, 4)}, named: "a-0 had all its mail after 660.0 s"},
 		{name: "clocks that take off what is missing", spoil: func(m *measuredRun, h *Hosts, back time.Time) {
 			lastAt(h, back.Add(ReturnWithin-3*time.Millisecond))
 			m.terms.Apart = 5 * time.Millisecond
@@ -197,8 +201,8 @@ func TestEachSessionHasAllItsMailWithinFiveMinutesOfItsReturnOrOfItsLastCopy(t *
 			if got == nil || judged.HostTimes != nil {
 				t.Fatalf("the returns are %+v and the times at the hosts %+v, want the former alone", got, judged.HostTimes)
 			}
-			if got.Sessions != c.sessions || got.Late != c.late || got.Never != c.out || got.NotBack != c.notBack || judged.Hosts.Gone != c.gone || math.Abs(got.Most-c.most.Seconds()) > 1e-6 || !slices.Equal(judged.missed(), c.missed) {
-				t.Errorf("%+v, %d gone, missed %q; want %d sessions, %d late and %d of those without all, %d not back, the longest %s, %d gone, and %q", *got, judged.Hosts.Gone, judged.missed(), c.sessions, c.late, c.out, c.notBack, c.most, c.gone, c.missed)
+			if got.Sessions != c.sessions || got.Late != c.late || got.Never != c.out || got.NotBack != c.notBack || got.NotAway != c.notAway || got.Early != c.early || judged.Hosts.Gone != c.gone || math.Abs(got.Most-c.most.Seconds()) > 1e-6 || !slices.Equal(judged.missed(), c.missed) {
+				t.Errorf("%+v, %d gone, missed %q; want %d sessions, %d late and %d of those without all, %d not back, %d not away, %d early, the longest %s, %d gone, and %q", *got, judged.Hosts.Gone, judged.missed(), c.sessions, c.late, c.out, c.notBack, c.notAway, c.early, c.most, c.gone, c.missed)
 			}
 			if named := slices.Concat(got.Examples, []string{""})[0]; named != c.named {
 				t.Errorf("the sessions named are %q, want %q", got.Examples, c.named)

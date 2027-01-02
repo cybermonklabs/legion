@@ -171,6 +171,27 @@ func besideRecord(t *testing.T, name string) (rec *Record, replay string) {
 	return rec, replay
 }
 
+func TestADriversRecordThatDisagreesWithThePlayGivesNoTimeAfterTheReturn(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		back func(ended time.Time) time.Time
+		says string
+	}{
+		{"mail for sessions without a return", func(time.Time) time.Time { return time.Time{} },
+			"AFTER THE RETURN: NO RESULT, since by the driver's record the hosts of 10 sessions got mail of the load, and the sessions did not come back after the play began"},
+		{"returns before the load's end", func(ended time.Time) time.Time { return ended.Add(-time.Second) },
+			"AFTER THE RETURN: NO RESULT, since by the driver's record 10 sessions came back before the load's end, so the times leave out the mail that the log stored after that"},
+	} {
+		rec, _ := besideRecord(t, "before-return-4h")
+		if err := rec.ReadHosts([]string{driversRecord(t, 10, rec.Stored, time.Minute, c.back(rec.Loaded.Ended))}); err != nil {
+			t.Fatal(err)
+		}
+		if summary, err := rec.Judge(runProcesses, t.TempDir()); err == nil || rec.Result.Outcome != NoResult || !strings.Contains(summary, c.says) {
+			t.Errorf("%s: %v with the outcome %q, want no result and %q:\n%s", c.name, err, rec.Result.Outcome, c.says, summary)
+		}
+	}
+}
+
 func TestAPlayBesideServicesIsJudgedByItsStoresAndTheDriversRecord(t *testing.T) {
 	late := func(by time.Duration) func(*Record) {
 		return func(rec *Record) { rec.Stored[4].StoredAt += by.Nanoseconds() }
@@ -193,6 +214,9 @@ func TestAPlayBesideServicesIsJudgedByItsStoresAndTheDriversRecord(t *testing.T)
 			rec.Result.Servers.Clocks[30] = fanouttest.ClockReading{At: rec.Result.Servers.Clocks[30].At}
 		}, time.Minute, NoResult, "FROM THE LOG TO THE HOST: NO RESULT, since for 120 s of the load nobody read how far the machines' clocks differed, over 1m0s"},
 		{"clocks that nobody read to the end of the load", hour, func(rec *Record) { rec.Result.Servers.Clocks = rec.Result.Servers.Clocks[:60] }, time.Minute, NoResult, "for 180 s of the load nobody read how far the machines' clocks differed"},
+		{"clocks that were read again only after the load", hour, func(rec *Record) {
+			rec.Result.Servers.Clocks[62].At = rec.Loaded.Ended.Add(time.Second)
+		}, soon, Passed, "the longest time of the load without one was 60.0 s. "},
 		{"clocks that were read each minute", hour, func(*Record) {}, soon, Passed, "over 63 readings; 0 more had no answer, and the longest time of the load without one was 60.0 s. "},
 		{"a driver by another clock", hour, func(*Record) {}, -time.Second, NoResult, "a host had a copy 1000 ms before its mailbox stored it, and the clocks of the servers and of the machine of pace play can differ by only 12 ms: the driver ran by another clock"},
 		{"each message at its host in time", hour, func(*Record) {}, 900 * time.Millisecond, Passed, "FROM THE LOG TO THE HOST: 10 of 10 copies, 100.00%, were at their host within 2s of when the log stored their messages (median 1.900 s, p99 1.900 s, most 1.900 s, without the 0 that never came), for 10 sessions that were there\n"},

@@ -353,7 +353,7 @@ func (r *Result) settleStores() {
 		"fan-out's places, its rows and what it held as quiet or marked behind",
 		"how long fan-out's writes took",
 		"the servers' settings, leads and disks, and the CPU of this machine",
-		"the check's other bar, which whoever runs it measures: the servers' processor time and memory, each at most at 60%",
+		"the check's other bar, which whoever runs it measures: the processor time and the memory of each service, at most at 60% while one of its copies is stopped",
 	}
 	if r.Arrangement.NoTimeBar != "" {
 		r.NotMeasured = append(r.NotMeasured, fmt.Sprintf("whether a copy was in its mailbox within %s or at any other time, since %s", fanouttest.CopyWithin, r.Arrangement.NoTimeBar))
@@ -397,6 +397,10 @@ func (r *Result) noHostTimes() string {
 		return fmt.Sprintf("a host had a copy %.0f ms before its mailbox stored it, and the clocks of the servers and of the machine of pace play can differ by only %.0f ms: the driver ran by another clock", -1e3*j.Hosts.Soonest, 1e3*r.Servers.ClocksApart)
 	case j.HostTimes != nil && j.HostTimes.Copies == 0:
 		return "by the driver's record no session was there for any of the window's copies"
+	case j.Returns != nil && j.Returns.NotAway > 0:
+		return fmt.Sprintf("by the driver's record the hosts of %d sessions got mail of the load, and the sessions did not come back after the play began", j.Returns.NotAway)
+	case j.Returns != nil && j.Returns.Early > 0:
+		return fmt.Sprintf("by the driver's record %d sessions came back before the load's end, so the times leave out the mail that the log stored after that", j.Returns.Early)
 	case j.Returns != nil && j.Returns.Sessions == 0:
 		return "by the driver's record no session for which mail waited came back"
 	}

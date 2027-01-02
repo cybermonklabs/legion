@@ -78,6 +78,23 @@ func TestTheRecordIsWholeOnceEndHasAnswered(t *testing.T) {
 	}
 }
 
+func TestARecordWhoseTableWasCutShortDoesNotStandForWhole(t *testing.T) {
+	out := t.TempDir()
+	d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 3, Out: out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.record.messages.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.End(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("the driver ends with %v, want that a table could not be written", err)
+	}
+	if _, err := os.Stat(filepath.Join(out, MachineFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the file that stands for whole tables: %v, want none", err)
+	}
+}
+
 func TestASessionThatEndsAndComesAgainInOneMomentIsHere(t *testing.T) {
 	d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 20, Out: t.TempDir()})
 	if err != nil {

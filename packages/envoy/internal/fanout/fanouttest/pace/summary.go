@@ -407,7 +407,7 @@ func (s *Servers) clocksRead() (read int) {
 // clocksGap is the longest time of a load from from to to without a reading of the clocks that got its answer.
 func (s *Servers) clocksGap(from, to time.Time) (longest time.Duration) {
 	for _, reading := range s.Clocks {
-		if reading.Ahead != nil && reading.At.After(from) {
+		if reading.Ahead != nil && reading.At.After(from) && reading.At.Before(to) {
 			longest, from = max(longest, reading.At.Sub(from)), reading.At
 		}
 	}

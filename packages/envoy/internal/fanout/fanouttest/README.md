@@ -253,6 +253,11 @@ The two minutes before its window count like the window, but for the 2 seconds: 
   Where a change was undone and later made again, an entry from then on is that of the later one.
   A change without an entry, such as one that the read service did not write, counts from its time on the day.
 
+- The judge owes mail on each topic of the day's lists, also on one that the read service refuses (`native.FollowRefusal`).
+  It also owes direct mail whose subject names a project, which the router sends to nobody once a set's number stands on that project.
+  The day of 23 December has neither in `busiest-1h` and `before-return-4h`.
+  Count both before another day is played.
+
 - After the load it waits until each owed copy is stored and 2 seconds more, or until none of them came for 5 minutes.
 
 - It reads the log and the mailboxes on any of their servers, and ends only where the stream's leader has nothing more.
@@ -272,7 +277,7 @@ The two minutes before its window count like the window, but for the 2 seconds: 
 
 - `pace play` judges its record at once, without the driver's.
   Such a judgement never passes: where it missed nothing it gives no result, since nobody then knows under which rights a session signed in.
-  Only `pace judge` takes `-driver-record`, and only once the driver has ended, which its `machine.json` shows.
+  Only `pace judge` takes `-driver-record`, and only once the driver has ended with whole tables, which its `machine.json` shows.
 
 - It exits as `pace run` does.
 
@@ -348,14 +353,16 @@ Both times begin by a server's clock and end by the driver's.
 - Where the record lacks `D`, or where the judge notices another clock, neither figure gives a result, nor does the judgement: it never passes.
   The same holds where no session was there, or none came back.
 
+- The time after the return gives none either where a session came back before the load's end, or where its host got mail of the load though the driver's record holds no return of it since the play began.
+
 - The driver's `clocks.jsonl` is not read.
   It compares only with the `pace server` programs of `-clocks`, and a play beside services has none.
 
 `TestNinetyNineOfAHundredMessagesAreAtTheirHostWithinTwoSecondsOfTheLog`, `TestEachSessionHasAllItsMailWithinFiveMinutesOfItsReturnOrOfItsLastCopy` and `TestACopyThatNeverReachedItsHostIsAMissUnlessItsSessionHadEnded` show what each of them counts.
 
-The servers' processor time and memory, at most at 60% each, are the check's other bar.
-Nobody asks the servers here, so whoever runs the check measures them.
-The result names them under `not_measured`.
+The check's other bar is the processor time and the memory of each service, at most at 60% while one of its copies is stopped.
+The program does not ask the services for it, so whoever runs the check measures it.
+The result names it under `not_measured`.
 
 ### A server's stop during the load
 

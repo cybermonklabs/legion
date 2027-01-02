@@ -196,12 +196,15 @@ type HostTimes struct {
 
 // Returns are how long the sessions for which mail waited took to have all of it, from their return or from when the
 // mailbox stored the last of it, whichever was later. Never are those of its Late ones that did not get all, so
-// Median and Most are without them. NotBack have no return in the driver's record, and are no part of Sessions.
+// Median and Most are without them. NotBack have no return in the driver's record, and are no part of Sessions. Nor are
+// NotAway, which have none though their hosts got mail of the load. Early came back before the load's end.
 type Returns struct {
 	Sessions int64    `json:"sessions"`
 	Late     int64    `json:"late"`
 	Never    int64    `json:"never"`
 	NotBack  int64    `json:"not_back"`
+	NotAway  int64    `json:"not_away"`
+	Early    int64    `json:"early"`
 	Median   float64  `json:"median"`
 	Most     float64  `json:"most"`
 	Examples []string `json:"examples,omitempty"`
@@ -296,8 +299,13 @@ func (j *judge) judgeHosts() {
 		back, isBack := h.returnFrom(session, j.l.Began.UnixNano())
 		hadNone := !slices.ContainsFunc(of, func(c *JudgedCopy) bool { return c.HostAt != 0 })
 		j.reached(of, func(*JudgedCopy) bool { return len(there) == 0 || !isBack && hadNone })
+		if len(there) != 0 && isBack && back < j.l.Ended.UnixNano() {
+			returns.Early++
+		}
 		switch seconds, hasAll := sinceReturn(of, back); {
 		case len(there) == 0:
+		case !isBack && !hadNone:
+			returns.NotAway++
 		case !isBack:
 			returns.NotBack++
 		case hasAll:
