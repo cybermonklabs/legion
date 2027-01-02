@@ -723,12 +723,12 @@ func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 // The shared wait gives up at the connect end (testdb.ConnectEnd and testwait.GiveUpAt name the
 // same moment), and past it asks once and fails, so in a cleanup that starts at or past that end,
 // as the cleanups of a test that makes its statements past it do, it would give up on a Close
-// still destroying the pool's idle connections. There Close waits until the hang guard's moment
-// (hangGuardAt) instead: a correct Close returns once each idle connection is destroyed, and only
-// a connection never given back holds it, which the guard then names.
+// still destroying the pool's idle connections. The hang guard gives those closes the remaining
+// cleanup time. A cleanup that starts after that cutoff reports the time spent before it could start.
 func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 	end, bounded := testdb.ConnectEnd(t)
-	if !bounded || time.Now().Before(end) {
+	began := time.Now()
+	if !bounded || began.Before(end) {
 		testwait.Returns(t, "every connection of "+what+" to come back, so the pool closes", pool.Close)
 		return
 	}
@@ -737,12 +737,24 @@ func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 		defer close(closed)
 		pool.Close()
 	}()
-	guard := time.NewTimer(time.Until(hangGuardAt(end)))
+	cutoff := hangGuardAt(end)
+	if !began.Before(cutoff) {
+		spent := fmt.Sprintf("%s since the connection deadline", began.Sub(end))
+		if timeout := flag.Lookup("test.timeout"); timeout != nil {
+			if budget, err := time.ParseDuration(timeout.Value.String()); err == nil && budget > 0 {
+				elapsed := budget + began.Sub(testwait.DeadlineGivingUpAt(end))
+				spent = fmt.Sprintf("%s of the %s Go test budget spent", elapsed.Round(time.Millisecond), budget)
+			}
+		}
+		t.Fatalf("storetest: the test ran out of time before closing %s (%s). Cleanup started %s past its deadline", what, spent, began.Sub(cutoff))
+		return
+	}
+	guard := time.NewTimer(time.Until(cutoff))
 	defer guard.Stop()
 	select {
 	case <-closed:
 	case <-guard.C:
-		t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPastEnd())
+		t.Fatalf("storetest: timed out closing %s after waiting %s", what, time.Since(began))
 	}
 }
 
@@ -758,8 +770,7 @@ func hangGuardPastEnd() time.Duration {
 
 // hangGuardAt is the moment a wait past the connect end (end, testdb.ConnectEnd) gives up: past
 // that end the shared wait cannot serve, since it gives up there itself, so such a wait runs until
-// the binary's deadline less what the hang guard leaves (hangGuardMargin). Only a call that never
-// returns reaches it: a guard against a hang, never a bound a row proves.
+// the binary's deadline less what the hang guard leaves (hangGuardMargin).
 func hangGuardAt(end time.Time) time.Time {
 	return end.Add(hangGuardPastEnd())
 }
