@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -235,7 +236,10 @@ func spansRefused() *activity.Unknown {
 func subagentOf(session string, spans sessionSpans) SessionSubagent {
 	f := spans.figures[session]
 	out := SessionSubagent{SessionID: session, ParentSessionID: spans.parent[session], AgentName: f.agentName,
-		Activity: f.activity, Compactions: f.compactions}
+		ActiveBuckets: slices.Sorted(maps.Keys(f.active)), Activity: f.activity, Compactions: f.compactions}
+	if out.ActiveBuckets == nil {
+		out.ActiveBuckets = []int{}
+	}
 	if f.spans > 0 {
 		out.StartedAt, out.LastEventAt, out.LastStep, out.Errors, out.TimeByPart = f.startedAt, f.lastEventAt, f.lastStep, &f.errors, &f.time
 	}
