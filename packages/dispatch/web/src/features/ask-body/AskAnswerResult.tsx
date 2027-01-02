@@ -58,8 +58,36 @@ function Answerer({
 }
 
 export interface AnswerTakeBackControl {
+  readonly label: string;
   readonly pending: boolean;
   readonly press: React.MouseEventHandler<HTMLButtonElement>;
+}
+
+function TakeBackButton({
+  palette,
+  takeBack,
+}: {
+  palette: AskPalette;
+  takeBack: AnswerTakeBackControl | undefined;
+}): ReactNode {
+  if (takeBack === undefined) return null;
+  return (
+    <>
+      {" · "}
+      <span className={`inline-flex ${TONES[palette].ink}`}>
+        <PaletteScope name={palette === "page" ? "page" : null}>
+          <TextButton
+            data-ask-take-back=""
+            onClick={takeBack.press}
+            pending={takeBack.pending}
+            tone="inherit"
+          >
+            {takeBack.pending ? ASK_RECORD_WORDS.taking_back : takeBack.label}
+          </TextButton>
+        </PaletteScope>
+      </span>
+    </>
+  );
 }
 
 export function AskAnswerResult({
@@ -120,6 +148,7 @@ export function AskAnswerResult({
               : ASK_RECORD_WORDS.requested_changes}{" "}
             <AskApprovalLink ask={ask} look="record" />
             <span className={tones.quiet}>{when}</span>
+            <TakeBackButton palette={palette} takeBack={takeBack} />
           </p>
         </ResultRow>
         {note === null ? null : <ResultRow>{note}</ResultRow>}
@@ -169,23 +198,7 @@ export function AskAnswerResult({
               </span>
             </>
           )}
-          {takeBack === undefined ? null : (
-            <>
-              {" · "}
-              <span className={`inline-flex ${tones.ink}`}>
-                <PaletteScope name={palette === "page" ? "page" : null}>
-                  <TextButton
-                    data-ask-take-back=""
-                    onClick={takeBack.press}
-                    pending={takeBack.pending}
-                    tone="inherit"
-                  >
-                    {takeBack.pending ? ASK_RECORD_WORDS.taking_back : ASK_RECORD_WORDS.take_back}
-                  </TextButton>
-                </PaletteScope>
-              </span>
-            </>
-          )}
+          <TakeBackButton palette={palette} takeBack={takeBack} />
         </p>
       </ResultRow>
       {others.length === 0 ? null : (

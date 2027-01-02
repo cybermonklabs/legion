@@ -18,7 +18,7 @@ import {
   reloadWith,
   signedInClient,
 } from "../../__tests__/reloaded-write";
-import { answerArtifactReviews } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerAskStates } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -29,9 +29,12 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
+import type { Result } from "../../api/paths";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
+import type { Artifact, ArtifactApproval, ArtifactReview, Ask, AskAnswer } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { answerDraft } from "../inbox/answer-drafts";
+import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -2649,3 +2652,172 @@ for (const moved of [false, true]) {
     }
   });
 }
+
+const REQUEST_ANSWERED_AT = "2026-09-12T00:00:00Z";
+
+function requestAnswer(selected: "Approve" | "Request changes", user = "alice"): AskAnswer {
+  return {
+    at: REQUEST_ANSWERED_AT,
+    selected: [selected],
+    text: selected === "Approve" ? "Reads well." : "Name the rollback step.",
+    user,
+  };
+}
+
+function approvalRequest(id: string, answer: AskAnswer | null): Ask {
+  return answeredAsk({
+    answer,
+    approval: {
+      artifact_id: "artifact-1",
+      documents: null,
+      name: "Design notes",
+      requested_version: 3,
+      version: 3,
+    },
+    approval_artifact: {
+      name: "Design notes",
+      primary: false,
+      project: "CORE",
+      slug: "design-notes",
+    },
+    id,
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    question: "Approve Design notes (version 3)?",
+    state: answer === null ? "open" : "answered",
+  });
+}
+
+function reviewedBy(
+  state: "approved" | "changes_requested",
+  by: string,
+  askId: string | undefined
+): Artifact {
+  return artifact({
+    ...(askId === undefined ? {} : { ask_id: askId }),
+    at: "2026-09-12T00:00:04Z",
+    by: { id: by, kind: "user" },
+    latest_version: 3,
+    state,
+    version: 3,
+  });
+}
+
+function stateWritten(ask: Ask): Result<"/api/v2/asks/{id}/state", "put"> {
+  return {
+    ...ask,
+    document: null,
+    issue: { assignee: "alice", key: "CORE-1", title: "Release planning" },
+    kind: "approval",
+    last_reply: null,
+    opened_event_id: 1,
+    priority: null,
+    ref: `dispatch://CORE-1/ask/${ask.id}`,
+    state: "open",
+    urgency: "med",
+    waiting_on: "human",
+  };
+}
+
+function HostedChip({ id }: { readonly id: string }): ReactNode {
+  const { data } = useQuery({
+    queryFn: () => api.getArtifactWithVersions(id),
+    queryKey: ["artifact", id],
+  });
+  return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+}
+
+for (const [state, selected, label] of [
+  ["approved", "Approve", "Take back approval"],
+  ["changes_requested", "Request changes", "Take back change request"],
+] as const) {
+  test(`the viewer's own review made by answering the approval request offers ${label}, which sends the take-back with that answer's time and draws the request awaiting again`, async () => {
+    const user = userEvent.setup();
+    const given = requestAnswer(selected);
+    const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    });
+    const getAsk = spyOn(api, "getAsk")
+      .mockResolvedValueOnce(thread(approvalRequest("ask-9", given)))
+      .mockResolvedValue(
+        thread(approvalRequest("ask-9", null), [{ ...given, withdrawn_at: "2026-09-12T01:00:00Z" }])
+      );
+    const reads = spyOn(api, "getArtifactWithVersions")
+      .mockResolvedValueOnce(reviewedBy(state, "alice", "ask-9"))
+      .mockResolvedValue(artifact({ ask_id: "ask-9", latest_version: 3, state: "awaiting" }));
+    const sent: { body: unknown; id: string }[] = [];
+    answerAskStates().mockImplementation(async (id, body) => {
+      sent.push({ body, id });
+      return stateWritten(approvalRequest("ask-9", null));
+    });
+    const client = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <HostedChip id="artifact-1" />
+      </QueryClientProvider>
+    );
+    try {
+      await user.click(await screen.findByRole("button", { name: label }));
+      await waitFor(() =>
+        expect(sent).toEqual([
+          { body: { expected_answer_at: REQUEST_ANSWERED_AT, state: "open" }, id: "ask-9" },
+        ])
+      );
+      expect(await screen.findByRole("button", { name: "Awaiting approval" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument();
+      expect(answerDraft("ask-9")).toBe(given.text ?? "");
+    } finally {
+      view.unmount();
+      reads.mockRestore();
+      getAsk.mockRestore();
+      whoAmI.mockRestore();
+    }
+  });
+}
+
+test("the chip offers no take-back for another person's request review or for a header review with no request", async () => {
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) =>
+    thread(approvalRequest(id, requestAnswer("Approve", id === "ask-8" ? "bob" : "alice")))
+  );
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const chips: readonly (readonly [string, Artifact])[] = [
+    ["Own", reviewedBy("approved", "alice", "ask-9")],
+    ["Bob's", { ...reviewedBy("approved", "bob", "ask-8"), id: "artifact-2" }],
+    ["Header", { ...reviewedBy("approved", "alice", undefined), id: "artifact-3" }],
+  ];
+  const view = render(
+    <QueryClientProvider client={client}>
+      {chips.map(([name, target]) => (
+        <section aria-label={name} key={name}>
+          <ApprovalChip artifact={target} variant="header" />
+        </section>
+      ))}
+    </QueryClientProvider>
+  );
+  try {
+    const own = within(screen.getByRole("region", { name: "Own" }));
+    expect(await own.findByRole("button", { name: "Take back approval" })).toBeInTheDocument();
+    await afterFrameAndTasks();
+    for (const name of ["Bob's", "Header"]) {
+      expect(
+        within(screen.getByRole("region", { name })).queryByRole("button", { name: /^Take back/ }),
+        `${name} chip offers a take-back`
+      ).not.toBeInTheDocument();
+    }
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    whoAmI.mockRestore();
+  }
+});

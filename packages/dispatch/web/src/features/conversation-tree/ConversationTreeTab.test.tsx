@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { type InfiniteData, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
@@ -11,8 +11,9 @@ import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { DisplayTree, IssueAskRow } from "../../api/types";
+import type { Actor, DisplayTree, IssueAskRow } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { dropAnswerDraft, setAnswerPick } from "../inbox/answer-drafts";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -136,10 +137,12 @@ async function withTree(
   }) => Promise<void>,
   {
     isClosed = false,
+    routed = false,
     target: openedAt = null,
     waitForTree = true,
   }: {
     readonly isClosed?: boolean;
+    readonly routed?: boolean;
     readonly target?: string | null;
     readonly waitForTree?: boolean;
   } = {}
@@ -182,14 +185,17 @@ async function withTree(
     return applyOps(given, ops);
   }) as never);
   const user = userEvent.setup();
-  const drawn = (target: string | null) => (
-    <QueryClientProvider client={client}>
-      <KeymapProvider>
-        <ConversationTreeTab isClosed={isClosed} issueKey={KEY} target={target} />
-        <SelectedWordsBar />
-      </KeymapProvider>
-    </QueryClientProvider>
-  );
+  const drawn = (target: string | null) => {
+    const tab = (
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <ConversationTreeTab isClosed={isClosed} issueKey={KEY} target={target} />
+          <SelectedWordsBar />
+        </KeymapProvider>
+      </QueryClientProvider>
+    );
+    return routed ? <MemoryRouter>{tab}</MemoryRouter> : tab;
+  };
   const view = render(drawn(openedAt));
   const retarget = (target: string | null) => view.rerender(drawn(target));
   const row = (id: string): HTMLElement => {
@@ -2724,6 +2730,211 @@ test("a late take-back in the tree's change form leaves the focus where the read
   } finally {
     answered.resolve();
     takeBack.mockRestore();
+    back();
+  }
+});
+
+const REQUEST_DOCUMENT_ID = "artifact-1";
+
+function approvalServer(selected: string, words: string, by: Actor = READER): Server {
+  const page = samplePage();
+  const given = server({
+    ...page,
+    nodes: page.nodes.map((node) =>
+      node.id === IDS.q1 && node.answer !== undefined
+        ? { ...node, answer: { ...node.answer, by, selected: [selected], text: words } }
+        : node
+    ),
+  });
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q1
+      ? {
+          ...ask,
+          approval: {
+            artifact_id: REQUEST_DOCUMENT_ID,
+            documents: null,
+            name: "spec.md",
+            requested_version: 12,
+            version: 12,
+          },
+          approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec-md" },
+          kind: "approval" as const,
+          options: [{ label: "Approve" }, { label: "Request changes" }],
+          question: "Approve spec.md (version 12)?",
+        }
+      : ask
+  );
+  return given;
+}
+
+function takeBackInTree(given: Server) {
+  const answer = given.asks?.find((ask) => ask.id === IDS.q1)?.answer ?? null;
+  const withdrawn = answer === null ? [] : [{ ...answer, withdrawn_at: "2026-12-20T12:00:00Z" }];
+  let taken = false;
+  const reads = spyOn(api, "getAsk").mockImplementation((async (id: string) => {
+    const read = askReadOf(given.asks ?? [], id);
+    if (read === undefined) throw new ApiError(404, { code: "NOT_FOUND" });
+    return taken && id === IDS.q1 ? { ...read, answers: withdrawn } : read;
+  }) as never);
+  const takeBack = spyOn(api, "takeBackAnswer").mockImplementation((async () => {
+    taken = true;
+    given.asks = (given.asks ?? []).map((ask) =>
+      ask.id === IDS.q1 ? { ...ask, answer: null, state: "open" as const } : ask
+    );
+    given.page = {
+      ...given.page,
+      nodes: given.page.nodes.map((node) => {
+        if (node.id !== IDS.q1) return node;
+        const { answer: _taken, ...open } = node;
+        return open;
+      }),
+    };
+    return given.asks.find((ask) => ask.id === IDS.q1);
+  }) as never);
+  return {
+    restore: () => {
+      reads.mockRestore();
+      takeBack.mockRestore();
+      dropAnswerDraft(IDS.q1);
+    },
+    takeBack,
+  };
+}
+
+async function openAnswerForm(
+  row: (id: string) => HTMLElement,
+  user: UserEvent,
+  way: "e" | "menu"
+): Promise<HTMLElement> {
+  if (way === "e") {
+    await pick(user, row(ANSWER_ROW));
+    await user.keyboard("e");
+  } else {
+    await user.click(button(row(ANSWER_ROW), TREE_WORDS.menu.label));
+    const menu = await screen.findByRole("menu");
+    await user.click(within(menu).getByRole("menuitem", { name: /^Edit/ }));
+  }
+  return waitFor(() => {
+    const found = row(ANSWER_ROW).querySelector<HTMLElement>("[data-tree-answering]");
+    if (found === null) throw new Error("the answer row opened no form");
+    return found;
+  });
+}
+
+for (const [selected, label, taken, words, width, way] of [
+  [
+    "Approve",
+    "Take back approval",
+    "Approval taken back",
+    "Ship it once the audit is done.",
+    1440,
+    "e",
+  ],
+  [
+    "Request changes",
+    "Take back change request",
+    "Change request taken back",
+    "Name the rollback step.",
+    390,
+    "menu",
+  ],
+] as const) {
+  test(`at ${width} px, Edit on the reader's own ${selected} answer row opens a form with only ${label}; it sends the answer's time, opens the request again with nothing picked, the words back in its box and the focus there, marks the answer taken back, and reads the document's approval again`, async () => {
+    const back = atWidth(width);
+    const given = approvalServer(selected, words);
+    const at = given.asks?.find((ask) => ask.id === IDS.q1)?.answer?.at;
+    if (at === undefined) throw new Error("the approval request holds no answer");
+    const mocks = takeBackInTree(given);
+    setAnswerPick(IDS.q1, { held: false, other: false, selected: ["Request changes"] });
+    try {
+      await withTree(
+        given,
+        async ({ client, row, user }) => {
+          const invalidated = spyOn(client, "invalidateQueries");
+          const form = await openAnswerForm(row, user, way);
+          const press = within(form).getByRole("button", { name: label });
+          expect(press.hasAttribute("data-ask-take-back"), "the Inbox's take-back hook").toBe(true);
+          expect(within(form).queryByRole("button", { name: "Save answer" })).toBeNull();
+          expect(within(form).queryByRole("radio")).toBeNull();
+          await waitFor(() =>
+            expect(document.activeElement, "the form hands the focus to the take-back").toBe(press)
+          );
+          await user.click(press);
+          await waitFor(() => expect(mocks.takeBack).toHaveBeenCalledTimes(1));
+          const [askId, answerAt] = mocks.takeBack.mock.calls[0] ?? [];
+          expect([askId, answerAt], "the request goes open at the answer's time").toEqual([
+            IDS.q1,
+            at,
+          ]);
+          await waitFor(() =>
+            expect(
+              document.querySelector(`[data-tree-row="${ANSWER_ROW}"]`),
+              "the approval taken back still stands in the tree"
+            ).toBeNull()
+          );
+          const box = await waitFor(() => {
+            const found = row(Q1).querySelector<HTMLElement>("[data-tree-answering]");
+            if (found === null) throw new Error("the request opened again with no answer box");
+            return found;
+          });
+          const field = box.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+          await waitFor(() =>
+            expect(document.activeElement, "the focus is in the answer's field").toBe(field)
+          );
+          expect(field?.value, "the words taken back are in the field").toBe(words);
+          for (const option of ["Approve", "Request changes"]) {
+            expect(
+              within(box).getByRole<HTMLInputElement>("radio", { name: option }).checked,
+              `${option} is not picked`
+            ).toBe(false);
+          }
+          await waitFor(() =>
+            expect(within(box).getByTestId("ask-answer-history")).toHaveTextContent(taken)
+          );
+          expect(
+            invalidated.mock.calls.some(
+              ([filters]) =>
+                JSON.stringify(filters?.queryKey) ===
+                JSON.stringify(["artifact", REQUEST_DOCUMENT_ID])
+            ),
+            "the document's approval is read again"
+          ).toBe(true);
+        },
+        { routed: true }
+      );
+    } finally {
+      mocks.restore();
+      back();
+    }
+  });
+}
+
+test("the reader's own approval offers its take-back from Edit, and an approval another person gave offers none: no Edit in its menu, and e and a second press open nothing", async () => {
+  const back = atWidth(1440);
+  try {
+    await withTree(
+      approvalServer("Approve", "Ship it."),
+      async ({ row, user }) => {
+        const form = await openAnswerForm(row, user, "e");
+        expect(within(form).getByRole("button", { name: "Take back approval" })).toBeTruthy();
+      },
+      { routed: true }
+    );
+    await withTree(
+      approvalServer("Approve", "Ship it.", { id: "bob", kind: "user" }),
+      async ({ row, user }) => {
+        await user.click(wordsOf(row(ANSWER_ROW)));
+        await user.click(wordsOf(row(ANSWER_ROW)));
+        await user.keyboard("e");
+        expect(row(ANSWER_ROW).querySelector("[data-tree-answering]")).toBeNull();
+        expect(within(row(ANSWER_ROW)).queryByRole("button", { name: /^Take back/ })).toBeNull();
+        await user.click(button(row(ANSWER_ROW), TREE_WORDS.menu.label));
+        const menu = await screen.findByRole("menu");
+        expect(within(menu).queryByRole("menuitem", { name: /^Edit/ })).toBeNull();
+      },
+      { routed: true }
+    );
+  } finally {
     back();
   }
 });

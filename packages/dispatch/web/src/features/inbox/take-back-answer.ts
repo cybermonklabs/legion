@@ -8,10 +8,12 @@ import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskAnswer, AskRead } from "../../api/types";
 import { armAcceptedHandOff, pressLive, pressOfWrite } from "../../components/focus-place";
 import type { AnswerTakeBackControl } from "../ask-body/AskAnswerResult";
+import { takeBackKind } from "../ask-body/answer-change";
+import { ASK_RECORD_WORDS } from "../ask-body/ask-body-words";
 import { useCardReadHold } from "../writes/read-hold";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { takeBackFailure } from "./answer-failure";
-import { invalidateOwnerReads } from "./owner-reads";
+import { invalidateRequestReviewReads } from "./owner-reads";
 import { threadWithAsk } from "./useAskThreadRead";
 import { editedAfter } from "./version-hold";
 
@@ -68,7 +70,7 @@ export function useTakeBackAnswer({
     onTakenBack(press, focus, taken);
     void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
     void queryClient.invalidateQueries({ queryKey: inboxThreadsKey });
-    void invalidateOwnerReads(queryClient, press.ask);
+    invalidateRequestReviewReads(queryClient, press.ask);
   };
   const landed = (reopened: Ask | null, press: TakeBackPress) => {
     const { id } = press.ask;
@@ -139,14 +141,19 @@ export function useTakeBackAnswer({
     );
     if (taken !== undefined) restore(attempted, attempted.keepsFocus(), taken);
   });
+  const tried = write.variables;
   const failure =
-    write.isError && write.variables?.ask.id === ask.id && write.variables !== restored.current
-      ? takeBackFailure({ error: write.error, method: write.method }).message
+    write.isError && tried?.ask.id === ask.id && tried !== restored.current
+      ? takeBackFailure(
+          { error: write.error, method: write.method },
+          takeBackKind(tried.ask, tried.answer)
+        ).message
       : null;
   const pending = write.isPending || write.keptPending;
   if (answer === null) return { control: undefined, failure, pending };
   return {
     control: {
+      label: ASK_RECORD_WORDS.take_back[takeBackKind(ask, answer)].label,
       pending,
       press: (event) => {
         if (pressed.current || pending || readHeld()) return;

@@ -42,7 +42,7 @@ import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import type { AnswerTakeBackControl } from "../ask-body/AskAnswerResult";
-import { mayChangeAnswer } from "../ask-body/answer-change";
+import { mayChangeAnswer, mayTakeBackAnswer } from "../ask-body/answer-change";
 import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import {
@@ -99,14 +99,15 @@ import {
   clearAnswerReply,
   dropAnswerDraft,
   markAnswerReply,
-  markTakenBackWords,
   NO_PICK,
+  putBackTakenWords,
   setAnswerDraft,
   setAnswerPick,
   useAnswerDraft,
   useAnswerPick,
   useAnswerReply,
   useTakenBackWords,
+  withStrandedReply,
 } from "./answer-drafts";
 import {
   answerFailure,
@@ -257,10 +258,6 @@ export interface AskAnswerForm {
 
 export function answerSubject(askId: string): string {
   return `answer:${askId}`;
-}
-
-function withStrandedReply(note: string, reply: string): string {
-  return note.trim() === "" ? reply : `${note}\n\n${reply}`;
 }
 
 function withAnswerTakenBack(
@@ -722,6 +719,7 @@ export function useAskAnswerForm({
   const visibleLocalAnswer = localAnswerWithdrawn || localAnswerReplaced ? null : justAnswered;
   const recordedAsk = visibleLocalAnswer ?? (displayedAsk.state === "open" ? null : displayedAsk);
   const canChangeAnswer = recordedAsk !== null && mayChangeAnswer(recordedAsk, viewer);
+  const canTakeBackAnswer = recordedAsk !== null && mayTakeBackAnswer(recordedAsk, viewer);
   const takenBackFocus = useRef(false);
   const takeTakenBackFocus = useCallback(() => {
     const owed = takenBackFocus.current;
@@ -743,18 +741,11 @@ export function useAskAnswerForm({
     failure: takeBackFailure,
     pending: takingBack,
   } = useTakeBackAnswer({
-    answer: canChangeAnswer ? (recordedAsk?.answer ?? null) : null,
+    answer: canTakeBackAnswer ? (recordedAsk?.answer ?? null) : null,
     answers,
     ask: recordedAsk ?? displayedAsk,
     onTakenBack: ({ answer: taken, ask: from }, focus, withdrawn) => {
-      setAnswerPick(from.id, NO_PICK);
-      const text = taken.text ?? "";
-      if (text.trim() !== "") {
-        setAnswerDraft(from.id, (note) =>
-          note.trim() === text.trim() ? note : withStrandedReply(note, text)
-        );
-        markTakenBackWords(from.id, text);
-      }
+      putBackTakenWords(from.id, taken.text);
       if (from.id !== ask.id) return;
       if (replacing.current?.at === taken.at) {
         replacing.current = undefined;

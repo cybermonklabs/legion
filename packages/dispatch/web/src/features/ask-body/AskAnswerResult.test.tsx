@@ -62,7 +62,7 @@ function draw(
   ask: Ask,
   viewer = "alice",
   onChangeAnswer?: () => void,
-  takeBack?: { pending: boolean; press: () => void }
+  takeBack?: { label: string; pending: boolean; press: () => void }
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: viewer });
@@ -204,6 +204,7 @@ test("Take back answer follows Change answer in the quiet line, and waits while 
   const user = userEvent.setup();
   let taken = 0;
   const view = draw(optionsAsk(null), "alice", () => {}, {
+    label: "Take back answer",
     pending: false,
     press: () => {
       taken += 1;
@@ -221,7 +222,11 @@ test("Take back answer follows Change answer in the quiet line, and waits while 
   } finally {
     view.unmount();
   }
-  const pending = draw(optionsAsk(null), "alice", () => {}, { pending: true, press: () => {} });
+  const pending = draw(optionsAsk(null), "alice", () => {}, {
+    label: "Take back answer",
+    pending: true,
+    press: () => {},
+  });
   try {
     expect(await screen.findByRole("button", { name: "Taking back…" })).toBeTruthy();
   } finally {

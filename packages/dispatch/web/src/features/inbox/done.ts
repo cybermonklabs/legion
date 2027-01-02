@@ -56,7 +56,12 @@ export function handledWord(answered: AnsweredAsk): string {
     return words.dismissed;
   }
   if (newest.kind === "reply") return words.replied;
-  if (newest.withdrawn_at !== undefined) return words.takenBack;
+  if (newest.withdrawn_at !== undefined) {
+    if (newest.ask_kind !== "approval") return words.takenBack;
+    return (newest.answer?.selected ?? []).includes(REQUEST_CHANGES)
+      ? words.changesTakenBack
+      : words.approvalTakenBack;
+  }
   if (newest.ask_kind === "approval") {
     return (newest.answer?.selected ?? []).includes(REQUEST_CHANGES)
       ? words.changes
@@ -71,7 +76,7 @@ export function handledWord(answered: AnsweredAsk): string {
 
 export function unchangeableReason(entry: MyAnswerRow): string | undefined {
   const words = DONE_WORDS.unchangeable;
-  if (entry.ask_kind === "approval") return words.approval;
+  if (entry.ask_kind === "approval" && entry.withdrawn_at === undefined) return words.approval;
   if (entry.ask_state === "resolved") return words.closed;
   if (entry.ask_state === "open" && entry.withdrawn_at !== undefined) return words.takenBack;
   if (entry.ask_state !== "answered") return words.reopened;

@@ -25,9 +25,9 @@ import {
   isReviewVersionMoved,
   isSpecFormRefusal,
 } from "../../api/client";
-import { artifactReviewsQuery } from "../../api/queries";
+import { artifactReviewsQuery, askThreadQuery, whoAmIQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
-import type { Artifact, ArtifactApproval } from "../../api/types";
+import type { Actor, Artifact, ArtifactApproval, AskRead } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -45,9 +45,14 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { mayTakeBackAnswer } from "../ask-body/answer-change";
+import { ASK_RECORD_WORDS } from "../ask-body/ask-body-words";
 import { MentionField } from "../conversation/MentionField";
+import { putBackTakenWords } from "../inbox/answer-drafts";
 import { withRefusalReason } from "../inbox/answer-failure";
+import { useTakeBackAnswer } from "../inbox/take-back-answer";
 import { AgentName } from "../refs/AgentName";
+import { isViewer } from "../refs/actor";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf } from "../refs/text-references";
@@ -425,6 +430,92 @@ function ActionsGroup({
   );
 }
 
+type ChipDocument = Pick<Artifact, "id" | "issue_key" | "project" | "slug">;
+
+function RequestReviewTakeBackControl({
+  document,
+  read,
+  size,
+  viewer,
+}: {
+  document: ChipDocument;
+  read: AskRead;
+  size: "compact" | undefined;
+  viewer: string | undefined;
+}): ReactNode {
+  const queryClient = useQueryClient();
+  const page = usePageWords();
+  const { ask } = read;
+  const { control, failure } = useTakeBackAnswer({
+    answer: ask.kind === "approval" && mayTakeBackAnswer(ask, viewer) ? ask.answer : null,
+    answers: read.answers ?? [],
+    ask,
+    onTakenBack: ({ answer, ask: from }) => {
+      putBackTakenWords(from.id, answer.text);
+      for (const queryKey of reviewReadKeys(document)) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
+    },
+  });
+  return (
+    <>
+      {control === undefined ? null : (
+        <Button
+          data-ask-take-back=""
+          onClick={control.press}
+          onClickCapture={focusPressed}
+          pending={control.pending}
+          size={size}
+        >
+          {control.pending ? ASK_RECORD_WORDS.taking_back : control.label}
+        </Button>
+      )}
+      {failure === null ? null : (
+        <p
+          className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
+          role="alert"
+        >
+          {failure}
+        </p>
+      )}
+    </>
+  );
+}
+
+function RequestReviewTakeBack({
+  askId,
+  by,
+  document,
+  size,
+}: {
+  askId: string;
+  by: Actor;
+  document: ChipDocument;
+  size: "compact" | undefined;
+}): ReactNode {
+  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const mine = isViewer(by, viewer);
+  const read = useQuery({ ...askThreadQuery(askId), enabled: mine });
+  if (!mine || read.data === undefined) return null;
+  return (
+    <RequestReviewTakeBackControl
+      document={document}
+      read={read.data}
+      size={size}
+      viewer={viewer}
+    />
+  );
+}
+
+function requestReviewOf(
+  approval: ArtifactApproval
+): { readonly askId: string; readonly by: Actor } | undefined {
+  if (approval.state !== "approved" && approval.state !== "changes_requested") return undefined;
+  const { ask_id: askId, by } = approval;
+  if (askId === undefined || askId === "" || by?.kind !== "user") return undefined;
+  return { askId, by };
+}
+
 export interface ApprovalChipProps {
   pageVersion?: number | "failed" | "loading" | undefined;
   actionsDocument?: string;
@@ -635,6 +726,7 @@ export function ApprovalChip({
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
   const buttonSize = size === "compact" ? "compact" : undefined;
+  const requestReview = requestReviewOf(approval);
   const isChangeRequest = review.variables?.input.state === "changes_requested";
   const changeRequestRefused = isChangeRequest && review.isError;
   const clearChangeRequestRefusal = () => {
@@ -799,6 +891,14 @@ export function ApprovalChip({
               {requestChangesLabel}
             </Button>
           </ActionsGroup>
+        ) : null}
+        {drawsActions && requestReview !== undefined ? (
+          <RequestReviewTakeBack
+            askId={requestReview.askId}
+            by={requestReview.by}
+            document={artifact}
+            size={buttonSize}
+          />
         ) : null}
       </PagePalette>
       {}

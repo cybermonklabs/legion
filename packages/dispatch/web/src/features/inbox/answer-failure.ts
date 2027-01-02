@@ -6,6 +6,7 @@ import {
   isSpecFormRefusal,
   type WriteMethod,
 } from "../../api/client";
+import type { AnswerTakeBackKind } from "../ask-body/answer-change";
 import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS, ASK_RECORD_WORDS } from "../ask-body/ask-body-words";
 import {
   endedWithoutVerdict,
@@ -117,16 +118,19 @@ function takeBackReason(error: Error): string | undefined {
   }
 }
 
-export function takeBackFailure(takeBack: {
-  readonly error: Error;
-  readonly method: WriteMethod | undefined;
-}): WriteFailure {
-  const { stopped, take_back_failed } = ASK_RECORD_WORDS;
+export function takeBackFailure(
+  takeBack: {
+    readonly error: Error;
+    readonly method: WriteMethod | undefined;
+  },
+  kind: AnswerTakeBackKind = "answer"
+): WriteFailure {
+  const { failed, what } = ASK_RECORD_WORDS.take_back[kind];
   return writeFailure(
     takeBack,
-    stopped.what,
-    stopped.done,
-    apiErrorMessage(takeBack.error, take_back_failed),
+    what,
+    ASK_RECORD_WORDS.stopped.done,
+    apiErrorMessage(takeBack.error, failed),
     takeBackReason(takeBack.error)
   );
 }

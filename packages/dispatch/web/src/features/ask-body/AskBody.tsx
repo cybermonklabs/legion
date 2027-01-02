@@ -740,7 +740,7 @@ export function AskBody({
             type="button"
             {...marks?.pageChrome}
           >
-            {takeBack.pending ? ASK_RECORD_WORDS.taking_back : ASK_RECORD_WORDS.take_back}
+            {takeBack.pending ? ASK_RECORD_WORDS.taking_back : takeBack.label}
           </button>
         )}
       </div>

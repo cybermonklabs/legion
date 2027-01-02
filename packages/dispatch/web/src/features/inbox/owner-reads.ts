@@ -1,7 +1,9 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 
 import { inboxKey, projectsQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
+import type { Artifact, Ask } from "../../api/types";
+import { approvalDocuments } from "../doc/approval-documents";
+import { reviewReadKeys } from "../doc/review-reads";
 import { askArtifactId } from "./ask-comment";
 
 export function ownerListKeys(ask: Ask): QueryKey[] {
@@ -19,4 +21,28 @@ export function invalidateOwnerReads(queryClient: QueryClient, ask: Ask): Promis
   return Promise.all(
     ownerReadKeys(ask).map((queryKey) => queryClient.invalidateQueries({ queryKey }))
   );
+}
+
+/** Reads the ask's owner again, and for an approval request every document it names, with the approval each document carries. */
+export function invalidateRequestReviewReads(
+  queryClient: QueryClient,
+  ask: Ask,
+  lead?: Artifact
+): void {
+  const keys = ownerReadKeys(ask);
+  const owner = lead ?? { issue_key: ask.issue_key, project: ask.approval_artifact?.project ?? "" };
+  for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
+    const document =
+      queryClient.getQueryData<Artifact>(["artifact", id]) ??
+      (id === lead?.id ? lead : { id, issue_key: owner.issue_key, project: owner.project });
+    keys.push(...reviewReadKeys(document));
+  }
+
+  const seen = new Set<string>();
+  for (const queryKey of keys) {
+    const key = hashKey(queryKey);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    void queryClient.invalidateQueries({ queryKey });
+  }
 }

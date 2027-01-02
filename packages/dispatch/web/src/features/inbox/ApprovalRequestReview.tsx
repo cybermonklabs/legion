@@ -1,4 +1,4 @@
-import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
@@ -35,7 +35,6 @@ import {
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
-import { reviewReadKeys } from "../doc/review-reads";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import {
@@ -56,7 +55,7 @@ import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
-import { ownerReadKeys } from "./owner-reads";
+import { invalidateRequestReviewReads } from "./owner-reads";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const APPROVAL_REQUEST_WORDS = Object.freeze({
@@ -166,29 +165,6 @@ function readRequestAgain(queryClient: QueryClient, ask: Ask, sent: string | nul
 function dropSentNote(askId: string, sent: string | undefined): void {
   if (sent !== undefined && dropAnswerDraft(askId, sent)) {
     resetTextareaHistory(sharedDraftKey({ askId, store: "answer" }), "");
-  }
-}
-
-function invalidateRequestReviewReads(
-  queryClient: QueryClient,
-  ask: Ask,
-  lead: Artifact | undefined
-): void {
-  const keys = ownerReadKeys(ask);
-  const owner = lead ?? { issue_key: ask.issue_key, project: ask.approval_artifact?.project ?? "" };
-  for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
-    const document =
-      queryClient.getQueryData<Artifact>(["artifact", id]) ??
-      (id === lead?.id ? lead : { id, issue_key: owner.issue_key, project: owner.project });
-    keys.push(...reviewReadKeys(document));
-  }
-
-  const seen = new Set<string>();
-  for (const queryKey of keys) {
-    const key = hashKey(queryKey);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    void queryClient.invalidateQueries({ queryKey });
   }
 }
 

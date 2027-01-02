@@ -190,12 +190,29 @@ export const ASK_RECORD_WORDS = Object.freeze({
   requested_changes: "requested changes to",
   reworded_by: "Reworded by",
   option_selected: "Selected",
-  take_back: "Take back answer",
-  take_back_failed: "Could not take back your answer.",
-  taken_back: "Answer taken back",
+  take_back: Object.freeze({
+    answer: Object.freeze({
+      failed: "Could not take back your answer.",
+      label: "Take back answer",
+      taken: "Answer taken back",
+      what: "your answer",
+    } as const),
+    approval: Object.freeze({
+      failed: "Could not take back your approval.",
+      label: "Take back approval",
+      taken: "Approval taken back",
+      what: "your approval",
+    } as const),
+    change_request: Object.freeze({
+      failed: "Could not take back your change request.",
+      label: "Take back change request",
+      taken: "Change request taken back",
+      what: "your change request",
+    } as const),
+  } as const),
   taken_back_on: "taken back",
   taking_back: "Taking back…",
-  stopped: Object.freeze({ done: "taken back", what: "your answer" } as const),
+  stopped: Object.freeze({ done: "taken back" } as const),
   you: "You",
 } as const);
 

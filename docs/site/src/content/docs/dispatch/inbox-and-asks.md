@@ -634,7 +634,11 @@ The **Change answer** form shows it too, after **Cancel**.
 One press opens the ask again, with no option picked and the words you wrote back in the box, and the focus on the first option.
 In the Conversation tab's tree, open your answer's row with **Edit** or `e` and press **Take back answer**:
 the answer's row goes, and the question's row opens its answer box with your words and the focus in it.
-Approvals have no Take back answer: record a new review on the document instead.
+An answer to an approval request can be taken back too: under your **Approve** the card shows **Take back approval**, and under your **Request changes** it shows **Take back change request**.
+The request opens again with neither **Approve** nor **Request changes** chosen, and the note you wrote back in the box.
+Where the tree holds the request, **Edit** or `e` on your answer's row opens only that take-back and **Cancel**.
+The review your answer recorded no longer counts, nor does an approval Dispatch carried forward from it to a later version: the document's chip reads `Awaiting approval` again ([Approvals](/legion/dispatch/documents/#approvals)).
+What the agent did while your approval stood stays done.
 
 The agent that asked receives the ask opened again, with the answer you took back.
 The ask is back under **Waiting on you** in the Inbox of the person it asks: yours, when it asks you.
@@ -740,6 +744,7 @@ request, on a document nobody has approved, shows neither.
 Once you answer, the card in the Inbox, the Threads pane, the drawer and Done says the result in one
 line, such as `You approved spec.md v2 and verification.md v1 · just now`, with each document a link
 to that version, and the reason under it when you requested changes. The question stays where it was.
+Under the result, **Take back approval** or **Take back change request** opens the request again ([Taking back your answer](#taking-back-your-answer)).
 
 Answering the request is the same review as the **Approve** and **Request changes** buttons on the
 document itself. [Documents](/legion/dispatch/documents/#approvals) covers approval states and what

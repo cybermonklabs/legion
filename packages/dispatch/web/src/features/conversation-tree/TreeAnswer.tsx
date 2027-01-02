@@ -1,13 +1,27 @@
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
-import { askThreadQuery, issueAsksQuery } from "../../api/queries";
+import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import type { IssueAskRow } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { AskAnswerResult } from "../ask-body/AskAnswerResult";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import { AnswerActionsSlot, QuestionWordsPlace } from "../ask-body/answer-actions-slot";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { mayTakeBackAnswer } from "../ask-body/answer-change";
+import { ASK_FORM_WORDS, ASK_RECORD_WORDS } from "../ask-body/ask-body-words";
+import { markdownText } from "../ask-body/ask-text";
 import { AskCard } from "../inbox/AskCard";
+import { putBackTakenWords } from "../inbox/answer-drafts";
 import { useAnswersSent } from "../inbox/outstanding-answers";
+import { useTakeBackAnswer } from "../inbox/take-back-answer";
 import { TREE_WORDS } from "./tree-words";
 
 export const ANSWERING = "data-tree-answering";
@@ -56,7 +70,9 @@ export function TreeAnswer({
     const element = box.current;
     if (!answering || !drawsForm || element === null) return;
     if (element.contains(document.activeElement)) return;
-    const field = element.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+    const field =
+      element.querySelector<HTMLElement>("[data-ask-answer]") ??
+      element.querySelector<HTMLElement>("[data-ask-take-back]");
     field?.focus({ preventScroll: true });
     field?.scrollIntoView({ block: "nearest" });
   }, [answering, drawsForm]);
@@ -82,6 +98,28 @@ export function TreeAnswer({
     event.stopPropagation();
     onClose();
   };
+  if (change && ask.kind === "approval") {
+    return (
+      // biome-ignore lint/a11y/noStaticElementInteractions: Escape from the form's own buttons leaves the approval as it was and hands the focus back to the answer's row
+      <div
+        className="pt-1 pb-2"
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.defaultPrevented) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
+        }}
+        ref={box}
+        {...{ [ANSWERING]: ask.id }}
+      >
+        <TreeTakeBack
+          ask={ask}
+          onClose={onClose}
+          onTakenBack={(focus) => (onOpenedAgain === undefined ? onClose() : onOpenedAgain(focus))}
+        />
+      </div>
+    );
+  }
   if (change) {
     const changeEnded = (focus: boolean) => {
       const thread = client.getQueryData(askThreadQuery(askId).queryKey);
@@ -129,6 +167,60 @@ export function TreeAnswer({
         </QuestionWordsPlace.Provider>
       </AnswerActionsSlot.Provider>
     </div>
+  );
+}
+
+function focusPressed(event: MouseEvent<HTMLButtonElement>): void {
+  if (event.detail > 0) event.currentTarget.focus();
+}
+
+function TreeTakeBack({
+  ask,
+  onClose,
+  onTakenBack,
+}: {
+  readonly ask: IssueAskRow;
+  readonly onClose: () => void;
+  readonly onTakenBack: (focus: boolean) => void;
+}): ReactNode {
+  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const thread = useQuery(askThreadQuery(ask.id));
+  const { control, failure } = useTakeBackAnswer({
+    answer: mayTakeBackAnswer(ask, viewer) ? ask.answer : null,
+    answers: thread.data?.answers ?? [],
+    ask,
+    onTakenBack: ({ answer, ask: from }, focus) => {
+      putBackTakenWords(from.id, answer.text);
+      onTakenBack(focus);
+    },
+  });
+  return (
+    <>
+      <AskAnswerResult
+        ask={ask}
+        onChangeAnswer={undefined}
+        palette="page"
+        renderText={markdownText}
+      />
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {control === undefined ? null : (
+          <Button
+            data-ask-take-back=""
+            onClick={control.press}
+            onClickCapture={focusPressed}
+            pending={control.pending}
+          >
+            {control.pending ? ASK_RECORD_WORDS.taking_back : control.label}
+          </Button>
+        )}
+        <Button onClick={onClose}>{ASK_FORM_WORDS.cancel}</Button>
+      </div>
+      {failure === null ? null : (
+        <div className="mt-2">
+          <QueryError message={failure} />
+        </div>
+      )}
+    </>
   );
 }
 

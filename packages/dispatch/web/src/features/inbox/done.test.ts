@@ -283,6 +283,38 @@ test.each([
     "Answer taken back",
   ],
   [
+    "an approval taken back",
+    [
+      answerAt("ask-1", "2026-10-08T03:00:00Z", {
+        ask_kind: "approval",
+        ask_state: "open",
+        current: false,
+        withdrawn_at: "2026-10-08T04:00:00Z",
+      }),
+    ],
+    undefined,
+    "Approval taken back",
+  ],
+  [
+    "a request of changes taken back",
+    [
+      answerAt("ask-1", "2026-10-08T03:00:00Z", {
+        answer: {
+          at: "2026-10-08T03:00:00Z",
+          selected: [REQUEST_CHANGES],
+          text: "No.",
+          user: "alice",
+        },
+        ask_kind: "approval",
+        ask_state: "open",
+        current: false,
+        withdrawn_at: "2026-10-08T04:00:00Z",
+      }),
+    ],
+    undefined,
+    "Change request taken back",
+  ],
+  [
     "an answer over one taken back",
     [
       answerAt("ask-1", "2026-10-08T05:00:00Z"),
@@ -354,6 +386,26 @@ test.each([
   [
     "an answer taken back from a question closed since",
     { ask_state: "resolved", current: false, withdrawn_at: "2026-10-08T01:30:00Z" },
+    "Closed, so it can't be changed",
+  ],
+  [
+    "an approval taken back from a request now open",
+    {
+      ask_kind: "approval",
+      ask_state: "open",
+      current: false,
+      withdrawn_at: "2026-10-08T01:30:00Z",
+    },
+    "Taken back: answer it again from the Inbox",
+  ],
+  [
+    "an approval taken back from a request closed since",
+    {
+      ask_kind: "approval",
+      ask_state: "resolved",
+      current: false,
+      withdrawn_at: "2026-10-08T01:30:00Z",
+    },
     "Closed, so it can't be changed",
   ],
 ] as const)("the reason %s offers no Change answer", (_case, overrides, reason) => {

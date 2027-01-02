@@ -20,7 +20,7 @@ import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
 import { useNearCards } from "../../lib/near-cards";
-import { mayChangeAnswer } from "../ask-body/answer-change";
+import { mayTakeBackAnswer } from "../ask-body/answer-change";
 import { whatScrolls } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -453,11 +453,11 @@ function ReadersTree({
     if (!theReaderCameBack()) showRow(target);
   }, [showRow, target, tree.rows, visible]);
 
-  const changesAnswer = useCallback(
+  const opensAnswer = useCallback(
     (row: TreeRow): boolean => {
       if (row.kind !== "answer" || !mayWrite || isRemoved(row.state)) return false;
       const ask = asks?.find((each) => each.id === row.node.id);
-      return ask !== undefined && mayChangeAnswer(ask, reader);
+      return ask !== undefined && mayTakeBackAnswer(ask, reader);
     },
     [asks, mayWrite, reader]
   );
@@ -465,14 +465,14 @@ function ReadersTree({
   useLayoutEffect(() => {
     if (answering === null) return;
     const row = tree.rows.get(answering);
-    if (row !== undefined && (isOpenQuestion(row) || changesAnswer(row))) return;
+    if (row !== undefined && (isOpenQuestion(row) || opensAnswer(row))) return;
     setAnswering(null);
     const lost = document.activeElement === null || document.activeElement === document.body;
     if (row === undefined || !lost) return;
     const id = tree.rows.has(answerRowId(row.id)) ? answerRowId(row.id) : row.id;
     setSelected(id);
     focusRow(id, false);
-  }, [answering, changesAnswer, focusRow, tree.rows]);
+  }, [answering, opensAnswer, focusRow, tree.rows]);
 
   const [openedAgain, setOpenedAgain] = useState<string | null>(null);
   useLayoutEffect(() => {
@@ -632,7 +632,7 @@ function ReadersTree({
   const mayEdit = useCallback(
     (row: TreeRow): boolean => {
       if (!mayWrite || isRemoved(row.state)) return false;
-      if (row.kind === "answer") return changesAnswer(row);
+      if (row.kind === "answer") return opensAnswer(row);
       if (isProposalKind(row.kind)) return row.address !== undefined;
       if (!wroteBy(row, reader)) return false;
       if (row.node.kind === "comment") return true;
@@ -640,7 +640,7 @@ function ReadersTree({
         row.node.kind === "ask" && row.node.answer === undefined && closedOf(row) === undefined
       );
     },
-    [changesAnswer, mayWrite, reader]
+    [opensAnswer, mayWrite, reader]
   );
 
   const startEdit = useCallback(

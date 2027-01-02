@@ -3,9 +3,21 @@
  *  answer, and a picked option clears so that Reply sends words alone; and the person who answered
  *  takes the answer back, which opens the ask again and marks the answer taken back in the history,
  *  the answer ledger and the issue's History and Activity, and an answer given again stands beside
- *  it. What the asking session receives is read off the bus in e2e/ask-take-back.bus.e2e.ts. */
+ *  it. An approver takes back an approval the same way, and the document then awaits approval.
+ *  What the asking session receives is read off the bus in e2e/ask-take-back.bus.e2e.ts. */
 
-import { baseUrl, createIssue, e2eAgentToken, getAsk, listMyAnswers, userHeaders } from "./api";
+import {
+  answerAsk,
+  baseUrl,
+  createIssue,
+  e2eAgentToken,
+  getArtifact,
+  getAsk,
+  listMyAnswers,
+  requestApproval,
+  userHeaders,
+  withOpenedAsk,
+} from "./api";
 import {
   OPTIONS,
   openSurface,
@@ -18,7 +30,8 @@ import {
   tester,
 } from "./ask-card";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { DONE, inboxRow, openAnswered } from "./inbox-pane";
+import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
+import { askControls, backToList, DONE, inboxRow, openAnswered } from "./inbox-pane";
 import { gotoIssue, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
@@ -62,6 +75,13 @@ const QUOTED_WORDS = [
 const FREE_REPLY = "After the freeze.";
 
 const FREE_ANSWER = "Ship it after the freeze.";
+
+const APPROVAL_NOTE = "Ship it once the audit is done.";
+
+const APPROVAL_SESSION = {
+  actor: { id: "e2e-session", kind: "session" as const, origin: { session_title: "architect" } },
+  as: "agent" as const,
+};
 
 async function writesOn(askId: string) {
   const read = await getAsk(askId);
@@ -199,6 +219,52 @@ async function openQuestion(
 
 function treeRow(page: Page, id: string): Locator {
   return page.locator(`[data-tree-row="${id}"]`);
+}
+
+async function proposeUnder(key: string, under: string, text: string): Promise<string> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
+    body: JSON.stringify({ ops: [{ kind: "requirement", op: "create", text, under }] }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.ok, `a requirement under ${under}: ${await response.clone().text()}`).toBe(true);
+  const { nodes } = (await response.json()) as {
+    readonly nodes: readonly { readonly address: string }[];
+  };
+  const [written] = nodes;
+  if (written === undefined) throw new Error("the operation wrote no node");
+  return written.address.replace(/^dispatch:\/\//, "");
+}
+
+async function listedOrder(key: string, askId: string): Promise<readonly string[]> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/tree?view=conversation`, baseUrl), {
+    headers: await userHeaders("alice"),
+  });
+  expect(response.status, `the conversation read: ${await response.clone().text()}`).toBe(200);
+  const { nodes } = (await response.json()) as {
+    readonly nodes: readonly {
+      readonly answer?: unknown;
+      readonly id: string;
+      readonly kind: string;
+    }[];
+  };
+  return nodes
+    .filter((node) => node.id === askId || node.kind === "requirement")
+    .map((node) => (node.kind === "ask" ? `ask ${node.answer ? "answered" : "open"}` : node.kind));
+}
+
+async function treeLevels(page: Page, rows: readonly string[]): Promise<readonly number[]> {
+  const levels: number[] = [];
+  for (const id of rows) {
+    const row = treeRow(page, id);
+    await expect(row, `the tree lists ${id}`).toHaveCount(1);
+    levels.push(
+      await row.evaluate((node) =>
+        Number((node.closest('[role="treeitem"]') ?? node).getAttribute("aria-level") ?? Number.NaN)
+      )
+    );
+  }
+  return levels;
 }
 
 const DOCUMENT_BLOCK = '[data-proof-block-type="ask"] >> visible=true';
@@ -381,6 +447,117 @@ for (const width of WIDTHS) {
       }
     });
   }
+
+  test(`in Done at ${width} px the approver takes back an approval, which opens the request again and leaves the document awaiting approval${phone}`, async ({
+    browser,
+  }, testInfo) => {
+    await seedProject();
+    const issue = await createIssue({
+      assignee: "alice",
+      force: true,
+      project: PROJECT,
+      spec: "The rollout plan.",
+      title: "Rollout approval",
+    });
+    const { ask } = withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, {}, APPROVAL_SESSION)
+    );
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width });
+      await page.goto("/");
+      const card = await askControls(page, ask.id);
+      await card.getByRole("textbox", { name: "Note (optional)" }).fill(APPROVAL_NOTE);
+      await card.getByRole("button", { exact: true, name: "Approve" }).click();
+      await expect.poll(async () => (await getAsk(ask.id)).ask.state).toBe("answered");
+      await expect
+        .poll(
+          async () =>
+            (await getArtifact(issue.primary_artifact_id, { login: "alice" })).approval?.state
+        )
+        .toBe("approved");
+
+      await openAnswered(page, ask.id);
+      const answered = page.locator(`[data-answer-card="${ask.id}"] >> visible=true`).first();
+      const takeBack = answered.getByRole("button", { name: "Take back approval" });
+      await expect(takeBack).toBeVisible();
+      await testInfo.attach(`approved-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+
+      await takeBack.click();
+      await expect
+        .poll(async () => {
+          const read = await getAsk(ask.id);
+          return {
+            answer: read.ask.answer,
+            state: read.ask.state,
+            takenBack: (read.answers ?? []).map((entry) => entry.withdrawn_at !== undefined),
+          };
+        })
+        .toEqual({ answer: null, state: "open", takenBack: [true] });
+      await expect(answered.getByRole("radio", { name: /^Approve/ })).not.toBeChecked();
+      await expect(answered.getByRole("radio", { name: /^Request changes/ })).not.toBeChecked();
+      await expect(answered.getByRole("textbox", { name: "Reply or answer" })).toHaveValue(
+        APPROVAL_NOTE
+      );
+      await expect(answered.getByText("Approval taken back")).toBeVisible();
+      await testInfo.attach(`approval-taken-back-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+
+      await backToList(page);
+      await showPhoneOptions(page);
+      const doneControl = (
+        width === 390
+          ? page.getByRole("dialog", { name: "Inbox options" })
+          : page.locator("[data-inbox-head]")
+      ).locator("[data-done-control]");
+      await doneControl.click();
+      await expect.poll(() => new URL(page.url()).searchParams.get("show")).toBeNull();
+      await hidePhoneOptions(page);
+      await expect(inboxRow(page, ask.id)).toHaveAttribute("data-inbox-section", "human");
+      const request = await askControls(page, ask.id);
+      await expect(request.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
+      await expect(
+        request.getByRole("button", { exact: true, name: "Request changes" })
+      ).toBeVisible();
+      await expect(request.getByRole("textbox", { name: "Reason (required)" })).toHaveCount(0);
+      await expect(request.getByRole("textbox", { name: "Note (optional)" })).toHaveValue(
+        APPROVAL_NOTE
+      );
+      await testInfo.attach(`approval-open-in-the-inbox-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+
+      const ledger = await listMyAnswers({}, { login: "alice" });
+      const rows = (ledger.rows ?? []).filter(
+        (row) => row.ask_id === ask.id && row.kind === "answer"
+      );
+      expect(rows.map((row) => [row.current, row.withdrawn_at !== undefined])).toEqual([
+        [false, true],
+      ]);
+      await expect
+        .poll(
+          async () =>
+            (await getArtifact(issue.primary_artifact_id, { login: "alice" })).approval?.state
+        )
+        .toBe("awaiting");
+
+      await page.goto(`/issues/${issue.key}`);
+      await expect(page.getByRole("button", { name: "Awaiting approval" }).first()).toBeVisible();
+      await testInfo.attach(`issue-awaiting-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+    } finally {
+      await alice.close();
+    }
+  });
 
   // SLOW(>=2s): after the reply lands, the row reads the ask for 3 s to see that no answer follows.
   test(`in the tree at ${width} px a picked option clears, and the words then go as a reply, with no answer for ${HOLD} after${phone}`, async ({
@@ -649,6 +826,125 @@ for (const width of WIDTHS) {
         body: await page.screenshot(),
         contentType: "image/png",
       });
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+const TREE_APPROVALS = [
+  {
+    label: "Take back approval",
+    selected: "Approve",
+    state: "approved",
+    taken: "Approval taken back",
+    width: 1440,
+  },
+  {
+    label: "Take back change request",
+    selected: "Request changes",
+    state: "changes_requested",
+    taken: "Change request taken back",
+    width: 390,
+  },
+] as const;
+
+for (const { label, selected, state, taken, width } of TREE_APPROVALS) {
+  const phone = width === 390 ? " @phone" : "";
+  test(`in the tree at ${width} px the person who answered ${selected} on an approval request takes it back, which opens the request again with nothing picked, the note back in its box and the document awaiting approval${phone}`, async ({
+    browser,
+  }, testInfo) => {
+    await seedProject();
+    const issue = await createIssue({
+      assignee: "alice",
+      force: true,
+      project: PROJECT,
+      spec: "The rollout plan.",
+      title: "Rollout approval in the tree",
+    });
+    const { ask } = withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, {}, APPROVAL_SESSION)
+    );
+    await answerAsk(ask.id, {
+      expected_edited_at: ask.edited_at ?? null,
+      selected: [selected],
+      text: APPROVAL_NOTE,
+    });
+    const requirement = await proposeUnder(
+      issue.key,
+      `dispatch://${issue.key}/ask/${ask.id}`,
+      "The rollout waits for the audit."
+    );
+    await expect
+      .poll(
+        async () =>
+          (await getArtifact(issue.primary_artifact_id, { login: "alice" })).approval?.state
+      )
+      .toBe(state);
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+      const answer = treeRow(page, `ask/${ask.id}/answer`);
+      await expect(answer).toBeVisible();
+      expect(await treeLevels(page, [`ask/${ask.id}`, requirement])).toEqual([1, 3]);
+      expect(await listedOrder(issue.key, ask.id)).toEqual(["ask answered", "requirement"]);
+      if (width === 390) {
+        await answer.getByRole("button", { name: "Menu of this row" }).click();
+        await page.getByRole("menuitem", { name: /^Edit/ }).click();
+      } else {
+        await answer.click();
+        await page.keyboard.press("e");
+      }
+      const form = answer.locator(`[data-tree-answering="${ask.id}"]`);
+      const takeBack = form.getByRole("button", { name: label });
+      await expect(takeBack).toBeFocused();
+      await expect(form.getByRole("radio")).toHaveCount(0);
+      await testInfo.attach(`tree-${selected}-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+
+      await takeBack.click();
+      await expect
+        .poll(async () => {
+          const read = await getAsk(ask.id);
+          return {
+            answer: read.ask.answer,
+            state: read.ask.state,
+            takenBack: (read.answers ?? []).map((entry) => entry.withdrawn_at !== undefined),
+          };
+        })
+        .toEqual({ answer: null, state: "open", takenBack: [true] });
+      await expect(answer).toHaveCount(0);
+      const question = treeRow(page, `ask/${ask.id}`).locator("[data-tree-answering]");
+      const field = question.locator("[data-ask-answer]");
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue(APPROVAL_NOTE);
+      await expect(question.getByRole("radio", { name: /^Approve/ })).not.toBeChecked();
+      await expect(question.getByRole("radio", { name: /^Request changes/ })).not.toBeChecked();
+      await expect(question.getByText(taken)).toBeVisible();
+      await testInfo.attach(`tree-${selected}-taken-back-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+      expect(await treeLevels(page, [`ask/${ask.id}`, requirement])).toEqual([1, 2]);
+      expect(await listedOrder(issue.key, ask.id)).toEqual(["ask open", "requirement"]);
+
+      const ledger = await listMyAnswers({}, { login: "alice" });
+      const rows = (ledger.rows ?? []).filter(
+        (row) => row.ask_id === ask.id && row.kind === "answer"
+      );
+      expect(rows.map((row) => [row.current, row.withdrawn_at !== undefined])).toEqual([
+        [false, true],
+      ]);
+      await expect
+        .poll(
+          async () =>
+            (await getArtifact(issue.primary_artifact_id, { login: "alice" })).approval?.state
+        )
+        .toBe("awaiting");
     } finally {
       await alice.close();
     }

@@ -148,6 +148,22 @@ export function markTakenBackWords(askId: string, words: string): void {
   );
 }
 
+/** The box's words with other words set under them, or the other words alone in an empty box. */
+export function withStrandedReply(note: string, reply: string): string {
+  return note.trim() === "" ? reply : `${note}\n\n${reply}`;
+}
+
+/** Opens an ask again for the person who took back its answer: no option picked, the answer's words back in the box. */
+export function putBackTakenWords(askId: string, words: string | null): void {
+  setAnswerPick(askId, NO_PICK);
+  const text = words ?? "";
+  if (text.trim() === "") return;
+  setAnswerDraft(askId, (note) =>
+    note.trim() === text.trim() ? note : withStrandedReply(note, text)
+  );
+  markTakenBackWords(askId, text);
+}
+
 export function markAnswerReply(askId: string, words: string): void {
   store.set(askId, (current) => (current.text === words ? { ...current, reply: words } : current));
 }

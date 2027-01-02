@@ -423,8 +423,16 @@ approve scope, carries your approval again when it is the whole change since the
 approved. If text that a person was editing in the browser is settled into the same version as an
 answer, the approval does not carry, and the request goes back to its agent.
 
+The person who answered an **Approval request** card can take the answer back
+([Taking back your answer](/legion/dispatch/inbox-and-asks/#taking-back-your-answer)). The review
+that answer recorded then no longer counts, and neither does an approval Dispatch carried forward
+from it: the request opens again, the chip reads `Awaiting approval`, and what an agent did while
+the approval stood stays done. The review history still lists both reviews.
+
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
-issue's spec describes.
+issue's spec describes. A take-back does not close a gate that the approval already opened:
+Legion goes on with what it started. An approval Legion kept to tell an agent later is forgotten,
+so no later message names the approval that was taken back.
 
 Use `dispatch parent-approve` as the parent issue's architect when a child's spec or test plan is ready for approval.
 You can approve requirements that divide work already approved for the parent.

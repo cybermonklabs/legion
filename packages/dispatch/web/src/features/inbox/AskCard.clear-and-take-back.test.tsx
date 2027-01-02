@@ -1,6 +1,7 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { act, type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
@@ -11,14 +12,28 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Result } from "../../api/paths";
-import type { Ask, AskAnswer, AskRead, CreateCommentInput } from "../../api/types";
+import type {
+  Artifact,
+  Ask,
+  AskAnswer,
+  AskRead,
+  CreateCommentInput,
+  InboxRow,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { ReadHoldContext } from "../writes/read-hold";
 import { writesOf } from "../writes/write-store";
+import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
-import { answerDraft, answerDraftsSignedIn, reloadAnswerDrafts } from "./answer-drafts";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
+import {
+  answerDraft,
+  answerDraftsSignedIn,
+  reloadAnswerDrafts,
+  setAnswerPick,
+} from "./answer-drafts";
 import {
   answeredAsk,
   firstAnswer,
@@ -27,6 +42,7 @@ import {
   renderCard,
   thread,
 } from "./ask-card-fixture";
+import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 
 pressEachControlAtItsOwnPlace();
 
@@ -358,29 +374,180 @@ test("the words a take-back put back stay known as its words over a reload, so a
   }
 });
 
-test("Take back answer is offered only to the person who gave a non-approval answer", async () => {
+const APPROVAL_OPTIONS = [{ label: "Approve" }, { label: "Request changes" }];
+
+test("Take back is offered only to the person who gave the answer, and an approval answer offers it in the card's words with no Change answer", async () => {
   const theirs = answeredAsk({ answer: { ...firstAnswer, user: "bob" } });
   const bob = renderCard(<AskCard ask={theirs} initialThread={thread(theirs)} />);
   try {
     await waitFor(() => expect(bob.view.getByText(/Answered by/)).toBeTruthy());
-    expect(bob.view.queryByRole("button", { name: "Take back answer" })).not.toBeInTheDocument();
+    expect(bob.view.queryByRole("button", { name: /^Take back/ })).not.toBeInTheDocument();
   } finally {
     bob.view.unmount();
   }
 
-  const approval = answeredAsk({
-    answer: { ...firstAnswer, selected: ["Approve"] },
-    kind: "approval",
-    options: [{ label: "Approve" }, { label: "Request changes" }],
-  });
-  const review = renderCard(<AskCard ask={approval} initialThread={thread(approval)} />);
-  try {
-    await waitFor(() => expect(review.view.getByText(/Answered by/)).toBeTruthy());
-    expect(review.view.queryByRole("button", { name: "Take back answer" })).not.toBeInTheDocument();
-  } finally {
-    review.view.unmount();
+  for (const [selected, label] of [
+    ["Approve", "Take back approval"],
+    ["Request changes", "Take back change request"],
+  ] as const) {
+    const approval = answeredAsk({
+      answer: { ...firstAnswer, selected: [selected] },
+      kind: "approval",
+      options: APPROVAL_OPTIONS,
+    });
+    const review = renderCard(<AskCard ask={approval} initialThread={thread(approval)} />);
+    try {
+      expect(await review.view.findByRole("button", { name: label })).toBeInTheDocument();
+      expect(
+        review.view.queryByRole("button", { name: "Take back answer" })
+      ).not.toBeInTheDocument();
+      expect(review.view.queryByRole("button", { name: "Change answer" })).not.toBeInTheDocument();
+    } finally {
+      review.view.unmount();
+    }
+
+    const bobs = answeredAsk({
+      answer: { ...firstAnswer, selected: [selected], user: "bob" },
+      kind: "approval",
+      options: APPROVAL_OPTIONS,
+    });
+    const other = renderCard(<AskCard ask={bobs} initialThread={thread(bobs)} />);
+    try {
+      await waitFor(() => expect(other.view.getByText(/Answered by/)).toBeTruthy());
+      expect(other.view.queryByRole("button", { name: /^Take back/ })).not.toBeInTheDocument();
+    } finally {
+      other.view.unmount();
+    }
   }
 });
+
+const REQUEST_DOCUMENT: Artifact = {
+  approval: { ask_id: "ask-1", carries_version: null, latest_version: 12, state: "awaiting" },
+  created_at: "2026-10-01T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  id: "artifact-1",
+  issue_key: "CORE-1",
+  kind: "doc",
+  name: "spec.md",
+  primary: true,
+  project: "CORE",
+  ref_key: "CORE-1/spec-md",
+  session_id: null,
+  slug: "spec-md",
+  versions: [],
+};
+
+function approvalRequest(overrides: Partial<Ask> = {}): Ask {
+  return answeredAsk({
+    approval: {
+      artifact_id: REQUEST_DOCUMENT.id,
+      documents: null,
+      name: REQUEST_DOCUMENT.name,
+      requested_version: 12,
+      version: 12,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec-md" },
+    kind: "approval",
+    options: APPROVAL_OPTIONS,
+    question: "Approve spec.md (version 12)?",
+    ...overrides,
+  });
+}
+
+function RequestWrites({ children }: { children: ReactNode }): ReactNode {
+  const writes = useOutstandingAnswerWrites();
+  return <AskAnswerWritesContext value={writes}>{children}</AskAnswerWritesContext>;
+}
+
+function inboxApprovalCard(ask: Ask): ReactNode {
+  return (
+    <RequestWrites>
+      <AskCard
+        approvalFoot={({ held, heldAfterWrite, note }) => (
+          <ApprovalRequestReview
+            artifact={REQUEST_DOCUMENT}
+            ask={ask as unknown as InboxRow}
+            documents={[
+              {
+                artifact: REQUEST_DOCUMENT,
+                document: {
+                  artifact_id: REQUEST_DOCUMENT.id,
+                  name: REQUEST_DOCUMENT.name,
+                  requested_version: 12,
+                  version: 12,
+                },
+                state: "awaiting",
+              },
+            ]}
+            held={held}
+            heldAfterWrite={heldAfterWrite}
+            note={note}
+            onAnswered={() => {}}
+          />
+        )}
+        ask={ask}
+        documents={null}
+        headFrame={AskCardHeadFrame}
+        head={{
+          issue: { status: "in_progress", title: "Release planning" },
+          priority: { priority: null, priority_from: null, resolved_priority: null },
+        }}
+        initialThread={thread(ask)}
+      />
+    </RequestWrites>
+  );
+}
+
+for (const [selected, label, taken, words] of [
+  ["Approve", "Take back approval", "Approval taken back", "Ship it once the audit is done."],
+  [
+    "Request changes",
+    "Take back change request",
+    "Change request taken back",
+    "Name the rollback step.",
+  ],
+] as const) {
+  test(`the approver presses ${label} on the Inbox card: the request goes open with the answer's time, and the card opens again with no decision picked and the words in the box`, async () => {
+    const user = userEvent.setup();
+    const given: AskAnswer = {
+      at: "2026-10-09T01:00:00Z",
+      selected: [selected],
+      text: words,
+      user: "alice",
+    };
+    const before = approvalRequest({ answer: given });
+    const reopened = approvalRequest({ answer: null, state: "open", waiting_on_person: "alice" });
+    const sent: { body: unknown; id: string }[] = [];
+    answerAskStates().mockImplementation(async (id, body) => {
+      sent.push({ body, id });
+      return { ...askWritten(reopened), kind: "approval" };
+    });
+    const reads = spyOn(api, "getAsk").mockResolvedValue(
+      thread(reopened, [{ ...given, withdrawn_at: "2026-10-09T01:30:00Z" }])
+    );
+    setAnswerPick(before.id, { held: false, other: false, selected: ["Request changes"] });
+    const { view } = renderCard(inboxApprovalCard(before));
+    try {
+      await user.click(await view.findByRole("button", { name: label }));
+
+      await waitFor(() =>
+        expect(sent).toEqual([
+          { body: { expected_answer_at: given.at, state: "open" }, id: "ask-1" },
+        ])
+      );
+      const box = await view.findByRole("textbox", { name: "Note (optional)" });
+      expect(box).toHaveValue(words);
+      expect(view.queryByRole("textbox", { name: "Reason (required)" })).not.toBeInTheDocument();
+      expect(view.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+      expect(view.getByRole("button", { name: "Request changes" })).toBeInTheDocument();
+      expect(view.queryByRole("button", { name: label })).not.toBeInTheDocument();
+      expect(await view.findByTestId("ask-answer-history")).toHaveTextContent(taken);
+    } finally {
+      view.unmount();
+      reads.mockRestore();
+    }
+  });
+}
 
 test("a refused take-back says why and leaves the recorded answer", async () => {
   const user = userEvent.setup();

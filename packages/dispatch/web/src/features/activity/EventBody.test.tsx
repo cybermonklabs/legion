@@ -168,6 +168,63 @@ test("EventBody shows an ask opened by a take-back as the answer taken back, str
   }
 });
 
+for (const [selected, heading] of [
+  ["Approve", "Approval taken back:"],
+  ["Request changes", "Change request taken back:"],
+] as const) {
+  test(`EventBody heads an approval request opened by a take-back of ${selected} with ${heading}`, async () => {
+    const reopened: Extract<DispatchEvent, { type: "ask.opened" }> = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-09-11T00:00:00Z",
+      id: 5,
+      issue_key: "CORE-1",
+      notify: true,
+      payload: {
+        anchor: null,
+        answer: null,
+        artifact_id: null,
+        asked_of: null,
+        asked_of_at: null,
+        asked_of_by: null,
+        author: { id: "session-1", kind: "session" },
+        block_id: null,
+        created_at: "2026-09-10T00:00:00Z",
+        edited_at: null,
+        id: "ask-2",
+        issue_key: "CORE-1",
+        kind: "approval",
+        multiple: false,
+        opened_event_id: 1,
+        options: [{ label: "Approve" }, { label: "Request changes" }],
+        question: "Approve spec.md (version 2)?",
+        state: "open",
+        urgency: "med",
+        withdrawn_answer: {
+          at: "2026-09-10T12:00:00Z",
+          selected: [selected],
+          text: "Name the rollback step.",
+          user: "alice",
+        },
+      },
+      seq: 5,
+      type: "ask.opened",
+    };
+    const view = render(<EventBody event={reopened} />);
+
+    try {
+      await waitFor(() =>
+        expect(view.container.querySelector("s")?.textContent).toBe(
+          `taken back: ${selected} - Name the rollback step.`
+        )
+      );
+      expect(screen.getByText(heading)).not.toBeNull();
+      expect(screen.queryByText("Answer taken back:")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("EventBody draws a replaced answer's options from their trees and its text as rendered markdown", async () => {
   await warmMarkdownRenderer();
   const changed: Extract<DispatchEvent, { type: "ask.answered" }> = {

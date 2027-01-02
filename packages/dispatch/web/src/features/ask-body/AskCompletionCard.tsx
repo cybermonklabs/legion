@@ -39,6 +39,7 @@ import { AskApprovalLink } from "./AskApprovalLink";
 import { AskBlockLink } from "./AskBlockLink";
 import { RecordAskHeader, useNotchRoom } from "./AskHeader";
 import { AskOptionList } from "./AskOptionList";
+import { takeBackKind } from "./answer-change";
 import { AskAgent } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import {
@@ -140,10 +141,12 @@ export function AskEditHistory({
   );
 }
 
-function lastTakenBack(answers: readonly AskAnswerWithTrees[]): string | undefined {
-  let last: string | undefined;
-  for (const { withdrawn_at: at } of answers) {
-    if (at != null && (last === undefined || compareTimestamps(at, last) > 0)) last = at;
+function lastTakenBack(answers: readonly AskAnswerWithTrees[]): AskAnswerWithTrees | undefined {
+  let last: AskAnswerWithTrees | undefined;
+  for (const answer of answers) {
+    const at = answer.withdrawn_at;
+    if (at == null) continue;
+    if (last?.withdrawn_at == null || compareTimestamps(at, last.withdrawn_at) > 0) last = answer;
   }
   return last;
 }
@@ -156,7 +159,8 @@ export function AskAnswerHistory({
   renderText,
 }: {
   answers: AskAnswerWithTrees[];
-  ask: Pick<Ask, "block_artifact" | "id" | "issue_key" | "question_document" | "state">;
+  ask: Pick<Ask, "block_artifact" | "id" | "issue_key" | "question_document" | "state"> &
+    Partial<Pick<Ask, "kind">>;
   framed?: boolean;
   palette?: AskPalette;
   renderText: AskTextRenderer;
@@ -165,6 +169,7 @@ export function AskAnswerHistory({
   const tones = TONES[palette];
   const current = ask.state === "answered";
   const earlier = current ? answers.slice(0, -1) : answers;
+  const taken = current ? undefined : lastTakenBack(answers);
   const head = current
     ? {
         at: answers.at(-1)?.at,
@@ -176,10 +181,10 @@ export function AskAnswerHistory({
             : ASK_RECORD_WORDS.answered_again,
       }
     : {
-        at: lastTakenBack(answers),
+        at: taken?.withdrawn_at ?? undefined,
         ink: tones.ink,
         quiet: tones.quiet,
-        words: ASK_RECORD_WORDS.taken_back,
+        words: ASK_RECORD_WORDS.take_back[takeBackKind(ask, taken)].taken,
       };
   if (earlier.length === 0 || head.at === undefined) return null;
   return (
@@ -523,7 +528,7 @@ function AnsweredAsk({
                   pending={takeBack.pending}
                   variant="link"
                 >
-                  {takeBack.pending ? ASK_RECORD_WORDS.taking_back : ASK_RECORD_WORDS.take_back}
+                  {takeBack.pending ? ASK_RECORD_WORDS.taking_back : takeBack.label}
                 </Button>
               )}
             </PaletteScope>

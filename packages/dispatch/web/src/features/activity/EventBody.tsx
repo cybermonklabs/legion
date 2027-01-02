@@ -6,6 +6,8 @@ import { Timestamp } from "../../components/list/age";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { linkText, textMutedOnSurface } from "../../theme/shell-classes";
 import { AskOptionList } from "../ask-body/AskOptionList";
+import { takeBackKind } from "../ask-body/answer-change";
+import { ASK_RECORD_WORDS } from "../ask-body/ask-body-words";
 import { eventDescription } from "../issue/event-description";
 import { AskResolutionLine } from "../refs/AgentName";
 import { askResolutionReason } from "../refs/actor";
@@ -110,7 +112,7 @@ function AskEventBody({
           ? "Ask:"
           : withdrawn === undefined
             ? "Ask opened:"
-            : "Answer taken back:"}
+            : `${ASK_RECORD_WORDS.take_back[takeBackKind(event.payload, withdrawn)].taken}:`}
       </p>
       <MarkdownBody
         taskComments={WHOLE_TEXT}

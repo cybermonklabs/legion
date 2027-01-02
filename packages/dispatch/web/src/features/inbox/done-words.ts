@@ -1,3 +1,5 @@
+import { ASK_RECORD_WORDS } from "../ask-body/ask-body-words";
+
 export const DONE_WORDS = {
   name: "Done",
   empty: "Nothing here yet. The threads you dismiss and the asks you answer come here.",
@@ -14,7 +16,9 @@ export const DONE_WORDS = {
     changes: "Changes requested",
     dismissed: "Dismissed",
     replied: "Replied",
-    takenBack: "Answer taken back",
+    takenBack: ASK_RECORD_WORDS.take_back.answer.taken,
+    approvalTakenBack: ASK_RECORD_WORDS.take_back.approval.taken,
+    changesTakenBack: ASK_RECORD_WORDS.take_back.change_request.taken,
   },
   forYou: {
     answered: "answered through your token",
