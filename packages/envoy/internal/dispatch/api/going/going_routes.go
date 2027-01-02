@@ -251,7 +251,7 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 
 func (s *Server) GoingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) (going.Found, error) {
 	return func(ctx context.Context, q string) (going.Found, error) {
-		ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(ctx, caller), s.Deps.Store.Pool)
+		ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(access.WithoutDeleted(ctx), caller), s.Deps.Store.Pool)
 		if err != nil {
 			return going.Found{}, err
 		}
