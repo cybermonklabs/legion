@@ -10,6 +10,7 @@ export type Invariant =
   | "followed-survives"
   | "debt-applied"
   | "mail-starts-after-follow"
+  | "follow-keeps-its-time"
   | "settles-what-was-sent"
   | "restart-follows-user"
   | "acts-settle"
@@ -451,25 +452,51 @@ function intentOf(
   return intent;
 }
 
+function standingFollow(acts: readonly Placed[], topic: string): Placed | undefined {
+  let first: Placed | undefined;
+  for (const act of acts) {
+    if (!holds(act.topics, topic)) continue;
+    if (act.kind === "follow" && act.outcome === "followed") first ??= act;
+    if (isRemoving(act)) first = undefined;
+  }
+  return first;
+}
+
 function followSince(
   acts: readonly Placed[],
   log: readonly Arrival[],
   topic: string
 ): Placed | undefined {
-  let followed = false;
-  let since: Placed | undefined;
-  for (const act of acts) {
-    if (!holds(act.topics, topic)) continue;
-    if (act.kind === "follow" && act.outcome === "followed" && !followed) {
-      followed = true;
-      const afterRemoval = log.some(
-        (arrival) => appliedRemoval(arrival) && names(arrival, topic) && arrival.index < act.calls
-      );
-      since = afterRemoval ? act : undefined;
-    }
-    if (isRemoving(act)) followed = false;
-  }
-  return followed ? since : undefined;
+  const first = standingFollow(acts, topic);
+  const isAfterRemoval =
+    first !== undefined &&
+    log.some(
+      (arrival) => appliedRemoval(arrival) && names(arrival, topic) && arrival.index < first.calls
+    );
+  return isAfterRemoval ? first : undefined;
+}
+
+function mayHaveEnded({ schedule }: Observation, follow: Placed, topic: string): boolean {
+  return schedule.some((entry, position) => {
+    if (entry.kind !== "removal" && entry.kind !== "unfollow") return false;
+    if (!holds(entry.topics, topic)) return false;
+    return entry.kind === "removal"
+      ? (entry.message?.storedAt ?? entry.at) > follow.at
+      : entry.outcome === "pending" && position > follow.position;
+  });
+}
+
+function savedSince({ durable }: Observation, topic: string): number | undefined {
+  const saved = Object.entries(durable.consumer?.follows ?? {})
+    .filter(([key]) => topicIdentity(key) === topic)
+    .map(([, at]) => at);
+  return saved.length === 0 ? undefined : Math.min(...saved);
+}
+
+function wasClockSetBack(acts: readonly Placed[]): boolean {
+  return acts.some(({ at }, position) =>
+    acts.slice(0, position).some((earlier) => earlier.at > at + CLOCK_ALLOWANCE_MS)
+  );
 }
 
 function lastApplied(
@@ -602,11 +629,24 @@ export const OTHER_ASK_UNREAD: NamedLimit = {
     "Where the other process was asked by name for a topic that this one holds only through its wide form, and this one has not read that yet, an unsubscribe of the wide form here ends the topic in both.",
   invariants: ["followed-survives", "restart-follows-user"],
   covers: ({ schedule, log }, follow, topic) => {
-    const off = lastApplied(log, "unsubscribe", topic);
-    if (follow.kind !== "follow" || off === undefined) return false;
+    const last = lastApplied(log, "unsubscribe", topic)?.appliedAt;
+    if (follow.kind !== "follow" || last === undefined) return false;
+    const offs = log.filter(
+      (off) =>
+        appliedRemoval(off) &&
+        names(off, topic) &&
+        !log.some(
+          (back) =>
+            back.op === "subscribe" &&
+            names(back, topic) &&
+            back.index > off.index &&
+            (back.appliedAt ?? last) < last
+        )
+    );
     return schedule.some((entry, position) => {
-      if (entry.kind !== "unfollow" || entry.process !== off.process) return false;
-      if (position < follow.position || off.index < entry.calls) return false;
+      if (entry.kind !== "unfollow" || position < follow.position) return false;
+      if (!offs.some((off) => off.process === entry.process && off.index >= entry.calls))
+        return false;
       const hasReadSince = (act: Act | Removal, since: number): boolean =>
         schedule
           .slice(since, position)
@@ -675,7 +715,7 @@ function followCounts({ schedule }: Observation, report: Report): void {
 }
 
 function mailStartsAfterFollow(observation: Observation, report: Report): void {
-  const { log, mail, durable } = observation;
+  const { log, mail } = observation;
   const { acts, topics, undoneByOther } = reading(observation);
   for (const card of mail.cards) {
     const frame = mail.frames.find((each) => each.eventID === card.eventID);
@@ -697,16 +737,32 @@ function mailStartsAfterFollow(observation: Observation, report: Report): void {
   if (!observation.quiet) return;
   for (const topic of topics) {
     const since = followSince(acts, log, topic);
-    const saved = Object.entries(durable.consumer?.follows ?? {})
-      .filter(([key]) => topicIdentity(key) === topic)
-      .map(([, at]) => at);
-    if (since === undefined || saved.length === 0 || undoneByOther(since.process, topic)) continue;
-    const start = Math.min(...saved);
+    const start = savedSince(observation, topic);
+    if (since === undefined || start === undefined || undoneByOther(since.process, topic)) continue;
     if (start < since.at - CLOCK_ALLOWANCE_MS) {
       report({
         invariant: "mail-starts-after-follow",
         topic,
         read: `the saved follow time ${start} precedes the follow at ${since.at} that came after an accepted removal`,
+      });
+    }
+  }
+}
+
+function followKeepsItsTime(observation: Observation, report: Report): void {
+  if (!observation.quiet) return;
+  const { acts, topics, askedOffSince } = reading(observation);
+  if (wasClockSetBack(acts)) return;
+  for (const topic of topics) {
+    const first = standingFollow(acts, topic);
+    const start = savedSince(observation, topic);
+    if (first === undefined || start === undefined || askedOffSince(first, topic)) continue;
+    if (mayHaveEnded(observation, first, topic)) continue;
+    if (start > first.at + CLOCK_ALLOWANCE_MS) {
+      report({
+        invariant: "follow-keeps-its-time",
+        topic,
+        read: `the saved follow time ${start} is later than ${first.process}'s follow at ${first.at}, which still stands`,
       });
     }
   }
@@ -904,6 +960,7 @@ export function judge(observation: Observation): readonly Finding[] {
   }
   for (const check of [
     mailStartsAfterFollow,
+    followKeepsItsTime,
     settlesWhatWasSent,
     restartFollowsUser,
     followedSurvives,

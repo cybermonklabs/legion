@@ -512,6 +512,11 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     },
   )
 
+  test("a topic that is asked for a second time keeps the time of its first follow after a restart", async () => {
+    const steps = ["advance:", "p1:follow:team", "kill:p1", "start", "p2:mail"]
+    expect(await playSteps(await opening(1), steps)).toEqual([])
+  })
+
   test("a follow made while an older removal still waits may be ended by the next process, which takes the message", async () => {
     const steps = ["p1:reconnect", "p1:dispatch-removal", "p1:follow:issue", "kill:p1", "start"]
     expect(await playSteps(await opening(1), steps)).toEqual([])

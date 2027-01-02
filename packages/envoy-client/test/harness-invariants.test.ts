@@ -1023,9 +1023,11 @@ describe("a limit that a guide names", () => {
         readonly acts?: readonly ScheduleEntry[];
         readonly beat?: boolean;
         readonly hosts?: Observation["hosts"];
+        readonly sent?: readonly Arrival[];
+        readonly askedAppliedAt?: number;
       } = {}
     ) => {
-      const { acts = [start("p2"), named], beat = false } = parts;
+      const { acts = [start("p2"), named], askedAppliedAt: appliedAt, beat = false } = parts;
       const calls = beat ? 4 : 3;
       return found({
         schedule: [
@@ -1038,9 +1040,10 @@ describe("a limit that a guide names", () => {
         log: [
           call(0, "p1", "subscribe", [BASE, WIDE]),
           call(1, "p2", "subscribe", [BASE, WIDE]),
-          call(2, "p1", "subscribe", [BASE]),
+          call(2, "p1", "subscribe", [BASE], appliedAt === undefined ? {} : { appliedAt }),
           ...(beat ? [call(3, "p2", "subscribe", [BASE, WIDE])] : []),
           call(calls, "p2", "unsubscribe", [BASE, WIDE]),
+          ...(parts.sent ?? []),
         ],
         row: { topics: [AGENT, BRAVO] },
         hosts: parts.hosts ?? [],
@@ -1058,6 +1061,17 @@ describe("a limit that a guide names", () => {
         acts: [start("p2"), named, act("follow", "p2", 3, [BRAVO], { named: [BRAVO] })],
       }),
       registeredSince: ended({ beat: true }),
+      leftByTheAskedOneToo: ended({
+        hosts: restarted,
+        sent: [call(4, "p1", "subscribe", [AGENT]), call(5, "p1", "unsubscribe", [BASE, WIDE])],
+      }),
+      leftByTheAskedOneAfterItsLateCall: ended({
+        askedAppliedAt: 5,
+        sent: [call(4, "p1", "unsubscribe", [BASE, WIDE], { appliedAt: 6 })],
+      }),
+      putBackAndThenLeft: ended({
+        sent: [call(4, "p1", "subscribe", [BASE]), call(5, "p1", "unsubscribe", [BASE, WIDE])],
+      }),
     }).toEqual({
       unread: [],
       unreadAndRestarted: [],
@@ -1065,6 +1079,9 @@ describe("a limit that a guide names", () => {
       startedAfterTheAsk: LOST,
       followedSince: LOST,
       registeredSince: LOST,
+      leftByTheAskedOneToo: [],
+      leftByTheAskedOneAfterItsLateCall: [],
+      putBackAndThenLeft: LOST,
     });
   });
 
@@ -1188,6 +1205,62 @@ describe("mail starts no earlier than the latest follow after an accepted remova
     expect({ refollowed: saved(20_000), stale: saved(10_000) }).toEqual({
       refollowed: [],
       stale: [["mail-starts-after-follow", T]],
+    });
+  });
+
+  test("a saved follow time later than the first follow that still stands by more than the allowance is a violation", () => {
+    const saved = (since: number, between: readonly ScheduleEntry[] = [], before = 1_000) =>
+      found({
+        schedule: [
+          start("p1"),
+          start("p2"),
+          act("follow", "p1", 1, [ALPHA], { at: before }),
+          act("follow", "p1", 2, [T], { at: 10_000 }),
+          ...between,
+          act("follow", "p1", 3, [T], { at: 20_000 }),
+        ],
+        log: [
+          call(0, "p1", "subscribe", []),
+          call(1, "p1", "subscribe", [ALPHA]),
+          call(2, "p1", "subscribe", [T]),
+        ],
+        row: { topics: [AGENT, ALPHA, T] },
+        durable: { consumer: { follows: { [T]: since } } },
+      });
+    const left = (process: string, outcome: ActOutcome) => [
+      act("unfollow", process, 3, [T], { at: 15_000, outcome }),
+    ];
+    expect({
+      first: saved(10_000),
+      atTheAllowance: saved(12_000),
+      beyondIt: saved(12_001),
+      leftBetween: saved(20_000, left("p1", "removed")),
+      askedOffByAnother: saved(20_000, left("p2", "failed")),
+      clockSetBack: saved(20_000, [], 12_001),
+      leftWithoutAnEnd: saved(20_000, left("p1", "pending")),
+      leftInVain: saved(20_000, left("p1", "failed")),
+      askedOffByAPerson: saved(20_000, [
+        act("follow", "p2", 3, [T], { at: 16_500 }),
+        {
+          kind: "removal",
+          process: "p1",
+          session: SESSION,
+          topics: [T],
+          message: { eventId: "removal-1", topics: [T], storedAt: 15_000 },
+          at: 15_000,
+          calls: 3,
+        },
+      ]),
+    }).toEqual({
+      first: [],
+      atTheAllowance: [],
+      beyondIt: [["follow-keeps-its-time", T]],
+      leftBetween: [],
+      askedOffByAnother: [],
+      clockSetBack: [],
+      leftWithoutAnEnd: [["acts-settle", T]],
+      leftInVain: [["follow-keeps-its-time", T]],
+      askedOffByAPerson: [],
     });
   });
 });

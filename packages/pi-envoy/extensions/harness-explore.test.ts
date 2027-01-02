@@ -557,6 +557,19 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     expect(await playSteps(await opening(1), steps)).toEqual([]);
   });
 
+  test("a topic that is asked for a second time keeps the time of its first follow after a restart", async () => {
+    const steps = [
+      "start",
+      "p1:follow:team",
+      "advance:",
+      "p1:follow:team",
+      "kill:p1",
+      "start",
+      "p2:mail",
+    ];
+    expect(await playSteps(openRun(1), steps)).toEqual([]);
+  });
+
   test("a follow's answer without an error that names no topic as followed counts as left out", () => {
     const answered = (answer: Partial<ToolResult>) =>
       outcomeOf("follow", [TEAM], { content: [], details: {}, ...answer }, false);
