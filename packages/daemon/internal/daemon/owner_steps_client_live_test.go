@@ -126,7 +126,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	}
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
-	l := newOwnerStepsClientLive(t, proof, issues, runs("planned"))
+	l := newOwnerStepsClientLive(t, proof, issues, runs("planned"), part != "older")
 	key := func(name string, place int) string { return l.issues[first[name]+place].key }
 	keys := make([]string, 0, len(l.issues))
 	for _, issue := range l.issues {
@@ -425,7 +425,7 @@ func (l *ownerStepsClientLive) cancelledChecks(cancelled string) {
 	})
 }
 
-func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, identified bool) *ownerStepsClientLive {
+func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, identified, needsCopies bool) *ownerStepsClientLive {
 	t.Helper()
 	root := liveCLICheckout(t)
 	bun, err := hosttool.Path("bun")
@@ -448,6 +448,9 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, identifi
 	l := &ownerStepsClientLive{tasksRig: r, reads: typedPlanDispatchClient(t, r.cfg), root: root, bun: bun, home: home,
 		fixture: fixturegit.Isolated(t, home), workspaces: map[string]string{}, heads: map[string]string{}, copies: map[string]copyStorage{}}
 	for _, issue := range r.issues {
+		if !needsCopies {
+			break
+		}
 		branch := claim.IssueBranch(issue.key)
 		head := r.repo.Commit(t, branch, map[string]string{"implementation.txt": issue.key + "\n"}, "implement "+issue.key)
 		located, err := workspace.Location(home, ghrepo.MustParse(liveRepo), issue.key)
@@ -458,9 +461,7 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, identifi
 		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		l.fixture.Run(home, "jj", "git", "clone", "--colocate", r.repo.Dir(), dir)
-		l.fixture.Run(dir, "jj", "bookmark", "track", branch+"@origin")
-		l.fixture.Run(dir, "jj", "new", branch+"@origin")
+		l.fixture.Run(home, "jj", "git", "clone", "--colocate", "--branch", branch, r.repo.Dir(), dir)
 		l.workspaces[issue.key], l.heads[issue.key] = dir, head
 		l.note("%s's working copy %s stands on %s at %s@origin", issue.key, dir, head, branch)
 	}
@@ -629,9 +630,7 @@ func (l *ownerStepsClientLive) openTaskCopy(task attestationTask) {
 	opened := "reused"
 	switch info, err := os.Lstat(dir); {
 	case errors.Is(err, os.ErrNotExist):
-		l.fixture.Run(l.home, "jj", "git", "clone", "--colocate", origin, dir)
-		l.fixture.Run(dir, "jj", "bookmark", "track", branch+"@origin")
-		l.fixture.Run(dir, "jj", "new", branch+"@origin")
+		l.fixture.Run(l.home, "jj", "git", "clone", "--colocate", "--branch", branch, origin, dir)
 		storage, err := storageOf(dir)
 		if err != nil {
 			t.Fatal(err)
