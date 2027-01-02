@@ -49,6 +49,8 @@ type plan struct {
 	reach                                     []string
 	acquires                                  int
 	dupInTurn                                 string
+	checkToolPlanWhileWaiting                 bool
+	settleWithin                              time.Duration
 }
 
 func (p plan) faults() []string {
@@ -73,7 +75,7 @@ func (p plan) faults() []string {
 
 var savedPlans = []plan{
 	{name: "kill-during-tool", inputs: []string{"u1"}, toolTime: 1500 * time.Millisecond, calls: 1, maxCalls: 1, killOnStart: 1,
-		reach: []string{"tool_result:ok"}, acquires: 2},
+		reach: []string{"tool_result:ok"}, acquires: 2, checkToolPlanWhileWaiting: true},
 	{name: "kill-after-reply", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1, killAfter: 3,
 		reach: []string{"tool_result:ok"}, acquires: 2},
 	{name: "kill-before-commit", inputs: []string{"u1", "u2"}, toolTime: 200 * time.Millisecond, calls: 1, maxCalls: 2, killBefore: 2,
@@ -81,13 +83,13 @@ var savedPlans = []plan{
 	{name: "pause-past-lease", inputs: []string{"u1"}, toolTime: 3 * time.Second, calls: 1, maxCalls: 1, pauseOnStart: 1,
 		reach: []string{"tool_result:ok"}, acquires: 2},
 	{name: "lost-record", inputs: []string{"u1"}, toolTime: 3 * time.Second, calls: 1, maxCalls: 1, loseAt: 1,
-		reach: []string{"tool_result:may_have_run"}, acquires: 2},
+		reach: []string{"tool_result:may_have_run"}, acquires: 2, checkToolPlanWhileWaiting: true},
 	{name: "executor-restart", inputs: []string{"u1"}, toolTime: time.Second, calls: 2, maxCalls: 2, restartAt: 1,
 		reach: []string{"tool_result:ok"}},
 	{name: "duplicate-input", inputs: []string{"u1", "u2", "u1"}, dropAck: map[string]bool{"u2": true}, toolTime: time.Second, calls: 1, maxCalls: 2,
 		reach: []string{"input", "turn_ended:done"}, dupInTurn: "u1"},
 	{name: "cancel-running", inputs: []string{"u1"}, toolTime: 5 * time.Second, calls: 2, maxCalls: 2, cancelAt: 1,
-		reach: []string{"cancel_applied", "tool_result:cancelled", "turn_ended:cancelled"}},
+		reach: []string{"cancel_applied", "tool_result:cancelled", "turn_ended:cancelled"}, settleWithin: 10 * time.Second},
 	{name: "lost-write-reply", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1, dropWrite: 2,
 		reach: []string{"tool_result:ok"}},
 }
@@ -438,6 +440,8 @@ type simWorld struct {
 	sid   uuid.UUID
 	agent []byte
 
+	toolPlanCheckedAt int64
+
 	mu          sync.Mutex
 	obs         *observed
 	recons      []recon
@@ -663,7 +667,11 @@ type planRun struct {
 
 func runPlan(t *testing.T, db *database, p plan) planRun {
 	t.Helper()
-	ctx, cancel := context.WithCancel(testwait.Context(t))
+	var spans []testwait.Span
+	if p.settleWithin > 0 {
+		spans = append(spans, testwait.Span(p.settleWithin))
+	}
+	ctx, cancel := context.WithCancel(testwait.Context(t, spans...))
 	defer cancel()
 	w := &simWorld{
 		t: t, ctx: ctx, plan: p, db: db, tools: newTools(t), obs: newObserved(),
@@ -774,7 +782,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 				}
 			}
 		}
-		if w.settled(acks) {
+		if w.finished(acks) {
 			break
 		}
 		select {
@@ -802,7 +810,9 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	w.obs.starts = starts
 	maps.Copy(w.obs.acks, acks.got())
 	w.obs.requests = w.model.seen()
-	obs := w.obs
+	violations := checkTrace(evs, w.obs)
+	acquires := len(w.obs.acquired)
+	requests := len(w.obs.requests)
 	out := planRun{runs: slices.Clone(w.runs)}
 	if w.faultDriver != nil {
 		out.faultWrites = w.faultDriver.writes.Load()
@@ -816,9 +826,9 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	dupInTurn := w.dupsInTurn[p.dupInTurn]
 	w.mu.Unlock()
 	t.Logf("schedule %+v: %d events, %d tool starts, %d model calls, %d acquires, %d core runs, %d fault-holder writes",
-		p, len(evs), len(obs.starts), len(obs.requests), len(obs.acquired), len(out.runs), out.faultWrites)
-	if vs := checkTrace(evs, obs); len(vs) > 0 {
-		t.Errorf("the trace breaks the model's properties:\n%s\nlog kinds %v", joinViolations(vs), kindsOf(evs))
+		p, len(evs), len(starts), requests, acquires, len(out.runs), out.faultWrites)
+	if len(violations) > 0 {
+		t.Errorf("the trace breaks the model's properties:\n%s\nlog kinds %v", joinViolations(violations), kindsOf(evs))
 	}
 	if len(unfired) > 0 {
 		t.Errorf("the schedule set faults that never fired: %v", unfired)
@@ -845,8 +855,8 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 			t.Errorf("the schedule did not reach its situation: no %s in the log, whose kinds are %v", want, kindsOf(evs))
 		}
 	}
-	if len(obs.acquired) < p.acquires {
-		t.Errorf("the schedule took %d leases, want at least %d", len(obs.acquired), p.acquires)
+	if acquires < p.acquires {
+		t.Errorf("the schedule took %d leases, want at least %d", acquires, p.acquires)
 	}
 	return out
 }
@@ -964,7 +974,7 @@ func (w *simWorld) submitAll(gl *gatewayLog) *ackSet {
 	return acks
 }
 
-func (w *simWorld) settled(acks *ackSet) bool {
+func (w *simWorld) finished(acks *ackSet) bool {
 	select {
 	case <-acks.done:
 	default:
@@ -975,11 +985,27 @@ func (w *simWorld) settled(acks *ackSet) bool {
 		return false
 	}
 	h := snap.Head
+	if w.plan.checkToolPlanWhileWaiting && h.HeadSeq > w.toolPlanCheckedAt && w.unsavedToolPlan(h.HeadSeq) {
+		return true
+	}
 	if h.OpenTurn != 0 || len(h.PendingInputs) > 0 || len(h.OpenCalls) > 0 {
 		return false
 	}
 	_, live, err := w.db.lease(w.ctx, w.sid)
 	return err == nil && !live
+}
+
+// An appended reply cannot repair a plan that preceded its reply. Stop waiting
+// on that prefix so the full trace check can report all failed properties.
+func (w *simWorld) unsavedToolPlan(head int64) bool {
+	evs, err := w.db.events(w.ctx, w.sid)
+	if err != nil {
+		return false
+	}
+	w.toolPlanCheckedAt = head
+	return slices.ContainsFunc(checkTrace(evs, newObserved()), func(v violation) bool {
+		return v.property == "SavedBeforeActed"
+	})
 }
 
 func kindsOf(evs []event.Event) []string {
