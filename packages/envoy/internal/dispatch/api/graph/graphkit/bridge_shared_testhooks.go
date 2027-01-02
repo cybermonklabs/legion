@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -68,4 +69,4 @@ var StoredMarkdownForTest = storedMarkdown
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type LensKindSourceReadForTest = lensKindSourceRead
+type LensKindSourceReadForTest = displaymodel.LensKindSourceRead
