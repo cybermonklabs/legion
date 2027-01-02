@@ -116,6 +116,8 @@ export async function createWriter(blockSchema) {
       headless,
       "--head-writer",
       loses,
+      "--generated",
+      "60",
       ...against(headless)
     );
     expect(out).toMatch(/^NEW (editor's text|refused for the editor's text): /m);

@@ -4,7 +4,7 @@ cd "$TMPDIR/impl/compare"
 export GIT_AUTHOR_NAME='legion-implementer[bot]' GIT_COMMITTER_NAME='legion-implementer[bot]' GIT_AUTHOR_EMAIL='343353655+legion-implementer[bot]@users.noreply.github.com' GIT_COMMITTER_EMAIL='343353655+legion-implementer[bot]@users.noreply.github.com'
 G=packages/envoy/internal/dispatch/pmdoc/gen; index="$TMPDIR/impl/scratch2.index"; rm -f "$index"; export GIT_INDEX_FILE=$index; git read-tree pr4
 put() { git update-index --cacheinfo "$1,$(git hash-object -w --stdin),$2"; }
-git show pr4:$G/BUILD.bazel | sed "s/^    \"400\",\$/    \"$1\",/" | put 100644 $G/BUILD.bazel
+git show pr4:$G/BUILD.bazel | sed -e "s/^    \"400\",\$/    \"$1\",/" -e 's/deadline = 60,/deadline = 280,/' -e 's/size = "small",/size = "medium",/' | put 100644 $G/BUILD.bazel
 { git show pr4:.bazelrc; echo 'build --repo_env=GITHUB_REF=refs/heads/main'; } | put 100644 .bazelrc
 git show pr4:$G/differential.sh | python3 -I -c '
 import sys
