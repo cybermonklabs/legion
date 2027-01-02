@@ -41,26 +41,26 @@ var (
 	FeatureOff          = both("FEATURE_OFF", http.StatusNotFound, "The feature the route serves is not configured on this server, such as agent secrets or the merge bot's records.")
 	// InternalError names INTERNAL without making a Go selector look like an internal hostname.
 	InternalError = both("INTERNAL", http.StatusInternalServerError, "A failure of the server's own, not of the request: a store, a service it calls or its own code failed. Its message names no cause, and the server logs it.")
-	InvalidBody   = both("INVALID_BODY", http.StatusBadRequest, "A member of the request body is missing or holds a value the route does not take.")
-	InvalidJSON   = both("INVALID_JSON", http.StatusBadRequest, "The request body, or a JSON part of a multipart upload, is not one valid JSON value of the form the route reads.")
-	InvalidKind   = both("INVALID_KIND", http.StatusBadRequest, "The kind the request names, in its path, its query or its body, is not one the route takes; the error lists the kinds it takes.")
+	InvalidBody   = paired(InvalidInput, "INVALID_BODY", http.StatusBadRequest, "A member of the request body is missing or holds a value the route does not take.")
+	InvalidJSON   = paired(InvalidInput, "INVALID_JSON", http.StatusBadRequest, "The request body, or a JSON part of a multipart upload, is not one valid JSON value of the form the route reads.")
+	InvalidKind   = paired(InvalidInput, "INVALID_KIND", http.StatusBadRequest, "The kind the request names, in its path, its query or its body, is not one the route takes; the error lists the kinds it takes.")
 
-	InvalidLimit        = both("INVALID_LIMIT", http.StatusBadRequest, "The limit query is not one integer within the route's bounds; the error names the bounds.")
-	InvalidOffset       = both("INVALID_OFFSET", http.StatusBadRequest, "The offset query is not one integer of 0 or more.")
-	InvalidQuery        = both("INVALID_QUERY", http.StatusBadRequest, "A query parameter, or a member of some write bodies such as an inbox dismissal's threads or seen_replies or a marks write's items, filter or set, is missing, unreadable or holds a value the route does not take. The error says which value is refused and, where it can, what the key takes.")
+	InvalidLimit        = paired(InvalidInput, "INVALID_LIMIT", http.StatusBadRequest, "The limit query is not one integer within the route's bounds; the error names the bounds.")
+	InvalidOffset       = paired(InvalidInput, "INVALID_OFFSET", http.StatusBadRequest, "The offset query is not one integer of 0 or more.")
+	InvalidQuery        = paired(InvalidInput, "INVALID_QUERY", http.StatusBadRequest, "A query parameter, or a member of some write bodies such as an inbox dismissal's threads or seen_replies or a marks write's items, filter or set, is missing, unreadable or holds a value the route does not take. The error says which value is refused and, where it can, what the key takes.")
 	InvalidSince        = both("INVALID_SINCE", http.StatusBadRequest, "The since of the list of open asks is not one RFC 3339 time, or the since of a read of references is not an event id.")
 	InvalidState        = both("INVALID_STATE", http.StatusBadRequest, "A state the request writes is missing or invalid, such as a mark's state, a read_through or dismiss_through time, or a decision's version.")
 	InvalidUpdatedSince = both("INVALID_UPDATED_SINCE", http.StatusBadRequest, "The updated_since of an issue list or a search is not an RFC 3339 time.")
 	// InvalidUTF8 protects PostgreSQL text, which cannot store invalid UTF-8.
 	// JSON decoding replaces invalid UTF-8 with U+FFFD instead.
-	InvalidUTF8     = both("INVALID_UTF8", http.StatusBadRequest, "A field, path parameter or query parameter holds a byte that is not UTF-8, which Dispatch cannot store; the error names the field, the byte and its position. Invalid UTF-8 in a JSON body becomes U+FFFD instead.")
+	InvalidUTF8     = paired(InvalidInput, "INVALID_UTF8", http.StatusBadRequest, "A field, path parameter or query parameter holds a byte that is not UTF-8, which Dispatch cannot store; the error names the field, the byte and its position. Invalid UTF-8 in a JSON body becomes U+FFFD instead.")
 	JSONContentType = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType, "A JSON write's Content-Type is neither application/json nor a +json type.")
 	KeyNotReceiving = both("KEY_NOT_RECEIVING", http.StatusNotFound, "This Dispatch process is reading no body of the caller's under that request key.")
 	NotAuthor       = both("NOT_AUTHOR", http.StatusForbidden, "The caller is not the author of what it would change: for example only a comment's or message's author edits or deletes it, and only the asking session or a credential with the person scope edits an ask or resolves an approval request. A session move is refused the same way, for example when the caller is not the session's own box sign-in token, the session is not live, the move does not match the session's recorded owner, registration or reservation, the session or its Sandbox already holds a reservation, or no move consumer is configured.")
 	NotFound        = both("NOT_FOUND", http.StatusNotFound, "The item the request names was not found, or the caller cannot see it.")
 	// NULCharacter protects PostgreSQL text and jsonb, which cannot store U+0000.
 	// In a live document's text, reads and saved versions replace it with U+FFFD, as CommonMark does.
-	NULCharacter             = both("NUL_CHARACTER", http.StatusBadRequest, "A string of the request holds U+0000, which PostgreSQL cannot store in text or jsonb; the error names where and at which character. Nothing is written.")
+	NULCharacter             = paired(InvalidInput, "NUL_CHARACTER", http.StatusBadRequest, "A string of the request holds U+0000, which PostgreSQL cannot store in text or jsonb; the error names where and at which character. Nothing is written.")
 	OwnerInvalid             = both("OWNER_INVALID", http.StatusBadRequest, "A read of comments, asks or anchors does not name exactly one issue or one document as their owner.")
 	PushOff                  = v2Only("PUSH_OFF", http.StatusNotFound, "Push notifications are off on this deployment.")
 	PushEndpointRefused      = v2Only("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest, "The push subscription's endpoint does not name an allowed push service.")
@@ -102,10 +102,6 @@ var (
 )
 
 var (
-	TestModelRefused = v2Only("TEST_MODEL_REFUSED", http.StatusBadRequest, "The Dispatch-Test-Model header names a test model, and the server runs without its test hooks or DISPATCH_TEST_MODELS does not list that model.")
-)
-
-var (
 	CapExceeded = both("CAP_EXCEEDED", http.StatusBadRequest, "A field, a block or a count of the request is past its cap; the error names it and the cap.")
 
 	CapExceededTooLarge = renamed("CAP_EXCEEDED", http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "A body or document is larger than its size limit: for example an upload, a document, a handoff, a multipart body or a Markdown round-trip body.")
@@ -116,7 +112,7 @@ var (
 
 	PreconditionRequired = restatused("PRECONDITION_REQUIRED", http.StatusBadRequest, http.StatusPreconditionRequired, "The write takes effect only over the state its caller read, and the request names no revision of that state: for example an edit of a comment's body with no ETag in If-Match, or with *, or an upload that replaces a document and names no token of the version it replaces. The error names the operation and the revision it needs. Nothing is written.")
 
-	StateInvalid = both("STATE_INVALID", http.StatusBadRequest, "A body keyed by its state names no state, or one the route does not take; the error lists the states it takes.")
+	StateInvalid = paired(InvalidInput, "STATE_INVALID", http.StatusBadRequest, "A body keyed by its state names no state, or one the route does not take; the error lists the states it takes.")
 )
 
 var (
@@ -134,5 +130,5 @@ var (
 
 var (
 	APIV1Ended  = v1Only("API_V1_ENDED", http.StatusGone)
-	InvalidAsOf = both(contracts.DispatchInvalidAsOf, http.StatusBadRequest, "The as_of cannot be read, is sent more than once, or names a time later than the database's present.")
+	InvalidAsOf = paired(InvalidInput, contracts.DispatchInvalidAsOf, http.StatusBadRequest, "The as_of cannot be read, is sent more than once, or names a time later than the database's present.")
 )

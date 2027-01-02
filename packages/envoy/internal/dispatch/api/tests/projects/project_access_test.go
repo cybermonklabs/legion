@@ -1107,6 +1107,15 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 				version+"/access/person?person="+apitest.AccessRestricted, nil, caller.token), caller.person.status, caller.person.code)
 		}
 	}
+	for path, want := range map[string]struct{ Code, Input string }{
+		"/api/v2/access/person":       {Code: "INVALID_QUERY"},
+		"/api/internal/access/person": {"INVALID_INPUT", "person"},
+	} {
+		answer := apitest.AgentRequest(t, f.Handler, http.MethodGet, path+"?person=%20", nil, account)
+		if got := apitest.DecodeBody[struct{ Code, Input string }](t, answer); answer.Code != http.StatusBadRequest || got != want {
+			t.Errorf("a blank person at %s: answered %d %s, want 400 %+v", path, answer.Code, answer.Body, want)
+		}
+	}
 	unlisted := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
 	unlisted.Project(t, "OPEN")
 	for _, version := range []string{"/api/v1", "/api/v2"} {

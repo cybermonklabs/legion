@@ -86,7 +86,7 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 			t.Errorf("%s has no responses in the document", name)
 			continue
 		}
-		if core.ApiRouteRefusalFormForTest(route) != apirefusal.V2Problem {
+		if !core.ApiRouteRefusalFormForTest(route).Problem() {
 			t.Errorf("%s refuses in the form %v, want problems", name, core.ApiRouteRefusalFormForTest(route))
 			continue
 		}

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A read with --as-of that Dispatch refuses as 400 INVALID_INPUT with `"input":"as_of"` is told the same
+  as one refused as 400 INVALID_AS_OF: to give one RFC 3339 time that is not later than the time on the
+  server. An /api/v2 route that refuses in the codes of the one list answers the first code.
+time: 2027-01-01T10:45:00Z
+custom:
+    Issue: INFRA-10465

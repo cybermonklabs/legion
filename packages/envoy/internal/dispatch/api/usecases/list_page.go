@@ -37,7 +37,7 @@ func (d *V2Decoder) openPage(r *http.Request, decoded *core.V2Request) (*keyset.
 		return nil, nil
 	}
 	if sent.Has("page_token") && sent.Has("offset") {
-		return nil, core.Errorf(apicode.PageTokenOffset,
+		return nil, core.InputErrorf("offset", apicode.PageTokenOffset,
 			"page_token holds the place of the page, so it takes no offset: send the address in next as it stands, or page by offset without page_token")
 	}
 	query := reflect.ValueOf(decoded.Query)

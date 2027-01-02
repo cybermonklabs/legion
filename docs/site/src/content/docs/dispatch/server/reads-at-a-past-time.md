@@ -110,7 +110,9 @@ Dispatch does not compare a read-only token's cut with `now()`, because the brok
 
 ## Request refusals
 
-On a route that answers `as_of`, unless the caller's read-only token carries a cut, `asOfGate` rejects a query that names `as_of` and does not decode (`400 INVALID_AS_OF`), because `url.ParseQuery` can drop the pair that names the requested cut.
+On a route that answers `as_of`, unless the caller's read-only token carries a cut, `asOfGate` rejects a query that names `as_of` and does not decode, because `url.ParseQuery` can drop the pair that names the requested cut.
+The code of this refusal, of a malformed `as_of`, of a second one and of a cut that is still to come is `400 INVALID_INPUT` with `"input":"as_of"`.
+It is `400 INVALID_AS_OF` under `/api/v1`, and at an old route of `/api/v2`, which has a file in `internal/dispatch/routes/v2/going/` or in `internal/dispatch/routes/v2/refusalfaults/`.
 A client must require `Dispatch-As-Of` when it asks for a cut, because a build without past-time support can ignore the query parameter and answer the present.
 
 ## Search at a cut

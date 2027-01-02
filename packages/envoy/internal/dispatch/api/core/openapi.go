@@ -9,7 +9,7 @@ import (
 )
 
 func (route ApiRoute) RichRefusals(shape RouteShape) []routing.StatusBody {
-	return WithLayerRefusals(shape.Refusals, route.Decoded(), route.AnswersAmbiguousID(), route.AnswersDeletedDocument())
+	return WithLayerRefusals(shape.Refusals, route.Decoded(), route.NamesTheInput(), route.AnswersAmbiguousID(), route.AnswersDeletedDocument())
 }
 
 // AnswersDeletedDocument is whether the route declares that it refuses a deleted document, whose refusal has a
@@ -21,10 +21,13 @@ func (route ApiRoute) AnswersDeletedDocument() bool {
 	})
 }
 
-func WithLayerRefusals(refusals []routing.StatusBody, decoded, ambiguousID, deletedDocument bool) []routing.StatusBody {
+func WithLayerRefusals(refusals []routing.StatusBody, decoded, namesTheInput, ambiguousID, deletedDocument bool) []routing.StatusBody {
 	refusals = slices.Clip(refusals)
 	if decoded {
 		refusals = append(refusals, routing.StatusBody{Status: http.StatusBadRequest, Body: routing.QueryKeyUnknownBody{}})
+	}
+	if namesTheInput {
+		refusals = append(refusals, routing.StatusBody{Status: http.StatusBadRequest, Body: routing.InputRefusedBody{}})
 	}
 	if ambiguousID {
 		refusals = append(refusals, routing.StatusBody{Status: http.StatusConflict, Body: ambiguousIDError{}})

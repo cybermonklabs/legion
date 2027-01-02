@@ -37,9 +37,9 @@ func (query agentsV2Query) includes(part string) bool { return slices.Contains(q
 
 func (query agentsV2Query) check() error {
 	if query.includes(agentsIncludePods) && len(query.IDs) == 0 {
-		return core.Errorf(apicode.InvalidInput, "include=pod brings the pods of named sessions: name 1 to %d of them in ids", contracts.KnownSessionsMax)
+		return core.InputErrorf("include", apicode.InvalidInput, "include=pod brings the pods of named sessions: name 1 to %d of them in ids", contracts.KnownSessionsMax)
 	}
-	return core.CheckNamedAgents("ids", query.IDs, query.Role, apicode.InvalidInput, apicode.CapExceeded)
+	return core.CheckNamedAgents("ids", query.IDs, query.Role, apicode.CapExceeded)
 }
 
 func (query agentsV2Query) shape() (shape core.ReadShape) {
@@ -62,7 +62,7 @@ type agentsPage struct {
 
 func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[agentsV2Query](r)
-	position, err := core.SessionListQuery{PageQuery: query.PageQuery, Sort: query.Sort, After: query.After}.Position(apicode.InvalidInput)
+	position, err := core.SessionListQuery{PageQuery: query.PageQuery, Sort: query.Sort, After: query.After}.Position()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

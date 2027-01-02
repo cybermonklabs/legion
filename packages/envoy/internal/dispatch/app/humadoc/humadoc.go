@@ -85,7 +85,7 @@ func Build(version int, inputs Inputs) (Part, error) {
 	}
 
 	b.hold(refusalform.ErrorBody{})
-	if slices.ContainsFunc(served, func(operation Operation) bool { return operation.Form == refusalform.V2Problem }) {
+	if slices.ContainsFunc(served, func(operation Operation) bool { return operation.Form.Problem() }) {
 		b.hold(dispatchwire.Problem{})
 	}
 	if slices.ContainsFunc(served, func(operation Operation) bool { return operation.Keyed }) {
@@ -229,7 +229,7 @@ func (b *builder) state(item *huma.PathItem, operation Operation) (json.RawMessa
 		stated["requestBody"] = body
 	}
 	refusals := routing.RefusalSchemas{Components: b, Form: operation.Form, Plain: b.plain}
-	if operation.Form == refusalform.V2Problem {
+	if operation.Form.Problem() {
 		if refusals.Problem, err = b.schema(dispatchwire.Problem{}); err != nil {
 			return nil, err
 		}

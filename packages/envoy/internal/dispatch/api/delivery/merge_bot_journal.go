@@ -63,7 +63,7 @@ func (s *Server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[mergeBotJournalQuery](r)
-	repo, day, ok := parseMergeBotDayQuery(w, r, query.mergeBotDayQuery)
+	repo, day, ok := s.parseMergeBotDayQuery(w, r, query.mergeBotDayQuery)
 	if !ok {
 		return
 	}

@@ -19,7 +19,7 @@ import (
 
 // A body the writer will not send is answered 500 INTERNAL in its place, in the form it was asked
 // for: in any form, one that does not name the rendered code, is no JSON object or does not
-// encode, and in the form V2Problem one that holds a member of the problem's header, which the
+// encode, and in a form that is a problem one that holds a member of the problem's header, which the
 // header would write a second time, or whose error member is missing or no string, which the
 // header's detail repeats. The writer logs it once, with why and the site, reports it to the
 // route's policy, and puts no byte of the body in the answer or the log line. A body refused only
@@ -70,6 +70,8 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 			`{"code":"ACCEPT_FAILED","error":"m","status":409}`},
 		{"a problem's detail member", refusalform.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "detail": canary} }, "header",
 			`{"code":"ACCEPT_FAILED","detail":"` + canary + `","error":"m"}`},
+		{"a type member where the cases are followed", refusalform.V2Cases, func(name string) any { return map[string]any{"code": name, "error": "m", "type": canary} }, "header",
+			`{"code":"ACCEPT_FAILED","error":"m","type":"` + canary + `"}`},
 		{"a problem body with no error", refusalform.V2Problem, func(name string) any { return map[string]any{"code": name, "message": canary} }, "error member",
 			`{"code":"ACCEPT_FAILED","message":"` + canary + `"}`},
 		{"a problem body whose error is no string", refusalform.V2Problem, func(name string) any { return map[string]any{"code": name, "error": []string{canary}} }, "error member",
@@ -88,7 +90,7 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 			recorder := &recordingWriter{ResponseRecorder: httptest.NewRecorder()}
 			apirefusal.WriteBody(recorder, request, row.form, code, 0, row.build)
 
-			if row.form == refusalform.V2Problem {
+			if row.form.Problem() {
 				requireProblem(t, recorder.ResponseRecorder, http.StatusInternalServerError,
 					problemBody(t, "INTERNAL", "Internal Server Error", http.StatusInternalServerError, "internal server error"))
 			} else {
@@ -263,4 +265,42 @@ func TestRelayWritesTheBytesItIsGiven(t *testing.T) {
 		apirefusal.Relay(w, http.StatusBadGateway, []byte(body))
 	})
 	requireAnswer(t, got, http.StatusBadGateway, body)
+}
+
+// A route that follows the cases answers the partner of a code, and every other form the code itself. What
+// went out is also what the writer records and what the route's policy is asked for, so a route that
+// declares the partner alone is not reported.
+func TestARouteThatFollowsTheCasesAnswersThePartnerOfACode(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		code, partner apicode.Code
+	}{
+		{apicode.InvalidLimit, apicode.InvalidInput},
+		{apicode.SessionScope, apicode.ActorSessionMismatch},
+		{apicode.ThreadForbidden, apicode.CommentNotFound},
+	} {
+		for form, want := range map[refusalform.Form]apicode.Code{
+			refusalform.V1: row.code, refusalform.V2: row.code, refusalform.V2Problem: row.code, refusalform.V2Cases: row.partner,
+		} {
+			t.Run(fmt.Sprintf("%s under %s", row.code.Name(), form), func(t *testing.T) {
+				t.Parallel()
+				policy := &apirefusal.RoutePolicy{
+					Route: "GET /api/scratch", HandlerCodes: apicode.NewSet(want),
+					Hooks: apirefusal.PolicyHooks{Report: func(v apirefusal.Violation) { t.Errorf("the policy reports %+v", v) }},
+				}
+				request := httptest.NewRequest(http.MethodGet, "/api/scratch", nil)
+				request = request.WithContext(apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy)))
+				recorder := &recordingWriter{ResponseRecorder: httptest.NewRecorder()}
+				apirefusal.Write(recorder, request, form, row.code, "m")
+				if form.Problem() {
+					requireProblem(t, recorder.ResponseRecorder, want.Status(), problemBody(t, want.Name(), http.StatusText(want.Status()), want.Status(), "m"))
+				} else {
+					requireAnswer(t, recorder.ResponseRecorder, want.Status(), plainBody(want.Name(), "m"))
+				}
+				if recorder.code != want {
+					t.Errorf("recorded %s, want %s", recorder.code, want)
+				}
+			})
+		}
+	}
 }

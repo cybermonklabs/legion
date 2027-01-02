@@ -42,7 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ASK_NOT_FOUND, as is an ask of a project the caller does not read. An ask held in, anchored to or owned by a deleted " +
 			"document is 410 ARTIFACT_DELETED, naming who deleted it and when, before any model call. It needs the person scope, " +
 			"and with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A " +
-			"Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no test model.",
+			"Dispatch-Test-Model header is 400 INVALID_INPUT, naming the header: a deployment serves no test model.",
 		Handler:  (&Server{Server: s}).putAskRewrite,
 		Resource: "rewrite", Kind: routing.KindSingleton,
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
