@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch comment --reply-to <id>` answers the side question of a definition, whose id is no
+  comment's. Before, it said that this Dispatch holds no comment with the id, and sent nothing. The
+  session's own answer to such a question already arrived.
+time: 2026-12-29T17:15:00Z
+custom:
+  Issue: INFRA-9373

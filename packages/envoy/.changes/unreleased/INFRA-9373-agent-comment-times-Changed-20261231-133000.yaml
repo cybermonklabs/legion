@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  UTC times in an agent's comment show in your own time zone, as in an agent's message before. Copy
+  keeps the time as written.
+time: 2026-12-31T13:30:00Z
+custom:
+    Issue: INFRA-9373

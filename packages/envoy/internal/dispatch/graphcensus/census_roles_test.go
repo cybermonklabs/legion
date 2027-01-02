@@ -188,9 +188,8 @@ func (w addressingWrites) route(t *testing.T, key, role string, by model.Actor) 
 	})
 }
 
-// targetMessage writes a message aimed at a role as the API's createStoredMessage stores it: the
-// row, the message.created event, and the message's first attempt, pending and naming no session
-// yet.
+// targetMessage writes the moved post of a message aimed at a role: the comment with its mention of
+// the role, the message.created event, and the first attempt, pending and naming no session yet.
 func (w addressingWrites) targetMessage(t *testing.T, key, role string, by model.Actor) model.Event {
 	t.Helper()
 	return w.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
@@ -201,15 +200,20 @@ func (w addressingWrites) targetMessage(t *testing.T, key, role string, by model
 		target := "role:" + role
 		message := model.Message{IssueKey: new(key), Author: by, Body: "For the role alone.", Target: &target}
 		if err := tx.QueryRow(ctx, `
-			insert into messages (issue_key, author, body, target) values ($1, $2, $3, $4)
+			insert into comments (issue_key, author, body, moved) values ($1, $2, $3, true)
 			returning id::text, created_at
-		`, message.IssueKey, author, message.Body, target).Scan(&message.ID, &message.CreatedAt); err != nil {
+		`, message.IssueKey, author, message.Body).Scan(&message.ID, &message.CreatedAt); err != nil {
 			return model.Event{}, err
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-			values ($1, 1, 'steer', '', 'pending', $2)
-		`, message.ID, author); err != nil {
+			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
+		`, message.ID, target); err != nil {
+			return model.Event{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, requested_by)
+			values ($1, $2, 1, 'steer', 'pending', $3)
+		`, message.ID, target, author); err != nil {
 			return model.Event{}, err
 		}
 		return model.Event{
@@ -461,9 +465,9 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 //     measured case of CORE-12, where the census read the first role as a live node no row
 //     projects, because it read the issue's current route alone and the issue names only the
 //     second now. The issue's two issue.updated events name both.
-//   - A message targeted at a role (POST /api/v1/issues/{key}/messages, target "role:X"), which
-//     reaches no route: messages.target names the role, and so does the event, from which the
-//     outbox writes its node.
+//   - A moved post whose message was targeted at a role, which reaches no route: its
+//     comment_deliveries.target names the role, and so does its message.created event, from which
+//     the outbox writes its node.
 //   - A comment's @role: mention on an issue routed to another role: comment_deliveries.target
 //     names the role, and so does the comment.created event's mention.
 //   - A route an agent's session sets, whose event wakes nobody (events.Broker.Notify), so the
@@ -571,7 +575,6 @@ func requireRoleHistoryOnly(t *testing.T, database *store.Store, role string) {
 	var namedNow int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from issues where route = $1)
-		     + (select count(*) from messages where target = $1)
 		     + (select count(*) from comment_deliveries where target = $1)
 	`, "role:"+role).Scan(&namedNow); err != nil {
 		t.Fatalf("count the rows naming role %s: %v", role, err)

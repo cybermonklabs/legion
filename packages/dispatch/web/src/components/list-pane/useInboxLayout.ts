@@ -12,15 +12,14 @@
  */
 
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
-
-import { moveTheBox, putTheBoxAt, whereTheReaderIs } from "../../features/doc/readers-place";
 import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_TIGHT_HEAD_QUERY,
   useMediaQuery,
-} from "../../features/shell/useDialog";
+} from "../../hooks/useDialog";
 import { footPassNow } from "../../hooks/useFootInset";
 import { useUserPreference } from "../../hooks/userPreference";
+import { moveTheBox, putTheBoxAt, whereTheReaderIs } from "../../lib/readers-place";
 import { focusOwnStop } from "../focus-place";
 import { ROW_SELECTOR } from "./list-types";
 import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";

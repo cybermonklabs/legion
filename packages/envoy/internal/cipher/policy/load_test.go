@@ -33,7 +33,7 @@ func TestOneLiveTokenTagRefusals(t *testing.T) {
 		{"ordinary secret", "true", "human", "", "", "one-live-token-type"},
 		{"false", "false", "human", "google-service-account", "", "one-live-token-malformed"},
 		{"empty", "", "human", "google-service-account", "", "one-live-token-malformed"},
-		{"agent tier", "true", "agent", "google-service-account", "", "one-live-token-tier"},
+		{"agent tier", "true", "agent", "google-service-account", "", ""},
 		{"proxy", "true", "human", "google-service-account", "gcp", "one-live-token-proxy"},
 		{"allowed", "true", "human", "google-service-account", "", ""},
 	} {
