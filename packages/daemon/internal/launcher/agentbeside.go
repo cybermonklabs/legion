@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -49,11 +51,32 @@ func EnvoyAgentCommand(program string, token claim.Token, issue string, role cla
 	return command
 }
 
+// TakesEnvoyProgram says whether an agent of program runs Envoy's own program beside it, by what the hello of its
+// launcher says. Oh My Pi and Codex need envoyProgram. Claude Code needs envoyCommand: it then has no plugin of
+// Envoy's and sends with the commands envoy and dispatch.
+func TakesEnvoyProgram(program string, envoyProgram, envoyCommand bool) bool {
+	switch program {
+	case shimwire.AgentProgramOhMyPi, shimwire.AgentProgramCodex:
+		return envoyProgram
+	case shimwire.AgentProgramClaudeCode:
+		return envoyCommand
+	}
+	return false
+}
+
 func (m *manager) paneBesideEnvironment(env []string, command shimwire.LauncherStart) []string {
 	if !m.inPane() || len(command.Agent.Beside) == 0 {
 		return env
 	}
-	return append(shimwire.WithoutEnv(env, besideSocketName), besideSocketName+"="+filepath.Join(m.private, besideSocketFile))
+	env = append(shimwire.WithoutEnv(env, besideSocketName), besideSocketName+"="+filepath.Join(m.private, besideSocketFile))
+	if m.cfg.EnvoyProgram == "" {
+		return env
+	}
+	commands, path := filepath.Dir(m.cfg.EnvoyProgram), filepath.SplitList(shimwire.EnvValue(env, "PATH"))
+	if slices.ContainsFunc(path, func(dir string) bool { return filepath.Clean(dir) == commands }) {
+		return env
+	}
+	return append(shimwire.WithoutEnv(env, "PATH"), "PATH="+strings.Join(append(path, commands), string(filepath.ListSeparator)))
 }
 
 func (m *manager) envoyProgram() string {
@@ -113,7 +136,7 @@ type besidePrograms struct {
 
 type joiners struct {
 	mu        sync.Mutex
-	processes map[int]bool
+	processes map[int]string
 }
 
 func (j *joiners) start(cmd *exec.Cmd, start func(*exec.Cmd) (func(), error)) (func(), error) {
@@ -127,7 +150,7 @@ func (j *joiners) start(cmd *exec.Cmd, start func(*exec.Cmd) (func(), error)) (f
 		return nil, err
 	}
 	pid := cmd.Process.Pid
-	j.processes[pid] = true
+	j.processes[pid], _ = registry.ProcessStart(pid)
 	return func() {
 		j.mu.Lock()
 		delete(j.processes, pid)
@@ -144,8 +167,11 @@ func (b *besidePrograms) admit(conn net.Conn) error {
 	if b != nil {
 		b.joins.mu.Lock()
 		defer b.joins.mu.Unlock()
-		if b.joins.processes[pid] {
-			return nil
+		if began, ok := b.joins.processes[pid]; ok {
+			if now, err := registry.ProcessStart(pid); err == nil && began != "" && now == began {
+				return nil
+			}
+			return fmt.Errorf("process %d has the number of a program that the launcher started beside the agent, but another start, so it does not join it", pid)
 		}
 	}
 	return fmt.Errorf("process %d is no program that the launcher started beside the agent, so it does not join it", pid)
@@ -162,7 +188,7 @@ func (m *manager) startBeside(life context.Context, command shimwire.LauncherSta
 		m.logf("launcher: role %s: no other program can join this agent, and none starts beside it: this launcher has no --roles-dir, so the agent could open the socket and pass as a person", m.role)
 		return nil
 	}
-	b := &besidePrograms{m: m, life: life, joins: &joiners{processes: make(map[int]bool)}}
+	b := &besidePrograms{m: m, life: life, joins: &joiners{processes: make(map[int]string)}}
 	b.programs, b.end = context.WithCancel(context.WithoutCancel(life))
 	context.AfterFunc(life, func() { time.AfterFunc(agentEndBound-time.Second, b.end) })
 	stdout, stderr := m.roleOutput()

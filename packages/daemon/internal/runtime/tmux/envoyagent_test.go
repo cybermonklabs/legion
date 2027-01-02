@@ -2,6 +2,8 @@ package tmux
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -28,26 +30,34 @@ func TestAPaneWithItsOwnLoginRunsEnvoysProgramBesideItsAgent(t *testing.T) {
 		env[name] = value
 		return env
 	}
+	const omp, claude, codex = shimwire.AgentProgramOhMyPi, shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex
 	for _, tc := range []struct {
-		name    string
-		program string
-		role    claim.Role
-		env     map[string]string
-		hello   bool
-		want    []string
+		name                       string
+		program                    string
+		role                       claim.Role
+		env                        map[string]string
+		envoyProgram, envoyCommand bool
+		want                       []string
 	}{
-		{name: "Oh My Pi", program: shimwire.AgentProgramOhMyPi, role: claim.RoleImplementer, env: login, hello: true,
+		{name: "Oh My Pi", program: omp, role: claim.RoleImplementer, env: login, envoyProgram: true,
 			want: []string{"/opt/tools/envoy-agent", "-role", "c-1", "-title", "LEG-7 implementer"}},
-		{name: "Codex, the controller", program: shimwire.AgentProgramCodex, role: claim.RoleController, env: login, hello: true,
+		{name: "Codex, the controller", program: codex, role: claim.RoleController, env: login, envoyProgram: true,
 			want: []string{"/opt/tools/envoy-agent", "-role", "c-1", "-title", "LEG-7 controller", "-every-event"}},
-		{name: "a launcher that cannot run the program", program: shimwire.AgentProgramOhMyPi, role: claim.RoleImplementer, env: login},
-		{name: "Claude Code, whose plugin still takes the messages", program: shimwire.AgentProgramClaudeCode, role: claim.RoleImplementer, env: login, hello: true},
-		{name: "no registrar", program: shimwire.AgentProgramOhMyPi, role: claim.RoleImplementer, env: without(paneRegistrarVar), hello: true},
-		{name: "no login of the pane", program: shimwire.AgentProgramOhMyPi, role: claim.RoleImplementer, env: without(cipherclient.BrokerURLVar), hello: true},
-		{name: "a login of another kind", program: shimwire.AgentProgramOhMyPi, role: claim.RoleImplementer, env: with(cipherclient.IdentityVar, "gce"), hello: true},
-		{name: "a hub without the broker's login", program: shimwire.AgentProgramOhMyPi, role: claim.RoleImplementer, env: without("NATS_AUTH"), hello: true},
-		{name: "the native path", program: shimwire.AgentProgramOhMyPi, role: claim.RoleImplementer, env: with("ENVOY_NATIVE_NATS_URL", "nats://native.example:4222"), hello: true},
-		{name: "no hub", program: shimwire.AgentProgramOhMyPi, role: claim.RoleImplementer, env: without("ENVOY_NATS_URL"), hello: true},
+		{name: "Claude Code with the commands beside the program", program: claude, role: claim.RoleImplementer, env: login, envoyProgram: true, envoyCommand: true,
+			want: []string{"/opt/tools/envoy-agent", "-role", "c-1", "-title", "LEG-7 implementer"}},
+		{name: "Claude Code, the controller", program: claude, role: claim.RoleController, env: login, envoyProgram: true, envoyCommand: true,
+			want: []string{"/opt/tools/envoy-agent", "-role", "c-1", "-title", "LEG-7 controller", "-every-event"}},
+		{name: "Claude Code without the commands, whose plugin takes the messages", program: claude, role: claim.RoleImplementer, env: login, envoyProgram: true},
+		{name: "Claude Code without a login of the pane", program: claude, role: claim.RoleImplementer, env: without(cipherclient.BrokerURLVar), envoyProgram: true, envoyCommand: true},
+		{name: "Claude Code on the native path", program: claude, role: claim.RoleImplementer, env: with("ENVOY_NATIVE_NATS_URL", "nats://native.example:4222"), envoyProgram: true, envoyCommand: true},
+		{name: "a launcher that cannot run the program", program: omp, role: claim.RoleImplementer, env: login},
+		{name: "no registrar", program: omp, role: claim.RoleImplementer, env: without(paneRegistrarVar), envoyProgram: true, envoyCommand: true},
+		{name: "no login of the pane", program: omp, role: claim.RoleImplementer, env: without(cipherclient.BrokerURLVar), envoyProgram: true, envoyCommand: true},
+		{name: "a login of another kind", program: omp, role: claim.RoleImplementer, env: with(cipherclient.IdentityVar, "gce"), envoyProgram: true, envoyCommand: true},
+		{name: "a hub without the broker's login", program: omp, role: claim.RoleImplementer, env: without("NATS_AUTH"), envoyProgram: true, envoyCommand: true},
+		{name: "the native path", program: omp, role: claim.RoleImplementer, env: with("ENVOY_NATIVE_NATS_URL", "nats://native.example:4222"), envoyProgram: true, envoyCommand: true},
+		{name: "no hub", program: omp, role: claim.RoleImplementer, env: without("ENVOY_NATS_URL"), envoyProgram: true, envoyCommand: true},
+		{name: "no Envoy", program: omp, role: claim.RoleImplementer, env: without("ENVOY_URL"), envoyProgram: true, envoyCommand: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -62,7 +72,7 @@ func TestAPaneWithItsOwnLoginRunsEnvoysProgramBesideItsAgent(t *testing.T) {
 			order := paneOrder{start: shimwire.LauncherStart{Env: []string{"XDG_STATE_HOME=/state"},
 				Agent: &shimwire.LauncherAgentOrder{Program: tc.program}}}
 			order.envoyAgent = r.envoyAgent(spec, pairs)
-			command := order.command(tc.hello)
+			command := order.command(tc.envoyProgram, tc.envoyCommand)
 			if tc.want == nil {
 				if len(command.Agent.Beside) != 0 || shimwire.EnvValue(command.Env, "ENVOY_INBOUND") != "" {
 					t.Errorf("the start runs %q beside the agent with %q, want neither the program nor ENVOY_INBOUND", command.Agent.Beside, command.Env)
@@ -79,5 +89,43 @@ func TestAPaneWithItsOwnLoginRunsEnvoysProgramBesideItsAgent(t *testing.T) {
 				t.Error("the order of the pane changed, which a second start would then carry twice")
 			}
 		})
+	}
+}
+
+func TestAClaudeCodePaneWithEnvoysProgramHasNoPluginOfEnvoys(t *testing.T) {
+	t.Parallel()
+	state := t.TempDir()
+	prompt := filepath.Join(state, "role.md")
+	if err := os.WriteFile(prompt, []byte("Do the work."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := testSpec()
+	spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
+	plugin := filepath.Join(state, "claude-envoy")
+	launcher := claudeLauncher{launch: ClaudeLaunch{Binary: "/bin/true", PluginDir: plugin, Bun: "/bin/true", Adapter: []string{"/bin/true"}, SkillInstaller: "/bin/true"}}
+	start, err := launcher.agentRun(spec, Host{StateDir: state}, paneRun{promptFile: prompt, workDir: state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := paneOrder{start: start, envoyAgent: []string{"/opt/tools/envoy-agent", "-role", string(spec.Claim)}}
+	servers := func(agent *shimwire.LauncherAgentOrder) []string {
+		var names []string
+		for _, server := range agent.ToolServers {
+			names = append(names, server.Name)
+		}
+		return names
+	}
+	beside := order.command(true, true).Agent
+	if len(beside.PluginDirs) != 0 || len(beside.ToolServers) != 0 || len(beside.Beside) != 1 {
+		t.Errorf("Claude Code beside Envoy's program gets the plugins %q and the tool servers %q, and runs %q beside it; want no plugin, no tool server and the program",
+			beside.PluginDirs, servers(beside), beside.Beside)
+	}
+	own := order.command(true, false).Agent
+	if !slices.Equal(own.PluginDirs, []string{plugin}) || !slices.Equal(servers(own), []string{ClaudeMCPServer}) || len(own.Beside) != 0 {
+		t.Errorf("Claude Code without the commands gets the plugins %q and the tool servers %q, and runs %q beside it; want its plugin %s and the tool server %s alone",
+			own.PluginDirs, servers(own), own.Beside, plugin, ClaudeMCPServer)
+	}
+	if !slices.Equal(order.start.Agent.PluginDirs, []string{plugin}) || len(order.start.Agent.ToolServers) != 1 {
+		t.Error("the order of the pane lost its plugin, which a later start without the program then lacks")
 	}
 }

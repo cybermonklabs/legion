@@ -1686,17 +1686,28 @@ Oh My Pi must say that it keeps the launcher's message IDs. An older one does no
 Oh My Pi keeps the conversation in the session database (`session_store`), as it does without `acp_roles`, so a new pod goes on with it, and so does a role whose conversation began before you set `acp_roles`.
 Under tmux, without a session database, Oh My Pi keeps the conversation in its files in the home of the panes' user, and the role goes on with the one that it had in the worker shim.
 Under tmux, the agent and its launcher present the token of `dispatch_token_file` to Dispatch, so the daemon refuses `acp_roles` without that file.
-Under tmux, the launcher of an Oh My Pi or Codex role runs Envoy's own program (`envoy-agent`) beside the agent, as a pod's launcher does, where three things hold:
-the pane has its agent's own login at the secrets broker (`AGENT_SECRETS_MACHINE_IDENTITY=pane` with a registrar),
-the panes' environment sets `NATS_AUTH: broker` and no `ENVOY_NATIVE_NATS_URL`,
-and an executable `envoy-agent` stands beside the `legion` binary that runs the launcher.
-Then `envoy-agent` registers the agent's session, holds its role, delivers its messages, also those sent while the daemon is down, and serves its live view in Dispatch; the agent's own Envoy plugin gets `ENVOY_INBOUND=off`.
+Under tmux, the launcher of an Oh My Pi, Claude Code or Codex role runs Envoy's own program (`envoy-agent`) beside the agent, as a pod's launcher does, where all of these hold:
+
+- The pane has its agent's own login at the secrets broker: the panes' environment sets `AGENT_SECRETS_URL`, the broker's address, and the pane gets `AGENT_SECRETS_MACHINE_IDENTITY=pane` with a registrar (`AGENT_SECRETS_PANE_REGISTRAR`).
+
+- The panes' environment sets `ENVOY_URL`, Envoy's address, `ENVOY_NATS_URL`, the hub's address, and `NATS_AUTH: broker`, and it sets no `ENVOY_NATIVE_NATS_URL`.
+
+- An executable `envoy-agent` stands beside the `legion` binary that runs the launcher.
+
+- For Claude Code, the commands `envoy` and `dispatch` stand beside it too.
+
+Then `envoy-agent` registers the agent's session, holds its role, delivers its messages, also those sent while the daemon is down, and serves its live view in Dispatch.
+Oh My Pi's Envoy plugin gets `ENVOY_INBOUND=off`.
+Claude Code gets no plugin of Envoy's (`claude-envoy`): no plugin directory and no `legion` tool server, as in a pod.
+It sends with the commands `envoy` and `dispatch`, and the launcher adds their directory at the end of the agent's `PATH` where `PATH` does not hold it.
+Its skills for Dispatch and Envoy then come from the role files that `activate-role` installs, as in a pod, so take the role files from the worker image of the same release.
 Where one of them is missing, the plugin takes the messages as before, and the launcher's log says why when the program is not beside `legion`.
 The release archive holds neither `envoy-agent` nor the `envoy` command that its messages tell the agent to answer with: put both beside `legion`, from the worker image (`/opt/legion/bin/`) of the same release or from `go build` in `packages/envoy` (`./cmd/envoy-agent` and `./cmd/envoy`).
-A Claude Code role in a pane keeps its plugin for now, because that plugin also takes messages.
+For Claude Code, put `dispatch` beside them too, from the same image or from `./cmd/dispatch` there.
 The program joins the agent on a socket in the launcher's own private directory.
 The agent runs as the same user as its launcher, so no directory hides that socket from it, and whatever joins it can act for any person.
-So the launcher lets join only a process that it started itself beside the agent: it asks the kernel for the process of each connection (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS) and closes any other at once, the agent's own included.
+So the launcher lets join only a process that it started itself beside the agent: it asks the kernel for the process of each connection (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS), compares the start of that process with the start it saw when it started the program, and closes any other connection at once, the agent's own included.
+The launcher logs a refused connection at most once a minute, with the number refused since its last line.
 That check has one limit: a process of the same user can still trace or replace `envoy-agent`, as it can each process of the launcher's.
 A pod removes that with the roles' own user and namespaces; a pane has neither.
 When the daemon stops the role, Oh My Pi gets up to 12 seconds, and never more than `worker_stop_timeout_seconds`, to save what it has not saved yet.

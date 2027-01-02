@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -459,4 +460,66 @@ func TestInAPaneOnlyTheProgramBesideTheAgentJoinsIt(t *testing.T) {
 	}
 	end()
 	<-active.runEnded
+}
+
+func TestAProcessThatGotTheNumberOfAProgramBesideTheAgentDoesNotJoin(t *testing.T) {
+	t.Parallel()
+	listener, err := net.Listen("unix", filepath.Join(shortTempDir(t), "c.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	self := os.Getpid()
+	began, err := registry.ProcessStart(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, recorded string
+		joins          bool
+	}{
+		{name: "the program that the launcher started", recorded: began, joins: true},
+		{name: "a later process that the kernel gave the number of the program", recorded: began + "0"},
+		{name: "a program whose start the launcher could not read", recorded: ""},
+	} {
+		b := &besidePrograms{joins: &joiners{processes: map[int]string{self: tc.recorded}}}
+		client, err := net.Dial("unix", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := b.admit(conn)
+		_, _ = conn.Close(), client.Close()
+		if (refused == nil) != tc.joins {
+			t.Errorf("%s: the launcher answers %v, want that it joins: %t", tc.name, refused, tc.joins)
+		}
+	}
+}
+
+func TestInAPaneTheAgentFindsTheCommandsBesideEnvoysProgram(t *testing.T) {
+	t.Parallel()
+	m := &manager{cfg: Config{PaneDispatch: noPaneLogin, EnvoyProgram: "/opt/tools/envoy-agent"}, private: "/private"}
+	beside := shimwire.LauncherStart{Agent: &shimwire.LauncherAgentOrder{Beside: [][]string{{"/opt/tools/envoy-agent"}}}}
+	for _, tc := range []struct {
+		name    string
+		path    []string
+		command shimwire.LauncherStart
+		want    string
+	}{
+		{name: "a PATH without the directory", path: []string{"PATH=/usr/bin:/bin"}, command: beside, want: "/usr/bin:/bin:/opt/tools"},
+		{name: "a PATH that has it already", path: []string{"PATH=/opt/tools/:/usr/bin"}, command: beside, want: "/opt/tools/:/usr/bin"},
+		{name: "no PATH", command: beside, want: "/opt/tools"},
+		{name: "no program beside the agent", path: []string{"PATH=/usr/bin"}, command: shimwire.LauncherStart{Agent: &shimwire.LauncherAgentOrder{}}, want: "/usr/bin"},
+	} {
+		env := m.paneBesideEnvironment(append([]string{"HOME=/home/a"}, tc.path...), tc.command)
+		if got := shimwire.EnvValue(env, "PATH"); got != tc.want {
+			t.Errorf("%s: the agent's PATH is %q, want %q", tc.name, got, tc.want)
+		}
+		if n := len(slices.DeleteFunc(slices.Clone(env), func(entry string) bool { return !strings.HasPrefix(entry, "PATH=") })); n > 1 {
+			t.Errorf("%s: the agent's environment has %d lines of PATH: %q", tc.name, n, env)
+		}
+	}
 }

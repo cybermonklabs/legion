@@ -18,7 +18,7 @@ type paneOrder struct {
 }
 
 func (r *Runtime) envoyAgent(spec runtime.SpawnSpec, pairs []string) []string {
-	if spec.AgentProgram != shimwire.AgentProgramOhMyPi && spec.AgentProgram != shimwire.AgentProgramCodex {
+	if !launcher.TakesEnvoyProgram(spec.AgentProgram, true, true) {
 		return nil
 	}
 	env := maps.Clone(r.paneEnvironment())
@@ -41,13 +41,16 @@ func (r *Runtime) envoyAgent(spec runtime.SpawnSpec, pairs []string) []string {
 	return launcher.EnvoyAgentCommand(filepath.Join(filepath.Dir(r.legion), launcher.EnvoyProgramFile), spec.Claim, spec.Issue, spec.Role)
 }
 
-func (o paneOrder) command(envoyProgram bool) shimwire.LauncherStart {
+func (o paneOrder) command(envoyProgram, envoyCommand bool) shimwire.LauncherStart {
 	command := o.start
-	if o.envoyAgent == nil || !envoyProgram || command.Agent == nil {
+	if o.envoyAgent == nil || command.Agent == nil || !launcher.TakesEnvoyProgram(command.Agent.Program, envoyProgram, envoyCommand) {
 		return command
 	}
 	agent := *command.Agent
 	agent.Beside = append(slices.Clip(agent.Beside), o.envoyAgent)
+	if agent.Program == shimwire.AgentProgramClaudeCode {
+		agent.PluginDirs, agent.ToolServers = nil, nil
+	}
 	command.Agent, command.Env = &agent, append(slices.Clip(command.Env), "ENVOY_INBOUND=off")
 	return command
 }

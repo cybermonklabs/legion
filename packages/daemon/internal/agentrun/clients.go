@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"log/slog"
 	"net"
+	"sync"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
@@ -17,13 +19,20 @@ func (nobody) Accept() (net.Conn, error) { return nil, net.ErrClosed }
 func (nobody) Close() error              { return nil }
 func (nobody) Addr() net.Addr            { return nil }
 
+const refusalsQuiet = time.Minute
+
 type admitting struct {
 	net.Listener
 	admit func(net.Conn) error
 	log   *slog.Logger
+	now   func() time.Time
+
+	mu      sync.Mutex
+	refused int
+	said    time.Time
 }
 
-func (l admitting) Accept() (net.Conn, error) {
+func (l *admitting) Accept() (net.Conn, error) {
 	for {
 		conn, err := l.Listener.Accept()
 		if err != nil {
@@ -34,8 +43,20 @@ func (l admitting) Accept() (net.Conn, error) {
 			return conn, nil
 		}
 		_ = conn.Close()
-		l.log.Warn("the socket for the agent's clients refused a connection", "error", refused)
+		l.sayRefused(refused)
 	}
+}
+
+func (l *admitting) sayRefused(refused error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.refused++
+	now := l.now()
+	if !l.said.IsZero() && now.Sub(l.said) < refusalsQuiet {
+		return
+	}
+	l.log.Warn("the socket for the agent's clients refused connections", "refused", l.refused, "error", refused)
+	l.refused, l.said = 0, now
 }
 
 type asked struct{ *runner }

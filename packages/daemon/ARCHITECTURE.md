@@ -43,6 +43,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The daemon orders it, and turns the receiving of the plugin inside the agent off, only when the role has its own login at Envoy, its environment names no server of Envoy's native path, and the launcher's hello says `envoyProgram`.
   Otherwise the plugin of Oh My Pi or Claude Code receives: exactly one of the two does, so that no message is lost or comes twice.
   For Claude Code the hello must also say `envoyCommand`: the image has the commands `envoy` and `dispatch`, with which the agent then sends.
+  In a tmux pane they stand beside `legion`, and the launcher adds their directory at the end of the agent's `PATH`.
   Such a start gets no plugin of Envoy's (`claude-envoy`): no plugin directory and no `legion` tool server.
   The worker image puts the plugin's skills beside the skills of each role for Claude Code and Codex, because an agent without the plugin gets them from nowhere else.
   Codex has no plugin that receives, so the daemon refuses its start there, or waits for a pod of the newest worker image.
@@ -159,7 +160,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   An agent has the same user as the launcher, so the mode of the socket does not protect it: it is in the roles directory, over which each role's mount namespace has an empty file system.
   The controller's pod is built as the pod of one role, so this holds for the controller too.
   A launcher in a tmux pane has no such place: its agent runs as the launcher's own user.
-  Its socket is in the launcher's private directory, and it lets join only a process that the launcher started in `beside`, by the process that the kernel names for the connection (`SO_PEERCRED`, `LOCAL_PEERPID`); it closes any other.
+  Its socket is in the launcher's private directory, and it lets join only a process that the launcher started in `beside`, by the process that the kernel names for the connection (`SO_PEERCRED`, `LOCAL_PEERPID`) and the start of that process, which a later process with the same number does not have; it closes any other.
   Any other launcher without `--roles-dir` has no such place, so nobody can join its agent, and its log says so.
   The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, and start again when they end.
   After the end of the run they have up to 5 seconds to finish their work and exit, then the launcher kills them.

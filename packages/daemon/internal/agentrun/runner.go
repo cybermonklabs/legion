@@ -168,7 +168,7 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 			return err
 		}
 		if settings.Admit != nil {
-			clients = admitting{Listener: clients, admit: settings.Admit, log: settings.Log}
+			clients = &admitting{Listener: clients, admit: settings.Admit, log: settings.Log, now: now}
 		}
 	}
 	defer func() { _ = clients.Close() }()
