@@ -628,7 +628,7 @@ func copyIssues(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 	return nil
 }
 
-const taskProgressRule = "paragraph-task-markers-v2"
+const taskProgressRule = "paragraph-task-markers-v1"
 
 func (l *layout) writeTaskProgressRules(ctx context.Context, tx pgx.Tx) error {
 	written, err := tx.Exec(ctx, `
