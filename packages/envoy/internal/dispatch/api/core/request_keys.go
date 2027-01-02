@@ -381,7 +381,7 @@ func (s *Server) storePointOutside(ctx context.Context) error {
 	if !keyed || claim.Generation == "" {
 		return nil
 	}
-	tx, err := s.Begin(withKeyRecord(ctx))
+	tx, err := s.Begin(store.WithSystemWork(withKeyRecord(ctx)))
 	if err != nil {
 		return err
 	}
