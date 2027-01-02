@@ -36,7 +36,7 @@ func TestTheBestTextLeadsAmongNamesThatScoreAlikeOnTheOneKeywordList(t *testing.
 	theBestTextLeadsAmongNamesThatScoreAlike(t, oneList)
 }
 
-func theBestTextLeadsAmongNamesThatScoreAlike(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func theBestTextLeadsAmongNamesThatScoreAlike(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	handler, _, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	best := apitest.CreateInteractionIssue(t, handler, "RTIED", "Orrery 0", "Orrery orrery orrery: the orrery's gears, the orrery's case.")
@@ -82,8 +82,8 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, lists := range []searchkit.SearchKeywordListsForTest{kindLists, oneList} {
-			read, err := testserver.ReadBM25ForTest(ctx, tx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: c.q, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists}), time.Minute)
+		for _, lists := range []searchkit.SearchKeywordLists{kindLists, oneList} {
+			read, err := testserver.ReadBM25ForTest(ctx, tx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: c.q, Limit: searchkit.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists}), time.Minute)
 			if err != nil {
 				t.Fatalf("read %q: %v", c.q, err)
 			}
@@ -108,7 +108,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWordOnTheOneKeywordList(t *test
 	aTitleListReadsOnlyTheNamesThatHoldEveryWord(t, oneList)
 }
 
-func aTitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func aTitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := t.Context()
@@ -126,7 +126,7 @@ func aTitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T, lists searchkit.
 		q      string
 		titled int
 	}{{"orrery gears", 2}, {"orrery", contracts.SearchKindDepth}} {
-		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: c.q, Kinds: issues, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: c.q, Kinds: issues, Limit: searchkit.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
 		text, path := testserver.Bm25ReadOf(t, database, parameters)
 		read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 		titled := 0
@@ -176,7 +176,7 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 	}
 }
 
-func rankedTitleScansAlone(t testing.TB, read string, parameters searchkit.SearchParametersForTest, kinds ...string) string {
+func rankedTitleScansAlone(t testing.TB, read string, parameters searchkit.SearchParameters, kinds ...string) string {
 	t.Helper()
 	window := searchkit.SearchSinceForTest
 	if (*searchkit.SearchParametersUntilForTest(&parameters)) != nil {
@@ -194,7 +194,7 @@ func rankedTitleScansAlone(t testing.TB, read string, parameters searchkit.Searc
 	return read
 }
 
-func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path searchkit.SearchBM25PathForTest, parameters searchkit.SearchParametersForTest) searchkit.SearchBM25ReadForTest {
+func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path searchkit.SearchBM25PathForTest, parameters searchkit.SearchParameters) searchkit.SearchBM25ReadForTest {
 	t.Helper()
 	apitest.DrainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -202,7 +202,7 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatalf("read %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
@@ -230,7 +230,7 @@ func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filte
 	tb.Helper()
 	viewer := searchkit.SearchParamForTest(searchkit.SearchBM25ParamsViewerOfForTest(searchkit.SearchBM25ReadParamsForTest(searchkit.SearchSinceForTest)))
 	filter := searchkit.SearchBM25OwnerFilterForTest(searchkit.SearchOneProjectForTest, viewer)
-	if strings.HasSuffix(read, searchkit.SearchKeywordListReadOrderForTest) {
+	if strings.HasSuffix(read, searchkit.SearchKeywordListReadOrder) {
 		return keywordListReadReplacingOwnerFilters(tb, read, viewer, replace)
 	}
 	if !strings.Contains(read, filter) {
@@ -247,7 +247,7 @@ func keywordListReadReplacingOwnerFilters(tb testing.TB, read, viewer string, re
 	tb.Helper()
 	filters := []string{searchkit.SearchBM25OwnerFilterForTest(searchkit.SearchOneProjectForTest, viewer),
 		searchkit.SearchBM25OwnerFilterOfForTest(searchkit.SearchOneProjectForTest, viewer, "issue", "document")}
-	for _, kind := range searchkit.SearchIndexedKindsForTest {
+	for _, kind := range searchkit.SearchIndexedKinds {
 		filters = append(filters, searchkit.SearchBM25OwnerFilterOfForTest(searchkit.SearchOneProjectForTest, viewer, kind))
 	}
 	replaced := read

@@ -93,7 +93,7 @@ func TestRelatedRouteShowsAskStateAndLinkWithoutTheAnswer(t *testing.T) {
 	for _, trees := range []bool{false, true} {
 		response := relatedTreesRequest(t, handler, "XTRE", trees)
 		suggestions := apitest.DecodeBody[*displaymodel.Suggestions](t, response)
-		if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest {
+		if suggestions.Search != searchkit.RelatedMeaningAndKeywords {
 			t.Fatalf("trees=%t: want meaning and keywords to run both legs, got %s", trees, suggestions.Search)
 		}
 		if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {

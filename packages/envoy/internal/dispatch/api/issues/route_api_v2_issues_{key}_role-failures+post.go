@@ -25,7 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"whole number from 1; and at the time the daemon saw the failure, an RFC 3339 time that Dispatch keeps in UTC. "+
 			"Only the issue's project's daemon records: the actor must be session legion-daemon:<PROJECT> of the issue's "+
 			"project, on a credential that acts for no person, or on the daemon's own broker token, which holds "+
-			"legion-status and proves that session; any other actor is 403 STEP_WRITER, and a broker token of another "+
+			"legion-status and proves that session; any other actor is 403 STEP_WRITER, or 403 ACTOR_SESSION_MISMATCH "+
+			"where the token proves another session, and a broker token of another "+
 			"project is 403 PROJECT_SCOPE. A record appends one issue event, issue.role_failed, whose payload is the "+
 			"failure with the issue's key, as the daemon's actor and at the time of the write; GET "+
 			"/api/v2/issues/{key}/events serves it with the issue's other events. The event is quiet and notifies "+

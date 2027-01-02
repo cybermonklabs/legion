@@ -8,7 +8,16 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Badge, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
+import {
+  Badge,
+  Field,
+  Input,
+  Kbd,
+  Listbox,
+  ListboxGroup,
+  ListboxRow,
+  useListboxRows,
+} from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -24,13 +33,13 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
+import { signedInLogin } from "../../api/query-client";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   searchHitBg,
   searchHitText,
@@ -41,6 +50,7 @@ import {
   backdrop50,
   borderDefault,
   card,
+  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -61,7 +71,6 @@ import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
 import type { KeymapAction } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
-import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
 import { NEW_ISSUE_GROUP_ID, NewIssueSaid, useNewIssueOffer } from "./NewIssueOffer";
@@ -86,7 +95,6 @@ import {
   searchResultProse,
   searchResultTitle,
   snippetCut,
-  stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
 import { useTieredSearch } from "./useTieredSearch";
@@ -457,10 +465,7 @@ function PaletteDialog({
   openedAt: Opening;
 }): ReactNode {
   const [query, setQuery] = useState(early.text);
-  const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
-    hits: "",
-    id: null,
-  });
+  const [markedIn, setMarkedIn] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -614,15 +619,19 @@ function PaletteDialog({
     ...footSections.flatMap((section) => section.options.map((option) => option.row)),
   ];
   const listedQuery = showHits ? asked : "";
-  const chosen = rows.findIndex((row) => row.id === active.id);
-  const reranked = listedQuery !== "" && listedQuery === active.hits;
-  const activeIndex = chosen === -1 && !reranked && rows.length > footRows ? 0 : chosen;
+  const reranked = listedQuery !== "" && listedQuery === markedIn;
+  const list = useListboxRows({
+    marksFirst: !reranked && rows.length > footRows,
+    onPick: () => {
+      if (activeRow !== undefined) selectRow(activeRow);
+    },
+    rows: rows.map((row) => row.id),
+  });
+  const activeIndex = rows.findIndex((row) => row.id === list.active);
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
-  const highlightedQuery = !answerCard || shownId !== null || reranked ? listedQuery : "";
-  if (shownId !== active.id || highlightedQuery !== active.hits) {
-    setActive({ hits: highlightedQuery, id: shownId });
-  }
+  const shownIn = !answerCard || shownId !== null || reranked ? listedQuery : "";
+  if (shownIn !== markedIn) setMarkedIn(shownIn);
   useLayoutEffect(() => {
     if (shownId === null) {
       return;
@@ -681,30 +690,13 @@ function PaletteDialog({
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (inputMethodKey(event)) {
-      return;
-    }
+    if (list.keys(event, { within: walkable })) return;
     if (event.key === "Escape" && stopAnswer.current?.()) {
       event.preventDefault();
       event.stopPropagation();
       return;
     }
-    if (scope.handleKey(event)) {
-      event.preventDefault();
-    } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && walkable > 0) {
-      event.preventDefault();
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      const next =
-        activeIndex === -1
-          ? delta === 1
-            ? 0
-            : walkable - 1
-          : stepActive(activeIndex, delta, walkable);
-      setActive({ hits: listedQuery, id: rows[next]?.id ?? null });
-    } else if (event.key === "Enter" && activeRow !== undefined) {
-      event.preventDefault();
-      selectRow(activeRow);
-    }
+    if (scope.handleKey(event)) event.preventDefault();
   };
 
   return (
@@ -717,12 +709,14 @@ function PaletteDialog({
         <div
           aria-label="Search"
           aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
+          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl in-data-dialog-foot:max-h-[calc(100%-var(--dialog-foot))] [--search-field-height:--spacing(16)] in-data-dialog-foot:scroll-pt-(--search-field-height) in-data-dialog-foot:overflow-y-auto xl:max-w-2xl xl:rounded-lg xl:in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] ${card} ${borderDefault}`}
           ref={dialog.containerRef}
           role="dialog"
         >
           {scope.header}
-          <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
+          <div
+            className={`shrink-0 border-b p-3 in-data-dialog-foot:sticky in-data-dialog-foot:top-0 in-data-dialog-foot:z-(--layer-page-bar) ${surfaceBg} ${borderDefault}`}
+          >
             <ControlRow
               chips={narrowings.map(({ label, name }) => ({
                 key: name,
@@ -739,7 +733,8 @@ function PaletteDialog({
                 maxLength: null,
                 onChange: (value) => {
                   setQuery(value);
-                  setActive({ hits: "", id: null });
+                  setMarkedIn("");
+                  list.setActive(undefined);
                 },
                 onKeyDown: handleKeyDown,
                 placeholder: "Search Dispatch",
