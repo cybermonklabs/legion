@@ -565,6 +565,31 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "composed_review_verdict_test",
+    size = "small",
+    timeout = "short",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestComposedReviewVerdictSettlesOnceAndIsAttestedByTheOwningDaemon"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 60,
+    env = _DAEMON_TEST_ENV,
+    images = [],
+    services = ["postgres_dispatch"],
+    shared = True,
+    tools = [
+        "bun",
+        "git",
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
 go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
