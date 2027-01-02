@@ -90,7 +90,7 @@ func UnsentReports(directory string, loginMade time.Time) (unsent []launcherwire
 			return nil, fmt.Errorf("read the saved request %s: %w", key, err)
 		}
 		request, _ := launcherwire.DecodeSavedRequest(data)
-		if report, is := request.(launcherwire.SavedReport); is && !report.SavedAt.Before(loginMade) {
+		if report, is := request.(launcherwire.SavedReport); is {
 			report.Key = key
 			unsent = append(unsent, report)
 		}
