@@ -64,6 +64,7 @@ go_test(
         "slots_test.go",
         "suite_test.go",
         "suspend_test.go",
+        "unanswered_reports_test.go",
     ],
     check = ":actors_cases_check",  # keep
     embed = [":actors"],
