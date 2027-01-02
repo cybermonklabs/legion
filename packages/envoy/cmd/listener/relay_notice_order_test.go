@@ -265,13 +265,15 @@ func (r noticeOrderRig) noticeThenWholeAfterARestart(t *testing.T, holder string
 // A message its notice's done settled, and then sent again whole by a restart at the ack floor,
 // which an earlier message the session leaves unanswered holds below it: with that message
 // unconfirmed and a pull request waiting (leavePullWaiting), the restart makes the consumer again,
-// and the server delivers the acknowledged message again too. The copy is framed after
-// the settlement, and the client, which deleted the notice's entry at that done and finds nothing
-// in the notice to match the message by, hands it to its host as a new delivery: its first answer
-// counts the receipt the relay has not counted for the message, after a hand-over since the
-// restart's recreation of the consumer raised the relay's boundary past the message, its done the
-// completion and the owed role receipt, and the notice's refusal stays counted once. The earlier
-// message's copy after the restart counts its own receipt after a hand-over and its completion.
+// and the server delivers the acknowledged message again too. The notice's done is first taken out
+// of the delivery ledger, as the ledger lets it go once it is older than its delivered window, so
+// that the copy reaches the session. The copy is framed after the settlement, and the client, which
+// deleted the notice's entry at that done and finds nothing in the notice to match the message by,
+// hands it to its host as a new delivery: its first answer counts the receipt the relay has not
+// counted for the message, after a hand-over since the restart's recreation of the consumer raised
+// the relay's boundary past the message, its done the completion and the owed role receipt, and the
+// notice's refusal stays counted once. The earlier message's copy after the restart counts its own
+// receipt after a hand-over and its completion.
 //   - The notice was the message's first copy: the copy after the restart counts the receipt.
 //     Controls: a copy framed after its notice settled the message counts nothing (the message's
 //     record not kept at the notice's done); a reopened message's role receipt dropped, with its
@@ -303,6 +305,7 @@ func TestACopySentAfterItsNoticeSettledTheMessageIsANewDelivery(t *testing.T) {
 			r.session.reply(first, bus.RelayReplyReceived)
 			r.session.reply(first, bus.RelayReplyDone)
 			awaitAckState(t, r.consumers, row.holder, 1, earlierSeq-1)
+			forgetAnswers(t, r.relayRig, row.holder, first)
 			leavePullWaiting(t, r.harness.client.Conn, row.holder)
 			r.subscribe(t, consumerRegistration(row.holder, "epoch-2"))
 			again := requireEventuallyDelivered(t, r.session, earlier, listenerWaitBound(t))
