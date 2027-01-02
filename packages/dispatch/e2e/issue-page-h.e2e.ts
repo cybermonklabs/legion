@@ -9,6 +9,7 @@ import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
+import { PHONE_GROUP_LIST_PAGE } from "../web/src/features/issue-page/group-list-page";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PROPERTY_GROUP_NAMES } from "../web/src/features/issue-page/page-structure";
 import {
@@ -20,7 +21,7 @@ import {
   STATE_LINES,
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
-import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
+import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { UPDATED_LABEL } from "../web/src/features/issue-page/sidebar/AboutGroup";
 import { PROPERTY_GROUPS } from "../web/src/features/issue-page/sidebar/property-folds";
 import {
@@ -665,11 +666,14 @@ test("every property with a value is visible in Details at every width @phone", 
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${one}/conversation`);
     await openDetails(page);
-    const oneLeft = showMoreName(ONE_PAST_PAGE - PAGE_SIZE);
+    const firstLeft = showMoreName(ONE_PAST_PAGE - PHONE_GROUP_LIST_PAGE);
     const blocking = detailsRow(page, PROPERTY_LABELS.blocks).getByRole("link");
-    await expect(blocking).toHaveCount(PAGE_SIZE);
-    await detailsRow(page, PROPERTY_LABELS.blocks).getByRole("button", { name: oneLeft }).click();
-    await expect(blocking).toHaveCount(ONE_PAST_PAGE);
+    await openWholeList(
+      detailsRow(page, PROPERTY_LABELS.blocks),
+      blocking,
+      ONE_PAST_PAGE,
+      "Blocks at 390 px"
+    );
     expect(
       await blocking.evaluateAll((links) =>
         links
@@ -692,16 +696,19 @@ test("every property with a value is visible in Details at every width @phone", 
     }
     const showMoreFiles = (await openFilesList(page))
       .locator("xpath=..")
-      .getByRole("button", { name: oneLeft });
+      .getByRole("button", { name: firstLeft });
     await expect
       .poll(() => showMoreFiles.evaluate((button) => (button as HTMLElement).innerText), {
         message: "Files and documents' Show more is drawn without the space before its count",
       })
-      .toBe(oneLeft);
+      .toBe(firstLeft);
     const documents = filesList(page).getByRole("link");
-    await expect(documents).toHaveCount(PAGE_SIZE);
-    await showMoreFiles.click();
-    await expect(documents).toHaveCount(ONE_PAST_PAGE);
+    await openWholeList(
+      filesList(page).locator("xpath=.."),
+      documents,
+      ONE_PAST_PAGE,
+      "Files and documents at 390 px"
+    );
     const firstDocument = (await getIssue(one)).artifacts?.[0];
     expect(firstDocument, `${one} holds no document`).toBeDefined();
     await expect(documents.first()).toHaveAttribute(

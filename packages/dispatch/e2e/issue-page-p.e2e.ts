@@ -352,12 +352,14 @@ test("the header shows issue properties and opens its controls @phone", async ({
           `Details' Review draws no ${action} at ${width} px`
         ).toBeVisible();
       }
-      await openWholeList(
-        detailsGroup(page, "labels"),
-        detailsLabels(page),
-        TWENTY_LABELS.length,
-        `Labels at ${width} px`
-      );
+      if (loaded) {
+        await openWholeList(
+          detailsGroup(page, "labels"),
+          detailsLabels(page),
+          TWENTY_LABELS.length,
+          `Labels at ${width} px`
+        );
+      }
       await expect(
         detailsLabels(page),
         `Details does not draw every label at ${width} px`
