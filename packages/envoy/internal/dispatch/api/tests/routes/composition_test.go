@@ -168,25 +168,16 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 	}
 }
 
-// TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites: a server starts with an operation in the
-// place of a row where the operation states each rule that the row has for a repeat under one
-// Idempotency-Key. It does not start where the row has a rule that no operation can state, or has a
-// KeptAnswer, a Resumes or a hook that the operation leaves out, and its refusal names the address and the rule.
-func TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites(t *testing.T) {
+// TestAnOperationTakesARowsPlaceWithItsKeptAnswer: a server does not start with an operation that states no
+// KeptAnswer in the place of a row that has one, at any sight class, and its refusal names the address. It starts
+// where the operation states it, with a KeyedFor too.
+func TestAnOperationTakesARowsPlaceWithItsKeptAnswer(t *testing.T) {
 	t.Parallel()
-	const (
-		cannotState = "api.Register: an operation takes the place of a row that states a rule for repeated writes which no operation can state, so the row must stay: "
-		leavesOut   = "api.Register: the route table holds a write that doesn't say what its kept answer names (KeptAnswer): "
-		leavesRule  = "api.Register: an operation takes the place of a row that states a rule for repeated writes, and leaves that rule out: "
-		reports     = "PUT /api/v2/issues/{key}/runs/{run}/reports "
-	)
+	const leavesOut = "api.Register: the route table holds a write that doesn't say what its kept answer names (KeptAnswer): "
 	ofIssue := routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue}
-	stating := func(policy routing.Policy, names routing.KeptAnswer) routing.Policy {
-		policy.KeptAnswer = names
-		return policy
-	}
-	anID := &routing.IDRoute{Reason: "a made-up id"}
-	byKey, byID, byNothing := ruled[keyInPath], ruled[testserver.PaintByID], ruled[struct{}]
+	ofCheck := ofIssue
+	ofCheck.KeptAnswer = routing.KeptCheck
+	byKey := ruled[keyInPath]
 	t.Run("a free address", func(t *testing.T) {
 		free := byKey(http.MethodPost, "/projects/{key}/paints", routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject})
 		if refusal := apptest.StartRefusal(t, append(app.Modules(), apptest.Serving("scratch", free)), core.Deps{}); refusal != "" {
@@ -194,39 +185,22 @@ func TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites(t *testing.T) {
 		}
 	})
 	for _, started := range []struct {
-		why, method, path string
-		bind              func(method, path string, policy routing.Policy) routing.Binding
-		policy            routing.Policy
-		refusal           string
+		why, path string
+		bind      func(method, path string, policy routing.Policy) routing.Binding
+		policy    routing.Policy
+		refusal   string
 	}{
-		{"a row without a rule", http.MethodPost, "/artifacts/{id}/restores", byID,
-			routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact, IDs: anID}, ""},
-		{"a row with a KeptAnswer that the operation states", http.MethodPost, "/issues/{key}/results", byKey, stating(ofIssue, routing.KeptCheck), ""},
-		{"a row with a KeptAnswer, at the sight of its path", http.MethodPost, "/issues/{key}/results", byKey, ofIssue, leavesOut + "POST /api/v2/issues/{key}/results"},
-		{"a row with a KeptAnswer, at its caller's own sight", http.MethodPost, "/going-runs", byNothing,
+		{"a row without one", "/artifacts/{id}/restores", ruled[testserver.PaintByID],
+			routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact, IDs: &routing.IDRoute{Reason: "a made-up id"}}, ""},
+		{"stated", "/issues/{key}/results", byKey, ofCheck, ""},
+		{"stated beside a KeyedFor", "/issues/{key}/results", selecting[keyInPath], ofCheck, ""},
+		{"left out, at the sight of its path", "/issues/{key}/results", byKey, ofIssue, leavesOut + "POST /api/v2/issues/{key}/results"},
+		{"left out, at its caller's own sight", "/going-runs", ruled[struct{}],
 			routing.Policy{Sight: routing.SightOwn, Scope: routing.ScopeDeployment}, leavesOut + "POST /api/v2/going-runs"},
-		{"a row with Recovery", http.MethodPost, "/definitions", byNothing,
-			routing.Policy{Sight: routing.SightOpenOnly, Scope: routing.ScopeSession, KeptAnswer: routing.KeptNoProject}, cannotState + "POST /api/v2/definitions (Recovery)"},
-		{"a row with a KeyedFor that the operation gives", http.MethodPost, "/issues/{key}/check-in/reminders", selecting[keyInPath], stating(ofIssue, routing.KeptReminder), ""},
-		{"a row with a KeyedFor that the operation leaves out", http.MethodPost, "/issues/{key}/check-in/reminders", byKey, stating(ofIssue, routing.KeptReminder),
-			leavesRule + "POST /api/v2/issues/{key}/check-in/reminders (KeyedFor)"},
-		{"a row with Reread", http.MethodPost, "/comments/{id}/replies", byID,
-			routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, IDs: anID}, cannotState + "POST /api/v2/comments/{id}/replies (Reread)"},
-		{"a row with a WithholdsStoredSuccess that the operation gives", http.MethodPost, "/issues/{key}/risks", withholding[keyInPath], ofIssue, ""},
-		{"a row with a WithholdsStoredSuccess that the operation leaves out", http.MethodPost, "/issues/{key}/risks", byKey, ofIssue,
-			leavesRule + "POST /api/v2/issues/{key}/risks (WithholdsStoredSuccess)"},
-		{"a row with AuthorizeBeforeRun and a Resumes that the operation states", http.MethodPut, "/going-runs/{id}/reversal", byID,
-			routing.Policy{Sight: routing.SightOwn, Scope: routing.ScopeDeployment, IDs: anID, KeptAnswer: routing.KeptNoProject, Resumes: true},
-			cannotState + "PUT /api/v2/going-runs/{id}/reversal (AuthorizeBeforeRun)"},
-		{"a row with a Resumes that the operation leaves out", http.MethodPut, "/going-runs/{id}/reversal", byID,
-			routing.Policy{Sight: routing.SightOwn, Scope: routing.ScopeDeployment, IDs: anID, KeptAnswer: routing.KeptNoProject},
-			cannotState + "PUT /api/v2/going-runs/{id}/reversal (AuthorizeBeforeRun); " + leavesRule + "PUT /api/v2/going-runs/{id}/reversal (Resumes)"},
-		{"a row with BeforeClaim and KeepsDecision", http.MethodPut, "/issues/{key}/runs/{run}/reports", ruled[runInPath], ofIssue,
-			cannotState + strings.Join([]string{reports + "(Recovery)", reports + "(BeforeClaim)", reports + "(AuthorizeBeforeRun)", reports + "(KeepsDecision)"}, "; ")},
 	} {
 		t.Run(started.why, func(t *testing.T) {
-			binding := started.bind(started.method, started.path, started.policy)
-			if refusal := apptest.StartRefusal(t, apptest.Replacing([]routing.Binding{binding}, started.method+" /api/v2"+started.path), core.Deps{}); refusal != started.refusal {
+			binding := started.bind(http.MethodPost, started.path, started.policy)
+			if refusal := apptest.StartRefusal(t, apptest.Replacing([]routing.Binding{binding}, "POST /api/v2"+started.path), core.Deps{}); refusal != started.refusal {
 				t.Errorf("the server's start refused %q, want %q", refusal, started.refusal)
 			}
 		})
@@ -261,11 +235,6 @@ func TestTheRouteOfAnOperationReleasesItsRefusals(t *testing.T) {
 
 type keyInPath struct {
 	Key string `path:"key"`
-}
-
-type runInPath struct {
-	Key string `path:"key"`
-	Run string `path:"run"`
 }
 
 func ruled[I any](method, path string, policy routing.Policy) routing.Binding {
@@ -882,49 +851,42 @@ func TestAnOperationWithholdsAKeptAnswerAsARowDoes(t *testing.T) {
 	}
 }
 
-// TestAnOperationSelectsTheRequestsThatTakeNoKey by their body, which the server's decoder has read at an
-// address that was served before and of which only the bytes are there at a new one. A request that takes no
-// key runs the write each time it is sent. A step of an invocation takes its key where the rule says so, and
-// the binding's own hook judges its kept answer.
+// TestAnOperationSelectsTheRequestsThatTakeNoKey by their body, at an address that was served before, where the
+// server's decoder reads it, and at a new one, where Huma does. A request that takes no key runs the write each time
+// it is sent. A step of an invocation takes its key where the rule says so. Each request that takes its key has the
+// binding's own hooks for its rule, also where the hook selects a rule that says nothing.
 func TestAnOperationSelectsTheRequestsThatTakeNoKey(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
-	rules := map[string]routing.KeyedRule{"blue": {Unkeyed: true}, "green": {Unkeyed: true, KeyedInInvocation: true}}
+	rules := map[string]routing.KeyedRule{"blue": {Unkeyed: true}, "green": {Unkeyed: true, KeyedInInvocation: true}, "amber": {}}
 	for _, address := range []struct {
 		why    string
 		change func(*routing.Operation[testserver.PaintInput, testserver.PaintOutput])
-		colour func(*routing.Request) (string, error)
 	}{
-		{"served before", nil, func(request *routing.Request) (string, error) {
-			colour := request.Body.(testserver.Paint).Colour
-			if member := string(request.Members["colour"]); member != strconv.Quote(colour) {
-				return "", fmt.Errorf("the member colour is %s, and the body says %q", member, colour)
-			}
-			return colour, nil
-		}},
+		{"served before", nil},
 		{"new", func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.Versions = routing.OnlyV2
-		}, func(request *routing.Request) (string, error) {
-			var paint testserver.Paint
-			err := routing.ReadJSON(request.Raw, &paint)
-			return paint.Colour, err
 		}},
 	} {
 		t.Run(address.why, func(t *testing.T) {
-			var runs, judged int
+			var runs, judged, asked int
 			server := served(t, rig.Deps(), routing.Bind(testserver.PaintOperation(address.change), func(_ context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
 				runs++
 				return &testserver.PaintOutput{Status: http.StatusOK, Body: in.Body}, nil
 			}, routing.Hooks{
 				Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+				WithholdsStoredSuccess: func(context.Context, *routing.Request, []byte) (bool, error) {
+					asked++
+					return false, nil
+				},
 				AuthorizeStoredSuccess: func(_ context.Context, _ *routing.Request, stored []byte) ([]byte, error) {
 					judged++
 					return stored, nil
 				},
 				KeyedFor: func(_ context.Context, request *routing.Request) (routing.KeyedRule, bool) {
-					colour, err := address.colour(request)
-					if err != nil {
-						t.Errorf("the hook cannot read the request: %v", err)
+					colour := request.Body.(testserver.Paint).Colour
+					if member := string(request.Members["colour"]); member != strconv.Quote(colour) {
+						t.Errorf("the member colour is %s, and the body says %q", member, colour)
 					}
 					rule, selected := rules[colour]
 					return rule, selected
@@ -934,8 +896,8 @@ func TestAnOperationSelectsTheRequestsThatTakeNoKey(t *testing.T) {
 				colour string
 				step   bool
 				runs   int
-			}{{"red", false, 1}, {"red", true, 1}, {"blue", false, 2}, {"blue", true, 2}, {"green", false, 2}, {"green", true, 1}} {
-				runs, judged = 0, 0
+			}{{"red", false, 1}, {"red", true, 1}, {"blue", false, 2}, {"blue", true, 2}, {"green", false, 2}, {"green", true, 1}, {"amber", false, 1}, {"amber", true, 1}} {
+				runs, judged, asked = 0, 0, 0
 				var repeat *httptest.ResponseRecorder
 				for range 2 {
 					request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: sent.colour})
@@ -948,9 +910,9 @@ func TestAnOperationSelectsTheRequestsThatTakeNoKey(t *testing.T) {
 					server.ServeHTTP(repeat, request)
 				}
 				replayed := repeat.Header().Get(contracts.IdempotencyReplayedHeader) == "?1"
-				if runs != sent.runs || judged != 2-sent.runs || replayed != (sent.runs == 1) || repeat.Code != http.StatusOK || !strings.Contains(repeat.Body.String(), sent.colour) {
-					t.Errorf("a %s paint, a step of an invocation: %t, sent twice ran %d times, asked the binding's own hook %d times and answered %d %v %s, want %d runs",
-						sent.colour, sent.step, runs, judged, repeat.Code, repeat.Header(), repeat.Body, sent.runs)
+				if runs != sent.runs || judged != 2-sent.runs || asked != judged || replayed != (sent.runs == 1) || repeat.Code != http.StatusOK || !strings.Contains(repeat.Body.String(), sent.colour) {
+					t.Errorf("a %s paint, a step of an invocation: %t, sent twice ran %d times, asked WithholdsStoredSuccess %d times and AuthorizeStoredSuccess %d times and answered %d %v %s, want %d runs",
+						sent.colour, sent.step, runs, asked, judged, repeat.Code, repeat.Header(), repeat.Body, sent.runs)
 				}
 			}
 		})

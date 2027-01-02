@@ -30,9 +30,9 @@ func TestAGoingRunReachesTheOperationsOfAModule(t *testing.T) {
 		seen, hidden, refusal string
 	}{
 		{
-			method: http.MethodPut, path: "/issues/{key}/claim", body: `{"colour":"red"}`,
+			method: http.MethodPatch, path: "/issues/{key}", body: `{"colour":"red"}`,
 			policy: routing.Policy{Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue},
-			seen:   "/api/v2/issues/SEEN-1/claim", hidden: "/api/v2/issues/HIDDEN-1/claim", refusal: "ISSUE_NOT_FOUND",
+			seen:   "/api/v2/issues/SEEN-1", hidden: "/api/v2/issues/HIDDEN-1", refusal: "ISSUE_NOT_FOUND",
 		},
 		{
 			method: http.MethodGet, path: "/projects/{key}/architecture",

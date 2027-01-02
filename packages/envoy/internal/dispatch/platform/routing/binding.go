@@ -159,16 +159,18 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
 //
-// WithholdsStoredSuccess gets the same body before that, and says whether it names something that the caller
-// cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
-// write does not run again. An error refuses the request. The server keeps no 4xx answer of an operation with this
-// hook under the key, since a refusal can name the same thing, so a repeat of a refused write runs again.
+// WithholdsStoredSuccess gets the stored body before AuthorizeStoredSuccess does, and says whether it names something
+// that the caller cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
+// write does not run again. An error refuses the request: one of package api or of the store, since any other, a ready
+// *Problem too, is answered as a 500. The server keeps no 4xx answer of an operation with this hook under the key,
+// since a refusal can name the same thing, so a repeat of a refused write runs again.
 //
 // KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
-// without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, the other hooks are
-// the rule. At an address that the server's decoder reads (ReadByDecoder), the hook finds the body in request.Body
-// and request.Members. At one that Huma reads (ReadByHuma), only request.Raw is there, for ReadJSON. A body that it
-// cannot read there selects nothing, since Huma refuses the request next.
+// without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, or the rule is not
+// Unkeyed, the other hooks are the rule. The hook finds the body in request.Body and its members in request.Members,
+// whether the server's decoder reads the address (ReadByDecoder) or Huma does (ReadByHuma). A sensitive body is not
+// there: where Huma reads it, the hook has request.Raw alone, for ReadJSON, and a body that it cannot read selects
+// nothing, since Huma refuses the request next.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
