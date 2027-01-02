@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -11,9 +13,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -138,6 +143,144 @@ func TestLaunchTicketIsReservedOnceAndConsumedOnce(t *testing.T) {
 		if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, tc.launcher, reaperForker()); err != nil || granted {
 			t.Fatalf("%s got a second fork right: %v, %v", tc.name, granted, err)
 		}
+	}
+}
+
+// settledScans answers how many sequential scans of relation the database has counted, once no
+// other client is connected to it: a backend flushes its counts when it exits.
+func settledScans(t *testing.T, dsn, relation string) int64 {
+	t.Helper()
+	ctx := testwait.Context(t)
+	raw, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := pg.Wrap(raw)
+	defer probe.Close()
+	read := func(sql string, into any, args ...any) {
+		t.Helper()
+		if err := probe.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Read(sql, args...)).Scan(into)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for {
+		var others int
+		read(`select count(*) from pg_stat_activity where datname = current_database()
+			and backend_type = 'client backend' and pid <> pg_backend_pid()`, &others)
+		if others == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%d other clients stayed connected: %v", others, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	var scans int64
+	read(`select coalesce(seq_scan, 0) from pg_stat_user_tables where relid = $1::regclass`, &scans, relation)
+	return scans
+}
+
+// Each launch check reads the rights of one session: a call's reservation looks for the call's
+// other attempts, an inside consume for its generation's handoff, and every close settles the
+// incarnation's rights. A read that no index serves scans the rights of every session, so each
+// launch costs more as the log grows. With sequential scans disabled, a read scans only when no
+// index can serve it.
+func TestLaunchChecksReadRightsThroughAnIndex(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.Database(t, "legion_sessionlog")
+	setup, _ := openLogAt(t, dsn, time.Minute)
+	setup.Close()
+	before := settledScans(t, dsn, "public.launch_tickets")
+	noScans, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := noScans.Query()
+	query.Set("enable_seqscan", "off")
+	noScans.RawQuery = query.Encode()
+	l, err := Open(ctx, noScans.String(), Config{Lease: time.Minute, Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	sid, start := registeredToolWorkspace(t, l, "indexed-exec")
+	reporter := reporterOf(t, start)
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch,
+		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}),
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+			Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor}))
+	req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
+		t.Fatalf("reserve the call: %v", err)
+	}
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, reaperForker()); err != nil || !granted {
+		t.Fatalf("consume the call's right: %v, %v; want the grant", granted, err)
+	}
+	if _, err := l.OpenLaunchTickets(ctx, sid, reporter.ExecutorID, reporter.Incarnation); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	if scans := settledScans(t, dsn, "public.launch_tickets") - before; scans != 0 {
+		t.Errorf("the launch checks scanned launch_tickets %d times; want every read served by an index", scans)
+	}
+}
+
+// agentsession_blocked runs before every launch, tool start and model reply. A root session has no
+// ancestor, so the check reads the session by key and scans nothing, however many sessions the
+// log holds. The probe keeps one backend, which planned the check while the log was small, as a
+// long-lived pool connection does.
+func TestBlockedReadsARootSessionByKey(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	cfg := l.pool.Config()
+	cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = 1, 0, 0
+	raw, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := pg.Wrap(raw)
+	t.Cleanup(probe.Close)
+	root, err := l.Create(ctx, testOwner, SessionSpec{Agent: "implementer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(calls int) int64 {
+		t.Helper()
+		var scans int64
+		err := probe.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			for range calls {
+				var blocked bool
+				if err := tx.QueryRow(ctx, pg.Read(`select public.agentsession_blocked($1)`, root)).Scan(&blocked); err != nil {
+					return err
+				}
+				if blocked {
+					return errors.New("the root session reads as blocked")
+				}
+			}
+			return tx.QueryRow(ctx, pg.Read(`select coalesce(seq_scan, 0) from pg_stat_xact_user_tables
+				where relid = 'public.sessions'::regclass`)).Scan(&scans)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return scans
+	}
+	check(8)
+	const others = 300
+	for range others {
+		if _, err := l.Create(ctx, testOwner, SessionSpec{Agent: "implementer"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scans := check(3); scans != 0 {
+		t.Errorf("three checks of a root session among %d others scanned sessions %d times; want reads by key only", others, scans)
 	}
 }
 
