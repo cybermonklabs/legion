@@ -631,6 +631,7 @@ cc_library(
     name = "sqlite",
     srcs = ["sqlite3.c"],
     hdrs = ["sqlite3.h"],
+    alwayslink = True,
     copts = ["-O1"],
     includes = ["."],
     linkopts = ["-ldl", "-lpthread", "-lm"],

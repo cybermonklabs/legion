@@ -48,11 +48,31 @@ cc_binary(
 )
 
 cc_binary(
-    name = "cgcow_drop_page.so",
+    name = "cgcow_drop_block.so",
     testonly = True,
     srcs = EXTENSION_SOURCES,
     copts = EXTENSION_COPTS,
-    defines = ["CGCOW_FAULT_DROP_PAGE"],
+    defines = ["CGCOW_FAULT_DROP_BLOCK"],
+    linkshared = True,
+    target_compatible_with = LINUX,
+)
+
+cc_binary(
+    name = "cgcow_skip_map_sync.so",
+    testonly = True,
+    srcs = EXTENSION_SOURCES,
+    copts = EXTENSION_COPTS,
+    defines = ["CGCOW_FAULT_SKIP_MAP_SYNC", "CGCOW_TEST_HOOKS"],
+    linkshared = True,
+    target_compatible_with = LINUX,
+)
+
+cc_binary(
+    name = "cgcow_copy_base.so",
+    testonly = True,
+    srcs = EXTENSION_SOURCES,
+    copts = EXTENSION_COPTS,
+    defines = ["CGCOW_FAULT_COPY_BASE"],
     linkshared = True,
     target_compatible_with = LINUX,
 )
@@ -61,6 +81,15 @@ cc_binary(
     name = "fuzz",
     testonly = True,
     srcs = ["test/fuzz.c"],
+    target_compatible_with = LINUX,
+    deps = ["@codegraph_sqlite_amalgamation//:sqlite"],
+)
+
+cc_binary(
+    name = "libsqlite3.so.0",
+    testonly = True,
+    linkopts = ["-Wl,-soname,libsqlite3.so.0"],
+    linkshared = True,
     target_compatible_with = LINUX,
     deps = ["@codegraph_sqlite_amalgamation//:sqlite"],
 )
@@ -74,16 +103,27 @@ harness_test(
         "$(rootpath :cgcow.so)",
         "$(rootpath :cgcow_hooks.so)",
         "$(rootpath :cgcow_write_base.so)",
-        "$(rootpath :cgcow_drop_page.so)",
+        "$(rootpath :cgcow_drop_block.so)",
         "$(rootpath :fuzz)",
+        "$(rootpath :cgcow_skip_map_sync.so)",
+        "$(rootpath :cgcow_copy_base.so)",
+        "$(rootpath :libsqlite3.so.0)",
+        "$(rlocationpath @codegraph_cli_checkout//:install.tar)",
     ],
     data = [
         "test/crash.py",
+        "test/faults.py",
+        "test/shadow_replay.py",
+        "test/smoke.cjs",
         ":cgcow.so",
-        ":cgcow_drop_page.so",
+        ":cgcow_copy_base.so",
+        ":cgcow_drop_block.so",
         ":cgcow_hooks.so",
+        ":cgcow_skip_map_sync.so",
         ":cgcow_write_base.so",
         ":fuzz",
+        ":libsqlite3.so.0",
+        "@codegraph_cli_checkout//:install.tar",
     ],
     tags = ["block-network"],
     target_compatible_with = LINUX,

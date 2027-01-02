@@ -21,6 +21,7 @@
 # under the build lock, then the read. Every other command, and every command in a checkout it does not list, runs as
 # before; so does every command on an image without codegraph-base.
 # codegraph_build_lock_test.py runs this very file with a stub CLI and a stub codegraph-base beside it.
+# When the image includes the cgcow preload, Node loads the shared-page SQLite layer on every command.
 self=$0
 while [ -L "$self" ]; do
 	target=$(readlink -- "$self")
@@ -30,6 +31,7 @@ while [ -L "$self" ]; do
 	esac
 done
 libexec=$(cd -- "$(dirname -- "$self")/../libexec" && pwd) || exit 127
+# Load cgcow before any caller-supplied preload that could open the index.
 if [ -f "$libexec/cgcow/preload.cjs" ]; then export NODE_OPTIONS="--require=\"$libexec/cgcow/preload.cjs\"${NODE_OPTIONS:+ $NODE_OPTIONS}"; fi
 # flags ARG reads ARG as commander reads it for install: it sets init for the init flag, and value when the next
 # argument is the value of an option.

@@ -28,6 +28,7 @@ static _Atomic(const sqlite3_api_routines *) sqlite3_api;
 
 #define POINTER_MAGIC "CGCOW-POINTER-1\n"
 #define CONTAINER_MAGIC "CGCOW-CONTAINER1"
+#define CONTAINER_VERSION 2
 #define CONTAINER_SUFFIX ".cgcow-"
 #define SQLITE_MAGIC "SQLite format 3"
 #define ID_LEN 32
@@ -37,7 +38,7 @@ static _Atomic(const sqlite3_api_routines *) sqlite3_api;
 #define DATA_OFFSET ((BLOCK + BITMAP_BYTES + 65535) & ~65535)
 #define MAX_SIZE ((uint64_t)BITMAP_BYTES * 8 * BLOCK)
 
-/* Version 1 uses little-endian fields at fixed offsets, with zeroed padding. */
+/* The container header uses little-endian fields at fixed offsets. */
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error cgcow containers require a little-endian host
 #endif
@@ -52,6 +53,8 @@ typedef struct {
     uint8_t reserved[6];
     uint64_t created;
     char base_path[3840];
+    uint64_t base_dev, base_ino;
+    int64_t base_mtime_sec, base_mtime_nsec;
 } Header;
 
 _Static_assert(sizeof(Header) <= BLOCK, "container header must fit in one block");
@@ -68,6 +71,10 @@ struct MappingFd {
     ino_t ino;
     int readonly_fd, writable_fd;
     unsigned refs;
+#ifdef CGCOW_FAULT_SKIP_MAP_SYNC
+    Header *private_header;
+    atomic_bool map_dirty;
+#endif
 };
 
 typedef enum { MAIN, WAL, JOURNAL } FileKind;
@@ -83,6 +90,8 @@ typedef struct {
     uint8_t allocated_bitmap[BITMAP_BYTES / BLOCK / 8];
     bool readonly;
     char *mirror;
+    int mirror_fd;
+    time_t pointer_progress_second;
 #ifdef CGCOW_TEST_HOOKS
     char *checkpoint_wal;
 #endif
@@ -94,6 +103,10 @@ static sqlite3_mutex *vfs_mutex;
 static MappingFd *mapping_fds;
 
 static void reap_retired(const char *path);
+static void reap_orphans(const char *path);
+static size_t generation_prefix(const char *container);
+static bool has_pointer(const char *container, char *pointer, size_t capacity);
+static const char *base_reference(const Header *h, const char *container, char resolved[PATH_MAX]);
 
 static uint64_t blocks_for(uint64_t size) {
     return (size + BLOCK - 1) / BLOCK;
@@ -243,6 +256,21 @@ static bool base_hashes(int fd, uint64_t size, unsigned char first[32], unsigned
     return true;
 }
 
+static bool base_sealed(int fd, const char *path) {
+    unsigned char versions[2];
+    if (pread_all(fd, versions, sizeof(versions), 18) != sizeof(versions) ||
+        versions[0] != 1 || versions[1] != 1) return false;
+    const char *const suffixes[] = { "-wal", "-journal" };
+    for (size_t i = 0; i < sizeof(suffixes) / sizeof(*suffixes); i++) {
+        char sidecar[PATH_MAX];
+        struct stat st;
+        int n = snprintf(sidecar, sizeof(sidecar), "%s%s", path, suffixes[i]);
+        if (n < 0 || (size_t)n >= sizeof(sidecar) || lstat(sidecar, &st) == 0 || errno != ENOENT)
+            return false;
+    }
+    return true;
+}
+
 #ifdef CGCOW_TEST_HOOKS
 static bool hit_hook(const char *kind) {
     static _Atomic unsigned seen;
@@ -309,13 +337,23 @@ static MappingFd *acquire_mapping(const char *path, bool readonly, int *fd) {
     return ref;
 }
 
-static bool release_mapping(MappingFd *ref) {
+static bool release_mapping(MappingFd *ref, int *close_rc) {
+    (void)close_rc;
     sqlite3_mutex_enter(vfs_mutex);
     bool last = --ref->refs == 0;
     if (last) {
         MappingFd **link = &mapping_fds;
         while (*link != ref) link = &(*link)->next;
         *link = ref->next;
+#ifdef CGCOW_FAULT_SKIP_MAP_SYNC
+        if (ref->private_header) {
+            if (atomic_load(&ref->map_dirty) &&
+                (pwrite_all(ref->writable_fd, ref->private_header, BLOCK + BITMAP_BYTES, 0) ||
+                 fdatasync(ref->writable_fd)) && *close_rc == SQLITE_OK)
+                *close_rc = SQLITE_IOERR_WRITE;
+            munmap(ref->private_header, DATA_OFFSET);
+        }
+#endif
         if (ref->readonly_fd >= 0) close(ref->readonly_fd);
         if (ref->writable_fd >= 0) close(ref->writable_fd);
         sqlite3_free(ref);
@@ -326,10 +364,13 @@ static bool release_mapping(MappingFd *ref) {
 
 static int wrapped_close(sqlite3_file *file) {
     CowFile *f = (CowFile *)file;
+#ifndef CGCOW_FAULT_SKIP_MAP_SYNC
     if (f->header) munmap(f->header, DATA_OFFSET);
+#endif
     if (f->base_fd >= 0) close(f->base_fd);
     int rc = f->real->pMethods->xClose(f->real);
-    if (f->mapping && release_mapping(f->mapping)) reap_retired(f->path);
+    if (f->mapping && release_mapping(f->mapping, &rc)) reap_retired(f->path);
+    if (f->mirror_fd >= 0) close(f->mirror_fd);
     sqlite3_free(f->mirror);
 #ifdef CGCOW_TEST_HOOKS
     sqlite3_free(f->checkpoint_wal);
@@ -378,11 +419,13 @@ static int write_block(CowFile *f, uint64_t block, const unsigned char *buf) {
         kill_here("slot-write");
     }
 #endif
-#ifdef CGCOW_FAULT_DROP_PAGE
-    static _Atomic bool dropped;
-    /* Leave one changed page at its old contents and still report success. */
-    if (block > 0 && block < load_size(&f->header->base_limit) && !atomic_exchange(&dropped, true))
-        return SQLITE_OK;
+#ifdef CGCOW_FAULT_DROP_BLOCK
+    const char *option = getenv("CGCOW_FAULT_BLOCK");
+    if (option && *option >= '0' && *option <= '9') {
+        char *end;
+        unsigned long long target = strtoull(option, &end, 10);
+        if (!*end && target == block) return SQLITE_OK;
+    }
 #endif
     int rc = allocate_bitmap_page(f, block);
     if (rc != SQLITE_OK) return rc;
@@ -392,7 +435,10 @@ static int write_block(CowFile *f, uint64_t block, const unsigned char *buf) {
     __atomic_fetch_or(&bitmap(f->header)[block / 8], (uint8_t)(1u << (block % 8)), __ATOMIC_RELEASE);
 #ifdef CGCOW_FAULT_WRITE_BASE
     if (block * BLOCK < f->header->base_size) {
-        int fd = open(f->header->base_path, O_WRONLY | O_CLOEXEC);
+        char resolved[PATH_MAX];
+        const char *base = base_reference(f->header, f->path, resolved);
+        if (!base) return SQLITE_IOERR_WRITE;
+        int fd = open(base, O_WRONLY | O_CLOEXEC);
         if (fd < 0) return SQLITE_IOERR_WRITE;
         int err = pwrite_all(fd, buf, BLOCK, (off_t)(block * BLOCK)) || fdatasync(fd);
         close(fd);
@@ -438,12 +484,28 @@ static int extend_gap(CowFile *f, uint64_t size, uint64_t first_block) {
     return SQLITE_OK;
 }
 
+/* CodeGraph watches the pointer and the WAL mirror. A checkpoint can write
+ * many main-file pages while leaving both of their sizes untouched. */
+static void touch_pointer_progress(CowFile *f) {
+    time_t now = time(NULL);
+    if (now == f->pointer_progress_second) return;
+    f->pointer_progress_second = now;
+    char pointer[PATH_MAX];
+    if (has_pointer(f->path, pointer, sizeof(pointer))) {
+        const struct timespec times[2] = {{ .tv_nsec = UTIME_OMIT }, { .tv_nsec = UTIME_NOW }};
+        utimensat(AT_FDCWD, pointer, times, AT_SYMLINK_NOFOLLOW);
+    }
+}
+
 static int main_write(sqlite3_file *file, const void *buffer, int count, sqlite3_int64 offset) {
     CowFile *f = (CowFile *)file;
     if (f->readonly) return SQLITE_READONLY;
     if (offset < 0 || count < 0) return SQLITE_IOERR_WRITE;
     if ((uint64_t)offset + (uint64_t)count > MAX_SIZE) return SQLITE_FULL;
     if (!count) return SQLITE_OK;
+#ifdef CGCOW_FAULT_SKIP_MAP_SYNC
+    atomic_store(&f->mapping->map_dirty, true);
+#endif
 #ifdef CGCOW_TEST_HOOKS
     bool checkpoint = access(f->checkpoint_wal, F_OK) == 0;
     hook(checkpoint ? "checkpoint" : "rollback-main");
@@ -471,6 +533,7 @@ static int main_write(sqlite3_file *file, const void *buffer, int count, sqlite3
         count -= n;
     }
     if (pos > old_size) store_size(&f->header->logical_size, pos);
+    touch_pointer_progress(f);
 #ifdef CGCOW_TEST_HOOKS
     hook(checkpoint ? "checkpoint" : "rollback-main");
 #endif
@@ -482,6 +545,9 @@ static int main_truncate(sqlite3_file *file, sqlite3_int64 length) {
     if (f->readonly) return SQLITE_READONLY;
     if (length < 0) return SQLITE_IOERR_TRUNCATE;
     if ((uint64_t)length > MAX_SIZE) return SQLITE_FULL;
+#ifdef CGCOW_FAULT_SKIP_MAP_SYNC
+    atomic_store(&f->mapping->map_dirty, true);
+#endif
     uint64_t size = (uint64_t)length;
     uint64_t old_size = load_size(&f->header->logical_size);
     uint64_t end = blocks_for(size);
@@ -569,6 +635,14 @@ static int file_control(sqlite3_file *file, int op, void *arg) {
         case SQLITE_FCNTL_VFSNAME:
             *(char **)arg = sqlite3_mprintf("cgcow");
             return *(char **)arg ? SQLITE_OK : SQLITE_NOMEM;
+        case SQLITE_FCNTL_HAS_MOVED: {
+            int rc = f->real->pMethods->xFileControl(f->real, op, arg);
+            int *moved = arg;
+            char pointer[PATH_MAX];
+            if (rc == SQLITE_OK && !*moved && generation_prefix(f->path))
+                *moved = !has_pointer(f->path, pointer, sizeof(pointer));
+            return rc;
+        }
         }
     }
     return f->real->pMethods->xFileControl(f->real, op, arg);
@@ -582,7 +656,7 @@ static int sector_size(sqlite3_file *file) {
 static int device_characteristics(sqlite3_file *file) {
     CowFile *f = (CowFile *)file;
     /* A logical write changes a slot and its metadata, including on atomic-write media. */
-    return f->kind == MAIN ? 0 : f->real->pMethods->xDeviceCharacteristics(f->real);
+    return f->kind == MAIN ? SQLITE_IOCAP_SUBPAGE_READ : f->real->pMethods->xDeviceCharacteristics(f->real);
 }
 
 static int wrapped_sync(sqlite3_file *file, int flags) {
@@ -667,7 +741,8 @@ static int full_pathname(sqlite3_vfs *vfs, const char *name, int n, char *out) {
     char container[PATH_MAX];
     switch (read_marker(out, container, sizeof(container))) {
     case UNREADABLE_FILE:
-        return refuse("cannot inspect database", out);
+        if (generation_prefix(out)) return refuse("cannot inspect database", out);
+        break;
     case BAD_POINTER:
         return refuse("invalid pointer", out);
     case POINTER_FILE:
@@ -700,17 +775,23 @@ static bool has_pointer(const char *container, char *pointer, size_t capacity) {
     return read_marker(pointer, target, sizeof(target)) == POINTER_FILE && !strcmp(container, target);
 }
 
+static const char *base_reference(const Header *h, const char *container, char resolved[PATH_MAX]) {
+    if (!h->base_is_link) return h->base_path;
+    int n = snprintf(resolved, PATH_MAX, "%s.base", container);
+    return n >= 0 && n < PATH_MAX ? resolved : NULL;
+}
+
 static bool header_valid(const Header *h, const char *path) {
     uint64_t limit = load_size(&h->base_limit);
     uint64_t size = load_size(&h->logical_size);
     const char *base = filename(path);
     size_t n = strlen(base);
-    return !memcmp(h->magic, CONTAINER_MAGIC, 16) && h->version == 1 &&
+    return !memcmp(h->magic, CONTAINER_MAGIC, 16) && h->version == CONTAINER_VERSION &&
            h->block_size == BLOCK && h->bitmap_offset == BLOCK &&
            h->bitmap_bytes == BITMAP_BYTES && h->data_offset == DATA_OFFSET &&
            size <= MAX_SIZE && h->base_size >= sizeof(SQLITE_MAGIC) && h->base_size <= MAX_SIZE &&
            limit <= blocks_for(h->base_size) &&
-           h->base_path[0] == '/' && memchr(h->base_path, 0, sizeof(h->base_path)) &&
+           (h->base_is_link || (h->base_path[0] == '/' && memchr(h->base_path, 0, sizeof(h->base_path)))) &&
            h->base_is_link <= 1 && id_valid(h->id) &&
            (n < NAME_SUFFIX_LEN ||
             memcmp(base + n - NAME_SUFFIX_LEN, CONTAINER_SUFFIX, sizeof(CONTAINER_SUFFIX) - 1) ||
@@ -726,13 +807,28 @@ static const char *open_main(CowFile *f, const char *path) {
         f->real->pMethods->xFileControl(f->real, SQLITE_FCNTL_HAS_MOVED, &moved) != SQLITE_OK || moved ||
         opened.st_size < DATA_OFFSET || (uint64_t)(opened.st_size - DATA_OFFSET) > MAX_SIZE)
         return "invalid, missing or replaced container";
+#ifdef CGCOW_FAULT_SKIP_MAP_SYNC
+    sqlite3_mutex_enter(vfs_mutex);
+    void *region = f->mapping->private_header;
+    if (!region) {
+        region = mmap(NULL, DATA_OFFSET, PROT_READ | PROT_WRITE, MAP_PRIVATE, f->mapping_fd, 0);
+        if (region != MAP_FAILED) f->mapping->private_header = region;
+    }
+    sqlite3_mutex_leave(vfs_mutex);
+#else
     int prot = PROT_READ | (f->readonly ? 0 : PROT_WRITE);
     void *region = mmap(NULL, DATA_OFFSET, prot, MAP_SHARED, f->mapping_fd, 0);
+#endif
     if (region == MAP_FAILED) return "cannot map container";
     f->header = region;
+    if (!memcmp(f->header->magic, CONTAINER_MAGIC, 16) && f->header->version != CONTAINER_VERSION)
+        return "unsupported container version; reattach the base";
     if (!header_valid(f->header, path)) return "invalid container header";
     struct stat st;
-    f->base_fd = open(f->header->base_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    char resolved[PATH_MAX];
+    const char *base = base_reference(f->header, path, resolved);
+    if (!base) return "base path too long";
+    f->base_fd = open(base, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (f->base_fd < 0) return "base missing or unreadable";
     if (fstat(f->base_fd, &st) || !S_ISREG(st.st_mode) ||
         (uint64_t)st.st_size != f->header->base_size) return "base size changed";
@@ -740,6 +836,9 @@ static const char *open_main(CowFile *f, const char *path) {
     if (!base_hashes(f->base_fd, f->header->base_size, first, last) ||
         memcmp(first, f->header->first_hash, 32) || memcmp(last, f->header->last_hash, 32))
         return "base hash changed";
+    if ((uint64_t)st.st_dev != f->header->base_dev || (uint64_t)st.st_ino != f->header->base_ino ||
+        st.st_mtim.tv_sec != f->header->base_mtime_sec || st.st_mtim.tv_nsec != f->header->base_mtime_nsec)
+        return "base identity or modification time changed";
 #ifdef CGCOW_TEST_HOOKS
     f->checkpoint_wal = sqlite3_mprintf("%s-wal", path);
     if (!f->checkpoint_wal) return "cannot allocate checkpoint hook path";
@@ -753,25 +852,30 @@ static int mirror_size(CowFile *f, bool wrote) {
     int rc = f->real->pMethods->xFileSize(f->real, &size);
     if (rc != SQLITE_OK) return rc;
     struct stat st;
-    time_t now = time(NULL);
-    if (lstat(f->mirror, &st) == 0) {
-        if (!S_ISREG(st.st_mode) || st.st_nlink != 1) return SQLITE_IOERR_WRITE;
-        if (st.st_size == size && (!wrote || st.st_mtim.tv_sec == now)) return SQLITE_OK;
+    if (f->mirror_fd >= 0) {
+        if (fstat(f->mirror_fd, &st)) return SQLITE_IOERR_WRITE;
+        if (st.st_nlink == 0) {
+            close(f->mirror_fd);
+            f->mirror_fd = -1;
+        }
     }
-    char retired[PATH_MAX];
-    size_t path_len = strlen(f->path);
-    if (path_len >= 4 && path_len - 4 + sizeof(".retired") <= sizeof(retired)) {
-        memcpy(retired, f->path, path_len - 4);
-        strcpy(retired + path_len - 4, ".retired");
-        if (lstat(retired, &st) == 0) return SQLITE_OK;
+    if (f->mirror_fd < 0) {
+        char retired[PATH_MAX];
+        size_t path_len = strlen(f->path);
+        if (path_len >= 4 && path_len - 4 + sizeof(".retired") <= sizeof(retired)) {
+            memcpy(retired, f->path, path_len - 4);
+            strcpy(retired + path_len - 4, ".retired");
+            if (lstat(retired, &st) == 0) return SQLITE_OK;
+        }
+        f->mirror_fd = open(f->mirror, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+        if (f->mirror_fd < 0 || fstat(f->mirror_fd, &st)) return SQLITE_IOERR_WRITE;
     }
-    int fd = open(f->mirror, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
-    if (fd < 0) return SQLITE_IOERR_WRITE;
-    int err = fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1;
-    if (!err && st.st_size != size) err = ftruncate(fd, (off_t)size);
-    else if (!err && wrote && st.st_mtim.tv_sec != now) err = futimens(fd, NULL);
-    close(fd);
-    return err ? SQLITE_IOERR_WRITE : SQLITE_OK;
+    if (!S_ISREG(st.st_mode) || st.st_nlink != 1) return SQLITE_IOERR_WRITE;
+    if (st.st_size != size)
+        return ftruncate(f->mirror_fd, (off_t)size) ? SQLITE_IOERR_WRITE : SQLITE_OK;
+    if (wrote && st.st_mtim.tv_sec != time(NULL))
+        return futimens(f->mirror_fd, NULL) ? SQLITE_IOERR_WRITE : SQLITE_OK;
+    return SQLITE_OK;
 }
 
 static int sidecar_read(sqlite3_file *file, void *buf, int count, sqlite3_int64 offset) {
@@ -779,15 +883,119 @@ static int sidecar_read(sqlite3_file *file, void *buf, int count, sqlite3_int64 
     return real->pMethods->xRead(real, buf, count, offset);
 }
 
+#ifdef CGCOW_TEST_HOOKS
+enum { WAL_HEADER = 32, WAL_FRAME_HEADER = 24, WAL_MAX_PAGE = 65536 };
+
+static uint32_t wal_be32(const unsigned char *data) {
+    return (uint32_t)data[0] << 24 | (uint32_t)data[1] << 16 |
+           (uint32_t)data[2] << 8 | data[3];
+}
+
+static void wal_checksum(const unsigned char *data, int size, bool big, uint32_t *s1, uint32_t *s2) {
+    for (int i = 0; i < size; i += 8) {
+        uint32_t a = wal_be32(data + i);
+        uint32_t b = wal_be32(data + i + 4);
+        *s1 += (big ? a : __builtin_bswap32(a)) + *s2;
+        *s2 += (big ? b : __builtin_bswap32(b)) + *s1;
+    }
+}
+
+/* Shadow records use a big-endian 32-bit frame index followed by raw WAL bytes.
+ * Index 0 denotes the 32-byte WAL header. Index N >= 1 denotes the 24-byte
+ * frame header (page number, commit size, salts, checksums) and its page.
+ * One log belongs to a single cow database and follows its SQLite writer lock. */
+static int shadow_append(const char *path, const unsigned char *record, size_t size, bool commit) {
+    int fd = open(path, O_APPEND | O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return SQLITE_IOERR_WRITE;
+    ssize_t written;
+    do {
+        written = write(fd, record, size);
+    } while (written < 0 && errno == EINTR);
+    int rc = written == (ssize_t)size ? SQLITE_OK : SQLITE_IOERR_WRITE;
+    if (rc == SQLITE_OK && commit && fsync(fd)) rc = SQLITE_IOERR_FSYNC;
+    if (close(fd) && rc == SQLITE_OK) rc = SQLITE_IOERR_CLOSE;
+    return rc;
+}
+
+static int shadow_frame(sqlite3_file *real, const char *log, const unsigned char *header,
+                        uint32_t index, int page_size, bool header_only) {
+    unsigned char record[4 + WAL_FRAME_HEADER + WAL_MAX_PAGE];
+    unsigned char *frame = record + 4;
+    int size = WAL_FRAME_HEADER + page_size;
+    sqlite3_int64 start = WAL_HEADER + (sqlite3_int64)(index - 1) * size;
+    int rc = real->pMethods->xRead(real, frame, size, start);
+    if (rc == SQLITE_IOERR_SHORT_READ && header_only) return SQLITE_OK;
+    if (rc != SQLITE_OK) return rc;
+    if (memcmp(frame + 8, header + 16, 8)) return SQLITE_OK;
+
+    unsigned char prev[8];
+    sqlite3_int64 checksum_offset = index == 1 ? 24 : start - size + 16;
+    rc = real->pMethods->xRead(real, prev, sizeof(prev), checksum_offset);
+    if (rc != SQLITE_OK) return rc;
+    uint32_t s1 = wal_be32(prev), s2 = wal_be32(prev + 4);
+    bool big = (header[3] & 1) != 0;
+    wal_checksum(frame, 8, big, &s1, &s2);
+    wal_checksum(frame + WAL_FRAME_HEADER, page_size, big, &s1, &s2);
+    if (s1 != wal_be32(frame + 16) || s2 != wal_be32(frame + 20)) return SQLITE_OK;
+    record[0] = (unsigned char)(index >> 24);
+    record[1] = (unsigned char)(index >> 16);
+    record[2] = (unsigned char)(index >> 8);
+    record[3] = (unsigned char)index;
+    return shadow_append(log, record, 4 + size, wal_be32(frame + 4) != 0);
+}
+
+static int shadow_write(sqlite3_file *real, const char *log, sqlite3_int64 offset, int count) {
+    unsigned char record[4 + WAL_HEADER] = {0};
+    unsigned char *header = record + 4;
+    sqlite3_int64 end = offset + count;
+    if (!count || end < WAL_HEADER) return SQLITE_OK;
+    int rc = real->pMethods->xRead(real, header, WAL_HEADER, 0);
+    if (rc != SQLITE_OK) return rc;
+    uint32_t page_size = wal_be32(header + 8);
+    if ((wal_be32(header) & ~1u) != 0x377f0682 ||
+        page_size < 512 || page_size > WAL_MAX_PAGE || (page_size & (page_size - 1)))
+        return SQLITE_IOERR_WRITE;
+    if (offset == 0) {
+        rc = shadow_append(log, record, sizeof(record), false);
+        if (rc != SQLITE_OK) return rc;
+    }
+
+    int size = WAL_FRAME_HEADER + (int)page_size;
+    sqlite3_int64 start = offset > WAL_HEADER ? offset - WAL_HEADER : 0;
+    sqlite3_int64 first = start / size + 1;
+    sqlite3_int64 last = (end - WAL_HEADER) / size;
+    if (first > UINT32_MAX || last > UINT32_MAX) return SQLITE_IOERR_WRITE;
+    /* SQLite rewrites only the frame headers after overwriting spilled pages.
+     * Checksum verification distinguishes completed frames from a new header
+     * that happens to sit in front of stale page bytes at a reused offset. */
+    if (first > last && (end - WAL_HEADER) % size == WAL_FRAME_HEADER)
+        return shadow_frame(real, log, header, (uint32_t)first, (int)page_size, true);
+    for (sqlite3_int64 i = first; i <= last; ++i) {
+        rc = shadow_frame(real, log, header, (uint32_t)i, (int)page_size, false);
+        if (rc != SQLITE_OK) return rc;
+    }
+    return SQLITE_OK;
+}
+#endif
+
 static int sidecar_write(sqlite3_file *file, const void *buf, int count, sqlite3_int64 offset) {
     CowFile *f = (CowFile *)file;
     int rc = f->real->pMethods->xWrite(f->real, buf, count, offset);
+#ifdef CGCOW_TEST_HOOKS
+    if (rc == SQLITE_OK && f->kind == WAL) {
+        const char *log = getenv("CGCOW_SHADOW_LOG");
+        if (log && *log) rc = shadow_write(f->real, log, offset, count);
+    }
+#endif
     return rc == SQLITE_OK ? mirror_size(f, true) : rc;
 }
 
 static int sidecar_truncate(sqlite3_file *file, sqlite3_int64 length) {
     CowFile *f = (CowFile *)file;
     int rc = f->real->pMethods->xTruncate(f->real, length);
+#ifdef CGCOW_TEST_HOOKS
+    if (rc == SQLITE_OK && f->kind == WAL && length == 0) hook("wal-truncate");
+#endif
     return rc == SQLITE_OK ? mirror_size(f, false) : rc;
 }
 
@@ -812,11 +1020,11 @@ static int cow_open(sqlite3_vfs *vfs, const char *path, sqlite3_file *file, int 
     if (path && (flags & SQLITE_OPEN_MAIN_DB)) {
         char mapped[PATH_MAX];
         Marker marker = read_marker(path, mapped, sizeof(mapped));
-        if (marker == UNREADABLE_FILE) return refuse("cannot inspect database", path);
         if (marker == POINTER_FILE || marker == BAD_POINTER)
             return refuse("invalid or unmapped pointer", path);
         if (marker != CONTAINER_FILE) {
             if (generation_prefix(path)) return refuse("invalid or missing container", path);
+            if (marker == PLAIN_FILE && (flags & SQLITE_OPEN_READWRITE)) reap_orphans(path);
             goto plain;
         }
         kind = MAIN;
@@ -842,7 +1050,9 @@ static int cow_open(sqlite3_vfs *vfs, const char *path, sqlite3_file *file, int 
     }
 
     CowFile *f = (CowFile *)file;
-    *f = (CowFile){ .real = (sqlite3_file *)(f + 1), .kind = kind, .base_fd = -1, .path = path };
+    *f = (CowFile){
+        .real = (sqlite3_file *)(f + 1), .kind = kind, .base_fd = -1, .mirror_fd = -1, .path = path,
+    };
     int opened_flags = flags;
     int rc = unix_vfs->xOpen(unix_vfs, path, f->real, flags, &opened_flags);
     if (rc != SQLITE_OK) {
@@ -905,12 +1115,12 @@ static void json_string(sqlite3_str *str, const char *text) {
     sqlite3_str_appendchar(str, 1, '"');
 }
 
-static sqlite3_str *cow_json(const char *container, const Header *h) {
+static sqlite3_str *cow_json(const char *container, const Header *h, const char *base) {
     sqlite3_str *str = sqlite3_str_new(NULL);
     sqlite3_str_appendall(str, "{\"mode\":\"cow\",\"container\":");
     json_string(str, filename(container));
     sqlite3_str_appendall(str, ",\"base_path\":");
-    json_string(str, h->base_path);
+    json_string(str, base);
     sqlite3_str_appendf(str, ",\"base_ref\":\"%s\",\"logical_size\":%llu",
                         h->base_is_link ? "link" : "path",
                         (unsigned long long)load_size(&h->logical_size));
@@ -953,7 +1163,8 @@ static const char *const generation_suffixes[] = {
 static size_t obsolete_generation(const char *name, const char *pointer, const char *current) {
     size_t n = strlen(pointer);
     size_t end = n + NAME_SUFFIX_LEN;
-    if (strlen(name) < end || strncmp(name, pointer, n) || !strncmp(name, current, end) ||
+    if (strlen(name) < end || strncmp(name, pointer, n) ||
+        (current && !strncmp(name, current, end)) ||
         memcmp(name + n, CONTAINER_SUFFIX, sizeof(CONTAINER_SUFFIX) - 1)) return 0;
     char id[ID_LEN + 1];
     memcpy(id, name + end - ID_LEN, ID_LEN);
@@ -1031,6 +1242,7 @@ static void reap_retired(const char *path) {
 static int remove_obsolete(DIR *dir, const char *pointer, const char *current) {
     int fd = dirfd(dir);
     int failure = 0;
+    bool changed = false;
     for (;;) {
         errno = 0;
         struct dirent *entry = readdir(dir);
@@ -1040,6 +1252,7 @@ static int remove_obsolete(DIR *dir, const char *pointer, const char *current) {
         }
         size_t end = obsolete_generation(entry->d_name, pointer, current);
         if (end) {
+            changed = true;
             char name[NAME_MAX + 1];
             memcpy(name, entry->d_name, end);
             name[end] = '\0';
@@ -1047,6 +1260,30 @@ static int remove_obsolete(DIR *dir, const char *pointer, const char *current) {
             if (error) failure = error;
         }
     }
+    if (!current && changed && fsync(fd) && !failure) failure = errno;
+    return failure;
+}
+
+static void reap_orphans(const char *path) {
+    const char *leaf = filename(path);
+    size_t n = (size_t)(leaf - path);
+    if (!n || n >= PATH_MAX) return;
+    char directory[PATH_MAX], target[PATH_MAX];
+    memcpy(directory, path, n);
+    directory[n] = '\0';
+    DIR *dir = opendir(directory);
+    if (!dir) return;
+    int fd = dirfd(dir);
+    /* A stock rebuild has removed the pointer. Recheck under the same lock
+     * as attach, and leave the newly opened plain database's sidecars alone. */
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0 &&
+        read_marker(path, target, sizeof(target)) == PLAIN_FILE)
+        remove_obsolete(dir, leaf, NULL);
+    closedir(dir);
+}
+
+static int remove_legacy_sidecars(int fd, const char *pointer) {
+    int failure = 0;
     const char *legacy[] = { "-wal", "-shm", "-journal" };
     for (size_t i = 0; i < sizeof(legacy) / sizeof(*legacy); i++) {
         char name[NAME_MAX + 1];
@@ -1054,6 +1291,30 @@ static int remove_obsolete(DIR *dir, const char *pointer, const char *current) {
         if (unlinkat(fd, name, 0) && errno != ENOENT) failure = errno;
     }
     return failure;
+}
+
+static int checkpoint_previous_wal(const char *pointer) {
+    char sidecar[PATH_MAX], target[PATH_MAX];
+    int n = snprintf(sidecar, sizeof(sidecar), "%s-wal", pointer);
+    if (n < 0 || (size_t)n >= sizeof(sidecar)) return SQLITE_CANTOPEN;
+    struct stat st;
+    if (lstat(sidecar, &st)) return errno == ENOENT ? SQLITE_OK : SQLITE_IOERR_ACCESS;
+    if (!S_ISREG(st.st_mode)) return SQLITE_CANTOPEN;
+    if (!st.st_size) return SQLITE_OK;
+    Marker marker = read_marker(pointer, target, sizeof(target));
+    if (marker == POINTER_FILE) return SQLITE_OK;
+    if (marker != PLAIN_FILE) return SQLITE_CANTOPEN;
+
+    sqlite3 *old = NULL;
+    int rc = sqlite3_open_v2(pointer, &old, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, "unix");
+    /* Read the schema to open the WAL before asking SQLite to checkpoint it. */
+    if (rc == SQLITE_OK) rc = sqlite3_exec(old, "PRAGMA schema_version", NULL, NULL, NULL);
+    if (rc == SQLITE_OK) rc = sqlite3_wal_checkpoint_v2(old, "main", SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
+    int close_rc = sqlite3_close(old);
+    if (rc != SQLITE_OK) return rc;
+    if (close_rc != SQLITE_OK) return close_rc;
+    if (lstat(sidecar, &st)) return errno == ENOENT ? SQLITE_OK : SQLITE_IOERR_ACCESS;
+    return st.st_size == 0 ? SQLITE_OK : SQLITE_IOERR_TRUNCATE;
 }
 
 static bool destination_path(const char *name, char *path, char *dir) {
@@ -1073,6 +1334,28 @@ static bool destination_path(const char *name, char *path, char *dir) {
     return put >= 0 && put < PATH_MAX;
 }
 
+#ifdef CGCOW_FAULT_COPY_BASE
+static int copy_base_blocks(int base_fd, int container_fd, const Header *h) {
+    uint64_t blocks = blocks_for(h->base_size);
+    for (uint64_t i = 0; i < blocks; ++i) {
+        unsigned char page[BLOCK] = {0};
+        uint64_t offset = i * BLOCK;
+        size_t count = h->base_size - offset < BLOCK ? (size_t)(h->base_size - offset) : BLOCK;
+        if (pread_all(base_fd, page, count, (off_t)offset) != (ssize_t)count ||
+            pwrite_all(container_fd, page, BLOCK, DATA_OFFSET + (off_t)offset)) return -1;
+    }
+    unsigned char bits[BLOCK];
+    memset(bits, 0xff, sizeof(bits));
+    uint64_t bytes = (blocks + 7) / 8;
+    for (uint64_t i = 0; i < bytes; i += sizeof(bits)) {
+        size_t count = bytes - i < sizeof(bits) ? (size_t)(bytes - i) : sizeof(bits);
+        if (i + count == bytes && blocks % 8) bits[count - 1] = (uint8_t)((1u << (blocks % 8)) - 1);
+        if (pwrite_all(container_fd, bits, count, BLOCK + (off_t)i)) return -1;
+    }
+    return 0;
+}
+#endif
+
 static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     (void)argc;
     char pointer[PATH_MAX], base[PATH_MAX], directory[PATH_MAX];
@@ -1089,7 +1372,7 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     }
     int base_fd = open(base, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     Header header = {
-        .version = 1, .block_size = BLOCK, .bitmap_offset = BLOCK,
+        .version = CONTAINER_VERSION, .block_size = BLOCK, .bitmap_offset = BLOCK,
         .bitmap_bytes = BITMAP_BYTES, .data_offset = DATA_OFFSET, .created = (uint64_t)time(NULL),
     };
     memcpy(header.magic, CONTAINER_MAGIC, sizeof(header.magic));
@@ -1105,8 +1388,17 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
         st.st_size < (off_t)sizeof(SQLITE_MAGIC) || (uint64_t)st.st_size > MAX_SIZE) goto failed;
     header.base_size = header.logical_size = (uint64_t)st.st_size;
     header.base_limit = blocks_for(header.base_size);
+    header.base_dev = (uint64_t)st.st_dev;
+    header.base_ino = (uint64_t)st.st_ino;
+    header.base_mtime_sec = st.st_mtim.tv_sec;
+    header.base_mtime_nsec = st.st_mtim.tv_nsec;
     errno = 0;
     if (!base_hashes(base_fd, header.base_size, header.first_hash, header.last_hash)) goto failed;
+    phase = "unsealed SQLite base";
+    if (!base_sealed(base_fd, base)) {
+        errno = 0;
+        goto failed;
+    }
     random_id(header.id);
 
     phase = "allocate container paths";
@@ -1122,6 +1414,10 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     dir = opendir(directory);
     if (!dir) goto failed;
     index_fd = dirfd(dir);
+    /* The directory inode survives pointer replacement. Keep other attaches
+     * out from staging until the obsolete generations have been retired. */
+    phase = "lock index directory";
+    if (flock(index_fd, LOCK_EX)) goto failed;
     phase = "check destination";
     struct stat dest;
     if (fstatat(index_fd, leaf, &dest, AT_SYMLINK_NOFOLLOW) == 0) {
@@ -1150,9 +1446,12 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     } else if (errno != EXDEV) {
         goto failed;
     }
-    strcpy(header.base_path, linked ? link_path : base);
+    if (!linked) strcpy(header.base_path, base);
     phase = "write container header";
     if (ftruncate(container_fd, DATA_OFFSET) || pwrite_all(container_fd, &header, sizeof(header), 0) ||
+#ifdef CGCOW_FAULT_COPY_BASE
+        copy_base_blocks(base_fd, container_fd, &header) ||
+#endif
         fsync(container_fd)) goto failed;
     /* No raw descriptor for the container survives publication. Its close
      * could otherwise release a concurrent SQLite connection's POSIX locks. */
@@ -1171,18 +1470,27 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     snprintf(block, sizeof(block), POINTER_MAGIC "%s\n%s\n", filename(container), header.id);
     phase = "sync pointer and container";
     if (pwrite_all(temp_fd, block, sizeof(block), 0) || fsync(temp_fd) || fsync(dirfd(dir))) goto failed;
+    /* If the process dies after rename, a plain SQLite must never see a
+     * replayable WAL beside the new pointer. */
+    phase = "checkpoint previous SQLite WAL";
+    int checkpoint_rc = checkpoint_previous_wal(pointer);
+    if (checkpoint_rc != SQLITE_OK) {
+        errno = (checkpoint_rc == SQLITE_BUSY || checkpoint_rc == SQLITE_LOCKED) ? EBUSY : EIO;
+        goto failed;
+    }
     phase = "publish pointer";
     if (renameat(index_fd, filename(temp), index_fd, leaf)) goto failed;
     published = true;
     if (fsync(dirfd(dir))) goto failed;
     phase = "remove obsolete files";
     int cleanup_error = remove_obsolete(dir, filename(pointer), filename(container));
+    if (!cleanup_error) cleanup_error = remove_legacy_sidecars(index_fd, leaf);
     if (cleanup_error) {
         errno = cleanup_error;
         goto failed;
     }
     if (fsync(dirfd(dir))) goto failed;
-    json_result(ctx, cow_json(container, &header));
+    json_result(ctx, cow_json(container, &header, linked ? link_path : base));
     goto done;
 
 failed:
@@ -1257,7 +1565,14 @@ static void info(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
         goto done;
     }
     CowFile *f = (CowFile *)file;
-    sqlite3_str *str = cow_json(path, f->header);
+    char resolved[PATH_MAX];
+    const char *base = base_reference(f->header, path, resolved);
+    if (!base) {
+        file->pMethods->xClose(file);
+        sqlite3_result_error_code(ctx, refuse("base path too long", path));
+        goto done;
+    }
+    sqlite3_str *str = cow_json(path, f->header, base);
     uint64_t bits = 0;
     uint64_t bytes = (blocks_for(load_size(&f->header->logical_size)) + 7) / 8;
     for (uint64_t i = 0; i < bytes; i++)
@@ -1283,12 +1598,15 @@ done:
 
 __attribute__((visibility("default")))
 int sqlite3_cgcow_init(sqlite3 *db, char **error, const sqlite3_api_routines *api) {
-    (void)error;
     atomic_store_explicit(&sqlite3_api, api, memory_order_relaxed);
     sqlite3_mutex *mutex = sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_APP1);
     sqlite3_mutex_enter(mutex);
     int rc = SQLITE_OK;
-    if (!sqlite3_vfs_find("cgcow")) {
+    sqlite3_vfs *registered = sqlite3_vfs_find("cgcow");
+    if (registered && registered != &cow_vfs) {
+        if (error) *error = sqlite3_mprintf("another cgcow extension is already loaded");
+        rc = SQLITE_ERROR;
+    } else if (!registered) {
         vfs_mutex = mutex;
         unix_vfs = sqlite3_vfs_find("unix");
         if (unix_vfs) {

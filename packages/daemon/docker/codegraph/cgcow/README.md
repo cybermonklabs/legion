@@ -1,0 +1,28 @@
+# Shared CodeGraph index pages
+
+The `cgcow` SQLite virtual filesystem reads unchanged pages from a sealed CodeGraph index and writes changed pages to a sparse container for the checkout. The worker's `codegraph` launcher loads `preload.cjs` before Node opens any index. The extension sends ordinary SQLite files to the unix virtual filesystem.
+
+## Files in the index directory
+
+- `codegraph.db` is a 4,096-byte pointer. Its `CGCOW-POINTER-1\n` magic is followed by the container's name and generation ID. The pointer has mode `0600`.
+- `codegraph.db.cgcow-<id>` is the checkout's sparse container. It has a header, a bitmap and 4,096-byte slots for changed blocks. The virtual filesystem reads unset blocks from the base up to the saved base limit. It reads zeros for unset blocks beyond that limit. The container has mode `0600`.
+- The container's `-wal`, `-shm` and `-journal` files belong to SQLite. The pointer's `codegraph.db-wal` is a sparse size mirror for CodeGraph's write-ahead log valve and watchdog. Main-file writes update the pointer's modification time, so the watchdog also detects progress during a checkpoint with a steady WAL size.
+- `<container>.base` is a hard link to the base when the base and the checkout share a filesystem. The extension finds it beside the container, including after a directory rename. If the filesystems differ, the header records the absolute store path instead. Keep that base in the store for as long as the container refers to it.
+
+The little-endian container header starts with `CGCOW-CONTAINER1` and version `2`. Logical size, base limit in blocks and base size start at byte offsets 40, 48 and 56. The two 32-byte base sample hashes start at 64 and 96. The path field starts at 176 and is empty for new hard-link references. Device, inode and the two nanosecond-resolution modification time fields follow it at 4016. The bitmap starts at 4096 and occupies 2 MiB. Page slots start at 2,162,688. The bitmap and slots address up to 64 GiB of logical data.
+
+## Attach and inspect
+
+`cgcow_attach(checkout_path, base_path)` expects a base in SQLite `DELETE` journal mode with no `-wal` or `-journal` file. It returns the container name, logical size, base path and base reference type. The caller holds CodeGraph's write and full-build locks. Attach serializes publication in the index directory and checkpoints a previous plain database's nonempty WAL before it publishes the pointer.
+
+`cgcow_info(checkout_path)` reports `plain` or `cow` mode. For cow files it includes the logical size, allocated container bytes, count of changed blocks and the real WAL size. CodeGraph's stock file-size display sees the 4 KiB pointer, and its default WAL valve uses the 256 MiB soft limit for that size.
+
+A full stock rebuild can replace the pointer with a plain SQLite file. The next writable open reaps obsolete generations while preserving generations with live handles. The last handle to a retired generation removes it and its base link.
+
+## Refusals and limits
+
+- A SQLite without cgcow refuses the pointer with `file is not a database`. Use the worker's `codegraph` launcher to open it.
+- Opening `codegraph.db.cgcow-<id>` with SQLite that has not loaded cgcow can destroy the container. In particular, a plain `PRAGMA wal_checkpoint(TRUNCATE)` can apply its WAL over the physical container header. Use the worker launcher or run Node with `NODE_OPTIONS=--require=/opt/codegraph/libexec/cgcow/preload.cjs`. The pi-codegraph WAL flush loads cgcow before opening a container and skips the container if the extension is unavailable.
+- cgcow refuses invalid pointers, missing or unsupported containers, and missing or changed bases. Base checks cover file size, device, inode, modification time and SHA-256 hashes of the first and last 4,096 bytes. Reattach from the sealed base if the container has an unsupported header version.
+
+Build from this directory with `sh build.sh OUTPUT_DIRECTORY`. From the repository root, run `bazel test //packages/daemon/docker/codegraph/cgcow:cgcow_test`.

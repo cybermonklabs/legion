@@ -156,6 +156,10 @@ int main(int argc, char **argv) {
         sql_ok(NULL, c.file->pMethods->xFileControl(c.file, SQLITE_FCNTL_VFSNAME, &vfs_name));
         if (!vfs_name || strcmp(vfs_name, "cgcow")) fail("candidate is not a cow file", 0, 0, 0);
         sqlite3_free(vfs_name);
+        int capabilities = c.file->pMethods->xDeviceCharacteristics(c.file);
+        if (capabilities != SQLITE_IOCAP_SUBPAGE_READ)
+            fail("unexpected cow file capabilities", 0, capabilities, SQLITE_IOCAP_SUBPAGE_READ);
+        compare_read(u.file, c.file, 19, BLOCK - 11);
         compare_files(u.file, c.file);
         step++;
         write_both(u.file, c.file, 19, BLOCK + 13);

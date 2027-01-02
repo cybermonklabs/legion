@@ -6,6 +6,8 @@ const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 
+const fixtureMtime = 1700000000;
+
 function row(db) {
   return db.prepare('SELECT x FROM t').get().x;
 }
@@ -30,6 +32,102 @@ function flipByte(path, offset, check) {
   }
 }
 
+function changedBase(attach, pointer, store, mode) {
+  const base = new DatabaseSync(store);
+  const payload = Buffer.alloc(65_536, 0x5a);
+  base.exec('CREATE TABLE t(x)');
+  base.prepare('INSERT INTO t VALUES (?)').run(payload);
+  base.close();
+  fs.utimesSync(store, fixtureMtime, fixtureMtime);
+  const receipt = JSON.parse(attach.get(pointer, store).receipt);
+  assert.equal(receipt.base_ref, mode);
+  const cow = new DatabaseSync(pointer);
+  assert.deepEqual(Buffer.from(row(cow)), payload);
+  cow.close();
+  const target = receipt.base_path;
+  flipByte(target, 16_400, () => {
+    fs.utimesSync(target, fixtureMtime, fixtureMtime + 1);
+    rejectOpen(pointer);
+  });
+  fs.utimesSync(target, fixtureMtime, fixtureMtime);
+  const replacement = `${target}.replacement`;
+  fs.copyFileSync(target, replacement);
+  fs.utimesSync(replacement, fixtureMtime, fixtureMtime);
+  fs.renameSync(replacement, target);
+  rejectOpen(pointer);
+}
+
+function unsealedBase(attach, dir) {
+  const store = join(dir, 'unsealed.db');
+  const pointer = join(dir, 'unsealed-pointer.db');
+  const base = new DatabaseSync(store);
+  base.exec('CREATE TABLE t(x); INSERT INTO t VALUES (0)');
+  base.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE t SET x=1');
+  assert(fs.statSync(`${store}-wal`).size > 32);
+  assert.equal(row(base), 1);
+  assert.throws(() => attach.get(pointer, store), /unsealed SQLite base/);
+  base.close();
+  assert.equal(fs.existsSync(`${store}-wal`), false);
+  assert.throws(() => attach.get(pointer, store), /unsealed SQLite base/);
+  const rollback = new DatabaseSync(store);
+  rollback.exec('PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE; UPDATE t SET x=2');
+  assert(fs.statSync(`${store}-journal`).size > 0);
+  assert.throws(() => attach.get(pointer, store), /unsealed SQLite base/);
+  assert.equal(fs.existsSync(pointer), false);
+  rollback.exec('ROLLBACK');
+  rollback.close();
+  attach.get(pointer, store);
+  const cow = new DatabaseSync(pointer);
+  assert.equal(row(cow), 1);
+  cow.close();
+}
+
+function retiredRollback(attach, dir, base) {
+  const pointer = join(dir, 'retired-rollback.db');
+  const old = JSON.parse(attach.get(pointer, base).receipt);
+  const container = join(dir, old.container);
+  const reader = new DatabaseSync(pointer);
+  reader.exec('PRAGMA journal_mode=DELETE; UPDATE t SET x=11; BEGIN');
+  assert.equal(row(reader), 11);
+  const stale = new DatabaseSync(pointer);
+  assert.equal(row(stale), 11);
+  attach.get(pointer, base);
+  assert(fs.existsSync(container));
+  assert.equal(row(reader), 11);
+  const current = new DatabaseSync(pointer);
+  assert.equal(row(current), 42);
+  current.close();
+  reader.close();
+  assert.throws(() => stale.exec('UPDATE t SET x=12'), /attempt to write a readonly database/);
+  assert.equal(row(stale), 11);
+  stale.close();
+  assert.equal(fs.existsSync(container), false);
+}
+
+function relocatedLink(loader, attach, dir, base) {
+  const staging = join(dir, 'staging');
+  const installed = join(dir, 'relocated');
+  fs.mkdirSync(staging);
+  const receipt = JSON.parse(attach.get(join(staging, 'codegraph.db'), base).receipt);
+  assert.equal(receipt.base_ref, 'link');
+  fs.renameSync(staging, installed);
+  const pointer = join(installed, 'codegraph.db');
+  const cow = new DatabaseSync(pointer);
+  assert.equal(row(cow), 42);
+  cow.close();
+  const info = loader.prepare('SELECT cgcow_info(?) AS info');
+  const resolved = join(installed, `${receipt.container}.base`);
+  assert.equal(JSON.parse(info.get(pointer).info).base_path, resolved);
+  const header = fs.readFileSync(join(installed, receipt.container)).subarray(0, 4096);
+  assert.equal(header[176], 0);
+  // Replace the link with an identical file so only its inode changes.
+  const replacement = `${resolved}.replacement`;
+  fs.copyFileSync(resolved, replacement);
+  fs.utimesSync(replacement, fixtureMtime, fixtureMtime);
+  fs.renameSync(replacement, resolved);
+  rejectOpen(pointer);
+}
+
 function crossDevice(dir, extension) {
   const other = fs.mkdtempSync('/dev/shm/cgcow-smoke-');
   try {
@@ -42,6 +140,7 @@ function crossDevice(dir, extension) {
     const loader = new DatabaseSync(':memory:', { allowExtension: true });
     loader.loadExtension(extension);
     const attach = loader.prepare('SELECT cgcow_attach(?, ?) AS receipt');
+    changedBase(attach, join(dir, 'identity-path.db'), join(other, 'identity.db'), 'path');
     const previous = JSON.parse(attach.get(pointer, basePath).receipt);
     const old = join(dir, previous.container);
     assert.equal(previous.base_ref, 'path');
@@ -69,15 +168,40 @@ function crossDevice(dir, extension) {
   }
 }
 
+function duplicateExtension(dir, extension, basePath) {
+  const other = join(dir, 'second-extension');
+  fs.mkdirSync(other);
+  const duplicate = join(other, 'cgcow.so');
+  fs.copyFileSync(extension, duplicate);
+  const probe = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '-e', `
+    const assert = require('node:assert/strict');
+    const { DatabaseSync } = require('node:sqlite');
+    const [original, copy, pointer, base] = process.argv.slice(1);
+    const loader = new DatabaseSync(':memory:', { allowExtension: true });
+    loader.loadExtension(original);
+    assert.throws(() => loader.loadExtension(copy), /another cgcow extension is already loaded/);
+    loader.prepare('SELECT cgcow_attach(?, ?)').get(pointer, base);
+    assert.equal(new DatabaseSync(pointer).prepare('SELECT x FROM t').get().x, 42);
+  `, extension, duplicate, join(other, 'codegraph.db'), basePath],
+  { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+  assert.equal(probe.status, 0, probe.stderr);
+}
+
 async function main(dir, extension) {
   const basePath = join(dir, 'base.db');
   const pointer = join(dir, 'codegraph.db');
   const base = new DatabaseSync(basePath);
   base.exec('CREATE TABLE t(x); INSERT INTO t VALUES (42)');
   base.close();
+  fs.utimesSync(basePath, fixtureMtime, fixtureMtime);
+  duplicateExtension(dir, extension, basePath);
   const loader = new DatabaseSync(':memory:', { allowExtension: true });
   loader.loadExtension(extension);
   const attach = loader.prepare('SELECT cgcow_attach(?, ?) AS receipt');
+  changedBase(attach, join(dir, 'identity-link.db'), join(dir, 'identity.db'), 'link');
+  unsealedBase(attach, dir);
+  retiredRollback(attach, dir, basePath);
+  relocatedLink(loader, attach, dir, basePath);
   assert.throws(() => attach.get(pointer, extension), /SQLite/);
   const alias = join(dir, 'symlink.db');
   fs.symlinkSync(basePath, alias);
@@ -132,17 +256,31 @@ async function main(dir, extension) {
     });
     worker.once('exit', (code) => { if (code !== 0) reject(new Error(`worker exited ${code}`)); });
   });
+  const checkpointReader = new DatabaseSync(pointer, {readOnly: true});
+  checkpointReader.exec('BEGIN');
+  assert.equal(row(checkpointReader), 99);
+  cow.exec('UPDATE t SET x=101');
+  const partial = cow.prepare('PRAGMA wal_checkpoint(PASSIVE)').get();
+  assert.equal(partial.busy, 0);
+  assert(partial.checkpointed > 0 && partial.checkpointed < partial.log);
+  assert.equal(row(checkpointReader), 99);
+  assert.equal(row(cow), 101);
+  checkpointReader.close();
   cow.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   assert.equal(fs.statSync(`${pointer}-wal`).size, 0);
   cow.close();
   assert.equal(fs.existsSync(`${pointer}-wal`), false);
   const reopen = new DatabaseSync(pointer);
-  assert.equal(row(reopen), 99);
+  assert.equal(row(reopen), 101);
   reopen.close();
   flipByte(container, 0, () => rejectOpen(pointer));
   flipByte(container, 16, () => rejectOpen(pointer));
-  flipByte(`${container}.base`, 100, () => rejectOpen(pointer));
-  flipByte(`${container}.base`, samples.length - 1, () => rejectOpen(pointer));
+  for (const offset of [100, samples.length - 1]) {
+    flipByte(`${container}.base`, offset, () => {
+      fs.utimesSync(`${container}.base`, fixtureMtime, fixtureMtime);
+      rejectOpen(pointer);
+    });
+  }
   fs.truncateSync(`${container}.base`, samples.length + 1);
   rejectOpen(pointer);
   fs.truncateSync(`${container}.base`, samples.length);
