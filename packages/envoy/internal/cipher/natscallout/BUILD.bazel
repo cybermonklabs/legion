@@ -101,7 +101,7 @@ LEVEL_ROLLS = anchored(LEVEL_MOVES) + "/^level_"
 LEVEL_JUDGE_MOVES = anchored(LEVEL_MOVES) + "/^judge_"
 
 # keep
-EACH_GRANT = [
+HEAVIEST_EACH_GRANT = [
     "TestEachConnectionIsFoundByTheRecordsBehindItsRight",
     "TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount",
     "TestFanoutSigninAnswerSize",
@@ -352,7 +352,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_BACK + LEVEL_FOLLOW + LEVEL_MOVES + EACH_GRANT + LOGIN + LISTENER_ROLES + ROLES_AND_LONGEST),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_BACK + LEVEL_FOLLOW + LEVEL_MOVES + HEAVIEST_EACH_GRANT + LOGIN + LISTENER_ROLES + ROLES_AND_LONGEST),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
@@ -990,7 +990,7 @@ go_test_part(
     of = "natscallout_test",
     args = [
         "-test.run",
-        anchored(EACH_GRANT),
+        anchored(HEAVIEST_EACH_GRANT),
         "-test.parallel=4",
     ],
     race = "on",

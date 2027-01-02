@@ -196,7 +196,7 @@ func TestTheContainmentStepRefusesTodaysListenerGrant(t *testing.T) {
 	for _, want := range []struct{ creator, stream, subject string }{
 		{"listener/service", "ENVOY_NOTIFICATIONS", "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"},
 		{"listener/service", "ENVOY_NOTIFICATIONS", "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"},
-		{"listener/service", "KV_envoy_consumer_repairs", "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs"},
+		{"listener/service", "KV_envoy_listener", "$JS.API.STREAM.CREATE.KV_envoy_listener"},
 		{"webhook-listener/service", "ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS"},
 		{"webhook-listener/service", "ENVOY_CI_EVENTS", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"},
 	} {
@@ -415,7 +415,7 @@ func verifierRows() []verifierRow {
 	intakeDeliveries := bus.IntakeDeliverySubjects + ".github.>"
 	intakeBodies := "$O." + bus.IntakeBodiesBucket + ".C.>"
 	intakeReceiver := natslayout.Occupant{Kind: natsgrant.KindIntakeReceiver, User: natscred.ServiceUser}
-	rows := []verifierRow{
+	return []verifierRow{
 		{"private-project-keys-off-the-closed-list", firstHold, func(_ *testing.T, in *Input) {
 			in.rows.closed = slices.DeleteFunc(in.rows.closed, func(subject string) bool { return subject == "$KV.envoy_private_projects.>" })
 		}, RuleClosedCrossing, "$KV.envoy_private_projects.>", false},
@@ -949,9 +949,9 @@ func verifierRows() []verifierRow {
 		{"listener-bucket-update-kept", containment, func(t *testing.T, in *Input) {
 			listener := natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}
 			grant := in.CutWriters[listener]
-			grant.Publish = append(grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs")
+			grant.Publish = append(grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener")
 			in.CutWriters[listener] = grant
-		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", false},
+		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_listener", false},
 		{"static-users-written-into-another-callout-account", firstHold, func(_ *testing.T, in *Input) {
 			in.Layout.CalloutAccount = natslayout.FanoutAccount
 			in.Grants[wideStatic] = wideGrant(bus.CatchupSessionSubjects)
@@ -988,11 +988,11 @@ func verifierRows() []verifierRow {
 			in.Grants[wideStatic] = wideGrant(notificationsCreate)
 		}, RuleFiveTokenCreate, ">", false},
 		{"static-user-updates-a-bucket", containment, func(_ *testing.T, in *Input) {
-			in.Grants[plannedStatic] = natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs"}}
+			in.Grants[plannedStatic] = natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.UPDATE.KV_envoy_listener"}}
 		}, RuleStreamConfigCut, "", true},
 		{"bucket-update-imported", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs")
-		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", false},
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.UPDATE.KV_envoy_listener")
+		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_listener", false},
 		{"any-stream-create-imported", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.CREATE.*")
 		}, RuleStreamConfigCut, "$JS.API.STREAM.CREATE.*", false},
@@ -1075,7 +1075,6 @@ func verifierRows() []verifierRow {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "notifications.envoy.catchup.witness")
 		}, RuleRouteExclusion, "notifications.envoy.catchup.witness", false},
 	}
-	return rows
 }
 
 var rowReaches = map[string]struct{ creator, stream, capture string }{
@@ -1091,7 +1090,7 @@ var rowReaches = map[string]struct{ creator, stream, capture string }{
 	"planned-static-user-names-no-consumer": {"static/role-marker-collector", "ENVOY_NOTIFICATIONS", ""},
 	"durable-create":                        {"listener/service", "ENVOY_NOTIFICATIONS", ""},
 	"webhook-ci-creates-kept":               {"webhook-listener/service", "ENVOY_CI_EVENTS", ""},
-	"listener-bucket-update-kept":           {"listener/service", "KV_envoy_consumer_repairs", ""},
+	"listener-bucket-update-kept":           {"listener/service", "KV_envoy_listener", ""},
 }
 
 func catchupSessionRows() []verifierRow {

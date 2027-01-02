@@ -100,9 +100,7 @@ func stores() []store {
 	bucket(native.PresenceBucket, PresenceAccount, noCalls)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
 	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
-	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
-	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	bucket(topology.WebhookHandledBucket, StoreAccount, noCalls)
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
@@ -487,12 +485,6 @@ func clientsStreamCalls(st store) []call {
 		call{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
 		call{jsAck + stream + ".>", Response{}},
 	)
-	if stream == bus.Stream {
-		calls = append(calls,
-			call{jsAPI + "CONSUMER.PAUSE." + stream + ".*", Response{}},
-			call{jsAPI + "CONSUMER.RESET." + stream + ".*", Response{}},
-		)
-	}
 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}
@@ -557,7 +549,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, native.PresenceBucket)
 }
 
 func placements(step Step, storeAccounts []string) []Placement {

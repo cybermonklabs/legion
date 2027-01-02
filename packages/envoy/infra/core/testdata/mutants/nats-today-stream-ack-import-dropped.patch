@@ -31,5 +31,5 @@
  		call{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
 -		call{jsAck + stream + ".>", Response{}},
  	)
- 	if stream == bus.Stream {
- 		calls = append(calls,
+ 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
+ 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})

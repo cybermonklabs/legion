@@ -1589,11 +1589,6 @@ with a `retry_in` that starts at 1 s and doubles up to 30 s,
 serves all the same with last-seen times kept in its own process,
 and opens the bucket with no restart once its grant carries it.
 
-The listener's user also has the refusal-history grant of the listener's user.
-It can request a read or write of its own machine's refusal records by key. A shared host
-user cannot create or update the bucket, and an edge listener has no access to it. The grant
-does not open the bucket or change which subjects the notification stream stores.
-
 ### The listener's broker check
 
 `listener.agentSecretsUrl`, `listener.agentSecretsAudience` and `listener.publicUrl` are what
@@ -2300,7 +2295,7 @@ A hub that has the store keeps it, since nothing in this release deletes a store
 
 The checks that compare a hub with the declared stores do not see it:
 
-- `envoy-infra topology check` and `apply` read the stores of the topology table alone.
+- `envoy-infra topology check` and `apply` read the stores of the topology table, and fan-out's readers on the notification stream.
   The table never held this store, so `check` reports no difference for it, `apply` leaves it as it is, and `list` does not name it.
 
 - The layout steps placed it in `JETSTREAM` at the first hold and in `STORE` at the containment cut.
@@ -2322,7 +2317,7 @@ A hub that has the store keeps it, since nothing in this release deletes a store
 
 The checks that compare a hub with the declared stores do not see it:
 
-- `envoy-infra topology check` and `apply` read the stores of the topology table alone.
+- `envoy-infra topology check` and `apply` read the stores of the topology table, and fan-out's readers on the notification stream.
   The table never held this store, so `check` reports no difference for it, `apply` leaves it as it is, and `list` does not name it.
 
 - The layout steps placed it in `JETSTREAM` at the first hold and in `STORE` at the containment cut.
@@ -2335,7 +2330,8 @@ So in a hold, four logins of the operator lose their rows for the store:
 
 - `operator-notifications` at the first hold, and `operator-store` at the containment cut, cannot restore it.
 
-Each of the four can still delete it, by `$JS.API.STREAM.DELETE.*`.
+Each of the four can still delete it, by `$JS.API.STREAM.DELETE.*`, while it is in the login's own account.
+At the containment cut that is `JETSTREAM` for `operator-notifications` and `STORE` for `operator-store`.
 A login that the auth service admitted before keeps its rows until it connects again.
 
 The grant of Dispatch loses its two reads of the store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`:
@@ -2348,9 +2344,53 @@ The grant of Dispatch loses its two reads of the store, `$JS.API.STREAM.INFO.ENV
 
 - A `gcp:NatsHub` that has such a user replaces its VM once.
 
+- An `aws:NatsService` that has such a user replaces the task of each server once, one server after the other.
+  A hub of one server is away for that time.
+
 - A connection of Dispatch that the auth service admitted before keeps the two reads until it connects again.
 
 The denies of `notifications.envoy.control.>` and of the two lanes below it stay, since the record of each login level holds the denies of that level.
+
+### The release without two unused stores and the pause
+
+This release declares the stores `envoy_refusals` and `envoy_consumer_repairs` no longer.
+It also takes the pause and the reset of the consumers of `ENVOY_NOTIFICATIONS` out of every grant of a listener.
+No program reads, writes or makes either store, and no listener sends either call.
+A hub that has one of the stores keeps it, since nothing in this release deletes a store.
+The commands `envoy-infra topology`, the layout steps and the operator's logins in a hold treat both stores as they treat `ENVOY_CONTROL` ([The release without the control store](#the-release-without-the-control-store)).
+
+The grants lose these calls:
+
+- `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions` lose the pause, the reset and every call on both stores.
+
+- `EdgePermissions` loses the pause, the reset and its calls on `envoy_consumer_repairs`.
+
+- `HostPermissions` and `DispatchPermissions` lose their calls on `envoy_refusals`.
+
+A user that the component builds from one of the three listener sets loses denies too, since a deny is added only where the allow reaches the call.
+Those are the hold marks of `envoy_consumer_repairs` and, where the hub sets `protectedConsumers`, the pause and the reset of each protected consumer.
+The rules stay, so a grant whose allow reaches one of these calls is still denied it.
+
+A hub takes the change so:
+
+- A clustered hub without accounts that has a `listener` or a `listenerMachineId` user restarts each server once, through its deny digest ([A reload, not a replacement](#a-reload-not-a-replacement)).
+  One whose only users of these sets have a `machineId`, a `dispatchMachineId` or the lists of `EdgePermissions` reloads where it is.
+
+- A hub at the first hold or at the containment cut restarts its servers once, whatever its users, since its accounts cross fewer calls ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+  The file of a hub with the layout `native` does not change.
+
+- A `gcp:NatsHub` that has a user of any of these sets replaces its VM once.
+
+- An `aws:NatsService` that has such a user replaces the task of each server once, one server after the other.
+
+- A deployment that builds a listener's user itself from the Go package `natsgrant` changes that user when its Go module moves, and the component's own users when the component moves.
+  Each server restarts once where the deployment adds the denies to that user itself, with `natsgrant.FamilyDeny` or `ProtectedConsumers.Deny`, since the user then loses some of them.
+  Take the module and the component in one update, which is then one restart.
+  A user that has `natsgrant.Listener` alone never had these denies, so the hub reloads.
+
+Take this release in the order listeners, auth service, hub.
+Any order works, since no program sends a call that goes.
+A connection that the auth service admitted before keeps its grant until it connects again, so in this order the restart of the servers also gives each connection the smaller grant.
 
 ### Moving the hub's nats-server
 
@@ -3041,7 +3081,7 @@ A user of a set that the component builds carries the denies of the readers wher
 A hub with no step asks for no such deny.
 `native` is a third step, for servers that start with it ([The layout of new servers](#the-layout-of-new-servers)); what the rest of this section says of a step is about the other two.
 
-Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
+Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_session_consumers` into `STORE`, where `CLIENTS` imports its key writes and calls but no create of its stream.
 From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, the `STREAM.INFO` and `STREAM.MSG.GET` calls of each listing of it, and the create and delete of the consumer that a listing makes where the stream's leader cannot read a key.
 For installations with the legacy hub intake login, `INTAKE` has no JetStream.
 The two stores declared by `internal/intake/stores`, `ENVOY_INTAKE_DELIVERIES`
