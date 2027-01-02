@@ -90,16 +90,24 @@ func (f fakeRecord) Ties(_ context.Context, issues, sessions []string, _ activit
 	return out, nil
 }
 
-func (f fakeRecord) Titles(_ context.Context, _ activity.Scope, sessions []string) (map[string]string, map[string]bool, error) {
-	out, withheld := map[string]string{}, map[string]bool{}
+func (f fakeRecord) Withheld(_ context.Context, _ activity.Scope, sessions []string) (map[string]bool, error) {
+	out := map[string]bool{}
 	for _, session := range sessions {
 		if f.hidden[session] {
-			withheld[session] = true
-		} else if title, ok := f.titles[session]; ok {
+			out[session] = true
+		}
+	}
+	return out, nil
+}
+
+func (f fakeRecord) Titles(_ context.Context, sessions []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, session := range sessions {
+		if title, ok := f.titles[session]; ok {
 			out[session] = title
 		}
 	}
-	return out, withheld, nil
+	return out, nil
 }
 
 func (f fakeRecord) Events(_ context.Context, _ activity.Scope, session string, _ []string, _ activity.Window, _ time.Time) ([]activity.TimelineMark, error) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
@@ -34,7 +35,7 @@ func TestIssueAgentsSumNestedSubagentsUnderTheirAgent(t *testing.T) {
 	}
 	var ids []string
 	for _, item := range got.Items {
-		ids = append(ids, *item.SessionID)
+		ids = append(ids, item.SessionID)
 	}
 	if want := []string{"R", "V"}; !reflect.DeepEqual(ids, want) {
 		t.Fatalf("agents = %v, want %v", ids, want)
@@ -67,33 +68,47 @@ func TestIssueAgentsSumNestedSubagentsUnderTheirAgent(t *testing.T) {
 	}
 }
 
-func TestAWithheldAgentKeepsItsFiguresWithNoNameAndIsNotFoundAlone(t *testing.T) {
-	spans, record := nestedIssue()
-	record.titles = map[string]string{"R": "the implementer's title", "V": "the reviewer's title"}
-	record.hidden = map[string]bool{"R": true}
-	got, err := IssueAgents(context.Background(), readOf(spans, record), "ACME-1", "")
-	if err != nil || len(got.Items) != 2 {
-		t.Fatalf("agents = %+v (%v), want R and V", got.Items, err)
+func TestASessionTheViewerMayNotKnowIsReadAsIfItDidNotExist(t *testing.T) {
+	without := func(hidden string) (*fakeSpans, fakeRecord) {
+		spans, record := nestedIssue()
+		record.ties = slices.DeleteFunc(record.ties, func(tie RecordTie) bool { return tie.SessionID == hidden })
+		return sourceOf(slices.DeleteFunc(spans.spans, func(s Span) bool { return s.SessionID == hidden })...), record
 	}
-	r, v := got.Items[0], got.Items[1]
-	if r.SessionID != nil || !r.Withheld || r.Title != nil || r.TimeByPart == nil || r.TimeByPart.ActiveMs == 0 ||
-		r.Subagents == nil || r.Subagents.Count != 2 {
-		t.Errorf("the withheld agent = %+v, want its figures and subagents with no session ID and no title", r)
+	hiding := func(hidden string) (*fakeSpans, fakeRecord) {
+		spans, record := nestedIssue()
+		record.hidden = map[string]bool{hidden: true}
+		return spans, record
 	}
-	if v.SessionID == nil || *v.SessionID != "V" || v.Withheld || v.Title == nil || *v.Title != "the reviewer's title" {
-		t.Errorf("the named agent = %+v, want V with its title", v)
+	ctx := context.Background()
+	for _, hidden := range []string{"R", "V", "A", "B"} {
+		got, err := IssueAgents(ctx, readOf(hiding(hidden)), "ACME-1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := IssueAgents(ctx, readOf(without(hidden)), "ACME-1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("the issue read with %s hidden = %+v, want the read of a record and store without %s: %+v", hidden, got, hidden, want)
+		}
+		for _, session := range []string{"R", "A", "B"} {
+			got, gotErr := Session(ctx, readOf(hiding(hidden)), session)
+			want, wantErr := Session(ctx, readOf(without(hidden)), session)
+			if session == hidden {
+				if !errors.Is(gotErr, ErrSessionNotFound) {
+					t.Errorf("the read of hidden %s: %v, want ErrSessionNotFound", session, gotErr)
+				}
+				continue
+			}
+			if !reflect.DeepEqual(got, want) || !errors.Is(gotErr, wantErr) {
+				t.Errorf("the read of %s with %s hidden = %+v (%v), want the read without %s: %+v (%v)", session, hidden, got, gotErr, hidden, want, wantErr)
+			}
+		}
 	}
-	if _, err := Session(context.Background(), readOf(spans, record), "R"); !errors.Is(err, ErrSessionNotFound) {
-		t.Errorf("the withheld session alone: %v, want ErrSessionNotFound", err)
-	}
-	record.hidden = map[string]bool{"A": true}
-	d, err := Session(context.Background(), readOf(spans, record), "R")
-	if err != nil || len(d.Subagents) != 0 {
-		t.Errorf("R's subagents = %v (%v), want none: A is withheld, and B's parent is A", subagentIDs(d), err)
-	}
-	d, err = Session(context.Background(), readOf(spans, record), "B")
-	if err != nil || d.ParentSessionID != nil {
-		t.Errorf("B's parent = %v (%v), want none: its parent A is withheld", d.ParentSessionID, err)
+	got, err := IssueAgents(ctx, readOf(hiding("R")), "ACME-1", "")
+	if err != nil || len(got.Items) != 1 || got.Items[0].SessionID != "V" || got.SubagentsParentUnknown == nil || got.SubagentsParentUnknown.Count != 2 {
+		t.Errorf("the issue read with R hidden = %+v (%v), want V alone and R's two subagents with no parent", got, err)
 	}
 }
 
@@ -103,7 +118,7 @@ func TestIssueAgentsKeepTheRoleAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Items) != 1 || *got.Items[0].SessionID != "V" {
+	if len(got.Items) != 1 || got.Items[0].SessionID != "V" {
 		t.Errorf("reviewers = %+v, want V alone", got.Items)
 	}
 	got, err = IssueAgents(context.Background(), readOf(spans, record), "ACME-1", "architect")

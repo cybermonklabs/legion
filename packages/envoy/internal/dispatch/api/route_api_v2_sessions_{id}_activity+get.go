@@ -24,10 +24,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with no span in the window. spans_unknown is set, with every figure of work null or empty, where the " +
 			"spans could not be read or the deployment reads none. A subagent's parent is the session of the span its " +
 			"first span names as its parent; subagents lists every session below this one, each with its parent. " +
+			"A session the caller may not know by name is read as if it did not exist: it is no parent and no " +
+			"subagent, and its spans place no other session. " +
 			"events are the events of the project's issues that the session wrote, newest first. " +
 			"404 PROJECT_NOT_FOUND for a project the caller does not read, also where the caller loses it during the " +
-			"read; 404 NOT_FOUND, in the same words, for a session that does not exist, one of another project and one " +
-			"no issue the caller reads reaches.",
+			"read; 404 NOT_FOUND, in the same words, for a session that does not exist, one of another project, one " +
+			"no issue the caller reads reaches and one the caller may not know by name.",
 		Handler:  (&server{Server: s}).getSessionActivityV2,
 		Resource: "sessions", Kind: core.KindItemForAPI, Key: "{id}",
 		IDs:   &routing.IDRoute{Reason: "a session id, which the reader looks up whole in Dispatch's record and the store's spans"},

@@ -14,9 +14,9 @@ body: |-
   record. A project the caller does not read answers 404
   `PROJECT_NOT_FOUND`, a session no issue the caller reads reaches answers 404 `NOT_FOUND` in the
   same words as a session that does not exist, and an issue out of the caller's reach answers 404
-  `ISSUE_NOT_FOUND`. An agent that the caller may not know by name keeps its row and its figures
-  on the issue, with a null `session_id`, `withheld` true and no title; its own read answers 404
-  `NOT_FOUND`, and it is left out of another session's parent and subagents.
+  `ISSUE_NOT_FOUND`. A session that the caller may not know by name is read as if it did not
+  exist: it is no agent, parent or subagent, its work counts nowhere, and its own read answers 404
+  `NOT_FOUND`.
 time: 2027-01-02T05:59:00Z
 custom:
     Issue: INFRA-9398

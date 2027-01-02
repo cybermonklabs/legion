@@ -12,9 +12,10 @@ import (
 // ties to the issue and the sessions whose spans name the issue with no agent name; role, when not
 // empty, keeps the agents whose role it is. Each subagent of the issue is counted in the sum of the
 // agent its chain of parents reaches, or in SubagentsParentUnknown when the chain stops at a
-// subagent or at an agent that is not one of the issue's. An agent the viewer may not know by name
-// (activity.WithheldSessions) keeps its row and every figure, with no session ID and no title. The
-// reader rechecks the scope before it answers. A failed read of the spans leaves every figure of work unknown beside SpansUnknown; a
+// subagent or at an agent that is not one of the issue's. A session the viewer may not know by name
+// (activity.WithheldSessions) is read as if it did not exist: it is no agent and no subagent, and
+// none of its spans is read, so a subagent whose parent it is has no parent. The reader rechecks
+// the scope before it answers. A failed read of the spans leaves every figure of work unknown beside SpansUnknown; a
 // failed read of the record is an error.
 func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSessions, error) {
 	if !slices.Contains(read.Scope.Issues, key) {
@@ -37,9 +38,13 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 	tied := agents
 	var spans sessionSpans
 	var unknown *activity.Unknown
-	readSpans := func() {
-		agents = slices.Clone(tied)
-		spans, unknown = readIssueSpans(ctx, read, []string{key}, agents)
+	readSpans := func() error {
+		var hidden map[string]bool
+		var err error
+		if spans, hidden, unknown, err = readIssueSpans(ctx, read, []string{key}, tied); err != nil {
+			return err
+		}
+		agents = slices.DeleteFunc(slices.Clone(tied), func(session string) bool { return hidden[session] })
 		if unknown == nil {
 			for session, f := range spans.figures {
 				if f.agentName == "" && f.spans > 0 && !slices.Contains(agents, session) {
@@ -47,8 +52,11 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 				}
 			}
 		}
+		return nil
 	}
-	readSpans()
+	if err := readSpans(); err != nil {
+		return IssueSessions{}, err
+	}
 	if read.Recheck != nil {
 		rechecked, err := read.Recheck(ctx)
 		if err != nil {
@@ -60,7 +68,9 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		shrank := lost(read.Scope.Issues, rechecked.Issues)
 		read.Scope = rechecked
 		if shrank && unknown == nil {
-			readSpans()
+			if err := readSpans(); err != nil {
+				return IssueSessions{}, err
+			}
 		}
 	}
 	out.SpansUnknown = unknown
@@ -72,7 +82,7 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		return IssueSessions{}, ErrIssueNotFound
 	}
 	out.Issue = refs[0]
-	titles, withheld, err := read.Record.Titles(ctx, read.Scope, agents)
+	titles, err := read.Record.Titles(ctx, agents)
 	if err != nil {
 		return IssueSessions{}, err
 	}
@@ -94,14 +104,10 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 			}
 		}
 	}
-	slices.SortFunc(agents, spans.order)
 	for _, session := range agents {
 		f := spans.figures[session]
-		item := IssueAgent{SessionID: new(session), Role: roleOf(tiesOf[session], f.role), Title: titleOf(titles, session),
+		item := IssueAgent{SessionID: session, Role: roleOf(tiesOf[session], f.role), Title: titleOf(titles, session),
 			Activity: []SpanBucket{}, Compactions: []SessionCompaction{}, LongestToolCalls: []SessionToolCall{}}
-		if withheld[session] {
-			item.SessionID, item.Withheld = nil, true
-		}
 		if role != "" && (item.Role == nil || *item.Role != role) {
 			continue
 		}
@@ -121,6 +127,7 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		item.Subagents = &sum
 		out.Items = append(out.Items, item)
 	}
+	slices.SortFunc(out.Items, func(a, b IssueAgent) int { return spans.order(a.SessionID, b.SessionID) })
 	if unknown == nil {
 		sum := subagentSum(unplaced, spans.figures)
 		out.SubagentsParentUnknown = &sum

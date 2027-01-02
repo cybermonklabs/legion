@@ -20,7 +20,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"after from; cut, when given, is the instant every figure is read through and must not be after the " +
 			"request; role keeps the agents that worked in that role. An agent is a session that Dispatch's record ties " +
 			"to the issue, or whose spans name the issue with no agent name; a subagent is a session whose spans name " +
-			"the issue and an agent, and it counts under the agent its chain of parents reaches. Every figure of work " +
+			"the issue and an agent, and it counts under the agent its chain of parents reaches. A session the caller " +
+			"may not know by name is read as if it did not exist: it is no agent and no subagent, and its work counts " +
+			"nowhere. Every figure of work " +
 			"comes from spans, which the store keeps once each step has ended. spans_unknown is set, with every " +
 			"figure of work null or empty, where the spans could not be read or the deployment reads none. " +
 			"404 PROJECT_NOT_FOUND for a project the caller does not read; 404 ISSUE_NOT_FOUND for an issue that is not " +

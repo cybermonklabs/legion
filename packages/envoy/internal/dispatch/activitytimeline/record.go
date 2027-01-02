@@ -21,13 +21,14 @@ import (
 // Record reads what Dispatch's own PostgreSQL holds of issues and sessions. Issues answers the key
 // and title of each of keys. Ties answers each session that the record ties to one of issues as it
 // stood at the cut: one that wrote an event on it before the window's end, held its claim, or held
-// one of its roles; sessions, when not nil, keeps only those. Titles answers the stored title of each of sessions that
-// the scope's viewer may know by name, and which of sessions the viewer may not know by name. Events answers the events of issues inside the window, and
+// one of its roles; sessions, when not nil, keeps only those. Withheld answers which of sessions the
+// scope's viewer may not know by name (activity.WithheldSessions), and Titles the stored title of each of sessions. Events answers the events of issues inside the window, and
 // not after cut, that session wrote, newest first.
 type Record interface {
 	Issues(ctx context.Context, keys []string) ([]IssueRef, error)
 	Ties(ctx context.Context, issues, sessions []string, window activity.Window, cut time.Time) ([]RecordTie, error)
-	Titles(ctx context.Context, scope activity.Scope, sessions []string) (titles map[string]string, withheld map[string]bool, err error)
+	Withheld(ctx context.Context, scope activity.Scope, sessions []string) (map[string]bool, error)
+	Titles(ctx context.Context, sessions []string) (map[string]string, error)
 	Events(ctx context.Context, scope activity.Scope, session string, issues []string, window activity.Window, cut time.Time) ([]activity.TimelineMark, error)
 }
 
@@ -150,24 +151,14 @@ func (r PGRecord) Ties(ctx context.Context, issues, sessions []string, window ac
 	})
 }
 
-// Titles reads which of sessions the viewer may not know by name (activity.WithheldSessions) and the
-// stored titles of the others.
-func (r PGRecord) Titles(ctx context.Context, scope activity.Scope, sessions []string) (map[string]string, map[string]bool, error) {
-	withheld, err := activity.WithheldSessions(ctx, r.DB, scope, sessions)
-	if err != nil {
-		return nil, nil, err
-	}
-	named := make([]string, 0, len(sessions))
-	for _, session := range sessions {
-		if !withheld[session] {
-			named = append(named, session)
-		}
-	}
-	titles, err := delivery.ResolveSessionTitles(ctx, r.DB, named)
-	if err != nil {
-		return nil, nil, err
-	}
-	return titles, withheld, nil
+// Withheld reads which of sessions the scope's viewer may not know by name.
+func (r PGRecord) Withheld(ctx context.Context, scope activity.Scope, sessions []string) (map[string]bool, error) {
+	return activity.WithheldSessions(ctx, r.DB, scope, sessions)
+}
+
+// Titles reads the stored titles of sessions.
+func (r PGRecord) Titles(ctx context.Context, sessions []string) (map[string]string, error) {
+	return delivery.ResolveSessionTitles(ctx, r.DB, sessions)
 }
 
 var sessionEventTypes = []string{
