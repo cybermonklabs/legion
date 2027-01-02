@@ -3,6 +3,7 @@
 package writes_test
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/http"
@@ -204,11 +205,15 @@ type unreadableStateCaller struct {
 	delegated                 bool
 	gate                      string
 	readsOnlyItsConversations bool
+	recordsItsOwn             bool
 	readsProject              string
 	request                   func(t *testing.T, method, path string, body any) *http.Request
 }
 
-var unreadableStateActing = map[string]any{"kind": "session", "id": apitest.WriteActingSession}
+var (
+	unreadableStateActing = map[string]any{"kind": "session", "id": apitest.WriteActingSession}
+	unreadableStateItsOwn = map[string]any{"kind": "session", "id": apitest.UnreadableRowRestrictedSession}
+)
 
 func unreadableStateCallers(t *testing.T, rig *testserver.BrokerTokenRig) []unreadableStateCaller {
 	t.Helper()
@@ -253,7 +258,7 @@ func unreadableStateOtherCallers(t *testing.T, rig *testserver.BrokerTokenRig, i
 			request: apitest.UnreadableStateBearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))},
 		{name: "the restricted member at a browser", readsOnlyItsConversations: true,
 			request: apitest.UnreadableStateAtABrowser(apitest.UnreadableRowRestricted)},
-		{name: "the restricted member's personal token", actor: unreadableStateActing, readsOnlyItsConversations: true,
+		{name: "the restricted member's personal token", actor: unreadableStateItsOwn, recordsItsOwn: true, readsOnlyItsConversations: true,
 			request: apitest.UnreadableStateBearer(restricted)},
 	}
 }
@@ -382,12 +387,16 @@ var unreadableStateNoOps = []unreadableStateNoOp{
 		}},
 	{tool: "dispatch_result", route: "PUT /api/v2/results/{id}/state",
 		seed: func(t *testing.T, rig *testserver.BrokerTokenRig, issue string, setter unreadableStateCaller) (map[string]string, map[string]any) {
-			recorder := setter.session
-			if recorder == "" {
-				recorder = apitest.WriteActingSession
+			result := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
+			reason := map[string]any{"reason": "Retracted twice by " + setter.name + "."}
+			if setter.recordsItsOwn {
+				result["actor"] = setter.actor
+				response := rig.Serve(setter.request(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", result))
+				apitest.RequireTaken(t, "record a result by "+setter.name, response, http.StatusCreated)
+				return map[string]string{"retract": apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID}, reason
 			}
-			recorded := apitest.RecordResultAsSession(t, rig.Handler, issue, recorder, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
-			return map[string]string{"retract": recorded.ID}, map[string]any{"reason": "Retracted twice by " + setter.name + "."}
+			recorder := cmp.Or(setter.session, apitest.WriteActingSession)
+			return map[string]string{"retract": apitest.RecordResultAsSession(t, rig.Handler, issue, recorder, result).ID}, reason
 		}},
 }
 
