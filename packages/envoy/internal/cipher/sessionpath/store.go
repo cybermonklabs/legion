@@ -486,7 +486,7 @@ func (r Rules) admission(l Login, stored storedPath) (Admission, *Refused) {
 	if path == "" {
 		path = l.firstPath()
 	}
-	return Admission{Path: path, Link: stored.link, TwoSubscribes: judged.problem == ProgramTooOld}, nil
+	return Admission{Path: path, Link: stored.link, TwoSubscribes: false}, nil
 }
 
 // WouldAdmit answers what Admit would answer now, and stores and locks nothing. Where Admit would store a new path,
