@@ -2792,6 +2792,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A session whose id the form cannot name keeps its agent subject, with a WARN line that names the event.
   Turn it on for a stack only once every listener there reads the project addresses in its hand-over and takeover passes and rules on a session with no record, since a session that is gone would otherwise lose the copies on the form.
 
+- Dispatch decides whether each required design document has received its first authorized approval for an issue with a task plan.
+  The daemon uses that answer to start a generated merger, and Dispatch reads it again under the launch write's lock.
+  The merge bot uses the same approval decision with the pull request's own evidence.
+  Later drafts do not revoke first approval.
+
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
   The settler publishes the applicable check IDs for each pull at its current and retained heads, with its branch and the selected Verification version.

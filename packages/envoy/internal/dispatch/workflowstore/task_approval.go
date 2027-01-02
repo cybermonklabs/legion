@@ -2,6 +2,8 @@ package workflowstore
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -61,40 +63,86 @@ func ConfiguredTaskApprovalDocuments(ctx context.Context, q store.Queryer, issue
 	return gates, rows.Err()
 }
 
-// TaskDesignReady answers design readiness for a pull request of issue from Dispatch's own
-// records. taskForm is false, and ready means nothing, unless issue's newest plan is in task form.
-// For such an issue, ready means that work whose start rests on the design approval has started
-// (a task that RequiresSourceApproval has an attempt, whatever became of it since) and that each
-// document ConfiguredTaskApprovalDocuments names is live and has had its first authorized
-// approval: an approved review of any of its versions by the authority a task's start reads
-// (docs.DesignReviewAuthoritySQL). A later draft, or a later version that waits for its approval or
-// was sent back, does not end that readiness. Where the project gates no step, the start alone
-// makes the issue ready.
-func TaskDesignReady(ctx context.Context, q store.Queryer, issue string) (taskForm, ready bool, err error) {
+// TaskDesignReady answers whether the pull belongs to Legion and whether its task-form design is ready.
+func TaskDesignReady(ctx context.Context, q store.Queryer, issue, repo string, number int, branch string) (taskForm, legion, ready bool, err error) {
+	legion, err = IsLegionPR(ctx, q, issue, repo, number, branch)
+	if err != nil {
+		return false, false, false, err
+	}
 	plan, err := NewestPlan(ctx, q, issue)
 	if err != nil || !plan.TaskForm() {
-		return false, false, err
+		return false, legion, false, err
 	}
-	if started, err := sourceApprovedWorkStarted(ctx, q, issue); err != nil || !started {
-		return true, false, err
+	started, err := sourceApprovedWorkStarted(ctx, q, issue)
+	if err != nil {
+		return true, legion, false, err
 	}
+	if !legion || !started {
+		native, checked, err := nativePullDesignWork(ctx, q, issue, repo, number)
+		if err != nil {
+			return true, legion, false, err
+		}
+		legion, started = legion || native, started || checked
+	}
+	if !legion || !started {
+		return true, legion, false, nil
+	}
+	ready, err = FirstDesignApprovalStands(ctx, q, issue)
+	return true, true, ready, err
+}
+
+// FirstDesignApprovalStands reports whether each current required document has an authorized
+// approval. A later draft does not revoke that approval.
+func FirstDesignApprovalStands(ctx context.Context, q store.Queryer, issue string) (bool, error) {
 	documents, err := ConfiguredTaskApprovalDocuments(ctx, q, issue)
 	if err != nil {
-		return true, false, err
+		return false, err
 	}
 	for _, artifact := range documents {
 		if artifact == "" {
-			return true, false, nil
+			return false, nil
 		}
 		live, err := docs.IssueDocumentLive(ctx, q, issue, artifact)
 		if err != nil || !live {
-			return true, false, err
+			return false, err
 		}
 		if approved, err := designEverApproved(ctx, q, artifact); err != nil || !approved {
-			return true, false, err
+			return false, err
 		}
 	}
-	return true, true, nil
+	return true, nil
+}
+
+func nativePullDesignWork(ctx context.Context, q store.Queryer, issue, repo string, number int) (bound, started bool, err error) {
+	owner, _, err := TaskPullBinding(ctx, q, strings.ToLower(repo), number)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, false, err
+	}
+	bound = owner == issue
+	workflow, err := ReadTaskWorkflow(ctx, q, issue)
+	if err != nil {
+		return false, false, err
+	}
+	pull := workflow.Pull(repo, number)
+	if pull == nil || pull.RepositoryID <= 0 || pull.PullID <= 0 {
+		return bound, false, nil
+	}
+	attempt := workflow.MergeProducer(repo, number)
+	if attempt != nil && workflow.OwnsMergeDuty(attempt, pull) {
+		return true, true, nil
+	}
+	for i := range workflow.Attempts {
+		attempt := &workflow.Attempts[i]
+		for _, launch := range attempt.Launches {
+			if place := launch.Placement; place != nil && place.RepositoryID == pull.RepositoryID && place.PullID == pull.PullID {
+				if attempt.Current {
+					return true, true, nil
+				}
+				bound = true
+			}
+		}
+	}
+	return bound, false, nil
 }
 
 func sourceApprovedWorkStarted(ctx context.Context, q store.Queryer, issue string) (bool, error) {

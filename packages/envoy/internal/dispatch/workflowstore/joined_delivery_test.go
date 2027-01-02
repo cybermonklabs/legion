@@ -595,6 +595,49 @@ func TestJoinedPullBindingUsesTheReportedOrAssignedPull(t *testing.T) {
 	}
 }
 
+func TestRetiredMergeReceiptFollowsProviderIdentityRatherThanHeadOrName(t *testing.T) {
+	t.Parallel()
+	const repository, number = "example-org/source", 17
+	const head = "2222222222222222222222222222222222222222"
+	for _, tc := range []struct {
+		name, repo           string
+		repositoryID, pullID int64
+		want                  bool
+	}{
+		{"original pull", repository, 501, 9001, true},
+		{"same pull after rename", "example-org/renamed", 501, 9001, true},
+		{"different pull at the same head and name", repository, 501, 9002, false},
+		{"different repository at the same head and name", repository, 502, 9001, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := PlanTask{ID: "accept", Role: "acceptance", Repository: repository, PullRequest: number, Merges: new(true)}
+			w := &TaskWorkflow{
+				TaskWorkflow: report.TaskWorkflow{
+					Issue: "EXAMPLE-1", Open: true,
+					Tasks: []TaskSlot{{ID: task.ID, Key: task.TaskKey()}},
+					Attempts: []TaskAttempt{{
+						ID: "review", Task: task.ID, TaskKey: task.TaskKey(), Definition: report.AttemptPlanTask(task), PassStands: true,
+						Report: &report.Receipt{ID: "receipt", Issue: "EXAMPLE-1", Run: "review", Launch: 1, Session: "reviewer",
+							Facts: report.Facts{Verdict: "pass", Commit: head}},
+						Launches: []AttemptLaunch{{Number: 1, Session: "reviewer", Retired: true,
+							Placement: &report.Placement{Repository: repository, PullRequest: number, Revision: head, RepositoryID: 501, PullID: 9001}}},
+					}},
+				},
+				Plan:      &Plan{Tasks: []PlanTask{task}},
+				byTaskKey: map[string]taskSlotState{task.TaskKey(): {index: 0, resultAttempt: "review"}},
+				byAttempt: map[string]taskAttemptState{"review": {index: 0}},
+			}
+			w.addPull(TaskPull{Repository: tc.repo, Number: number, Head: head, State: "open"}, taskPullState{
+				repositoryID: tc.repositoryID, pullRequestID: tc.pullID, latest: true,
+				namedObservationOnly: !tc.want,
+			})
+			if got := w.MergeProducer(tc.repo, number); (got != nil) != tc.want || got != nil && got.ID != "review" {
+				t.Fatalf("merge owner of %s#%d at %s = %v, want the retired launch's result to bind: %t", tc.repo, number, head, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDuplicateBindingNamesTheCurrentTaskAfterTransfer(t *testing.T) {
 	const head = "2222222222222222222222222222222222222222"
 	const current = "example-org/source"

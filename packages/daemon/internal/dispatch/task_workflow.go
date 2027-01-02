@@ -107,6 +107,7 @@ type WorkflowSnapshot struct {
 	Status                 string                          `json:"status"`
 	Labeled                bool                            `json:"labeled"`
 	Approval               WorkflowApprovalBasis           `json:"approval"`
+	FirstMergeApproval     *bool                           `json:"first_merge_approval,omitempty"`
 	Parent                 *WorkflowTaskReference          `json:"parent"`
 	Children               []WorkflowChild                 `json:"children"`
 	Asks                   []WorkflowAsk                   `json:"asks"`

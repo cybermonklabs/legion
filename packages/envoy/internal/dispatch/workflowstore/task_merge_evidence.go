@@ -505,8 +505,14 @@ func (w *TaskWorkflow) suppliesPullOutput(attempt *TaskAttempt, pull *TaskPull) 
 }
 
 func (w *TaskWorkflow) pullProducer(repo string, number int) *TaskAttempt {
-	facts := w.pullFacts(w.Pull(repo, number))
-	identity := ReportPullIdentity{RepositoryID: facts.repositoryID, PullID: facts.pullRequestID}
+	var identity ReportPullIdentity
+	pull := w.Pull(repo, number)
+	if named := w.pullByName(w.namedPullObservations, repo, number); named != nil && (pull == nil || w.pullFacts(named).latest) {
+		pull = named
+	}
+	if pull != nil {
+		identity = ReportPullIdentity{RepositoryID: pull.RepositoryID, PullID: pull.PullID}
+	}
 	var producer *TaskAttempt
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
@@ -526,12 +532,22 @@ func (w *TaskWorkflow) currentResultBindsPull(attempt *TaskAttempt, repository s
 }
 
 func (w *TaskWorkflow) currentResultBindsPullIdentity(attempt *TaskAttempt, repository string, number int, identity ReportPullIdentity) bool {
-	if w.currentResultBindsPull(attempt, repository, number) {
+	bound := w.currentResultBindsPull(attempt, repository, number)
+	if !identity.Known() {
+		return bound
+	}
+	held := w.savedResultPullIdentity(attempt)
+	if !held.Known() {
+		return bound
+	}
+	if held != identity {
+		return false
+	}
+	if bound {
 		return true
 	}
 	result := ResultPullRequest(attempt)
-	return result != nil && identity.Known() && w.savedResultPullIdentity(attempt) == identity &&
-		w.currentResultBindsPull(attempt, result.Repository, result.Number)
+	return result != nil && w.currentResultBindsPull(attempt, result.Repository, result.Number)
 }
 
 func (w *TaskWorkflow) competingPullBindingDetail(repository string, number int, head string) string {
