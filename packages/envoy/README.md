@@ -27,12 +27,12 @@ A repeat under any other key also arrives again where somebody deleted the copy 
 | `envoy-fanout` | `cmd/fanout` ([its guide](cmd/fanout/README.md)) | the Envoy image |
 | `envoy-merge-bot-fault-proxy` | `cmd/merge-bot-fault-proxy` (the fault proxy of the merge bot's rehearsal; its package comment has its flags, switches and log) | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
+| `envoy` | `cmd/envoy` (`ARCHITECTURE.md`, "The `envoy` command") | the `legion-cli-<os>-<arch>` archives and platform packages of each `legion-cli-v` release, `bin/envoy` of the pi-envoy, claude-envoy and codex-envoy plugins, and `/opt/legion/bin/envoy` in the worker image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
 
 `.github/workflows/release.yaml` builds the Envoy image and release archives. `.github/workflows/release-envoy-listener.yaml` publishes and attests them.
 Development, test and operator tools also live in these modules, but are not deployment programs.
 Bazel uses `cmd/spec-check` and `cmd/architecture-check` to check the repository's spec files and architecture notes.
-`cmd/envoy` builds the `envoy` command, which no release ships yet; `ARCHITECTURE.md`, "The `envoy` command", describes it.
 
 ## Development
 

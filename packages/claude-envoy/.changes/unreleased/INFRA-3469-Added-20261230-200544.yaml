@@ -1,5 +1,5 @@
 kind: Added
-body: Prepare the Claude Code and Codex plugin packages to carry the Envoy CLI launcher when the release list includes it.
+body: claude-envoy and codex-envoy carry the Go `envoy` command as `bin/envoy`, a launcher that runs the `envoy` binary of the matching `legion-cli-v` release; codex-envoy also names it as the npm command `envoy`.
 time: 2026-12-30T20:05:44.458804893Z
 custom:
     Issue: INFRA-3469
