@@ -1,52 +1,48 @@
 # v-image-drift notes (ImageDrift)
 
-Approved words: /work/faults/checks/v-image-drift.json (version 164, sha256 3823c913...). The numbered list in list.txt is a guess; the words decide.
+Approved words: /work/faults/checks/v-image-drift.json (sha256 3823c913...). The numbered list is a guess; the words decide. Product code of the runs: 231843dbc89 (same daemon product code as 17362dfaae2c; every patch applies there).
 
-## Faults the words require, and how each is shown
-- 1 mutant: a due update reads the pod workspace (a read that only logs) then still replaces. Shown by T2 (TestADueUpdateEvictsAPublishedADirtyAndAnUnpushedPodAlikeAndReadsNone/published_work): the trace fails (wantNoWorkspaceRead) even though the pod is replaced.
-- 2 mutant: the old hold is back on an eligible dirty pod; the update fails to replace it. T2/uncommitted_files times out waiting for the replacement.
-- 3 mutant: the eviction omits the pod UID precondition, so a same-name successor is deleted. T6 (TestAnEvictionWhoseUIDNoLongerMatchesLeavesTheSuccessor).
-- 4 mutant: background work a running report names no longer holds the round (a live writer loses its pod). T8 subtest "background work that a report from before the last turn names still holds the round".
-- 5 mutant: a started agent between turns or in a declared wait, task unfinished, no longer holds the round. T8 subtest "an agent between turns or in a declared wait, ...". NOTE: this Go subtest name contains literal commas; the rows subtests column holds the exact name with its commas.
-- 6 mutant: ordinary nonbreaking (draining) drift treated as due, so a healthy pod turns over. T1 (TestADrainingDriftOpensNoRound) — all draining kinds replaced.
-- 9 mutant: a 403 on the eviction treated as success (false replacement when the original UID stands or the read fails). T3/the_same_UID. Ran only the the_same_UID subtest: the fault also makes the a_successor_UID subtest's rig panic (the mutant suspends/deletes the pod the successor reactor then dereferences), so the clean assertion is captured on the the_same_UID subtest alone.
-- 10 mutant: a converted worker whose launcher holds back an unsent turn end no longer holds the due pod (early eviction). T7 (TestConvertedWorkerHoldsTheDuePodUntilItsOwnHoldEnds)/unsent_turn_end_ends_by_launcher_state. owesTurnEnd forced false.
-- 11 mutant: after a stop, the runner is held back (25s) for report delivery when a report has no answer — the order to end the agent is delayed. T5 (TestAStopDoesNotWaitForTheAnswerToAReport), agentrun. A finite 25s hold, not an unbounded one, so the named case fails by its assertion without a synctest deadlock.
-- 12 mutant: a forbidden (403 RUN_REPORT_FORBIDDEN) report answer is treated as unanswered, so the obsolete report keeps the pod and the next start waits. T9 (TestWhatAnAnswerMeansForTheReportAndForTheNextStart)/no_right_to_the_launch, launcher.
-- 13 mutant: an unsent launcher report no longer holds the pod, so a due update evicts on the first transition while the report is in flight. T4 (TestAPodUpdateWaitsForBothThePluginWriterAndTheLaunchersReport)/writer_clears_first.
+## Faults and how each is shown
+- 1 mutant: a due update reads the pod workspace (a read that only logs) and still replaces. T2/published_work fails at the no-workspace-read trace.
+- 2 mutant: the old hold is back on an eligible dirty pod, so the update never replaces it. T2/uncommitted_files times out waiting for the replacement.
+- 3 mutant: the eviction omits the pod UID precondition, so a same-name successor is deleted. T6.
+- 4 mutant: background work that a running report names no longer holds the round. T8 background subtest.
+- 4.1 mutant (added: the words name the active turn beside the background hold; 4 shows only the background half): readRoundHolds drops the working claims. TestPodUpdateAsksNoRoleOverTenSweeps fails at "the pod was replaced 1 times, want none while the implementer's turn runs" (3 of 3 runs).
+- 5 mutant: a started agent between turns or in a declared wait, task unfinished, no longer holds the round. T8 subtest whose Go name holds literal commas; the subtests column holds it exactly.
+- 6 mutant: draining drift is treated as due, so a healthy pod turns over. T1.
+- 7, 8 handed: controls built on branch infra-3570/kind-image-drift by another lane; the doc lines (running-legion.md 668 and 688-710) are outdated (no product gap).
+- 9 mutant: a 403 on the eviction is treated as success. T3/the_same_UID.
+- 9.1, 9.2 mutant (split: the words name a failed read and an absent pod separately): the same 9.patch, run on T3/a_failed_read and T3/no_pod one at a time, because the a_successor_UID case panics in its rig under the patch. One patch, three rows; the same assertion (evict_test.go:232) proves each.
+- 10 mutant: a launcher's unsent turn end no longer holds the due pod (owesTurnEnd forced false).
+- 10.1 mutant: the running-turn hold is removed; the patch touches two places (the working claims in readRoundHolds and the working state in turnOpen), because a converted run's turn is read in both.
+- 10.2 mutant: the hold of a launcher whose state the daemon has not heard since its restart is removed; two places (the unread claims in readRoundHolds and the !stateTold term of turnOpen).
+- 10.3 mutant: the hold of the task a converted worker began is removed (between turns).
+- 10.4 mutant: a declared wait for checks no longer holds (boundWaiting keeps only own-job waits).
+- 10.5 mutant: a declared wait for the worker's own job no longer holds (boundWaiting keeps only check waits).
+- 10 to 10.5 are shown by the new test TestEachHoldOfAConvertedWorkerNamesItInTheRoundsReadingAfterTheOldGrace, one subtest per hold: each patch failed 3 of 3 runs, base passed 3 of 3. The branch's control of 10 on T7 is dropped (drop.ImageDrift.tsv): T7 checks for an eviction after one sweep, and the replacement's second read often finds another claim's machine in a decision, so it sees these faults only by chance (measured with 5 runs: 10 failed 0/5, 10.1 2/5, 10.3 12/20 subtests, 10.4 1/5, 10.5 2/5, 10.2 5/5). T7 keeps its treatment row: it passes and tests the approved holds end to end.
+- 11 mutant: after a stop the runner is held back 25 s for report delivery. T5/while_the_agent_runs.
+- 11.1 mutant (split: the words pair "insert a job scan" with "detect the extra read"): each pod update reconcile asks the runtime for the process of every claim. The new test TestAPodUpdateRoundSearchesForNoProcessOrJob counts FindTaskProcess calls over five sweeps and fails with 15 searches (3 of 3 runs).
+- 12 mutant: a forbidden (403 RUN_REPORT_FORBIDDEN) answer is treated as unanswered. T9/no_right_to_the_launch.
+- 12.1 mutant (split: the words name three files): UnsentReports drops its SavedAt-before-login test, so an earlier run's report after "not yet" holds the pod. agentrun A1/not_yet.
+- 12.2 mutant (third file): an unreadable report file is counted as unsent. agentrun A2.
+- 13 mutant: an unsent launcher report no longer holds the pod (writer clears first). T4/writer_clears_first.
+- 13.1 mutant (split: the words say either order): the writer hold is ignored, the same diff as 4.patch in its own file because its Expect differs. T4/report_clears_first.
 
-## Faults with no replayable Go mutant (server-side, e2e only) -> open
-- 7 open: "Bypass the daemon's target check ... Fail if Kubernetes permits the foreign worker, unknown ownership, absent target or missing, wrong or stale UID." The refusal is the namespace/project ValidatingAdmissionPolicy enforced by the Kubernetes API server (docs running-legion.md "An identity for the daemon"; live e2e scripts/e2e/issue-create-production-kind.sh). No Go unit test exercises the policy, and the daemon does not enforce it, so no replayable daemon patch expresses it. The daemon-side "bypass the target check" (omit the UID precondition) is demonstrated by 3.patch and caught by T6.
-- 8 open: "Remove server enforcement in a separate isolated control." Same: the ValidatingAdmissionPolicy is Kubernetes YAML, not repository Go; no Go unit test / no replayable daemon patch.
+## New tests (test files only, no product change; each under 5 s)
+- newtests/packages/daemon/internal/daemon/zero_early_evictions_test.go: TestEachHoldOfAConvertedWorkerNamesItInTheRoundsReadingAfterTheOldGrace (faults 10 to 10.5). It reuses the T7 setup and asserts the round's own reading of holds after the grace, which does not depend on another claim's transient state.
+- newtests/packages/daemon/internal/daemon/zero_process_searches_test.go: TestAPodUpdateRoundSearchesForNoProcessOrJob (fault 11.1). It wraps the fake runtime and counts process searches.
+- Both names start with zero_ so the files sort last in the package and the shard order of existing tests does not change.
+- Both new tests pass under -race, 2 runs each (logs/v-image-drift/NEW.race.base.log), as the Bazel target runs them with race on.
 
-## Tests added beyond the check's TSV (treatment + control rows, per the lead's rule)
-Not in the shipped v-image-drift.tsv, so each got a treatment row (role treatment, fault_id -, patch -), run once unpatched (base log kept), plus its control row:
-- T7 TestConvertedWorkerHoldsTheDuePodUntilItsOwnHoldEnds (fault 10) — base in daemon.base.log.
-- T5 TestAStopDoesNotWaitForTheAnswerToAReport (fault 11) — base in T5.base.log.
-- T9 TestWhatAnAnswerMeansForTheReportAndForTheNextStart (fault 12) — base in T9.base.log.
-- T4 TestAPodUpdateWaitsForBothThePluginWriterAndTheLaunchersReport (fault 13) — base in daemon.base.log.
+## Rows
+- Targets: the branch's per-check labels (daemon_test_shard_110, sandbox_test_shard_2, agentrun_test_shard_1, launcher_test_shard_1). wrapper.sh does not shard when the caller selects tests by name, so any shard runs the named test; check_targets.py accepts that.
+- Treatment rows added beyond the check's TSV: T7, T5, T9, T4 (first hand-in), A1, A2 and the two new tests.
+- drop.ImageDrift.tsv: the branch row of fault 10's control on T7, to remove.
 
-## "removed from the sources" treatment rows in the shipped TSV
-- TestPodUpdateBackgroundNoReportAtAllHoldsTheRound: the sentence "background work holds the round" is proven by the live TestPodUpdateHoldsOfEachClaimOfTheRound (T8), already a treatment row in the TSV; no new successor row needed.
-- TestPodUpdateAReportWithNoFinalAnswerHoldsItsRunUntilTheEndOfItsTurn: the sentence "an unsent report holds the pod until its run ends" is proven by the added treatment row for T4 (TestAPodUpdateWaitsForBothThePluginWriterAndTheLaunchersReport).
-
-## Targets
-- daemon tests: //packages/daemon/internal/daemon:daemon_test_shard_110 (reused from the TSV; the go_test wrapper bypasses sharding when -test.run names the test, so any shard runs it).
-- sandbox tests: //packages/daemon/internal/runtime/sandbox:sandbox_test.
-- agentrun: //packages/daemon/internal/agentrun:agentrun_test_shard_1 (shards=8; any shard runs the named test).
-- launcher: //packages/daemon/internal/launcher:launcher_test_shard_1 (shards=8; any shard runs the named test).
-
-## Struck / merged
-- None struck. No fault number merged into another.
-
-## No twin
-- No v-image-drift-combined check exists (checks/ has no such file), so no twin rows.
-
-## Open: controls the words require separately that this hand-in does not yet show
-- 10: the words say "Remove each converted hold separately". T7 has one case per hold. Only the unanswered-report (unsent turn end) hold is shown, by 10.patch. Still open: running turn, between turns, wait for checks, wait for own job, unknown launcher state after a restart. Each needs its own mutant; the places are readRoundHolds (working, unread), taskwayRuns.unfinishedTask (started launch) and taskEnds.boundWaiting (checks vs ownJob). The base for every T7 case is already in daemon.base.log.
-- 11: the words pair "insert a job scan" with "detect the extra read". No daemon test counts a job or process search, so this half is probably STAYS_GREEN, but no mutant was run. 11.patch shows only the late-stop half.
-- 12: the words name three files. 12.patch shows only the file whose sender lost authority. Still open: the earlier run's report after "not yet" (agentrun TestAReportOfAnEarlierRunIsNotSentAndStaysForTheNextStart/not_yet, unsent_test.go:276) and the unreadable file (agentrun TestTheReportsWithoutAnAnswerAreCounted, unsent_test.go:37). Both need a mutant in agentrun.UnsentReports (saved.go:78-98) and a treatment row.
-- 13: the words say "in either order". 13.patch shows only the writer-first order. The report-first order needs the writer hold ignored. That is the same product change as 4.patch, so it needs its own patch file, because 4.patch's Expect does not match the T4 assertion.
-- 9: the words also name "the read fails". 9.patch ran only on the_same_UID. The a_successor_UID case panics under the patch (a rig nil dereference), so the a_failed_read case still has to be run on its own.
-- 7 and 8: the server enforcement is the ValidatingAdmissionPolicy YAML in running-legion.md. No Go test and no e2e script installs it, and the two live tests (live_pod_update_test.go, live_install_test.go) never send an unauthorized eviction. No replayable patch can show either fault. A live test against a kind cluster with the policy installed would be needed. Question for the check owner: is a kind-cluster admission test in scope before merge?
-- The check file on disk is version 164 (sha256 3823c913...). The lead referred to v165, so the parent should confirm that the sha256 in the rows is current.
+## Struck / merged / twin
+- None struck, none merged. No v-image-drift-combined check exists, so there are no twin rows.
+- `none` row `TestPodUpdateAReportWithNoFinalAnswerHoldsItsRunUntilTheEndOfItsTurn`: commit 85d9c8578de0 ("the launcher sends a saved report to Dispatch itself") removed it, with two subtests of `TestPodUpdateHoldsOfEachClaimOfTheRound` about undelivered reports. The old test held `runs.owesTurnEnd` until `agents.Ended`; after that commit the launcher, not the daemon, sends the saved report, so the hold is read from the launcher's unsent reports.
+- Successor: `TestAPodUpdateWaitsUntilTheReportOfADeadAgentReachedDispatch` in `packages/daemon/internal/daemon/podupdate_dead_agent_report_test.go` (line 117), subtests pending, absent, unreadable and "from an earlier run". It carries the sentence [words: text, sentence 4] for the report case: lines 165-169 hold the clock past `podUpdateBound` and require no replacement while Dispatch has not received the dead agent's saved report ("the pod was replaced %d times past the bound, and Dispatch did not have the report on its disk"); lines 171-178 release Dispatch's answer and require exactly one replacement. Lines 155-160 are the contrast: with no report waiting (absent, unreadable, from an earlier run) the pod is replaced once. The row uses subtests `-`, so every subtest counts.
+- The test is not in the map, so a treatment row is added with target `//packages/daemon/internal/daemon:daemon_test_shard_110`, the shard this check's other daemon rows use; no test_parts target names it, and the wrapper bypasses sharding when `-test.run` names the test.
+- Related row already in the map: row 33, `TestAPodUpdateWaitsForBothThePluginWriterAndTheLaunchersReport`, covers an unsent launcher report holding the pod at the first transition; the ImageDrift notes (`tests/census/infra-3570/faults/v-image-drift/notes.md`, line 31) map the removed test's sentence to it. The row added here covers the other half, the report of an agent that is already dead, which that test does not reach.
+- Pass log: `/work/faults/coverage/logs/v-image-drift.dead-agent-report.log` (PASS, all four subtests, 8.89 s for the package).
