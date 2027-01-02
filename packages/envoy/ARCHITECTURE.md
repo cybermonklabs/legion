@@ -3728,6 +3728,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A stopped session's followed-topic wake uses its last recorded projects without the refused ones, whatever the age of their check, so a member can be woken to register again.
   A stopped session whose last credential was no broker token, or of which nothing is recorded, is woken as a running one without a token is given its mail: by public projects alone.
   An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
+  A known-session record that the stream's leader lists and cannot read counts as unreadable here too, since the row that the listener holds may be older.
   The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.
 
 - The listener filters automatic sender metadata before storage by the destination's allowed private projects.
@@ -4721,7 +4722,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   And for the target of a send and for a removal, it answers `unavailable` where the route goes on without a known-session record that it could not read or write.
   It does so too where it cannot read whether a Legion agent runs under the target's session, where the route goes on as if none did.
   Both paths make one decision (`decideSend`): a session with no entry whose plugin answers the relay probe is neither handed off nor woken, and a failed probe of it refuses the send.
-  The resolve has no word for a standing entry whose relay nobody answers: it answers `connected`, as Dispatch reads the route's empty state, and `stopped` where the request asks for a connected session alone.
+  The resolve has no word for a standing entry whose relay nobody answers: it answers `connected`, as Dispatch reads the route's empty state, and `stopped` where the request asks for a connected session alone and the message is not stored.
   The resolve looks for a stored message as the route does for a keyed send (`lookUpKeyed`), and says `stored` for a repeat, so a repeat is neither handed off beside the session's own copy nor failed because the session has stopped since.
   A resolve whose hand-off the stream may hold answers the reason `maybe_stored`, also after a panic, so that Dispatch never takes a lost answer for a message that went nowhere.
   A removal takes the topic out of that record too, also for a stopped session whose interest row stands, by the rule of the route's own removal (`reconcileRemoval`).

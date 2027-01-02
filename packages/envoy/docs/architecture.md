@@ -541,6 +541,8 @@ It answers `bad_request` with the route's words.
 It also refuses each message from or to a task subagent's address, of which the route takes a plain message of an agent, and each message with a role mark, since a send for a role does not go through it.
 Once it has judged the session's projects, `sends_resolve` asks the stream for the send's message id by the look of a keyed send (`lookUpKeyed`), and decides nothing again for a repeat.
 It answers a stored hand-off `handed_off`, and a stored copy with the state that the session has now, both with `stored: true`.
+A repeat is never `stopped` only because the request set `connected_only`.
+Where the stored copy cannot be read, a stopped session is woken all the same, and the answer is `unavailable` with the reason `failed`.
 A look that gets no answer, or that NATS refuses, is `unavailable` with the reason `failed`; one that an earlier attempt still holds in process has the reason `maybe_stored`.
 Where the hand-off to the session's Legion daemon went out and the stream's answer did not come back, or the call failed after it could hand off, `sends_resolve` answers `unavailable` with the reason `maybe_stored`, as the route answers its code `maybe_stored`: the stream may hold the hand-off, so a caller that sends the message another way can show it twice.
 A request with `read_only` never has that reason, since it hands nothing off.
@@ -5537,7 +5539,7 @@ At `DISPATCH_SESSION_DELIVERY=envoy`, `dispatchenvoy.Direct` stands where the li
 So a message that the endpoint handed off is not stored, and one whose ask may have acted is tried again under the same key.
 It stores the envelope that the listener's route would build, under the same publication id, so a message that is tried at each value has one copy for its session (`envoybus.SessionSendMsgID`).
 The endpoint's hand-off to a Legion daemon takes that id too, and the endpoint asks the stream for the id before it decides, so a message that an earlier try stored at either value is not handed off beside that copy.
-Where the answer says `stored`, `Direct` stores a message for a running session alone (`connected_only`) also for a session that has stopped since: the stream answers a duplicate, and the message counts as sent.
+Where the answer says `stored`, `Direct` stores nothing and reports the message as sent and as a repeat, also for a session that has stopped since and after the send's own limit.
 A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
 A send for a role stays the listener's route's, since that route alone keeps it, or hands it on where the holder has changed.
 
@@ -5917,6 +5919,7 @@ The report names the session and topic, not a role.
 The resumed session receives the original message through its own durable consumer.
 A stopped follower is judged by the last scope that was stored for it: the projects its token named, without those Dispatch refused then, whatever the age of that check.
 An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
+A scope is unreadable too where the stream's leader lists the session's known-session record and cannot read it, and such a wait holds back no other session's wake.
 The listener beside Dispatch raises no followed-topic wake, whether or not it reads a list; shared listeners see the stopped rows and judge them with their private lists.
 
 Each publish waits up to 2 s for JetStream to store its copy.
