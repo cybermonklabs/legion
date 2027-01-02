@@ -20,6 +20,7 @@ const EVENT = "dispatch-7"
 const TEAM = "notifications.team.deploys"
 const OTHER_TEAM = "notifications.team.reviews"
 const ALICE = { kind: "user", id: "alice" }
+const STOP_SLOWED = 10
 
 const removal = (): RelayedFrame => ({
   subject: legacyAgentSubject(THREAD),
@@ -177,12 +178,21 @@ function followSaveHeldUntilTheStop(directory: string, topic: string) {
 import { open } from "node:fs/promises"
 import { setTimeout as delay } from "node:timers/promises"
 const stopping = Promise.withResolvers()
-process.stdin.once("end", stopping.resolve)
-const { fetch } = globalThis
+const { fetch, setTimeout: arm } = globalThis
+let slower = 1
+const stops = () => {
+  slower = ${STOP_SLOWED}
+  stopping.resolve()
+}
+process.stdin.once("end", stops)
 globalThis.fetch = Object.assign((input, init) => {
-  if (init?.method === "DELETE") stopping.resolve()
+  if (init?.method === "DELETE") stops()
   return fetch(input, init)
 }, fetch)
+globalThis.setTimeout = Object.assign(
+  (run, ms, ...rest) => arm(run, ms > ${SHUTDOWN_SETTLE_MS} ? ms * slower : ms, ...rest),
+  arm,
+)
 const probe = await open(import.meta.path)
 const handles = Object.getPrototypeOf(probe)
 await probe.close()

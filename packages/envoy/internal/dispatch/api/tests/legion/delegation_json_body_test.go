@@ -21,7 +21,7 @@ import (
 
 func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewDelegationAPIRig(t)
+	rig := testserver.NewDelegationAPIRigOn(t, nil, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "One JSON value")
 	operations := delegationOperations("/api/v2", rig.Scene(t, own))
 	operationOf := func(route core.ApiRouteForTest) (operation apitest.DelegationOperation, reached bool) {
@@ -44,12 +44,15 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), length
 		return rig.Serve(request)
 	}
-	walked, table := 0, apptest.ReadOnlyTable()
+	delegates := func(route core.ApiRouteForTest) bool {
+		return route.Version == core.ApiV2ForTest && route.Delegation != ""
+	}
+	visits := apptest.VisitsOfEntries(t, true, delegates)
+	table := apptest.ReadOnlyTable()
 	for _, route := range core.RoutesAndEntries(table) {
-		if route.Version != core.ApiV2ForTest || route.Delegation == "" {
+		if !delegates(route) {
 			continue
 		}
-		walked++
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			operation, reached := operationOf(route)
 			if !reached {
@@ -83,9 +86,7 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 				}
 			}
 			delegationUnchanged(t, rig, before, "a body that is not one JSON value")
+			visits.Add(route)
 		})
-	}
-	if walked == 0 {
-		t.Fatal("the route table holds no route to walk")
 	}
 }
