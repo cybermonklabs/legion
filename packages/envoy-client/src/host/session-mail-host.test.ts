@@ -792,6 +792,50 @@ describe("what the agent reads on native", () => {
     ]);
   });
 
+  test.each([
+    { waits: "a message", items: [message("m-1", "first")], isOver: true },
+    { waits: "a line about lost messages", items: [gap()], isOver: true },
+    {
+      waits: "the last of two messages",
+      items: [message("m-1", "first"), message("m-2", "second")],
+      isOver: false,
+    },
+  ])(
+    "while $waits waits for the agent no silence is told, and it is over after that: $isOver",
+    async ({ items, isOver }) => {
+      const world = new World();
+      world.isBusy = true;
+      world.hasQueue = true;
+      const process = await world.start();
+      const { host } = process.mail;
+      if (isOver) process.onAnswer = () => host.tellSession({ kind: "mail-answers" });
+      const keys = items.map((item) => process.give(item));
+      await world.pass(2 * MINUTE);
+      host.tellSession({ kind: "mail-silent", since: T0 });
+      await world.becomeFree();
+      expect(keys.map((key) => process.answerTo(key))).toEqual(items.map(() => "handled"));
+      expect(world.read.slice(items.length)).toEqual(
+        isOver
+          ? []
+          : [`Messages may not have reached this session since ${NOON}. It tries again by itself.`]
+      );
+      expect(world.read.length).toBeGreaterThanOrEqual(items.length);
+    }
+  );
+
+  test("a silence is told while a person's message waits for Dispatch", async () => {
+    const world = new World();
+    world.accept = noWord;
+    const process = await world.start();
+    process.give(personsMessage("m-1", "look"));
+    await world.settle();
+    process.mail.host.tellSession({ kind: "mail-silent", since: T0 });
+    await world.settle();
+    expect(world.read).toEqual([
+      `Messages may not have reached this session since ${NOON}. It tries again by itself.`,
+    ]);
+  });
+
   test("messages arrive again when the session's mail moves, and not when only the connection is back", async () => {
     const world = new World();
     const {
@@ -2460,6 +2504,30 @@ describe("the order before the agent", () => {
     ]);
   });
 
+  test.each([
+    { older: "one that this session replaced", hasReturned: undefined },
+    { older: "one that a person went back to", hasReturned: true as const },
+  ])(
+    "a direct message to an older session that lies in this session's own mailbox shows here, and so does the one behind it: $older",
+    async ({ hasReturned }) => {
+      const world = new World(replaced({ hasReturned }));
+      world.earlier.set("old-a", new World());
+      const process = await world.start();
+      const keys = [
+        ["m-1", "for the older one", "old-a"],
+        ["m-2", "for this one", SESSION],
+      ].map(([id = "", words = "", to]) =>
+        process.give(message(id, words, { mail: { origin_subject: `notifications.agent.${to}` } }))
+      );
+      await world.settle();
+      expect(keys.map((key) => process.answerTo(key))).toEqual(["handled", "handled"]);
+      expect(world.read.map((text) => text.split("\n").at(-1))).toEqual([
+        "for the older one",
+        "for this one",
+      ]);
+    }
+  );
+
   test("a quiet message to a session that this one replaced shows here, but not this one's own words", async () => {
     const world = new World(replaced());
     world.earlier.set("old-a", new World());
@@ -3418,6 +3486,18 @@ describe("a person's message", () => {
     expect(await stopping).toEqual([]);
     expect(process.answerTo(key)).toBe("handled-before");
     expect(world.read).toEqual([]);
+  });
+
+  test("a message that an earlier session has shown does not show again, also once a person has gone back to that session", async () => {
+    for (const fields of [{}, { hasReturned: true as const }]) {
+      const world = new World(replaced(fields));
+      const old = new World();
+      await (await old.start()).handle(personsMessage("m-1", "look"));
+      world.earlier.set("old-a", old);
+      const process = await world.start();
+      expect(await process.handle(personsMessage("m-1", "look"))).toBe("handled-before");
+      expect(world.read).toEqual([]);
+    }
   });
 
   test("a Stop does not say of a message that an earlier session may have shown that it did not run", async () => {
@@ -5482,6 +5562,41 @@ describe("what a start gives back", () => {
         });
       }
     }
+  });
+
+  const onTheRelay = (followed: Readonly<Record<string, number>>): NewRecord => ({
+    kind: "relay-position",
+    payload: { consumer: "stream-a", sequence: 4, follows: followed },
+  });
+  const askedFor: NewRecord = {
+    kind: "follow-change",
+    payload: { operation: "change", added: { asked: ["alerts"] }, removed: {} },
+  };
+  test.each<{
+    readonly of: string;
+    readonly seeds: readonly NewRecord[];
+    readonly given: "not-known" | readonly TopicChange[];
+  }>([
+    { of: "followed nothing on the relay", seeds: [onTheRelay({})], given: [] },
+    {
+      of: "followed a topic on the relay and has no list of it",
+      seeds: [onTheRelay({ "notifications.team.alerts": T0 })],
+      given: "not-known",
+    },
+    {
+      of: "asked for a topic that no list has",
+      seeds: [askedFor, onTheRelay({})],
+      given: "not-known",
+    },
+    {
+      of: "lost its records before it ran on the relay",
+      seeds: [native({ recordLostAt: T0 }), onTheRelay({})],
+      given: "not-known",
+    },
+    { of: "never ran on the relay", seeds: [], given: "not-known" },
+  ])("the whole list of a session that $of is $given", async ({ seeds, given }) => {
+    const { host } = (await new World(...seeds).start()).mail;
+    expect(await host.wholeList()).toEqual(given);
   });
 
   test("a follow says that its topic was followed before only after an answer had taken one", async () => {

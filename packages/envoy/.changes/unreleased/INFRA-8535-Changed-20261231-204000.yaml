@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `envoy-role-service` refuses a send with `key_taken` where its id already holds a message in other words. It compares the role, the summary and the payload, as the listener does. Before, the sender heard what became of the first message, and the other words were stored nowhere. Dispatch still hears of the first message.
+time: 2026-12-31T20:40:00Z
+custom:
+  Issue: INFRA-8535
