@@ -747,15 +747,12 @@ func (s *Server) RecordCommentIntentResolution(
 		`,
 			    delivery = $4,
 			    session_id = case when $8 then $5 else coalesce(session_id, $5) end,
-			    holder_epoch = case
-			        when session_id = $5 or session_id is not null and not $8 then holder_epoch
-			        when $5 is not null then nullif($9::bigint, 0) end,
+			    holder_epoch = case when session_id = $5 or session_id is not null and not $8 then holder_epoch end,
 			    resolve_error = $6`,
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7")+`
 			  and not `+commentDeletedSQL("$1"),
 		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
-		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID, target.namesExactly,
-		s.heldEpoch(target.Target, target.holderEpoch)),
+		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID, target.namesExactly),
 		&renewed.claimedAt, &firstTry)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{

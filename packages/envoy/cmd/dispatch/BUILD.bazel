@@ -589,7 +589,7 @@ _DISPATCH_TEST_PARTS = [
             size = "small",
             timeout = "short",
             of = "dispatch_test",
-            data = _ROLE_SERVICE_PROGRAMS.values(),
+            data = _DISPATCH_TEST_DATA + _ROLE_SERVICE_PROGRAMS.values(),
             deadline = 60,
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY] + [
                 {
@@ -602,7 +602,6 @@ _DISPATCH_TEST_PARTS = [
                 for command, label in _ROLE_SERVICE_PROGRAMS.items()
             ])},
             services = ["postgres_dispatch"],
-            shared = True,
         ),
     ),
     dict(
