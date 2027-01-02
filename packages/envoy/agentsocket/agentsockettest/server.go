@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Answer is one scripted response. Drop closes the connection after reading the request. Hold
@@ -22,7 +23,9 @@ import (
 // until the client closes the connection. Shut answers and shuts the connection before the answer
 // goes out, so the client's next request on that connection fails before any byte of it goes out.
 // Reached, when not nil, gets a value, without waiting for a reader, once the request was read and
-// the handler drops, holds or stalls.
+// the handler drops, holds or stalls. Delay, when positive, waits that long after the request was
+// read and its answer was taken from the script, before the handler answers, drops or holds; a
+// request that arrives during the wait takes the next answer.
 type Answer struct {
 	Status  int
 	Header  http.Header
@@ -33,6 +36,7 @@ type Answer struct {
 	Stall   bool
 	Shut    bool
 	Reached chan<- struct{}
+	Delay   time.Duration
 }
 
 // Request is a recorded socket request.
@@ -207,6 +211,13 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := sequence[0]
+	if answer.Delay > 0 {
+		select {
+		case <-time.After(answer.Delay):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if answer.Hold {
 		reached(answer)
 		<-r.Context().Done()

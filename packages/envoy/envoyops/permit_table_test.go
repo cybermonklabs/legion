@@ -305,6 +305,17 @@ func permitRows() []permitRow {
 			do:    followTopics(teamTopic),
 			want:  permitWant{exit: 1, code: "SESSION_CHANGED"},
 		},
+		permitRow{id: "B09/send/slow-first-dial", kind: kindProgram,
+			reads: []agentsockettest.Answer{slowAnswer(envoyopstest.SocketSession(ownerA, "")), envoyopstest.SocketSession(ownerB, "")},
+			do:    sendTo(recipientX, ""),
+			want:  permitWant{exit: 1, code: "SESSION_CHANGED"},
+			check: func(t *testing.T, c *run) { onlyTrades(t, c, ownerA) },
+		},
+		permitRow{id: "B09/follow/slow-first-dial", kind: kindProgram,
+			reads: []agentsockettest.Answer{slowAnswer(envoyopstest.SocketSession(ownerA, "")), envoyopstest.SocketSession(ownerB, "")},
+			do:    followTopics(teamTopic),
+			want:  permitWant{exit: 1, code: "SESSION_CHANGED"},
+		},
 	)
 	for _, tc := range []struct {
 		id, member, source string
@@ -1179,3 +1190,8 @@ func runPermitTable(t *testing.T, rows []permitRow) {
 
 var _ = listenerclient.AppliedNo
 var _ = problem.AppliedNo
+
+func slowAnswer(answer agentsockettest.Answer) agentsockettest.Answer {
+	answer.Delay = 200 * time.Millisecond
+	return answer
+}
