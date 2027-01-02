@@ -42,7 +42,8 @@ func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.
 		return nil, err
 	}
 	request.Reply = prefix + rand.Text()
-	replies, err := subscribeReplies(conn, request.Reply, make(chan *nats.Msg, nats.RequestChanLen))
+	arrived := make(chan *nats.Msg, nats.RequestChanLen)
+	replies, err := SubscribeReplies(conn, request.Reply, arrived)
 	if err != nil {
 		return nil, Reconnecting(err)
 	}
@@ -54,7 +55,7 @@ func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.
 		return nil, Reconnecting(err)
 	}
 	for {
-		message, err := replies.NextMsgWithContext(ctx)
+		message, err := NextReply(ctx, replies, arrived)
 		if err != nil {
 			return nil, err
 		}

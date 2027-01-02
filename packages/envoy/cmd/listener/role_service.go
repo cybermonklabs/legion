@@ -113,7 +113,8 @@ func (s *roleService) ask(ctx context.Context, verb string, caller *roleCaller, 
 	if conn == nil || !conn.IsConnected() {
 		return nil, fmt.Errorf("%w: %w", errRoleServiceAbsent, nats.ErrDisconnected)
 	}
-	answers, err := conn.SubscribeSync(call.Reply)
+	arrived := make(chan *nats.Msg, nats.RequestChanLen)
+	answers, err := bus.SubscribeReplies(conn, call.Reply, arrived)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errRoleServiceAbsent, err)
 	}
@@ -127,7 +128,7 @@ func (s *roleService) ask(ctx context.Context, verb string, caller *roleCaller, 
 	case err != nil:
 		return nil, fmt.Errorf("%w: %w", errRoleServiceAbsent, err)
 	}
-	answer, err := answers.NextMsgWithContext(ctx)
+	answer, err := bus.NextReply(ctx, answers, arrived)
 	switch {
 	case errors.Is(err, nats.ErrNoResponders):
 		return nil, fmt.Errorf("%w: %w", errRoleServiceAbsent, err)

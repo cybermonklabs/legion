@@ -2965,7 +2965,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	defer stopWatching()
 	forward.Reply = conn.NewInbox()
 	arrived := make(chan *nats.Msg, nats.RequestChanLen)
-	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return subscribeReplies(conn, forward.Reply, arrived) })
+	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return SubscribeReplies(conn, forward.Reply, arrived) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, subject)
 	}
@@ -2975,7 +2975,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
 	pending := &PendingForward{replies: replies, arrived: arrived, watch: watch, unconfirmed: err}
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		if errors.Is(err, ErrRequestLostWithConnection) && replies.IsValid() && len(pending.arrived) > 0 {
+		if errors.Is(err, ErrRequestLostWithConnection) && len(pending.arrived) > 0 {
 			return pending, nil
 		}
 		endReplies(replies, false)
@@ -3007,13 +3007,13 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	replyCtx, stopHearing := endedByRefusal(bounded, f.watch.conn, f.unconfirmed)
 	defer stopHearing()
 	for {
-		response, err := f.replies.NextMsgWithContext(replyCtx)
+		response, err := NextReply(replyCtx, f.replies, f.arrived)
 		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
 			if refused := refusalThatEnded(replyCtx); refused != nil {
 				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, refused)
 			}
 			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
-				if response, err = readyReply(f.replies); response == nil && err == nil {
+				if response, err = readyReply(f.replies, f.arrived); response == nil && err == nil {
 					return StoredAck{}, named
 				}
 			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {

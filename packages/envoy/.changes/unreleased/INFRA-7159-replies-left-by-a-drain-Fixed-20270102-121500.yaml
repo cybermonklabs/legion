@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A call that the listener makes to the role service no longer takes 512 KiB of memory for its one answer.
+time: 2027-01-02T12:15:00Z
+custom:
+  Issue: INFRA-7159

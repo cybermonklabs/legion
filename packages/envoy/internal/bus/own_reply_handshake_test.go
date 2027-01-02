@@ -143,7 +143,7 @@ func TestAQuestionMayEndWhileItsInboxDrains(t *testing.T) {
 	t.Cleanup(conn.Close)
 	for drainedFirst := true; drainedFirst; {
 		arrived := make(chan *nats.Msg, nats.RequestChanLen)
-		replies, err := subscribeReplies(conn, conn.NewInbox(), arrived)
+		replies, err := SubscribeReplies(conn, conn.NewInbox(), arrived)
 		if err != nil {
 			t.Fatal(err)
 		}
