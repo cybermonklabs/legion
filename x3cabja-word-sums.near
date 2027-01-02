@@ -1,0 +1,4 @@
+file word-sums2.py b53d8cbb4aa852d62734e7f99cc3cb2458bb609c1b3fb9fec12f0f06d8dcf0df
+file one-word-statement.sql c29354c03c201c0d6e2355e60f4a60ab8e3adadc4c6dab4911af78fda762584c
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script word-sums2.py sums db=z_own_ends
