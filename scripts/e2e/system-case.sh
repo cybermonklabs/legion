@@ -77,8 +77,6 @@ if [ "$case" = hung-call ]; then
   printf 'tool_call_limit_seconds: 120\nmodel_call_limit_seconds: 240\nwait_call_limit_seconds: 480\n' >>"$settings"
 fi
 
-# The person of staging-run.ts holds only the shared token, which the copy's limit on new issues refuses.
-
 bun "$root/scripts/e2e/lib/scripted-model.ts" --listen 127.0.0.1:8790 --steps "$steps" --log "$evidence/model.jsonl" >"$evidence/model.log" 2>&1 &
 model=$!
 export KIND_CASE_MODEL_LOG=$evidence/model.jsonl MODEL_TOKEN_COMMAND='printf scripted'

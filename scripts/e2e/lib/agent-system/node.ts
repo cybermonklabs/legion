@@ -179,11 +179,17 @@ class Container {
       this.keep(child.stdout, "stdout"),
       this.keep(child.stderr, "stderr"),
     ]);
-    while (!existsSync(join(at, "ready")) && child.exitCode === null && !child.signalCode)
+    const holderOf = () => {
+      if (!existsSync(join(at, "ready"))) return undefined;
+      const [top] = childrenOf(child.pid);
+      return top && childrenOf(top.pid).find(({ name }) => name === "sleep");
+    };
+    let holder = holderOf();
+    while (!holder && child.exitCode === null && !child.signalCode) {
       await Bun.sleep(20);
+      holder = holderOf();
+    }
     const startedAt = now();
-    const [top] = childrenOf(child.pid);
-    const holder = top && childrenOf(top.pid).find(({ name }) => name === "sleep");
     this.held = holder && { holder: holder.pid, env, cwd };
     this.first ||= Date.now();
     this.state = { running: { startedAt } };
