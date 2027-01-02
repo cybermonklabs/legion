@@ -33,7 +33,10 @@ func insertSearchFileVersion(artifact string, number int, text string) []searchI
 	return []searchItemsStatement{searchItemsSQL(`
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 		values ($1, $2, convert_to($3, 'UTF8'), 'text/plain', octet_length($3), encode(sha256(convert_to($3, 'UTF8')), 'hex'), '[]')`,
-		artifact, number, text)}
+		artifact, number, text),
+		searchItemsSQL(`
+		insert into events (artifact_id, seq, type, actor, payload, notify)
+		values ($1, $2, 'artifact.version', $3, '{}', false)`, artifact, number, searchItemsAuthorJSON)}
 }
 
 func insertSearchFile(id, slug, text string) []searchItemsStatement {
@@ -45,6 +48,7 @@ func insertSearchFile(id, slug, text string) []searchItemsStatement {
 
 func deleteSearchFile(id string) []searchItemsStatement {
 	return []searchItemsStatement{
+		searchItemsSQL(`delete from events where artifact_id = $1`, id),
 		searchItemsSQL(`delete from artifact_versions where artifact_id = $1`, id),
 		searchItemsSQL(`delete from artifacts where id = $1`, id),
 	}
@@ -52,11 +56,11 @@ func deleteSearchFile(id string) []searchItemsStatement {
 
 // TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency: writes of each of seven kinds reach
 // search_items within 2 s at that kind's own 95th percentile, over at least 40 writes of it: an
-// issue, a document, a comment, an ask, a message, a file through this build's upload route, and a
-// file version of the release before, whose text the extractor writes. A file's deletions are
-// counted apart. An upload's time starts at its request, and every other write's at its commit. It is
-// a service level read on a quiet machine, so it runs only where
-// DISPATCH_BENCH_TIMING is set (benchtime.Timing).
+// issue, a document, a comment, an ask, a message of the release before, which the table holds as
+// its comment, a file through this build's upload route, and a file version of the release before,
+// whose text the extractor writes. A file's deletions are counted apart. An upload's time starts at
+// its request, and every other write's at its commit. It is a service level read on a quiet machine,
+// so it runs only where DISPATCH_BENCH_TIMING is set (benchtime.Timing).
 //
 // Negative control: an extractor that takes its rows every 5 s (fileTextFreshGap) fails the versions
 // of the release before.
@@ -69,48 +73,65 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) 
 }
 
 // TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTextBacklog: the same
-// writes keep the same bound while the extractors read a backlog of files stored before them, each a
-// service log of 1 MiB, the most of a file search reads, from a file store that takes 200 ms a file.
-// A write starts every quarter second, whether or not the ones before it have arrived, so the
-// moments that the worker spends on a backlog file have their share of the writes.
+// writes keep the same bound while the extractors work on a backlog of files stored before them, each
+// a service log of 1 MiB, the most that file_text keeps of a file. In one run the text of each is
+// still to be read, from a file store that takes 200 ms a file; in the other it is stored, and the
+// search table lacks the file, as after DISPATCH_FILE_SEARCH becomes all. A write starts every quarter
+// second, whether or not the ones before it have arrived, so the moments that the worker spends on a
+// backlog file have their share of the writes.
 //
-// It takes two minutes, so it runs only where DISPATCH_SEARCH_BACKLOG_MEASURE is 1.
-//
-// Negative control: a backlog lane that ends its turn with no pause (store's fileTextBacklogPausePerMiB)
-// fails.
+// It takes four minutes, so it runs only where DISPATCH_SEARCH_BACKLOG_MEASURE is 1.
 //
 //nolint:paralleltest // it times each write, and a parallel test's load would be in that time.
 func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTextBacklog(t *testing.T) {
 	if os.Getenv(searchBacklogMeasureEnv) != "1" {
-		t.Skipf("set %s=1 to time each kind of write beside a backlog of files, two minutes of wall clock", searchBacklogMeasureEnv)
+		t.Skipf("set %s=1 to time each kind of write beside a backlog of files, four minutes of wall clock", searchBacklogMeasureEnv)
 	}
-	run := newSearchLatencyRun(t)
 	body := serviceLogOf(filetext.TextLimit)
 	sha := files.SHA256(body)
-	if err := run.objects.Put(context.Background(), sha, "text/plain", body); err != nil {
-		t.Fatal(err)
-	}
-	searchItemsCommit(t, run.database, "seed a backlog of owed files", []searchItemsStatement{
-		searchItemsSQL(`
+	for _, backlog := range []struct {
+		name  string
+		files int
+		owe   []searchItemsStatement
+		left  string
+	}{
+		{"texts to read", 500,
+			[]searchItemsStatement{searchItemsSQL(`update file_text set owed_at = now() - interval '1 hour' where state = 'pending'`)},
+			`select count(*) from file_text where state = 'pending'`},
+		{"stored texts that the search table lacks", 1000,
+			[]searchItemsStatement{
+				searchItemsSQL(`update file_text set state = 'text', text = $1, owed_at = now() - interval '1 hour' where state = 'pending'`, string(body)),
+				searchItemsSQL(`delete from search_items_queue`),
+				searchItemsSQL(`insert into file_text_search_owed (artifact_id) select artifact_id from file_text`),
+			},
+			`select count(*) from file_text_search_owed`},
+	} {
+		t.Run(backlog.name, func(t *testing.T) {
+			run := newSearchLatencyRun(t)
+			if err := run.objects.Put(context.Background(), sha, "text/plain", body); err != nil {
+				t.Fatal(err)
+			}
+			searchItemsCommit(t, run.database, "seed a backlog of owed files", append([]searchItemsStatement{
+				searchItemsSQL(`
 			with files as (
 			  insert into artifacts (project_key, slug, name, kind, created_by)
 			  select 'SRCH', 'backlog-' || n, 'backlog-' || n || '.txt', 'file', $1
-			    from generate_series(1, 500) n
+			    from generate_series(1, $4::int) n
 			  returning id)
 			insert into artifact_versions (artifact_id, number, mime, size, sha256, authors)
-			select id, 1, 'text/plain', $2, $3, '[]' from files`, searchItemsAuthorJSON, len(body), sha),
-		searchItemsSQL(`update file_text set owed_at = now() - interval '1 hour' where state = 'pending'`),
-	})
-	followWritesWithinTheLatency(t, run, 250*time.Millisecond)
-	var owed, read int
-	if err := run.database.Pool.QueryRow(context.Background(), `
-		select count(*) filter (where f.state = 'pending'), count(*) filter (where f.state <> 'pending')
-		  from file_text f join artifacts a on a.id = f.artifact_id where a.slug like 'backlog-%'`).Scan(&owed, &read); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("the extractors read %d of the backlog's files during the run", read)
-	if owed == 0 || read == 0 {
-		t.Fatalf("the extractors read %d files of the backlog and left %d, so the run was not timed beside it", read, owed)
+			select id, 1, 'text/plain', $2, $3, '[]' from files`, searchItemsAuthorJSON, len(body), sha, backlog.files),
+			}, backlog.owe...))
+			began := time.Now()
+			followWritesWithinTheLatency(t, run, 250*time.Millisecond)
+			var left int
+			if err := run.database.Pool.QueryRow(context.Background(), backlog.left).Scan(&left); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("the extractors took %d of the backlog's files in %v", backlog.files-left, time.Since(began).Round(time.Second))
+			if left == 0 || left == backlog.files {
+				t.Fatalf("the extractors left %d of %d files of the backlog, so the run was not timed beside it", left, backlog.files)
+			}
+		})
 	}
 }
 
@@ -195,10 +216,10 @@ func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
 			item.change = []searchItemsStatement{settleSearchAsk(item.key.id, "An answer, "+item.changed+".")}
 			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from asks where id = $1`, item.key.id)}
 		case 4:
-			item.kind, item.key = "a message", searchItemKey{"message", uuid.NewString()}
+			item.kind, item.key = "a message of the release before", searchItemKey{"comment", uuid.NewString()}
 			item.insert = []searchItemsStatement{insertSearchMessage(item.key.id, "A message, "+item.inserted+".")}
 			item.change = []searchItemsStatement{searchItemsSQL(`update messages set body = $2, edited_at = now() where id = $1`, item.key.id, "A message, "+item.changed+".")}
-			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from messages where id = $1`, item.key.id)}
+			item.deletion = []searchItemsStatement{searchItemsSQL(`update messages set body = '', deleted_at = now(), deleted_by = author where id = $1`, item.key.id)}
 		case 5:
 			item.kind, item.key = "an upload", searchItemKey{kind: "document"}
 			item.upload = fmt.Sprintf("latency-upload-%03d.log", i)
@@ -245,7 +266,9 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 				return deleteSearchFile(item.key.id)
 			}
 			return item.deletion
-		}, nil, func(_ searchItemsLatencyItem, _ searchItemState, held bool) bool { return !held }},
+		}, nil, func(_ searchItemsLatencyItem, state searchItemState, held bool) bool {
+			return !held || strings.TrimSpace(state.text) == ""
+		}},
 	} {
 		var waiting []pending
 		began := time.Now()
