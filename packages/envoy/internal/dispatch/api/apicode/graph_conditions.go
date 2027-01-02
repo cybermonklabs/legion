@@ -73,7 +73,6 @@ var (
 	NodePostMissing          = Condition{"ask or comment missing"}
 	NodePostDeleted          = Condition{"comment deleted"}
 	NodePostNotMovable       = Condition{"op other than move or change_kind on an ask or a comment, or either of a reply or of a post on a document's text"}
-	NodeCommentUnderMessage  = Condition{"comment moved or made under a message"}
 	NodeInformedByUnreadable = Condition{"informed_by names no node of the issue the writer reads"}
 	NodePostNotOwn           = Condition{"change of kind of an ask or a comment by another than its author"}
 	NodePostEnded            = Condition{"change of kind of an ask that is resolved"}

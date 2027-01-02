@@ -15,12 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) deleteComment(w http.ResponseWriter, r *http.Request) {
+	if s.RefusedDirectPostWrite(w, r) {
+		return
+	}
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
@@ -43,24 +45,31 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !ok {
 		return
 	}
-	tx, comment, ok := s.beginCommentCorrection(w, r, actor, "delete")
-	if !ok {
+	answer, err := s.deleteCommentAttempt(r, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
+	}
+	conversationkit.AnswerPost(w, r, http.StatusOK, answer)
+}
+
+func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model.Comment, error) {
+	tx, comment, err := s.beginCommentCorrection(r.Context(), r.PathValue("id"), actor, "delete")
+	if err != nil {
+		return model.Comment{}, err
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	answer, events, err := s.queueCommentDelete(r, documentCtx, tx, ledger, comment, actor, false)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	s.PublishFirst(r.Context(), ledger, events...)
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
 func (s *Server) queueCommentDelete(
@@ -164,15 +173,11 @@ func (s *Server) queueCommentDelete(
 	if err != nil {
 		return model.Comment{}, nil, err
 	}
-	laterRelease, err := CommentPostAttempts.laterReleasePending(ctx, tx, comment.ID)
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
 	var pending []model.CommentDelivery
 	var receipts []model.Event
 	for index := range answer.Deliveries {
 		attempt := &answer.Deliveries[index]
-		if attempt.State != model.DeliveryStatePending || laterRelease(*attempt) {
+		if attempt.State != model.DeliveryStatePending {
 			continue
 		}
 		pending = append(pending, *attempt)
@@ -180,7 +185,7 @@ func (s *Server) queueCommentDelete(
 		receipts = append(receipts, commentDeliveryReceipt(comment, comment.Author, *attempt))
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		queueDeletedPostSettlement(b, comment.ID, CommentPostAttempts.Read(pending))
+		queueDeletedPostSettlement(b, comment.ID, commentAttemptsRead(pending))
 		return nil
 	}); err != nil {
 		return model.Comment{}, nil, err

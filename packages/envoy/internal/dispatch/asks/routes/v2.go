@@ -223,8 +223,9 @@ func (h *Routes) source(ctx context.Context, caller Caller, named string) (askin
 	if err != nil {
 		return asking.Source{}, err
 	}
+	person, _ := refs.DirectPostReader(caller.Actor)
 	source.ID, err = h.Asks.Reads.SourceID(ctx, kind, id, caller.Actor.Recorded(), refs.Viewer{
-		Human: caller.Human, Origins: h.Asks.Origins, Projects: viewer,
+		Human: person, Origins: h.Asks.Origins, Projects: viewer,
 	})
 	return source, err
 }
@@ -245,8 +246,13 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
+	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	show := include.showing()
-	show.MovedTo = true
+	show.MovedTo = &viewer
 	found, err := h.one(r.Context(), include.reader(caller.Actor), r.PathValue("id"), show)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)

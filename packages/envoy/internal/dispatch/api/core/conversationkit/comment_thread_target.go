@@ -1,6 +1,7 @@
 package conversationkit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -36,7 +37,7 @@ type CommentThreadTarget struct {
 	AskMoved         bool
 	AskChangedTo     string
 	AskAuthorSession *string
-	ReplyBlock       *NamedBlock
+	ReplyBlock       *core.NamedBlock
 	Under            *underPlace
 }
 
@@ -70,7 +71,7 @@ func (t CommentThreadTarget) EventThread(waitingOn string) CommentEventThread {
 	return thread
 }
 
-func (s *Server) NormalizeCommentThreadTarget(
+func (s *Server) normalizeCommentThreadTarget(
 	ctx context.Context,
 	q core.Queryer,
 	who model.Actor,
@@ -100,6 +101,11 @@ func (s *Server) NormalizeCommentThreadTarget(
 		parent, err := s.loadOwnedComment(ctx, q, owner, *input.ReplyTo)
 		if err != nil {
 			return CommentThreadTarget{}, refs.ItemRepair{}, err
+		}
+		if owner.SessionID != nil {
+			if sees, err := s.SeesNamedDirectPost(ctx, q, parent.ID); err != nil || !sees {
+				return CommentThreadTarget{}, refs.ItemRepair{}, cmp.Or(err, error(core.ErrReplyOutsideOwner))
+			}
 		}
 		if parent.DeletedAt != nil {
 			return CommentThreadTarget{}, refs.ItemRepair{}, core.DeletedPostError(refs.ItemComment)
@@ -150,7 +156,7 @@ func (t CommentThreadTarget) refuseChangedAsk() error {
 func (s *Server) namedReplyBlock(
 	ctx context.Context, q core.Queryer, who model.Actor, post AnsweredPost, blockID string,
 	quote *string, occurrence *int,
-) (refs.ItemRepair, *NamedBlock, error) {
+) (refs.ItemRepair, *core.NamedBlock, error) {
 	return s.PlanReplyBlock(ctx, q, who, post, blockID, "reply_to_block", apicode.InvalidComment, quote, occurrence)
 }
 
@@ -177,7 +183,7 @@ func (s *Server) threadHeadFrom(
 			return CommentThreadTarget{ReplyTo: &root.ID, ReplyRoot: &root}, nil
 		}
 		if depth >= core.ParentDepthCap {
-			return CommentThreadTarget{}, core.Errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
+			return CommentThreadTarget{}, core.ErrReplyOutsideOwner
 		}
 		next, err := s.loadOwnedComment(ctx, q, owner, *root.ReplyTo)
 		if err != nil {

@@ -70,7 +70,7 @@ func (p *treePosts) DeleteComment(ctx context.Context, tx pgx.Tx, id string) err
 			err = LockSuggestionPlanHolder(ctx, tx, comment)
 		}
 		if err == nil {
-			err = CommentCorrectionRefusal(comment, p.writer, "delete")
+			err = CommentCorrectionRefusal(ctx, comment, p.writer, "delete")
 		}
 		if err != nil {
 			return nil, err
