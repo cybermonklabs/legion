@@ -39,7 +39,7 @@ func TestReplicasWrittenAtOnceAreThoseWrittenInTurn(t *testing.T) {
 		where replica > 0 and step in ('replicate', 'rooms') and table_name <> 'agent_sessions' group by replica order by replica`); !slices.Equal(begun, []string{"1 true", "2 false", "3 false"}) {
 		t.Fatalf("the stopped copy has begun the replicas, and ended them, as %q, want the first ended and the next two begun", begun)
 	}
-	opts.EndBy = time.Time{}
+	opts.SetsAtOnce, opts.EndBy = 1, time.Time{}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, atOnce), opts); err != nil {
 		t.Fatalf("the resumed copy: %v", err)
 	}
