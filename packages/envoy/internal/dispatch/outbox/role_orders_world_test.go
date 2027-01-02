@@ -332,7 +332,9 @@ func (w *orderWorld) Send(ctx context.Context, request rolesend.Request) rolesen
 	}
 	switch try {
 	case tryDelivered, tryLost, stoppedDelivered, repliedDelivered, repliedLost:
-		w.deliver(holder, request)
+		if w.order != (order{reader: noCopies, read: readsHolder, try: tryDelivered, then: thenStays, next: nextTry}) {
+			w.deliver(holder, request)
+		}
 	case tryKept, stoppedKept:
 		w.away = w.away || holder == w.a
 		w.kept = append(w.kept, request)
