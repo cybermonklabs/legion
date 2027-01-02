@@ -54,12 +54,21 @@ func sessionContentFunctionBody() string {
 }
 
 func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
-	holdsTheRenderedBody(t, "session_content_visible", sessionContentFunctionBody())
+	holdsTheRenderedBody(t, "session_content_visible", "session_id", sessionContentFunctionBody())
 }
 
-// holdsTheRenderedBody compares what the database stores for the function public.name(session_id text, viewer jsonb) with the
+func TestThePersonVisibleFunctionStoresTheRuleOfAProject(t *testing.T) {
+	holdsTheRenderedBody(t, "dispatch_person_visible", "person", `select exists (
+		select from unnest(case when public.dispatch_request_role() then public.dispatch_viewer_projects()
+			else array(select jsonb_array_elements_text($2->'sees')) end) sees (key)
+		join public.projects seen on seen.key = sees.key
+		where `+accessrule.PersonSeesProjectSQLIn("public.", "$1", "(select kind.member_kind from public.people kind where kind.email = $1)", "seen")+`
+		offset 0)`)
+}
+
+// holdsTheRenderedBody compares what the database stores for the function public.name(argument text, viewer jsonb) with the
 // body that Go renders. PostgreSQL stores a standard body as it has read it, so the rendered one is stored too, and read back.
-func holdsTheRenderedBody(t *testing.T, name, body string) {
+func holdsTheRenderedBody(t *testing.T, name, argument, body string) {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -77,7 +86,7 @@ func holdsTheRenderedBody(t *testing.T, name, body string) {
 		t.Fatalf("read %s: %v", name, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		create function pg_temp.`+name+`(session_id text, viewer jsonb) returns boolean
+		create function pg_temp.`+name+`(`+argument+` text, viewer jsonb) returns boolean
 		language sql stable cost 0.0001
 		begin atomic `+body+`; end`); err != nil {
 		t.Fatalf("create pg_temp.%s from the rendered body: %v", name, err)
