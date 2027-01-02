@@ -15,7 +15,7 @@ export const TREE_SCOPE = "tree";
 
 const LETTERS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz"]
   .flatMap((letter) => [letter, `Shift+${letter.toUpperCase()}`])
-  .filter((keys) => keys !== DETAILS_KEY);
+  .filter((keys) => keys !== "Shift+P");
 
 export interface TreeKeys {
   readonly acts: Pick<NodeActs, "accept" | "reject" | "say" | "undo" | "undoSteps">;
