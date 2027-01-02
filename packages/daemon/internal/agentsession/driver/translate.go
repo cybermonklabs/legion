@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/agentloop"
 
@@ -217,7 +218,7 @@ var callIDChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
 const maxWireCallID = 64
 
-func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Block {
+func sessionCallIDs(blocks []agentloop.Block, turn, step int64, drafted map[string]string) []agentloop.Block {
 	first := 0
 	for first < len(blocks) && blocks[first].Kind != agentloop.ToolCallBlock && blocks[first].Kind != agentloop.ToolResultBlock {
 		first++
@@ -225,7 +226,6 @@ func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Bloc
 	if first == len(blocks) {
 		return blocks
 	}
-	prefix := fmt.Sprintf("t%ds%d_", turn, step)
 	out := make([]agentloop.Block, first, len(blocks))
 	copy(out, blocks)
 	type namedID struct{ id, name string }
@@ -237,6 +237,9 @@ func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Bloc
 	firstID := map[string]string{}
 	named := map[namedID]string{}
 	used := map[string]bool{}
+	for _, id := range drafted {
+		used[id] = true
+	}
 	for _, b := range blocks[first:] {
 		switch b.Kind {
 		case agentloop.ToolResultBlock:
@@ -248,11 +251,11 @@ func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Bloc
 				continue
 			}
 			seen[exact] = true
-			own := callIDChars.ReplaceAllString(b.ToolCallID, "_")
-			id := firstSessionCallID(turn, step, b.ToolCallID)
-			for n := 2; used[id]; n++ {
-				suffix := "_" + strconv.Itoa(n)
-				id = prefix + own[:min(len(own), maxWireCallID-len(prefix)-len(suffix))] + suffix
+			id, ok := drafted[b.ToolCallID]
+			if ok {
+				delete(drafted, b.ToolCallID)
+			} else {
+				id = nextSessionCallID(turn, step, b.ToolCallID, used)
 			}
 			used[id] = true
 			if firstID[key.id] == "" {
@@ -282,12 +285,44 @@ func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Bloc
 	return out
 }
 
-// firstSessionCallID is the id sessionCallIDs gives the first call at turn and step whose provider
-// id is own; a later call of that step with the same provider id gets a suffix.
-func firstSessionCallID(turn, step int64, own string) string {
+func nextSessionCallID(turn, step int64, own string, used map[string]bool) string {
 	prefix := fmt.Sprintf("t%ds%d_", turn, step)
 	own = callIDChars.ReplaceAllString(own, "_")
-	return prefix + own[:min(len(own), maxWireCallID-len(prefix))]
+	id := prefix + own[:min(len(own), maxWireCallID-len(prefix))]
+	for n := 2; used[id]; n++ {
+		suffix := "_" + strconv.Itoa(n)
+		id = prefix + own[:min(len(own), maxWireCallID-len(prefix)-len(suffix))] + suffix
+	}
+	return id
+}
+
+type liveCallIDs struct {
+	mu         sync.Mutex
+	turn, step int64
+	ids        map[string]string
+	used       map[string]bool
+}
+
+func (l *liveCallIDs) id(own string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if id, ok := l.ids[own]; ok {
+		return id
+	}
+	if l.ids == nil {
+		l.ids, l.used = map[string]string{}, map[string]bool{}
+	}
+	id := nextSessionCallID(l.turn, l.step, own, l.used)
+	l.ids[own], l.used[id] = id, true
+	return id
+}
+
+func (l *liveCallIDs) take() map[string]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ids := l.ids
+	l.ids, l.used = nil, nil
+	return ids
 }
 
 func corePlacement(p event.Placement) core.Placement {

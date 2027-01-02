@@ -41,8 +41,6 @@ type live struct {
 	charge     int64
 }
 
-// liveCall is a snapshot of a tool call's arguments while the model writes them: the call's id,
-// its tool's name and the arguments so far.
 type liveCall struct {
 	id, name string
 	rawInput json.RawMessage
@@ -72,6 +70,8 @@ type stream struct {
 	queued       []live
 	livePackets  int
 	liveBytes    int
+	drafts       int
+	draftBytes   int
 	liveCharge   int64
 	liveBoundary bool
 	next         int64
@@ -167,41 +167,37 @@ func (s *stream) offerLive(l live) {
 	}
 }
 
-// offerToolInput queues a snapshot of a tool call's arguments. A client needs only a call's newest
-// snapshot, so one replaces the snapshot of the same call still queued last. Past the live buffer
-// the snapshot is dropped and nothing else is marked: the call's committed tool_call carries its
-// final arguments, and the reply's text is not affected.
 func (s *stream) offerToolInput(l live) {
 	size := l.size()
+	l.charge = int64(size) + 128
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.ended {
-		s.mu.Unlock()
 		return
 	}
 	n := len(s.queued)
 	if !s.liveBoundary && n != 0 && s.queued[n-1].sameCall(l) {
 		last := &s.queued[n-1]
-		l.charge = int64(size) + 128
-		if s.liveBytes-last.size()+size <= liveBufferBytes && s.c.reserveLive(l.charge) {
-			s.c.releaseLive(last.charge)
-			s.liveCharge += l.charge - last.charge
-			s.liveBytes += size - last.size()
-			*last = l
+		grown := l.charge - last.charge
+		if s.draftBytes-last.size()+size > liveBufferBytes || grown > 0 && !s.c.reserveLive(grown) {
+			return
 		}
-		s.mu.Unlock()
+		if grown < 0 {
+			s.c.releaseLive(-grown)
+		}
+		s.liveCharge += grown
+		s.draftBytes += size - last.size()
+		*last = l
 		return
 	}
-	l.charge = int64(size) + 128
-	if s.livePackets != 0 && s.liveBytes+size > liveBufferBytes || s.livePackets == liveBuffer || !s.c.reserveLive(l.charge) {
-		s.mu.Unlock()
+	if s.drafts != 0 && s.draftBytes+size > liveBufferBytes || s.drafts == liveBuffer || !s.c.reserveLive(l.charge) {
 		return
 	}
 	s.liveCharge += l.charge
 	s.queued = append(s.queued, l)
-	s.livePackets++
-	s.liveBytes += size
+	s.drafts++
+	s.draftBytes += size
 	s.liveBoundary = false
-	s.mu.Unlock()
 	select {
 	case s.lived <- struct{}{}:
 	default:
@@ -369,6 +365,7 @@ func (s *stream) retire() {
 	s.queued, s.held = nil, nil
 	s.c.releaseLive(s.liveCharge)
 	s.livePackets, s.liveBytes, s.liveCharge = 0, 0, 0
+	s.drafts, s.draftBytes = 0, 0
 	s.mu.Unlock()
 	s.detach(true)
 }
@@ -473,8 +470,13 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 	}
 	s.notify(ctx, update, meta)
 	s.mu.Lock()
-	s.livePackets--
-	s.liveBytes -= l.size()
+	if l.call != nil {
+		s.drafts--
+		s.draftBytes -= l.size()
+	} else {
+		s.livePackets--
+		s.liveBytes -= l.size()
+	}
 	s.liveCharge -= l.charge
 	s.c.releaseLive(l.charge)
 	s.mu.Unlock()

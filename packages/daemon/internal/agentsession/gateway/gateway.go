@@ -168,8 +168,9 @@ func (g *Gateway) Delta(session uuid.UUID, turn, step int, thought bool, text st
 // ToolInput hands every connection streaming session a snapshot of the arguments of the tool call
 // callID while the model at turn and step writes them, as a tool_call_update with rawInput. It is
 // live only: the log never holds it, so session/load replays none, and the call's committed
-// tool_call carries its final arguments. A newer snapshot of a call replaces one a slow client
-// has not been sent yet.
+// tool_call carries its final arguments. For a slow client, a newer snapshot replaces the call's
+// snapshot when that is the last one queued, and a snapshot past the buffer is dropped. Snapshots
+// have a buffer of their own, so they never crowd out the reply's text.
 func (g *Gateway) ToolInput(session uuid.UUID, turn, step int, callID, name string, snapshot json.RawMessage) {
 	g.offer(session, live{turn: turn, step: step, call: &liveCall{id: callID, name: name, rawInput: snapshot}})
 }

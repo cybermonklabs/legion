@@ -236,7 +236,7 @@ type caller struct {
 	onText      func(delta string) error
 	onPartial   func(call int, snapshot json.RawMessage) error
 	onToolInput func(callID, name string, snapshot json.RawMessage) error
-	toolInputs  map[string]*toolInput
+	drafts      map[string]*argumentDraft
 	onStep      func(Step) error
 	calls       []rawCall
 	cancel      context.CancelFunc
@@ -434,14 +434,12 @@ func (c *caller) drain(stream *aisdk.StreamTextResult) {
 		case aisdk.StreamReasoningDelta:
 			c.reply(len(part.Text))
 		case aisdk.StreamToolInputStart:
-			if !part.ProviderExecuted {
-				c.startToolInput(part.ID, part.ToolName)
-			}
+			c.startToolInput(part)
 		case aisdk.StreamToolInputDelta:
 			c.reply(len(part.Delta))
-			c.addToolInput(part.ID, part.Delta, false)
-		case aisdk.StreamToolInputEnd:
-			c.addToolInput(part.ID, "", true)
+			c.addToolInput(part.ID, part.Delta)
+		case aisdk.StreamToolCall:
+			c.endToolInput(part)
 		case aisdk.StreamTextDelta:
 			c.reply(len(part.Text))
 			if c.onText == nil || c.failure() != nil {

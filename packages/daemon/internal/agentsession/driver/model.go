@@ -83,6 +83,7 @@ func (s *session) callModel(e core.CallModel) error {
 	}
 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
 	live := s.d.live
+	drafts := &liveCallIDs{turn: e.Turn, step: e.Step}
 	workspaceChanges := s.window.WorkspaceChanges
 	configure := func(req modelcall.Request, route modelcall.Route) modelcall.Request {
 		req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
@@ -94,7 +95,7 @@ func (s *session) callModel(e core.CallModel) error {
 			return nil
 		}
 		req.OnToolInput = func(callID, name string, snapshot json.RawMessage) error {
-			live.ToolInput(sid, turn, step, firstSessionCallID(e.Turn, e.Step, callID), name, snapshot)
+			live.ToolInput(sid, turn, step, drafts.id(callID), name, snapshot)
 			return nil
 		}
 		req.OnWait = func(until time.Time) {
@@ -133,13 +134,14 @@ func (s *session) callModel(e core.CallModel) error {
 		var written []int64
 		var pending event.Event
 		out, err := client.Call(ctx, routes, size, request, func(a modelcall.Attempt) error {
+			drafted := drafts.take()
 			if ctx.Err() != nil {
 				if !run.cancelled.Load() || a.Result.AttemptUsage() == (agentloop.Usage{}) {
 					return nil
 				}
 				a.Err, a.Code = ctx.Err(), event.CodeCancelled
 			}
-			a.Result.Step.Blocks = sessionCallIDs(a.Result.Step.Blocks, e.Turn, e.Step)
+			a.Result.Step.Blocks = sessionCallIDs(a.Result.Step.Blocks, e.Turn, e.Step, drafted)
 			ev, err := modelcall.ReplyEvent(turn, step, requestSeq, a)
 			if err != nil {
 				return err

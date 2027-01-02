@@ -246,6 +246,73 @@ func TestCallOnToolInput(t *testing.T) {
 	})
 }
 
+// A call's last draft is, byte for byte, the arguments the Step holds: also for a call whose
+// arguments came whole in its start or with no start at all, and for one whose streamed text
+// differs from them. A call whose provider id repeats an earlier call's gets no draft, as does a
+// call the provider ran, and arguments nested deeper than draftMaxDepth are read only once they
+// close. Control: a caller that ends a call's drafts with its last read of the streamed text, or
+// that drafts every call, or that reads at any depth, fails a row.
+func TestToolInputDrafts(t *testing.T) {
+	t.Parallel()
+	type draft struct{ id, name, snapshot string }
+	read := aisdk.StreamToolInputStart{ID: "a", ToolName: "read"}
+	readCall := func(input string) aisdk.StreamToolCall {
+		return aisdk.StreamToolCall{ToolCallID: "a", ToolName: "read", Input: json.RawMessage(input)}
+	}
+	deep := strings.Repeat("[", draftMaxDepth+1)
+	nested := deep + "1" + strings.Repeat("]", draftMaxDepth+1)
+	rows := []struct {
+		name string
+		feed func(c *caller)
+		want []draft
+	}{
+		{"arguments that did not stream", func(c *caller) {
+			c.startToolInput(read)
+			c.endToolInput(readCall(`{"path":"a.txt"}`))
+			c.endToolInput(aisdk.StreamToolCall{ToolCallID: "b", ToolName: "bash", Input: json.RawMessage(`{"command":"ls"}`)})
+		}, []draft{{"a", "read", `{"path":"a.txt"}`}, {"b", "bash", `{"command":"ls"}`}}},
+		{"streamed text that differs from the Step's arguments", func(c *caller) {
+			c.startToolInput(read)
+			c.addToolInput("a", `{"path": `)
+			c.addToolInput("a", `"a.txt"}`)
+			c.endToolInput(readCall(`{"path":"a.txt"}`))
+		}, []draft{{"a", "read", `{}`}, {"a", "read", `{"path": "a.txt"}`}, {"a", "read", `{"path":"a.txt"}`}}},
+		{"a repeated provider id", func(c *caller) {
+			c.startToolInput(read)
+			c.addToolInput("a", `{"path":"a.txt"}`)
+			c.endToolInput(readCall(`{"path":"a.txt"}`))
+			c.startToolInput(aisdk.StreamToolInputStart{ID: "a", ToolName: "write"})
+			c.addToolInput("a", `{"path":"b.txt"}`)
+			c.endToolInput(aisdk.StreamToolCall{ToolCallID: "a", ToolName: "write", Input: json.RawMessage(`{"path":"b.txt"}`)})
+		}, []draft{{"a", "read", `{"path":"a.txt"}`}}},
+		{"a call the provider ran", func(c *caller) {
+			c.startToolInput(aisdk.StreamToolInputStart{ID: "s", ToolName: "web_search", ProviderExecuted: true})
+			c.addToolInput("s", `{"query":"x"}`)
+			c.endToolInput(aisdk.StreamToolCall{ToolCallID: "s", ToolName: "web_search", Input: json.RawMessage(`{"query":"x"}`), ProviderExecuted: true})
+		}, nil},
+		{"arguments nested too deep to read", func(c *caller) {
+			c.startToolInput(read)
+			c.addToolInput("a", deep)
+			c.addToolInput("a", strings.TrimPrefix(nested, deep))
+			c.endToolInput(readCall(nested))
+		}, []draft{{"a", "read", nested}}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var got []draft
+			c := &caller{onToolInput: func(id, name string, snapshot json.RawMessage) error {
+				got = append(got, draft{id, name, string(snapshot)})
+				return nil
+			}}
+			row.feed(c)
+			if !slices.Equal(got, row.want) {
+				t.Errorf("OnToolInput was given %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
 func TestChatCallKeepsNativeChunksByteForByte(t *testing.T) {
 	wire := chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "Visible ", "answer.")
 	s := newStandIn(t, wire)

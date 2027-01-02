@@ -5,69 +5,110 @@ import (
 	"encoding/json"
 	"strings"
 
+	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/output"
 )
 
-// partialArguments reads a tool call's arguments as they stream: whole JSON as it is, a partial
-// text closed where it stops, as the SDK reads a final reply's partial objects.
 var partialArguments = output.JSON()
 
-// toolInputGrowth is how much a call's arguments grow between reads: by an eighth of what the last
-// read saw. So reading a call as it streams costs a fixed multiple of its length, and the snapshots
-// of a long call add up to about nine times its bytes, where a read at each delta would be
-// quadratic in both; a short call is still read at each of its first deltas.
-const toolInputGrowth = 8
+const (
+	draftGrowth   = 8
+	draftMaxDepth = 64
+)
 
-// toolInput is one tool call's arguments while they stream: the tool's name, the text so far,
-// how much of it was last read, and the snapshot OnToolInput was last given.
-type toolInput struct {
-	name   string
-	text   strings.Builder
-	parsed int
-	sent   json.RawMessage
+type argumentDraft struct {
+	name     string
+	text     strings.Builder
+	parsed   int
+	sent     json.RawMessage
+	depth    int
+	inString bool
+	escaped  bool
+	closed   bool
 }
 
-func (c *caller) startToolInput(id, name string) {
+func (c *caller) startToolInput(part aisdk.StreamToolInputStart) {
 	if c.onToolInput == nil {
 		return
 	}
-	if c.toolInputs == nil {
-		c.toolInputs = map[string]*toolInput{}
+	if c.drafts == nil {
+		c.drafts = map[string]*argumentDraft{}
 	}
-	c.toolInputs[id] = &toolInput{name: name}
+	_, repeated := c.drafts[part.ID]
+	c.drafts[part.ID] = &argumentDraft{name: part.ToolName, closed: repeated || part.ProviderExecuted}
 }
 
-// addToolInput adds delta to the arguments of the call id and gives OnToolInput their snapshot
-// when one is due; end reads the whole text, whatever its size, and forgets the call.
-func (c *caller) addToolInput(id, delta string, end bool) {
-	in := c.toolInputs[id]
-	if in == nil {
+func (c *caller) addToolInput(id, delta string) {
+	d := c.drafts[id]
+	if d == nil || d.closed {
 		return
 	}
-	in.text.WriteString(delta)
-	snapshot, due := in.snapshot(end)
-	if end {
-		delete(c.toolInputs, id)
+	d.write(delta)
+	if snapshot, due := d.read(); due {
+		c.sendToolInput(id, d, snapshot)
 	}
-	if !due || c.failure() != nil {
-		return
-	}
-	c.callback("OnToolInput", func() error { return c.onToolInput(id, in.name, snapshot) })
 }
 
-// snapshot reads the arguments so far as JSON when a read is due (grown by toolInputGrowth, or
-// whole at the end) and answers it when it differs from the snapshot given last.
-func (in *toolInput) snapshot(end bool) (json.RawMessage, bool) {
-	text := in.text.String()
-	if text == "" || len(text) == in.parsed || !end && len(text)-in.parsed < in.parsed/toolInputGrowth {
+func (c *caller) endToolInput(call aisdk.StreamToolCall) {
+	if c.onToolInput == nil || call.ProviderExecuted {
+		return
+	}
+	d := c.drafts[call.ToolCallID]
+	if d == nil {
+		if c.drafts == nil {
+			c.drafts = map[string]*argumentDraft{}
+		}
+		d = &argumentDraft{name: call.ToolName}
+		c.drafts[call.ToolCallID] = d
+	}
+	if d.closed {
+		return
+	}
+	d.closed = true
+	d.text.Reset()
+	if json.Valid(call.Input) && !bytes.Equal(call.Input, d.sent) {
+		c.sendToolInput(call.ToolCallID, d, call.Input)
+	}
+	d.sent = nil
+}
+
+func (c *caller) sendToolInput(id string, d *argumentDraft, snapshot json.RawMessage) {
+	d.sent = snapshot
+	if c.failure() != nil {
+		return
+	}
+	c.callback("OnToolInput", func() error { return c.onToolInput(id, d.name, snapshot) })
+}
+
+func (d *argumentDraft) write(delta string) {
+	d.text.WriteString(delta)
+	for i := range len(delta) {
+		ch := delta[i]
+		switch {
+		case d.escaped:
+			d.escaped = false
+		case d.inString:
+			d.escaped, d.inString = ch == '\\', ch != '"'
+		case ch == '"':
+			d.inString = true
+		case ch == '{' || ch == '[':
+			d.depth++
+		case ch == '}' || ch == ']':
+			d.depth--
+		}
+	}
+}
+
+func (d *argumentDraft) read() (json.RawMessage, bool) {
+	n := d.text.Len()
+	if n-d.parsed < max(d.parsed/draftGrowth, 1) || d.depth > draftMaxDepth {
 		return nil, false
 	}
-	in.parsed = len(text)
-	value, parsed := partialArguments.ParsePartial(text)
+	d.parsed = n
+	value, parsed := partialArguments.ParsePartial(d.text.String())
 	raw, isRaw := value.(json.RawMessage)
-	if !parsed || !isRaw || bytes.Equal(raw, in.sent) {
+	if !parsed || !isRaw || bytes.Equal(raw, d.sent) {
 		return nil, false
 	}
-	in.sent = raw
 	return raw, true
 }

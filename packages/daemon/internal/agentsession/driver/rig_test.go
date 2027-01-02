@@ -479,8 +479,6 @@ type liveRecord struct {
 	toolInputs []liveToolInput
 }
 
-// liveToolInput is one snapshot the live sink was handed, and whether the session had a reply
-// committed by then.
 type liveToolInput struct {
 	session      uuid.UUID
 	turn, step   int
