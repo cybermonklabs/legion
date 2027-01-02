@@ -615,8 +615,8 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 		{"agent", "GET " + claim, sightKeptSaid + "claim.actor.id"},
 		{"collaborator", "GET " + collaborators, "items[].session_id"},
 		{sightItemKind, "GET " + events, "items[].payload.result_id"},
-		{"person", "GET /api/v2/users", "items[].login"},
-		{"person", "GET /api/v2/users", "items[].name"},
+		{"person", "GET /api/v1/people", "[].email"},
+		{"person", "GET /api/v1/people", "[].name"},
 		{"repository", "GET " + decisions, "events[].head"},
 		{"repository", "GET " + decisions, "events[].source_id"},
 		{"repository", "GET " + tail, "building[].head"},
@@ -649,9 +649,9 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 		{"a hidden title behind the id", events, "", `{"items":[{"payload":{"result_id":"` + sightTestItem + ` planted06original"}}]}`, []string{"items[].payload.result_id"}},
 		{"the id in a sentence", events, "", `{"items":[{"payload":{"result_id":"See ` + sightTestItem + `."}}]}`, []string{"items[].payload.result_id"}},
 		{"an agent in its place", events, "", `{"items":[{"payload":{"result_id":"` + agent + `"}}]}`, []string{"items[].payload.result_id"}},
-		{"a person's name and address", "/api/v2/users", "", `{"items":[{"name":"Hidden words planted55name","login":"planted55guest@example.com"}]}`, nil},
-		{"a key in a person's name", "/api/v2/users", "", `{"items":[{"name":"planted55name of HIDDEN-2"}]}`, []string{"items[].name"}},
-		{"an agent as a person", "/api/v2/users", "", `{"items":[{"name":"` + agent + `"}]}`, []string{"items[].name"}},
+		{"a person's name and address", "/api/v1/people", "", `[{"name":"Hidden words planted55name","email":"planted55guest@example.com"}]`, nil},
+		{"a key in a person's name", "/api/v1/people", "", `[{"name":"planted55name of HIDDEN-2"}]`, []string{"[].name"}},
+		{"an agent as a person", "/api/v1/people", "", `[{"name":"` + agent + `"}]`, []string{"[].name"}},
 		{"what a deploy did", "/api/v2/deploys", "", `{"items":[{"program":"planted58program","url":"https://deploys.example/planted58url"}]}`, nil},
 		{"a title as the program of a deploy", "/api/v2/deploys", "", `{"items":[{"program":"planted06original"}]}`, []string{"items[].program"}},
 		{"an issue in the link of a deploy", "/api/v2/deploys", "", `{"items":[{"url":"https://deploys.example/planted58url?issue=HIDDEN-2"}]}`, []string{"items[].url"}},
@@ -703,9 +703,9 @@ func TestTheWalkSkipsAnAnswerItReadOnceOnlyWhereItHoldsNothingHidden(t *testing.
 // part that asked for it.
 func TestTheStrictFormOfTheWalkFailsOnWhatTheOrdinaryOnePrints(t *testing.T) {
 	t.Parallel()
-	const comment, people, tokens = "GET /api/v2/comments/{id}", "GET /api/v2/users", "GET /api/v2/me/agent-tokens"
+	const comment, people, tokens = "GET /api/v2/comments/{id}", "GET /api/v1/people", "GET /api/v2/me/agent-tokens"
 	j := sightJudgeWithoutServer(t)
-	j.decided = []sightDecided{{"agent", comment, "author.id"}, {"agent", comment, "resolved_by.id"}, {"person", people, "items[].name"}}
+	j.decided = []sightDecided{{"agent", comment, "author.id"}, {"agent", comment, "resolved_by.id"}, {"person", people, "[].name"}}
 	noteSight(j.asked, comment, sightOutsiderReader)
 	j.known[sightLeak{comment, "body", sightOutsiderReader}] = true
 	got := j.fieldsOf(http.MethodGet, "/api/v2/comments/{id}", sightOutsiderReader, apitest.SightCall{Target: "/api/v2/comments/x"},
@@ -730,7 +730,7 @@ func TestTheStrictFormOfTheWalkFailsOnWhatTheOrdinaryOnePrints(t *testing.T) {
 		t.Errorf("what lets nothing through in this part is %q, want %q", unneeded, want)
 	}
 	delete(routes, people)
-	if unneeded := j.unneeded(routes, map[string]bool{comment: true}); !slices.Contains(unneeded, people+"\titems[].name\t(decided: person)") {
+	if unneeded := j.unneeded(routes, map[string]bool{comment: true}); !slices.Contains(unneeded, people+"\t[].name\t(decided: person)") {
 		t.Errorf("what lets nothing through is %q, want the entry of a row that the server does not mount, too", unneeded)
 	}
 }
@@ -855,7 +855,7 @@ func TestAPartThatIsCutOffNamesWhatItDidNotReach(t *testing.T) {
 func TestTheDecidedFieldsAreReadWithTheirDecisions(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, file, want string }{
-		{"two entries", "# kind\nagent\tGET /api/v2/asks\tauthor.id\nperson\tGET /api/v2/users\titems[].name\n", ""},
+		{"two entries", "# kind\nagent\tGET /api/v2/asks\tauthor.id\nperson\tGET /api/v1/people\t[].name\n", ""},
 		{"a kind without a decision", "title\tGET /api/v2/asks\ttitle\n", "sightDecisions holds no decision"},
 		{"what an answer tells", "open\tGET /api/v2/asks\t(status 404 NOT_FOUND)\nopen\tGET /api/v2/asks\t(tells) total\n", ""},
 		{"a conflict that counts", "counted\tPOST /api/v1/issues\t(status 409 PARENT_STATUS_CONFLICT)\n", ""},

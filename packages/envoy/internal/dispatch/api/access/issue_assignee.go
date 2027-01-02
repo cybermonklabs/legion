@@ -3,12 +3,35 @@ package access
 import (
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"slices"
 )
+
+func (s *Server) listPeople(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `select name, email from people order by email`)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	people, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.DirectoryPerson, error) {
+		var person core.DirectoryPerson
+		err := row.Scan(&person.Name, &person.Email)
+		return person, err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if people == nil {
+		people = []core.DirectoryPerson{}
+	}
+	routing.WriteJSON(w, http.StatusOK, people)
+}
 
 type whoamiUser struct {
 	Kind       string   `json:"kind" enum:"user"`

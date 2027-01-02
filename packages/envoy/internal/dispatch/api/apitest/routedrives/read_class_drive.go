@@ -49,6 +49,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {Target: "/api/v1/merge-window/repos/$windowOwner/$windowRepo/tail",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_queue_reads\s+where\s+repo\s*=\s*\$1\b`),
 		Volatile:  []apitest.VolatileMember{{Path: "made_at", Reason: apitest.ReadTime}}},
+	"GET /api/v1/people": {Target: "/api/v1/people", Statement: apitest.StatementOf(`\bselect\s+name,\s*email\s+from\s+people\s+order\s+by\s+email\b`)},
 	"GET /api/v1/people/{login}/nodes": {Target: "/api/v1/people/$person/nodes",
 		Statement: apitest.StatementOf(`\bjoin\s+person_node_hours\s+hours\b`)},
 	"GET /api/v1/whoami": {Target: "/api/v1/whoami", FromMemory: "it answers the credential the request resolved", Credential: &apitest.CredentialAnswer{

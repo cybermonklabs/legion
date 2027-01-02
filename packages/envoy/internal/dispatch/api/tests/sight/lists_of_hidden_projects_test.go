@@ -211,6 +211,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		{"/api/v1/people/" + apitest.SightControl + "/nodes", []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
 		{"/api/v2/nodes?person=" + apitest.SightControl, []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
 		{"/api/v2/nodes?project=" + apitest.SightSeen + "&person=" + apitest.BrokerTestPerson, []string{"A remark on SEEN."}, nil},
+		{"/api/v1/people", []string{apitest.SightControl}, nil},
 		{"/api/v2/users", []string{apitest.SightControl}, nil},
 	}
 	personPages := []string{"/api/v1/people/%s/nodes", "/api/v2/nodes?person=%s"}
