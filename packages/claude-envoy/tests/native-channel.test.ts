@@ -191,8 +191,11 @@ test.each([
     }
     await channel.register(() => [...followed])
     await removal
-    expect({ followed: [...followed], asked: askedOf(envoy) }).toEqual({ followed: topics, asked })
-    expect(savedFollows(await runtime.read()).state?.topics).toEqual(topics)
+    expect({ followed: [...followed], asked: askedOf(envoy) }).toEqual({
+      followed: [...topics],
+      asked: [...asked],
+    })
+    expect(savedFollows(await runtime.read()).state?.topics).toEqual([...topics])
     await channel.close()
     await runtime.close()
   },
@@ -217,7 +220,7 @@ test.each([
     if (when === "after") channel.changed([TOPIC], "follow")
     await channel.close()
     await channel.saveFollows(runtime)
-    expect(savedFollows(await runtime.read()).state?.topics).toEqual(topics)
+    expect(savedFollows(await runtime.read()).state?.topics).toEqual([...topics])
     await runtime.close()
   },
 )
