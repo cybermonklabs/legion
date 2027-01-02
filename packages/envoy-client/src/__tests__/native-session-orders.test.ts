@@ -13,7 +13,7 @@ import { REACHES } from "../../test/native/session-orders/world";
 
 const DEPTH = Number(process.env["LEGION_TEST_SESSION_DEPTH"] ?? 1);
 const SECOND_PARTS = 10;
-const PARTS = DEPTH === 1 ? 1 : DEPTH === 2 ? 24 : EVENTS.length * SECOND_PARTS;
+const PARTS = DEPTH === 1 ? 1 : EVENTS.length * (DEPTH === 2 ? 1 : SECOND_PARTS);
 const TWIN_PARTS = 15;
 const [share = 0, shares = 0] = (process.env["LEGION_TEST_SESSION_SHARE"] ?? "1/1")
   .split("/")

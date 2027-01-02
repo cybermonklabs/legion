@@ -165,7 +165,7 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 				}
 				switch name {
 				case "topic reconcile to inline":
-					if err := known.ReconcileTopicsWithin(ctx, id, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return kvchunktest.Topics("holder", 0), true, nil }, nil); err != nil {
+					if err := known.ReconcileTopicsWithin(ctx, id, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return kvchunktest.Topics("holder", 0), true, nil }, nil, nil); err != nil {
 						t.Fatal(err)
 					}
 					after, err := kv.Get(id)
@@ -198,7 +198,7 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 					if err := kv.Delete(layout.Keys()[0]); err != nil {
 						t.Fatal(err)
 					}
-					if err := known.ReconcileTopicsWithin(ctx, id, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return []string{"holder"}, true, nil }, nil); err != nil {
+					if err := known.ReconcileTopicsWithin(ctx, id, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return []string{"holder"}, true, nil }, nil, nil); err != nil {
 						t.Fatal(err)
 					}
 				case "last-seen rewrite":

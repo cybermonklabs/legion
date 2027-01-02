@@ -81,9 +81,11 @@ var NormalizeLabelsForTest = NormalizeLabels
 
 var ParkPlansStopForTest = ParkPlansStop
 
-var ParseIssueDueDateForTest = parseIssueDueDate
+var ParseIssueDueDateForTest = ParseIssueDueDate
 
 type PersonRuleForTest = PersonRule
+
+const ParentKeyReadForTest = parentKeyRead
 
 const PrioritiesLiveAtCutTermForTest = PrioritiesLiveAtCutTerm
 

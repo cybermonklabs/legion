@@ -494,6 +494,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch decides verified close from its own evidence and commits the issue status.
   The daemon takes the closed state from Dispatch.
 
+- One function decides what happens next for a task that the daemon starts: `taskgraph.NextStart`, in `internal/core/taskgraph/start.go`.
+  It says what an earlier launch left to settle, which fact to read, what to wait for, and which session or new process serves the task.
+  Its executor (`taskStart` in `internal/daemon/task_start.go`) reads the facts, carries out the one step that the function names, and asks again.
+  The executor chooses no step: a refusal, a stale answer and a failed start are facts for the next decision.
+  The checks right before a side effect (`taskLaunchHold`, `taskTreeHold` and Dispatch's confirmation) may refuse the step and never choose another one.
+  An agent goes on in the session that its claim recorded, and the recorded file says only where that conversation lies.
+
 - When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
   It keeps a retro's task.
   It also keeps a task whose current attempt's launch the agent of an open retro after the close ran (`record.LingerRetroAgents`), until that retro ends, because the retro still uses that session (workflow's close spares that agent in `keptRetroAgents`); it starts nothing again for that retro.
@@ -1288,8 +1295,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.
 
 - A saved publication (`outbox.first_publish`) wins as a whole, including its key, message and payload, before notice-key retention, controller read-back retention and publication.
-  A decoded saved publication with no key, no message or no valid JSON payload remains pending before any executor exit or publish, with its saved record unchanged and a durable row-and-field diagnostic that includes no payload bytes.
-  It sends nothing and borrows no fields from a new composition; later notices for that architect wait behind it until its saved field is repaired.
+  A saved publication the row cannot use remains pending before any executor exit or publish, with its saved record unchanged and a durable row-and-field diagnostic that includes no payload bytes: one with no key, no message or no valid JSON payload, one on a notice row whose payload does not decode as a notice, and a `first_publish` whose JSON does not have the shape of a saved publication.
+  A read of outbox rows reads past such a `first_publish` to the rows beside it.
+  The row sends nothing and borrows no fields from a new composition; it is retried on its own until its saved field is repaired, and later notices for that architect go past it while it holds the same bytes.
   An earlier release that queued a copy of an older id-only notice key recorded that origin in `processed_events`, under its own source and keyed by the physical copy row, in the transaction that queued it.
   Without a saved publication, that copy keeps the exact id-only key before its first recorded refusal; afterward its key names the original row, the copy's stable database `created_at` and the refusal count.
   That first refusal changes a legacy copy's base once; a timestamped copy retains the base of the attempt it copies.

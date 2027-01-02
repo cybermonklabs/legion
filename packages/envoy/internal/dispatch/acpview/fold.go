@@ -3,6 +3,7 @@ package acpview
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -51,6 +52,8 @@ type fold struct {
 	rest      int
 	turnID    string
 	model     string
+	planned   []planEntry
+	todo      *call
 
 	placed int
 
@@ -113,6 +116,20 @@ type call struct {
 	at       int64
 	failed   bool
 	cut      bool
+
+	kind      string
+	command   string
+	terminal  bool
+	input     toolInput
+	where     toolPlace
+	view      callView
+	exitCode  *int
+	diff      *diff
+	plan      *resultView
+	startedAt int64
+	endedAt   int64
+	stopped   bool
+	unnamed   bool
 }
 
 type stateFrame struct {
@@ -137,7 +154,7 @@ func newFold(log logID, session string, from int64, whole bool) *fold {
 		replies: map[string]*row{}, events: map[string]*row{}, sent: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{}, names: map[string]string{},
 	}
 	f.turn(0, "")
-	f.plan(line{}, nil)
+	f.state["plan"] = stateFrame{0, planFrame{f.head("plan", 0), *shownPlan(nil)}}
 	f.subagents(0)
 	f.state["context"] = stateFrame{0, f.head("context-cleared", 0)}
 	return f
@@ -175,6 +192,11 @@ func (f *fold) add(l line) {
 		f.turn(l.number, u.Turn)
 	case legionacp.UpdateTurnComplete, legionacp.UpdateSessionEnded:
 		f.endTurn(l, u.stops())
+	case "plan", "plan_update":
+		if entries, ok := u.plan(); ok {
+			f.planChange(l, entries)
+		}
+		f.setState(l)
 	default:
 		f.setState(l)
 	}
@@ -186,11 +208,9 @@ func (f *fold) setState(l line) {
 	}
 	u := l.update
 	switch u.Kind {
-	case "plan":
-		f.plan(l, u.Entries)
-	case "plan_update":
-		if u.Plan.Type == "items" {
-			f.plan(l, u.Plan.Entries)
+	case "plan", "plan_update":
+		if entries, ok := u.plan(); ok {
+			f.state["plan"] = stateFrame{l.number, planFrame{f.head("plan", l.number), *shownPlan(entries)}}
 		}
 	case "usage_update":
 		f.learnModel(u.Meta.Model)
@@ -207,6 +227,7 @@ func (f *fold) setState(l line) {
 }
 
 func (f *fold) newRow(l line, prefix string) *row {
+	f.todo = nil
 	r := &row{id: prefix + strconv.FormatInt(l.number, 10), first: l.number, shown: l.number, at: l.at}
 	f.placed++
 	r.before = f.placed
@@ -405,7 +426,7 @@ func (r *row) hasCalls() bool {
 func (f *fold) startReply(l line) *row {
 	f.closeReply(l)
 	r := f.newRow(l, "a:")
-	r.streaming, r.model = true, f.model
+	r.streaming, r.model = f.turnID != "", f.model
 	f.open, f.callEnded = r, false
 	return r
 }
@@ -424,11 +445,12 @@ func (f *fold) toolCall(l line, begins bool) {
 	u := l.update
 	c := f.calls[u.ToolCallID]
 	if c == nil {
-		c = &call{id: u.ToolCallID, first: l.number, cut: !begins}
+		c = &call{id: u.ToolCallID, first: l.number, cut: !begins && l.came != 0}
 		f.calls[u.ToolCallID] = c
 	}
 	c.shown, c.said = l.number, l.number
 	if begins && c.row == nil {
+		c.startedAt, f.todo = l.came, nil
 		r := f.open
 		if r == nil || f.callEnded || r.size >= rowBytes {
 			r = f.startReply(l)
@@ -448,6 +470,9 @@ func (f *fold) toolCall(l line, begins bool) {
 		c.failed = c.failed || u.Status == "failed" || u.Status == "" && u.Meta.Exit.Code != nil && *u.Meta.Exit.Code != 0
 		f.end(c, l)
 		f.callEnded = true
+		if c.kind == "plan" {
+			f.todo = c
+		}
 	}
 }
 
@@ -468,13 +493,14 @@ func (f *fold) end(c *call, l line) {
 		c.ended, c.at = l.number, l.at
 		f.placed++
 	}
-	c.shown = l.number
+	c.shown, c.endedAt = l.number, l.came
 }
 
 func (c *call) describe(u update) bool {
 	before := *c
 	name := cmp.Or(u.Name, u.Meta.Claude.ToolName)
 	if name == "" && c.name == "" {
+		c.unnamed = true
 		name = u.ToolKind
 		if name == "" || name == "other" {
 			name = u.Title
@@ -488,7 +514,11 @@ func (c *call) describe(u update) bool {
 			c.row.size += len(c.args) - len(before.args)
 		}
 	}
-	return c.name != before.name || c.title != before.title || c.args != before.args
+	c.learnView(u)
+	if c.row != nil {
+		c.row.size += c.view.size() - before.view.size()
+	}
+	return c.name != before.name || c.title != before.title || c.args != before.args || c.view != before.view
 }
 
 func (c *call) take(l line, ended bool) toolOutput {
@@ -533,11 +563,11 @@ func (f *fold) endTurn(l line, stopped bool) {
 	clear(f.events)
 	f.turn(l.number, "")
 	began := f.began
-	f.began = l.number + 1
+	f.began, f.planned, f.todo = l.number+1, nil, nil
 	f.turnEnds = append(f.turnEnds, l.number)
 	for id, c := range f.calls {
 		if stopped && c.ended == 0 && c.row != nil && c.first >= began {
-			c.failed = true
+			c.failed, c.stopped = true, true
 			if c.streamed.units == 0 {
 				c.output = stoppedOutput
 			}
@@ -551,17 +581,31 @@ func (f *fold) endTurn(l line, stopped bool) {
 	}
 }
 
-func (f *fold) plan(l line, entries []planEntry) {
-	frame := planFrame{head: f.head("plan", l.number), Entries: []planEntry{}}
-	for _, entry := range entries {
-		if len(frame.Entries) == contracts.AgentStreamPlanEntries {
-			frame.Omitted++
-			continue
-		}
-		entry.Content = capText(entry.Content, contracts.AgentStreamWorkTextChars)
-		frame.Entries = append(frame.Entries, entry)
+func (f *fold) planChange(l line, entries []planEntry) {
+	before := f.planned
+	if f.planned = entries; before != nil && slices.Equal(before, entries) {
+		return
 	}
-	f.state["plan"] = stateFrame{l.number, frame}
+	c := f.todo
+	if c == nil {
+		id := "plan:" + strconv.FormatInt(l.number, 10)
+		done, list := 0, make([]string, len(entries))
+		for i, entry := range entries {
+			if list[i] = entry.Content + ": " + strings.ReplaceAll(entry.Status, "_", " "); entry.Status == "completed" {
+				done++
+			}
+		}
+		l.update = update{
+			ToolCallID: id, Name: "todo", Title: fmt.Sprintf("To-do list: %d of %d done", done, len(entries)), Status: "completed",
+			RawOutput: encode(strings.Join(list, "\n")),
+		}
+		f.toolCall(l, true)
+		c = f.calls[id]
+	}
+	f.todo = nil
+	if c.shown = l.number; before != nil {
+		c.plan = planUpdate(before, entries)
+	}
 }
 
 func (f *fold) settings(l line) {
@@ -756,11 +800,12 @@ func (f *fold) forget(rows int) {
 		}
 		if c.row == nil || !shown(c.row.first) {
 			c.row, c.title, c.args, c.shown = nil, "", "", 0
+			c.command, c.input, c.where, c.view = "", toolInput{}, toolPlace{}, callView{}
 		}
 		if f.before != 0 && c.ended >= f.before {
-			c.output, c.streamed = "", capped{}
-		} else if text += len(c.output) + c.streamed.text.Len(); text > forgottenText {
-			c.output, c.streamed, c.cut = "", capped{}, true
+			c.output, c.streamed, c.diff, c.plan = "", capped{}, nil, nil
+		} else if text += len(c.output) + c.streamed.text.Len() + c.diff.size(); text > forgottenText {
+			c.output, c.streamed, c.diff, c.plan, c.cut = "", capped{}, nil, nil, true
 		}
 	}
 	f.turnEnds = slices.DeleteFunc(f.turnEnds, func(end int64) bool { return end < f.keptFrom })

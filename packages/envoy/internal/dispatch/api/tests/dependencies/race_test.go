@@ -294,10 +294,14 @@ func permutations(n int) [][]int {
 func startSettled(t *testing.T, rig *dependencyRig, request *http.Request) *writing {
 	t.Helper()
 	pool := rig.Database.Pool
-	inMemory := pool.WritersInMemoryForTest()
+	waiting := func() int {
+		inLine, inMemory := pool.WritersWaitingForTest()
+		return inLine + inMemory
+	}
+	before := waiting()
 	w := start(t, rig.Handler, request, nil)
 	testwait.Eventually(t, "the write to wait for another write, or to answer", func() bool {
-		if len(w.answer) != 0 || pool.WritersInMemoryForTest() > inMemory {
+		if len(w.answer) != 0 || waiting() > before {
 			return true
 		}
 		var waits bool

@@ -235,6 +235,8 @@ func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	return nil
 }
 
+const graphQLSlotSQLKey = advisorystore.GitHubGraphQLSlotKey
+
 var sessionLockExecutionOnlyStatements = [...]string{
 	`select pg_advisory_lock(hashtext($1))`,
 	`select pg_advisory_lock($1)`,
