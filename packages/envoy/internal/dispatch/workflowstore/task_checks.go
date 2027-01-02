@@ -319,7 +319,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 			return nil, nil, err
 		}
 		saved := w.byAttempt[a.ID].decision
-		if !w.Open || !a.Current || latest.Retired || !w.TaskForAttempt(a).Testing() || w.testingDecisionFinal(a) {
+		if !w.Open || !a.Current || latest.Retired || !w.TaskForAttempt(a).Testing() || w.testingDecisionFinal(a) || saved == report.TaskPass {
 			continue
 		}
 		decision, serial, tested := w.TestingDecision(a, placement, head)
