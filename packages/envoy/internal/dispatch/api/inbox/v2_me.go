@@ -79,9 +79,11 @@ const markWriteText = "issue: each field replaces the stored " +
 	"muted true, which takes that version too, dismisses a Reply thread and keeps it dismissed and read through " +
 	"later writes, and an ask waiting on the caller takes no mute; muted false ends the mute and leaves the thread " +
 	"dismissed, dismissed false ends it too, and muted true beside dismissed false is 400 INVALID_STATE. " +
-	"message: dismissed true, which takes the newest session reply and the " +
+	"message, at least one of dismissed and muted: dismissed true, which takes the newest session reply and the " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
-	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
+	"dismissed false puts it back. muted true takes the same two, dismisses the conversation and keeps it dismissed " +
+	"and read while its agent replies; muted false ends the mute and leaves the conversation dismissed, dismissed " +
+	"false ends it too, and muted true beside dismissed false is 400 INVALID_STATE. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
 	"an issue mark's actor naming a session other than the one the credential proved, or, where it proved none, one that now acts for another person or a Legion daemon's, 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
@@ -120,6 +122,7 @@ type (
 	}
 	messageMarkV2Input struct {
 		Dismissed     *bool     `json:"dismissed"`
+		Muted         *bool     `json:"muted"`
 		NewestReply   *string   `json:"newest_reply"`
 		UnreadReplies *[]string `json:"unread_replies"`
 	}

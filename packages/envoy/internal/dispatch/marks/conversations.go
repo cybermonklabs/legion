@@ -2,6 +2,7 @@ package marks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -101,14 +102,19 @@ func MuteConversations(ctx context.Context, tx pgx.Tx, login string, through *st
 	return muted, nil
 }
 
-// UnmuteConversation ends the person's mute of the conversation that the post root begins, and answers if the row moved.
-// The conversation stays dismissed until its agent replies or the person restores it.
-func UnmuteConversation(ctx context.Context, tx pgx.Tx, login, root string) (bool, error) {
-	moved, err := tx.Exec(ctx, `
+// UnmuteConversation ends the person's mute of the conversation that the post root begins, and answers the conversation's
+// agent where the row moved, or "". The conversation stays dismissed until its agent replies or the person restores it.
+func UnmuteConversation(ctx context.Context, tx pgx.Tx, login, root string) (string, error) {
+	var session string
+	err := tx.QueryRow(ctx, `
 		update user_threads set muted = false
-		where login = $1 and thread_id = $2 and agent_session_id is not null and muted`, login, root)
-	if err != nil {
-		return false, fmt.Errorf("unmute a conversation with an agent: %w", err)
+		where login = $1 and thread_id = $2 and agent_session_id is not null and muted
+		returning agent_session_id`, login, root).Scan(&session)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
 	}
-	return moved.RowsAffected() > 0, nil
+	if err != nil {
+		return "", fmt.Errorf("unmute a conversation with an agent: %w", err)
+	}
+	return session, nil
 }

@@ -113,6 +113,7 @@ type inboxDismissPlan struct {
 	markThreads  inboxThreadMarks
 	through      *string
 	restore      bool
+	mute         bool
 }
 
 func inboxDismissPlanOf(input inboxDismissRequest) inboxDismissPlan {
@@ -329,6 +330,9 @@ func dismissInboxAgentThreads(
 			sessions[read.rootSessions[root]] = struct{}{}
 		}
 		return slices.Sorted(maps.Keys(sessions)), len(restored), 0, nil
+	}
+	if plan.mute {
+		return muteInboxAgentThreads(ctx, tx, actor, plan, read, credential)
 	}
 	changed, err := marks.DismissConversations(ctx, tx, login, plan.through, read.agentRoots)
 	if err != nil {

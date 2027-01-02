@@ -341,7 +341,7 @@ func TestMutedAskThreadStaysRestorableWhenTheAskIsHandedToTheMuter(t *testing.T)
 	}
 }
 
-func TestMutedIsAMemberOfAThreadMarkAloneAndARefusalWritesNothing(t *testing.T) {
+func TestMutedIsAMemberOfThreadAndMessageMarksAloneAndARefusalWritesNothing(t *testing.T) {
 	t.Parallel()
 	seed := testserver.SeedInboxRead(t)
 	handler, database := seed.Handler, seed.Database
@@ -349,15 +349,16 @@ func TestMutedIsAMemberOfAThreadMarkAloneAndARefusalWritesNothing(t *testing.T) 
 	eventsBefore := apitest.CountEvents(t, database, "user_thread_state.updated")
 	version := testserver.MuteBodyV2(t, database, "alice", seed.First)["items"].([]map[string]any)[0]["version"]
 	agent := testserver.DismissItemsV2(t, database, "alice", apitest.MarkedV2{Kind: "message", ID: seed.Agent})[0]
-	agent["muted"] = true
 	for _, refused := range []struct {
 		name, path, code string
 		body             map[string]any
 	}{
-		{"an Agent conversation's mark", "/api/v2/me/marks/message/" + seed.Agent, "INVALID_STATE",
-			map[string]any{"dismissed": true, "muted": true, "newest_reply": agent["newest_reply"], "unread_replies": agent["unread_replies"]}},
-		{"a Reply thread beside an Agent conversation", "/api/v2/me/marks", "INVALID_STATE",
-			map[string]any{"items": []map[string]any{{"kind": "thread", "id": seed.First, "muted": true, "version": version}, agent}}},
+		{"an Agent conversation's mute without the replies the page drew", "/api/v2/me/marks/message/" + seed.Agent, "INVALID_STATE",
+			map[string]any{"muted": true}},
+		{"an Agent conversation's mute beside dismissed false", "/api/v2/me/marks/message/" + seed.Agent, "INVALID_STATE",
+			map[string]any{"dismissed": false, "muted": true, "newest_reply": agent["newest_reply"], "unread_replies": agent["unread_replies"]}},
+		{"a Reply thread beside an Agent conversation's mute without its replies", "/api/v2/me/marks", "INVALID_STATE",
+			map[string]any{"items": []map[string]any{{"kind": "thread", "id": seed.First, "muted": true, "version": version}, {"kind": "message", "id": seed.Agent, "muted": true}}}},
 		{"an issue's mark", "/api/v2/me/marks/issue/" + seed.FirstIssue, "INVALID_STATE", map[string]any{"muted": true}},
 		{"a mute without a version", "/api/v2/me/marks/thread/" + seed.First, "INVALID_STATE", map[string]any{"muted": true}},
 		{"a mute beside dismissed false", "/api/v2/me/marks/thread/" + seed.First, "INVALID_STATE",

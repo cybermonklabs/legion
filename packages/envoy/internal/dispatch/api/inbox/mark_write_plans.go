@@ -73,7 +73,7 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 	case threadMarkV2Input:
 		return s.planThreadMark(w, r, actor, write.id, input, dismissals)
 	case messageMarkV2Input:
-		return planMessageMark(w, r, write.id, input, dismissals)
+		return planMessageMark(w, r, actor, write.id, input, dismissals)
 	case AskMarkV2Input:
 		dismissals.asks = append(dismissals.asks, write.id)
 		return s.planAskMark(w, r, actor, write.id, input)
@@ -152,17 +152,36 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 	}, true
 }
 
-func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input messageMarkV2Input, dismissals *markDismissals) (markStep, bool) {
-	const takes = "dismissed true takes newest_reply and unread_replies, each a message id: the newest session reply " +
-		"the page drew in the thread and the replies it drew as unread"
+func planMessageMark(w http.ResponseWriter, r *http.Request, actor model.Actor, id string, input messageMarkV2Input, dismissals *markDismissals) (markStep, bool) {
+	const takes = "dismissed true and muted true take newest_reply and unread_replies, each a message id: the newest " +
+		"session reply the page drew in the thread and the replies it drew as unread"
+	muting := input.Muted != nil && *input.Muted
 	switch {
-	case input.Dismissed == nil:
-		core.WriteError(w, r, apicode.InvalidState, "dismissed is required")
+	case input.Dismissed == nil && input.Muted == nil:
+		core.WriteError(w, r, apicode.InvalidState, "dismissed or muted is required")
 		return nil, false
+	case muting && input.Dismissed != nil && !*input.Dismissed:
+		core.WriteError(w, r, apicode.InvalidState, "muted true keeps the conversation dismissed: dismissed false beside it is refused")
+		return nil, false
+	}
+	var step markStep
+	if input.Muted != nil && !*input.Muted {
+		dismissals.unmuteRoots = append(dismissals.unmuteRoots, id)
+		step = unmuteConversationStep(actor, id)
+	}
+	var rows *inboxDismissRows
+	switch {
+	case muting:
+		rows = &dismissals.mute
+	case input.Dismissed == nil:
+		return step, true
 	case !*input.Dismissed:
 		dismissals.restore.roots = append(dismissals.restore.roots, id)
-		return nil, true
-	case input.NewestReply == nil || input.UnreadReplies == nil:
+		return step, true
+	default:
+		rows = &dismissals.dismiss
+	}
+	if input.NewestReply == nil || input.UnreadReplies == nil {
 		core.WriteError(w, r, apicode.InvalidState, takes)
 		return nil, false
 	}
@@ -180,10 +199,20 @@ func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input me
 		}
 		unread = append(unread, parsed.String())
 	}
-	dismissals.dismiss.roots = append(dismissals.dismiss.roots, id)
-	dismissals.dismiss.seenNewest[id] = newest.String()
-	dismissals.dismiss.seenUnread = append(dismissals.dismiss.seenUnread, unread...)
-	return nil, true
+	rows.roots = append(rows.roots, id)
+	rows.seenNewest[id] = newest.String()
+	rows.seenUnread = append(rows.seenUnread, unread...)
+	return step, true
+}
+
+func unmuteConversationStep(actor model.Actor, root string) markStep {
+	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+		session, err := marks.UnmuteConversation(ctx, tx, model.CanonicalLogin(actor.ID), root)
+		if err != nil || session == "" {
+			return 0, nil, err
+		}
+		return 1, []model.Event{userAgentStateEvent(actor, session)}, nil
+	}
 }
 
 func (s *Server) planAskMark(w http.ResponseWriter, r *http.Request, actor model.Actor, id string, input AskMarkV2Input) (markStep, bool) {

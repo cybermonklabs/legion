@@ -58,14 +58,14 @@ func markItemWrite(item MarkItemV2) (markWrite, error) {
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
 		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %s", item.Kind, item.ID, core.JSONFaultText(err))
 	}
-	if err := refuseMutedOffThread(item.Kind, item.ID, item.members); err != nil {
+	if err := refuseMutedElsewhere(item.Kind, item.ID, item.members); err != nil {
 		return markWrite{}, err
 	}
 	return markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID), arm: value.Elem().Interface()}, nil
 }
 
-func refuseMutedOffThread(kind, id string, members []byte) error {
-	if kind == "thread" {
+func refuseMutedElsewhere(kind, id string, members []byte) error {
+	if kind == "thread" || kind == "message" {
 		return nil
 	}
 	var named map[string]json.RawMessage
@@ -74,7 +74,7 @@ func refuseMutedOffThread(kind, id string, members []byte) error {
 	}
 	for name := range named {
 		if strings.EqualFold(name, "muted") {
-			return core.Errorf(apicode.InvalidState, "muted is a member of a thread mark alone: the %s mark on %s takes none", kind, id)
+			return core.Errorf(apicode.InvalidState, "muted is a member of a thread or a message mark alone: the %s mark on %s takes none", kind, id)
 		}
 	}
 	return nil
@@ -94,6 +94,7 @@ func markEvents(event *model.Event) (int, []model.Event) {
 type markDismissals struct {
 	dismiss, mute, restore inboxDismissRows
 	read, unmute           []string
+	unmuteRoots            []string
 	readReplies            []string
 	issues, asks           []string
 	cutoffs                []*string
@@ -119,7 +120,7 @@ func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.R
 	var err error
 	if kind := r.PathValue("kind"); kind != "" {
 		writes = []markWrite{{kind: kind, id: r.PathValue("id"), arm: core.V2BodyArm(r)}}
-		err = refuseMutedOffThread(kind, r.PathValue("id"), core.V2BodyBytes(r))
+		err = refuseMutedElsewhere(kind, r.PathValue("id"), core.V2BodyBytes(r))
 	} else if writes, err = core.V2Body[marksPatchV2Input](r).itemWrites(); err == nil {
 		r, err = s.markHiddenMarkTargets(r, writes)
 	}
@@ -166,7 +167,7 @@ func (s *Server) SeesMarked(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
 	dismissals := markDismissals{
 		dismiss: inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
-		mute:    inboxDismissRows{seenVersions: map[string]int64{}},
+		mute:    inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
 	}
 	var steps []markStep
 	for _, write := range writes {
@@ -336,7 +337,7 @@ func readMarkTargets(
 	}
 	return markTargets{
 		threads: threads, places: places, dismiss: dismiss, mute: mute, restore: restore, ownersAlone: len(dismissals.read) > 0,
-		conversations: slices.Concat(dismiss.read.agentRoots, mute.read.agentRoots, restore.read.agentRoots, answered),
+		conversations: slices.Concat(dismiss.read.agentRoots, mute.read.agentRoots, restore.read.agentRoots, answered, seenByCaller(ctx, dismissals.unmuteRoots)),
 	}, nil
 }
 
