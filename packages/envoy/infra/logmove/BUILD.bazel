@@ -46,10 +46,12 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "api_test.go",
         "command_live_test.go",
         "command_test.go",
         "move_live_test.go",
         "rig_live_test.go",
+        "scenes_live_test.go",
         "world_live_test.go",
     ],
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep

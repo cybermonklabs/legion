@@ -103,7 +103,11 @@ func (m *Move) placeReaders(ctx context.Context, p *pair) error {
 		if r.Config.text("deliver_policy") == "by_start_sequence" {
 			next = max(next, uint64(r.Config.number("opt_start_seq")))
 		}
-		if err := call(ctx, p.To, "CONSUMER.RESET."+p.Stream+"."+r.Name, settings{"seq": next}, nil); err != nil {
+		err := call(ctx, p.To, "CONSUMER.RESET."+p.Stream+"."+r.Name, settings{"seq": next}, nil)
+		if r.Config.text("deliver_policy") == "by_start_time" && refusedWith(err, codeInvalidReset) {
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("the reader %s: %w", r.Name, err)
 		}
 	}
