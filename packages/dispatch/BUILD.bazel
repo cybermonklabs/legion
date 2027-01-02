@@ -1925,6 +1925,8 @@ _RELEASE_WEB_PHASES = [
     ("3_roll_to_a", "--grep", _RELEASE_WEB_ROLL_TO_A),
 ]
 
+_RELEASE_WEB_FROM_TEMPLATE = ["two_builds_3_roll_to_a", "two_builds_3_roll_to_b"]
+
 _MULTIPROCESS_PHASES = [
     (
         "dashboard_%d" % shard,
@@ -1992,19 +1994,19 @@ _MULTIPROCESS_PHASES = [
         ] if phase.startswith("two_builds_") else _MULTIPROCESS_DATA + [
             ":cross-build-chromium-netlink.so",
             ":layout_postgres_template",
-        ]) + ["e2e/multiprocess-run.sh"] + inputs,
+        ]) + ["e2e/multiprocess-run.sh"] + inputs + ([":layout_postgres_template"] if phase in _RELEASE_WEB_FROM_TEMPLATE else []),
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else _PG_TEMPLATE_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
         }) | ({
             "BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY": "$(rlocationpath :fsync-stall.so)",
-        } if ":fsync-stall.so" in inputs else {}),
+        } if ":fsync-stall.so" in inputs else {}) | (_PG_TEMPLATE_RUNFILE if phase in _RELEASE_WEB_FROM_TEMPLATE else {}),
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ([] if phase.startswith("two_builds_") else ["tar"]),
+        tools = _HOST_BROWSER_TOOLS + ([] if phase.startswith("two_builds_") and phase not in _RELEASE_WEB_FROM_TEMPLATE else ["tar"]),
     )
     for phase, args, inputs in _MULTIPROCESS_PHASES
 ]

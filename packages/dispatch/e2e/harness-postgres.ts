@@ -595,7 +595,7 @@ function binariesProvider(
   const server: NodeJS.ProcessEnv =
     stall === undefined ? process.env : { ...process.env, ...stall.environment };
   const previousKey = env[previousPgKeyVariable];
-  const freshWebStack = env[supervisedStackVariable] === "web";
+  const freshWebStack = env[supervisedStackVariable] === "web" && templateArchive === undefined;
   const previousDigest = env[previousPgDigestVariable];
   let previousArchive: PreviousArchive | undefined;
   if (previousKey || previousDigest) {

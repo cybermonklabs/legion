@@ -83,6 +83,7 @@ case "${1:-}" in
     source e2e/tools/dispatch-release-chromium.sh
     export DISPATCH_E2E_MODELS=fake
     export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_SUPERVISED_STACK=web
+    if [[ -n "${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:-}" ]]; then use_layout_archive; fi
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
     exec bun e2e/cross-build-driver.ts --config e2e/playwright.config.ts \
       --project=chromium --output "$output" "$2" "$3" e2e/two-builds.multiprocess.e2e.ts
