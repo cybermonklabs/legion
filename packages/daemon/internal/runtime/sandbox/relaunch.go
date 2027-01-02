@@ -629,10 +629,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s, spec.Role, nativeTaskStart)
 	if err != nil {
-		if r.neverReady(r.storedPod(s.Name)) {
-			return fail("wait for its role launcher", err)
-		}
-		if !podServes(r.storedPod(s.Name)) {
+		if pod := r.storedPod(s.Name); !podServes(pod) && !r.neverReady(pod) {
 			err = r.podFailed(ctx, s, spec.Claim, loc.Sandbox.PodUID, err)
 		}
 		return fail("wait for its role launcher", errors.Join(err, r.endAfterFailedStart(ctx, loc, err)))

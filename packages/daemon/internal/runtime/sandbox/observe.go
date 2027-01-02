@@ -79,7 +79,7 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	case !connected && endAskedFor(s, loc):
 		return runtime.Locator{}, false, nil
 	case r.frozen(pod):
-		r.endIf(ctx, r.frozen, loc)
+		r.endIfFrozen(ctx, loc)
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s does not answer in pod %s, and the daemon is ending the pod", token, pod.UID)
 	}
 	if r.neverReady(pod) {
@@ -315,7 +315,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if from, stopped := frozenFrom(pod); stopped && r.now().Before(from) {
 		r.lookAgainAfter(from.Sub(r.now()), loc.Claim)
 	} else if stopped {
-		r.endIf(ctx, r.frozen, loc)
+		r.endIfFrozen(ctx, loc)
 		return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers, and the daemon is ending the pod", name, pod.UID)
 	} else if r.neverReady(pod) {
 		r.endSilentPod(ctx, loc)
