@@ -47,6 +47,16 @@ func sessionOnNative(t *testing.T, l natslayout.Layout, id, member string, store
 	return sendingSession{login, native.SessionSender{Session: id, Rights: rights}, contextID}
 }
 
+func programOnNative(t *testing.T, l natslayout.Layout, name string, topics ...string) sendingSession {
+	t.Helper()
+	contextID := strings.Repeat("a", 64)
+	grant, err := natsgrant.Program(name, contextID)
+	require.NoError(t, err)
+	grant.Publish = append(grant.Publish, topics...)
+	login := &rigStatic{name: "program/" + name, account: l.Place(natslayout.Occupant{Kind: natslayout.KindProgram}), grant: grant}
+	return sendingSession{login, native.SessionSender{Session: name}, contextID}
+}
+
 func (s sendingSession) toAgent(t *testing.T, id, project string) native.SessionSend {
 	t.Helper()
 	send, err := native.AgentSend(s.sender, native.AgentSendTarget{Session: "ses-other", Project: project}, native.SessionSendText{Text: "done"}, native.SessionSendNames{ID: id, At: 1})
@@ -68,7 +78,8 @@ func publishSend(t *testing.T, conn *rigClient, send native.SessionSend, reply s
 // is stored once. It can name its own projects alone, no topic of a program, no role and nobody else's topics.
 // A session without the right has the same way before it and stores nothing by it: neither what it sends, nor an
 // answer that it has aimed there. No answer of the log is stored a second time, wherever its sender aims it, and
-// whoever hears one that was aimed at them hears the log's own words and no address to answer.
+// whoever hears one that was aimed at them hears the log's own words and no address to answer. A program stores a
+// message only on the topics that it has the right to.
 func TestASessionStoresItsOwnMessagesAtNative(t *testing.T) {
 	t.Parallel()
 	h := newNativeHub(t)
@@ -77,10 +88,15 @@ func TestASessionStoresItsOwnMessagesAtNative(t *testing.T) {
 	limited := sessionOnNative(t, l, "ses-limited", "", true, "P1")
 	without := sessionOnNative(t, l, "ses-without", native.TokenMemberFull, false, "P1")
 	other := sessionOnNative(t, l, "ses-other", native.TokenMemberFull, false, "P3")
+	publishes := programOnNative(t, l, "program_billing_watch_0123456789abcdef0123456789abcdef", native.ProgramTopicPrefix+"billing.>")
+	follows := programOnNative(t, l, "program_billing_watch_fedcba9876543210fedcba9876543210")
 	reads := nativeLogin(l, natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, natsgrant.CatchupAnswer())
 	roles := nativeLogin(l, natsgrant.KindRoleService, natscred.RoleServiceUser, natsgrant.RoleService())
 	admin := everythingIn(natslayout.JetStreamAccount)
-	logins := append(loginsOfTheLogAtNative(t, l), sends.rigStatic, limited.rigStatic, without.rigStatic, other.rigStatic, reads, roles, admin)
+	logins := append(loginsOfTheLogAtNative(t, l), reads, roles, admin)
+	for _, sender := range []sendingSession{sends, limited, without, other, publishes, follows} {
+		logins = append(logins, sender.rigStatic)
+	}
 	c := startRigCluster(t, withStatic(t, h.text(t, l), logins...))
 	c.awaitMetaLeader(t)
 	log, err := rigJetStream(t, static(t, c.servers[0].url, admin.name, admin.seed).Conn).CreateStream(rigContext(t), jetstream.StreamConfig{
@@ -131,6 +147,21 @@ func TestASessionStoresItsOwnMessagesAtNative(t *testing.T) {
 				}
 			}
 			require.Equal(t, before, streamMsgs(t, log), "a refused send is stored")
+		})
+		t.Run(fmt.Sprintf("a program from server %d", from), func(t *testing.T) {
+			const topic = native.ProgramTopicPrefix + "billing.day"
+			sending, before := static(t, near, publishes.name, publishes.seed), streamMsgs(t, log)
+			answers, err := sending.SubscribeSync(publishes.address(t))
+			require.NoError(t, err)
+			require.NoError(t, sending.PublishRequest(topic, publishes.address(t), []byte("{}")))
+			answer, err := answers.NextMsgWithContext(testwait.Context(t))
+			require.NoError(t, err)
+			require.Equal(t, native.SessionSendStored, native.AgentSendOutcome(native.SessionSendReply{Body: answer.Data}).State, "%q", answer.Data)
+			for _, subject := range []string{native.ProgramTopicPrefix + "other", team, ownProject} {
+				requireRefusedPublish(t, sending, subject, publishes.address(t), []byte("{}"))
+			}
+			requireRefusedPublish(t, static(t, near, follows.name, follows.seed), topic, follows.address(t), []byte("{}"))
+			require.Equal(t, before+1, streamMsgs(t, log), "a refused message is stored")
 		})
 		t.Run(fmt.Sprintf("a service's answer aimed at the log from server %d", from), func(t *testing.T) {
 			asking := static(t, near, without.name, without.seed)

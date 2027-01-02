@@ -202,7 +202,11 @@ func TestWhatTheProgramsStillSendLandsInItsStoreAtNative(t *testing.T) {
 		return nil
 	}
 	sending := static(t, r.url, writer.name, writer.seed)
-	gone := []string{}
+	gone := []string{
+		"notifications.envoy.kept.role.>", "notifications.envoy.kept.for.>", "notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.kept.cursor.>",
+		"notifications.envoy.kept.expired.>", "notifications.envoy.kept.unseen", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
+		"$KV.envoy_presence.>", "notifications.legion.wake", "notifications.legion.*.wake",
+	}
 	for _, family := range append(reviewed.ClosedCrossings(), reviewed.LegionLanes()...) {
 		t.Run(family, func(t *testing.T) {
 			if slices.Contains(gone, family) {

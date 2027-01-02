@@ -4777,7 +4777,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A session on `native` stores its own messages in the log only where its stack lets it (`BROKER_NATS_SESSION_SENDS`), by `natsgrant.SessionSends` beside `natsgrant.NativeSession`.
   The way from the sessions' account to the log stands in the layout `native` whatever the setting says, since the servers take a change of their accounts only at a restart; the right alone opens it.
-  The two subjects that cross are patterns, because a server lets an answer that somebody aims at a crossing of one exact name through without asking for a right.
+  A program's topics (`notifications.team.program.>`) have such a way from the programs' account too, and a program's own record gives it the right.
+  The subjects that cross are patterns, because a server lets an answer that somebody aims at a crossing of one exact name through without asking for a right.
   The session may answer Dispatch's questions wherever they name, the log included, so only a login that may itself write there may ask one, and the verifier's rule `writes-and-answers` holds that.
 
 - A program that follows topics has the name that `program.Name` makes from the account and the issuer of its token, and the rights of `program.Rights`, which are the same for every program but for that name.

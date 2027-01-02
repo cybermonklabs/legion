@@ -1731,6 +1731,12 @@
       "answers": "one"
     },
     {
+      "from": "JETSTREAM",
+      "to": "PROGRAMS",
+      "subject": "notifications.team.program.>",
+      "answers": "one"
+    },
+    {
       "from": "STORE",
       "to": "CLIENTS",
       "subject": "envoy.ci.copies.>",

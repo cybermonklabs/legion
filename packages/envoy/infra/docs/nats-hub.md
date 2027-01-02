@@ -1164,8 +1164,8 @@ A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` 
 
 On the new servers a session on `native` can store its messages to agents and to a team's topics itself.
 Without that it sends through the listener.
-The servers' file has the way for it in every stack.
-`BROKER_NATS_SESSION_SENDS` opens it:
+The servers' file has the way for it in every stack, and one for the topics of programs.
+`BROKER_NATS_SESSION_SENDS` opens the first, and a program's record the second:
 
 | Value | What a session on `native` gets |
 | --- | --- |

@@ -117,10 +117,11 @@ var nativeWhys = map[string]string{
 	CIStateAccount: "The buckets whose keys Dispatch and the listeners watch. Those programs write all of them, and nothing else, so a " +
 		"reader that one of them makes reaches no store that it could not write.",
 	StoreAccount: "The stores on which no program but the job that makes them may make a reader.",
-	SessionAccount: "Every session. No store sits here, and a session may send no call that the server itself answers, so no answer " +
-		"of the server can be aimed at another session.",
+	SessionAccount: "Every session. No store sits here. Of the calls that the server itself answers, a session may send those alone that " +
+		"store its own message in the log. It can aim that answer at another session, which then gets the store's name and a number, " +
+		"no word of the sender's and no address to answer.",
 	ProgramsAccount: "Every program that follows topics under its own name, with the read service's half of what crosses for a session. " +
-		"It is apart from the sessions, so a right to send that a program gets later brings no crossing to a session.",
+		"It is apart from the sessions, so its way into the log, for the topics of programs, is none of theirs.",
 	ClientsAccount: "The services that answer sessions and programs, fan-out's login that answers Dispatch, Dispatch, the listeners, the " +
 		"administrator's reads, the audit reader and the small readers of the log. What the read service and the role service send goes through the services that the accounts of the sessions, " +
 		"of the programs and of the move tool offer, which carry no answer of " +
@@ -191,8 +192,10 @@ func declareNative() (Layout, error) {
 	for _, subject := range SessionServices() {
 		n.service(SessionAccount, ClientsAccount, subject, Response{})
 	}
-	for _, sent := range SessionSendSubjects() {
-		n.service(JetStreamAccount, SessionAccount, sent, Response{})
+	for _, account := range []string{SessionAccount, ProgramsAccount} {
+		for _, sent := range StoredSends(account) {
+			n.service(JetStreamAccount, account, sent, Response{})
+		}
 	}
 	n.stream(MailboxesAccount, SessionAccount, LiveSubjects)
 	n.service(ProgramsAccount, ClientsAccount, ReadServiceAnswers, Response{})
@@ -204,7 +207,7 @@ func declareNative() (Layout, error) {
 	for _, shown := range []string{bus.SessionReplies("*"), contracts.AgentStreamFramesSubject("*"), acprelay.Subject("*", "up.*")} {
 		n.stream(SessionAccount, ClientsAccount, shown)
 	}
-	for _, asked := range SessionQuestions() {
+	for _, asked := range []string{contracts.AgentStreamControlSubject("*"), acprelay.Subject("*", "open"), acprelay.Subject("*", "down.*")} {
 		n.stream(ClientsAccount, SessionAccount, asked)
 	}
 	n.stream(MoveToolAccount, ClientsAccount, natsgrant.CatchupMoveEnds)

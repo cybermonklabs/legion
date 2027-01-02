@@ -5,9 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -108,18 +106,22 @@ func SessionCallSubjects() []string {
 	return []string{bus.CatchupSessionSubjects, native.RoleServicePrefix + "*.session.>"}
 }
 
-// SessionQuestions are the subjects on which Dispatch asks a session for its live view or opens a relay to it. The
-// session answers at the address that the question names.
-func SessionQuestions() []string {
-	return []string{contracts.AgentStreamControlSubject("*"), acprelay.Subject("*", "open"), acprelay.Subject("*", "down.*")}
-}
+// SessionsAnswerNothingOn are the subjects that come to the sessions and that no session answers. The verifier
+// takes every other subject that comes to them for a question, whose asker names where the answer goes.
+func SessionsAnswerNothingOn() []string { return []string{LiveSubjects} }
 
-// SessionSendSubjects are the subjects on which a session of StepNative stores a message of its own in the log,
-// where its stack lets it. Each crosses as a service, so the log's answer comes back to the session that sent,
-// and each is a pattern: NATS stores an answer of a server that somebody aims at a crossing of one exact name,
-// also from a login that may not publish there.
-func SessionSendSubjects() []string {
-	return []string{natsgrant.SessionAgentSends, natsgrant.SessionTeamSends}
+// StoredSends are the subjects on which a login of account stores a message of its own in the log of StepNative,
+// where its stack or its record gives it the right. Each crosses as a service, so the log's answer comes back to
+// the account that sent, and each is a pattern: NATS stores an answer of a server that somebody aims at a crossing
+// of one exact name, also from a login that may not publish there.
+func StoredSends(account string) []string {
+	switch account {
+	case SessionAccount:
+		return []string{natsgrant.SessionAgentSends, natsgrant.SessionTeamSends}
+	case ProgramsAccount:
+		return []string{native.ProgramTopicPrefix + ">"}
+	}
+	return nil
 }
 
 // Occupant is a placed identity, by its kind and its CONNECT user: a natsgrant kind, KindSession or

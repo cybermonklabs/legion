@@ -271,8 +271,18 @@ func writesAndAnswers(j *judge) {
 }
 
 func (j *judge) askedByWritersAlone(written []string) bool {
+	var questions []string
+	for _, x := range j.arrivals {
+		asked := x.Subject
+		if x.Stream != nil {
+			asked = x.Stream.Subject
+		}
+		if x.Account == natslayout.SessionAccount && !slices.Contains(natslayout.SessionsAnswerNothingOn(), asked) {
+			questions = append(questions, asked)
+		}
+	}
 	return !slices.ContainsFunc(j.occupants(), func(asker occupant) bool {
-		asks := slices.ContainsFunc(natslayout.SessionQuestions(), func(question string) bool { return publishes(asker.grant, question) })
+		asks := slices.ContainsFunc(questions, func(question string) bool { return publishes(asker.grant, question) })
 		return asks && slices.ContainsFunc(written, func(subject string) bool { return !publishesAll(asker.grant, subject) })
 	})
 }
@@ -303,7 +313,7 @@ func (j *judge) serverCallFrom(account string) {
 		j.refuse(RuleSessionServerCall, a.Name, strings.Join(a.JetStream.Streams, ", "), "%s has stores, and the server answers a call from there on them", a.Name)
 	}
 	for _, i := range a.ServiceImports {
-		if account == natslayout.SessionAccount && i.From == j.holder(bus.Stream) && slices.Contains(natslayout.SessionSendSubjects(), i.Subject) {
+		if i.From == j.holder(bus.Stream) && slices.Contains(natslayout.StoredSends(account), i.Subject) {
 			continue
 		}
 		j.refuse(RuleSessionServerCall, a.Name, i.Subject, "%s takes no such service, this one is from %s", a.Name, i.From)

@@ -35,6 +35,7 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 	session.Publish, session.PublishDeny = append(session.Publish, sends.Publish...), append(session.PublishDeny, sends.PublishDeny...)
 	program, err := natsgrant.Program("program_a", strings.Repeat("a", 64))
 	require.NoError(t, err)
+	program.Publish = append(program.Publish, native.ProgramTopicPrefix+"billing.>")
 	roleServiceWithLiveMail := natsgrant.RoleService()
 	roleServiceWithLiveMail.Publish = append(slices.Clone(roleServiceWithLiveMail.Publish), "envoy.live.session.>")
 	daemon, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"P1"}, "a:b:c")
@@ -249,6 +250,8 @@ func nativeHoles() []nativeHole {
 
 		{"a-follower-asks-the-server", sessionServerCall, also(follower, one("$JS.API.INFO"), nil), RuleSessionServerCall, "$JS.API.INFO"},
 		{"a-follower-beside-a-store", sessionServerCall, func(t *testing.T, in *Input) { moveStream(t, &in.Layout, "KV_envoy_role_outcomes", programs) }, RuleSessionServerCall, "KV_envoy_role_outcomes"},
+		{"a-session-writes-to-dispatch-by-the-log", sessionServerCall, service(sessions, log, "notifications.dispatch.>"), RuleSessionServerCall, "notifications.dispatch.>"},
+		{"a-follower-writes-to-an-agent", sessionServerCall, service(programs, log, natsgrant.SessionAgentSends), RuleSessionServerCall, natsgrant.SessionAgentSends},
 		{"the-followers-call-a-store", sessionServerCall, service(programs, mailboxes, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"), RuleSessionServerCall, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"},
 		{"a-session-asks-the-server", sessionServerCall, also(session, one("$JS.API.INFO"), nil), RuleSessionServerCall, "$JS.API.INFO"},
 		{"a-session-asks-the-system-account", sessionServerCall, also(session, one("$SYS.REQ.USER.INFO"), nil), RuleSessionServerCall, "$SYS.REQ.USER.INFO"},
@@ -262,6 +265,10 @@ func nativeHoles() []nativeHole {
 		{"one-login-writes-and-answers", writesAndAnswers, also(roleStorage, one(sessionsAnswers), nil), RuleWritesAndAnswers, sessionsAnswers},
 		{"one-login-writes-and-answers-everybody", writesAndAnswers, also(roleStorage, one("*.ses_a.>"), nil), RuleWritesAndAnswers, "*.ses_a.>"},
 		{"a-login-that-may-not-write-asks-a-session", writesAndAnswers, also(auditRead, one("agentstream.*.control"), nil), RuleWritesAndAnswers, "_INBOX.*.ses_a.>"},
+		{"a-login-that-may-not-write-asks-a-session-something-new", writesAndAnswers, func(t *testing.T, in *Input) {
+			importStream(t, &in.Layout, sessions, clients, "envoy.question", natslayout.MapTo("envoy.asked"))
+			mayAlso(in, auditRead, one("envoy.question"), nil)
+		}, RuleWritesAndAnswers, "_INBOX.*.ses_a.>"},
 		{"one-login-writes-and-answers-where-it-hears", writesAndAnswers, also(roleStorage, one("_INBOX.>"), one("_INBOX.>")), RuleWritesAndAnswers, "_INBOX.>"},
 
 		{"another-login-sends-live-mail", liveMailSender, also(catchupAnswer, one("envoy.live.session.ses_a.c"), nil), RuleLiveMailSender, "catchup-answer/catchup-answer"},
