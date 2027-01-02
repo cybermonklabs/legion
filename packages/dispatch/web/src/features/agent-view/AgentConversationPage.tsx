@@ -1,4 +1,4 @@
-import type { MessageDeliveryMode } from "@legion/contracts";
+import type { Message, MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import {
@@ -31,7 +31,6 @@ import {
 } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
-import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
 import { pressOfWrite } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
@@ -94,7 +93,7 @@ import type { LineHold } from "./use-live-follow";
 import { type SwitchRequest, switchMessageInput, useSessionSwitch } from "./use-session-switch";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
-type Presence = AgentStreamStatus | "not-listed";
+type Presence = AgentStreamStatus | "not-listed" | "silent";
 
 export const LEFT_LIST_WORDS = "The live session list no longer holds this session";
 
@@ -125,6 +124,7 @@ const STATUS: Record<Presence, PresenceView> = {
     title: LEFT_LIST_WORDS,
   },
   reconnecting: connectionPresence(connectionDotConnecting, "Reconnecting"),
+  silent: connectionPresence(connectionDotFailed, "The agent does not answer"),
   unavailable: connectionPresence(
     connectionDotFailed,
     "This session's conversation is unavailable"
@@ -135,9 +135,11 @@ type ListFact = "gone" | "unresponsive";
 
 function livePresence(
   status: AgentStreamStatus,
+  silent: boolean,
   listFact: ListFact | undefined
 ): Presence | undefined {
   if (status !== "live" && status !== "connecting") return status;
+  if (silent) return "silent";
   if (listFact === "unresponsive") return undefined;
   return listFact === "gone" ? "not-listed" : status;
 }
@@ -150,6 +152,9 @@ export const NOT_ANSWERING_EMPTY_TEXT = `${NOT_ANSWERING_WHY} Nothing appears he
 export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} No new turns arrive until it answers.`;
 
 export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the session streams appears here until it answers.`;
+
+export const SILENT_AGENT_TEXT =
+  "The agent's program does not answer. It has not ended. What you send reaches it when it answers again.";
 
 export const MISSED_HEARTBEATS_TEXT =
   "This session has missed its heartbeats, so the live session list marks it unresponsive. It has not ended.";
@@ -173,19 +178,21 @@ const LIST_FACT_TEXT: Record<ListFact, string> = {
 
 function silenceTexts(
   relaySilent: boolean,
+  silent: boolean,
   streamed: boolean,
   listFact: ListFact | undefined
 ): SilenceTexts | undefined {
   const listed = listFact === undefined ? undefined : LIST_FACT_TEXT[listFact];
-  if (!relaySilent) return listed === undefined ? undefined : { empty: listed, notice: listed };
-  const notice = streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE;
-  if (listed === undefined) {
-    return { empty: NOT_ANSWERING_EMPTY_TEXT, notice };
-  }
-  return {
-    empty: `${NOT_ANSWERING_EMPTY_TEXT} ${listed}`,
-    notice: `${notice} ${listed}`,
-  };
+  if (!relaySilent && !silent)
+    return listed === undefined ? undefined : { empty: listed, notice: listed };
+  const { empty, notice } = relaySilent
+    ? {
+        empty: NOT_ANSWERING_EMPTY_TEXT,
+        notice: streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE,
+      }
+    : { empty: SILENT_AGENT_TEXT, notice: SILENT_AGENT_TEXT };
+  if (listed === undefined) return { empty, notice };
+  return { empty: `${empty} ${listed}`, notice: `${notice} ${listed}` };
 }
 
 const MODE_ORDER: Record<MessageDeliveryMode, number> = { aside: 1, btw: 2, steer: 0 };
@@ -239,6 +246,7 @@ export function AgentConversationPage({
 
   const {
     conversation,
+    fromLauncherLog,
     hasReplayOrCommands,
     history,
     pictureReports,
@@ -311,8 +319,14 @@ export function AgentConversationPage({
       : standingState === "not-running" && seenListed === sessionId
         ? "gone"
         : undefined;
-  const shown = livePresence(status, listFact);
-  const texts = silenceTexts(responding === false, conversation.messages.length > 0, listFact);
+  const silent = status === "live" && turn?.silent === true;
+  const shown = livePresence(status, silent, listFact);
+  const texts = silenceTexts(
+    responding === false,
+    silent,
+    conversation.messages.length > 0,
+    listFact
+  );
   const settings = sessionSettingsView(conversation, responding, replays);
   const taken = useMemo(() => (agent === undefined ? [] : deliveryCapabilities(agent)), [agent]);
   const modes = useMemo(
@@ -615,6 +629,7 @@ export function AgentConversationPage({
           }
           replayCount={replays}
           replayedIds={replayedIds}
+          reportsSaved={fromLauncherLog || agent?.capabilities?.includes("acp") === true}
           resetKey={sessionId}
           rowsSince={rowsSince}
           sendAgain={{ pending: sendingAgain, press: onSend }}

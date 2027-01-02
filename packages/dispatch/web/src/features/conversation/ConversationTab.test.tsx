@@ -10,7 +10,26 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type {
+  Actor,
+  Agent,
+  Artifact,
+  Ask,
+  Comment,
+  CommentDelivery,
+  CommentThreadPage,
+  DispatchEvent,
+  DisplayTree,
+  Handoff,
+  IssueAskRow,
+  IssueAskThreadRow,
+  IssueReferenceSummary,
+  Message,
+  MessageDelivery,
+  MessageRead,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
@@ -69,25 +88,6 @@ import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
-import type {
-  Actor,
-  Agent,
-  Artifact,
-  Ask,
-  Comment,
-  CommentDelivery,
-  DispatchEvent,
-  DisplayTree,
-  Handoff,
-  IssueAskRow,
-  IssueAskThreadRow,
-  IssueReferenceSummary,
-  Message,
-  MessageDelivery,
-  MessageRead,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { useDocumentQuoteReply } from "../doc/document-quote";

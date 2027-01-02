@@ -1,3 +1,9 @@
+import type {
+  Artifact,
+  ArtifactWithTrees,
+  IssueReferencesAnswer,
+  ReferenceLink,
+} from "@legion/contracts";
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { Sign } from "@legion/design/forms";
 import { Button, DisclosureButton } from "@legion/design/ui";
@@ -13,12 +19,6 @@ import {
   type ReferenceDirection,
   type ReferenceDisclosureItem,
 } from "../../api/reference-reads";
-import type {
-  Artifact,
-  ArtifactWithTrees,
-  IssueReferencesAnswer,
-  ReferenceLink,
-} from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";

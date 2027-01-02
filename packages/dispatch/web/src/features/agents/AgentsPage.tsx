@@ -1,3 +1,4 @@
+import type { Agent } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -9,10 +10,8 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
 import { AGENTS_RUNNING_UNKNOWN } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
-import type { Agent } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
 import { controlsLikeRow, focusNoScroll, inSightWhole } from "../../components/focus-place";
