@@ -197,12 +197,6 @@ func machineIdentity(getenv func(string) string, client *http.Client) (Source, e
 		return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: audience, HTTP: client}, nil
 	case IdentityTokenFile:
 		return nil, errTokenFileTrade
-	case IdentityDeviceLogin:
-		login, err := deviceLoginSource(getenv, client)
-		if err != nil {
-			return nil, err
-		}
-		return login, nil
 	case IdentityPane:
 		registrar, err := required(getenv, PaneRegistrarVar, kind)
 		if err != nil {
