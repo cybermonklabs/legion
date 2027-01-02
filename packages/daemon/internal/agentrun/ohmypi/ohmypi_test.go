@@ -386,8 +386,9 @@ func TestATurnThatOhMyPiStartsItself(t *testing.T) {
 	}
 }
 
-// Without the flag, Oh My Pi holds back each turn it starts itself until the next prompt.
-func TestOhMyPiIsAskedForTheTurnsItStartsItself(t *testing.T) {
+// Without the first flag, Oh My Pi holds back each turn it starts itself until the next prompt. Without the second, it
+// does not say that a call to another agent runs, so the launcher takes its time for that of a call of the model.
+func TestOhMyPiIsAskedForItsOwnTurnsAndForItsCallsToOtherAgents(t *testing.T) {
 	t.Parallel()
 	sent, err := json.Marshal(prepare(t).Capabilities())
 	if err != nil {
@@ -396,12 +397,13 @@ func TestOhMyPiIsAskedForTheTurnsItStartsItself(t *testing.T) {
 	var asked struct {
 		Meta struct {
 			Omp struct {
-				AgentTurns bool `json:"agentTurns"`
+				AgentTurns        bool `json:"agentTurns"`
+				AgentMessageCalls bool `json:"agentMessageCalls"`
 			} `json:"omp"`
 		} `json:"_meta"`
 	}
-	if err := json.Unmarshal(sent, &asked); err != nil || !asked.Meta.Omp.AgentTurns {
-		t.Errorf("the capabilities %s do not ask for the turns that Oh My Pi starts itself: %v", sent, err)
+	if err := json.Unmarshal(sent, &asked); err != nil || !asked.Meta.Omp.AgentTurns || !asked.Meta.Omp.AgentMessageCalls {
+		t.Errorf("the capabilities %s do not ask for the turns that Oh My Pi starts itself and for its calls to other agents: %v", sent, err)
 	}
 }
 
