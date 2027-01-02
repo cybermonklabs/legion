@@ -120,7 +120,7 @@ func (p *proof) take(r copywrite.Result, bound uint64) {
 func (p *proof) takeServed(r copywrite.Result, bound uint64) {
 	switch {
 	case r.Header.Kind == native.SessionLiveGap:
-	case bound != everyEntry:
+	case r.Header.LogSeq > bound:
 		p.before = max(p.before, millis(r.Header.LogTime))
 	default:
 		p.served.through, p.served.change = r.Header.LogSeq, r.Header.Change

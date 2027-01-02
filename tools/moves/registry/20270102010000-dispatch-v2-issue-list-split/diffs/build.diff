@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/lists/BUILD.bazel b/packages/envoy/internal/dispatch/api/issues/lists/BUILD.bazel
+index b4a8f192cb8f2725679d6446f03fc1500e36ab3f..33e00417830a2c1bc0e6c85f0c4eea56216d1379 100644
+--- a/packages/envoy/internal/dispatch/api/issues/lists/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/issues/lists/BUILD.bazel
+@@ -22,6 +22,10 @@ go_library(
+         "issue_list_stream.go",
+         "issue_list_v2.go",
+         "issue_list_v2_as_of.go",
++        "issue_list_v2_changed_after.go",
++        "issue_list_v2_filtered.go",
++        "issue_list_v2_plain.go",
++        "issue_list_v2_route_status.go",
+         "issue_list_v2_testhooks.go",
+         "issue_page.go",
+         "issue_queries.go",

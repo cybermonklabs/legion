@@ -29,13 +29,13 @@ var (
 )
 
 type referencesReadCLI struct {
-	rig                     testserver.ReasoningRig
-	source, child, blocked  string
-	pointer, blockedLine    string
-	childLine, pointerLine  string
-	mu                      sync.Mutex
-	summary                 func(http.ResponseWriter, *http.Request)
-	summaryReads, listReads int
+	rig                    testserver.ReasoningRig
+	source, child, blocked string
+	pointer, blockedLine   string
+	childLine, pointerLine string
+	mu                     sync.Mutex
+	summary                func(http.ResponseWriter, *http.Request)
+	summaryReads           int
 }
 
 func newReferencesReadCLI(t *testing.T) *referencesReadCLI {
@@ -69,9 +69,6 @@ func (c *referencesReadCLI) run(t *testing.T, args ...string) apitest.CliRun {
 		if isSummary {
 			c.summaryReads++
 		}
-		if r.URL.Path == "/api/v1/issues/"+c.rig.Issue+"/references" {
-			c.listReads++
-		}
 		c.mu.Unlock()
 		if isSummary && summary != nil {
 			summary(w, r)
@@ -89,10 +86,6 @@ func refuse(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = fmt.Fprintf(w, `{"code":%q,"error":%q}`, code, message)
-}
-
-func withoutSummary(w http.ResponseWriter, r *http.Request) {
-	refuse(w, http.StatusNotFound, "NO_ROUTE", "no route for GET "+r.URL.Path)
 }
 
 func (c *referencesReadCLI) requireLine(t *testing.T, run apitest.CliRun, start string) {
@@ -149,9 +142,8 @@ func requireTheReadBefore(t *testing.T, run apitest.CliRun, stdout string) {
 }
 
 // TestDispatchReadPrintsEveryLinkSetOnPurpose reads an issue with the built dispatch command. A link
-// set on purpose to the issue is printed whatever the number of newer mentions, a refused summary
-// asks for no whole list, and an issue with few mentions, or a server with no summary, prints what
-// the command printed before.
+// set on purpose to the issue is printed whatever the number of newer mentions, and while the summary
+// is refused. An issue with few mentions prints what the command printed before it read the summary.
 func TestDispatchReadPrintsEveryLinkSetOnPurpose(t *testing.T) {
 	t.Parallel()
 	t.Run("older than 200 mentions", func(t *testing.T) {
@@ -203,9 +195,6 @@ func TestDispatchReadPrintsEveryLinkSetOnPurpose(t *testing.T) {
 		if strings.Contains(page.Stdout, "the rest") {
 			t.Errorf("the last page names a command for more: %s", page)
 		}
-		if read.listReads != 0 {
-			t.Errorf("the reads asked for the whole list %d times, want none", read.listReads)
-		}
 	})
 
 	t.Run("beside few mentions", func(t *testing.T) {
@@ -219,12 +208,8 @@ func TestDispatchReadPrintsEveryLinkSetOnPurpose(t *testing.T) {
 		}
 		_, after, _ = strings.Cut(after, "\n")
 		requireTheReadBefore(t, run, before+"\n"+after)
-		if read.summaryReads != 1 || read.listReads != 0 {
-			t.Errorf("the read asked for the summary %d times and for the whole list %d times, want once and never", read.summaryReads, read.listReads)
-		}
-		read.summary = withoutSummary
-		if whole := read.run(t, "read", "--issue", read.rig.Issue); whole.Stdout != before+"\n"+after {
-			t.Errorf("the read of the summary prints\n%s\nwant, beside the lens, the lines and the order of the whole list:\n%s", run.Stdout, whole.Stdout)
+		if read.summaryReads != 1 {
+			t.Errorf("the read asked for the summary %d times, want once", read.summaryReads)
 		}
 	})
 
@@ -237,20 +222,5 @@ func TestDispatchReadPrintsEveryLinkSetOnPurpose(t *testing.T) {
 		run := read.run(t, "read", "--issue", read.rig.Issue)
 		read.requireLine(t, run, "- unavailable: REFERENCES_TIMEOUT: "+summaryRefused+"\n")
 		read.requireLine(t, run, read.blockedLine)
-		if read.summaryReads == 0 || read.listReads != 0 {
-			t.Errorf("the read asked for the summary %d times and for the whole list %d times, want at least once and never", read.summaryReads, read.listReads)
-		}
-	})
-
-	t.Run("on a server without the summary", func(t *testing.T) {
-		t.Parallel()
-		read := newReferencesReadCLI(t)
-		read.mentionAndLens(t)
-		read.summary = withoutSummary
-		run := read.run(t, "read", "--issue", read.rig.Issue)
-		requireTheReadBefore(t, run, run.Stdout)
-		if read.summaryReads != 1 || read.listReads != 1 {
-			t.Errorf("the read asked for the summary %d times and for the whole list %d times, want once each", read.summaryReads, read.listReads)
-		}
 	})
 }

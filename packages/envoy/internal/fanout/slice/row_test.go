@@ -92,7 +92,8 @@ func TestWhatStandsOfARowUnderALogThatEndedBelowItsNumbers(t *testing.T) {
 	now := look.Identity{Stream: strings.Repeat("c", 32), Loss: loss}
 	old := look.Identity{Stream: strings.Repeat("a", 32), Loss: loss}
 	c := &core{logID: now.String(), mailboxID: "mailbox"}
-	c.stores.Log.Ancestry = look.Ancestry{Now: now, StreamBefore: old.Stream, StreamThrough: 90}
+	c.stores = Stores{Log: Store{Ancestry: look.Ancestry{Now: now, StreamBefore: old.Stream, StreamThrough: 90}}, Resume: 90}
+	lower := &core{logID: c.logID, mailboxID: c.mailboxID, stores: Stores{Log: c.stores.Log, Resume: 80}}
 	listed := &native.FanoutListEntry{LogSeq: 95, WriteID: strings.Repeat("e", 32), FirstSeq: 95, StoredAt: 1, LogID: old.String(), RecordsID: "records"}
 	subagent := &native.FanoutSubagentBeforeList{LogSeq: 96, StoredAt: 1}
 	copied := func(seq uint64, logTime, gapAt int64) native.FanoutRow {
@@ -117,6 +118,8 @@ func TestWhatStandsOfARowUnderALogThatEndedBelowItsNumbers(t *testing.T) {
 		"the last number that both logs have": {c, noted(copied(90, 60, 0), 90, 2, 90), noted(copied(90, 60, 0), 90, 2, 90)},
 		"a higher number":                     {c, noted(copied(91, 60, 0), 91, 2, 91), with(copied(90, 0, 70), func(r *native.FanoutRow) { r.RemovalSeq = 90 })},
 		"a gap's higher number":               {c, copied(100, 0, 50), copied(90, 0, 50)},
+		"notes up to where the slice goes on": {lower, noted(copied(85, 60, 0), 80, 2, 80), noted(copied(85, 60, 0), 80, 2, 80)},
+		"notes from behind that":              {lower, noted(copied(85, 60, 0), 81, 2, 81), noted(copied(85, 60, 0), 80, 0, 0)},
 		"a gap without a number":              {c, copied(0, 0, 0), copied(0, 0, 0)},
 		"no copy and a higher note":           {c, noted(uncopied, 0, 2, 95), uncopied},
 		"an unknown log":                      {c, with(noted(copied(12, 60, 0), 9, 2, 9), func(r *native.FanoutRow) { r.LogID = look.Identity{Stream: "another", Loss: loss}.String() }), copied(0, 0, 0)},
