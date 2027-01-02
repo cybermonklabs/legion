@@ -293,13 +293,13 @@ func TestTheProbeRefusesAWebsocketListsLaterURLAfterAnEmptyEntry(t *testing.T) {
 	require.NotContains(t, stderr.String(), madeUp, "the refusal quotes the token")
 }
 
-// The runbook's read of a stored controller feed receipt: the topology service's login
-// (natsgrant.Topology), the one operator login with that read, reads it by its subject and by its
-// sequence through the auth service. The JetStream reader (natsgrant.JSRead), which a Legion pod
-// signs in with, and the measurement login, which reads other stored messages, are refused the same
-// read, and the topology login is refused a delete of the receipt and a purge of the stream, which
-// leave it stored.
-func TestNatsprobeReadsAStoredReceiptAsTheTopologyLogin(t *testing.T) {
+// natsprobe sends one request as the topology service's login (natsgrant.Topology) through the auth
+// service and prints its answer: the info of the controller feed receipts' stream, and the error of
+// a declared stream that does not stand. No login reads a stored receipt: the topology login, the
+// JetStream reader (natsgrant.JSRead), which a Legion pod signs in with, and the measurement login,
+// which reads other stored messages, are refused it, and the topology login is refused a delete of
+// the receipt and a purge of the stream, which leave it stored.
+func TestNatsprobeAsksAsTheTopologyLoginAndNoLoginReadsAStoredReceipt(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminPublic := testnats.User(t)
 	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminPublic, Publish: []string{">"}, Subscribe: []string{">"}})
@@ -352,6 +352,7 @@ func TestNatsprobeReadsAStoredReceiptAsTheTopologyLogin(t *testing.T) {
 	jsread := []string{"--service-token-file", write("jsread-token", platformToken(jsreadAccount, now, time.Hour)), "--inbox-prefix", natsgrant.JSReadInbox}
 	measure := []string{"--service-token-file", write("measure-token", platformToken(measureAccount, now, time.Hour)), "--inbox-prefix", natsgrant.MeasureInbox}
 	get := "$JS.API.STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream
+	info := "$JS.API.STREAM.INFO." + topology.ControllerFeedReceiptsStream
 	probe := func(t *testing.T, args ...string) (int, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
@@ -359,34 +360,28 @@ func TestNatsprobeReadsAStoredReceiptAsTheTopologyLogin(t *testing.T) {
 		require.NotContains(t, stdout.String()+stderr.String(), ".unsigned", "the probe prints its token")
 		return exit, stdout.String() + stderr.String()
 	}
-	for _, row := range []struct{ name, data string }{
-		{"by its subject", `{"last_by_subj":"` + receipt + `"}`},
-		{"by its sequence", fmt.Sprintf(`{"seq":%d}`, stored.Sequence)},
-	} {
-		t.Run("the topology login reads the receipt "+row.name, func(t *testing.T) {
-			exit, out := probe(t, append(slices.Clone(reader), "--request", get, "--data", row.data)...)
-			require.Equal(t, exitServed, exit, out)
-			require.Contains(t, out, "connected as service "+readerAccount)
-			prefix := "reply to " + get + ": "
-			at := strings.Index(out, prefix)
-			require.GreaterOrEqual(t, at, 0, out)
-			line, _, _ := strings.Cut(out[at+len(prefix):], "\n")
-			var answer struct {
-				Message *struct {
-					Subject string `json:"subject"`
-					Seq     uint64 `json:"seq"`
-					Data    []byte `json:"data"`
-				} `json:"message"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(line), &answer), line)
-			require.NotNil(t, answer.Message, line)
-			require.Equal(t, receipt, answer.Message.Subject)
-			require.Equal(t, stored.Sequence, answer.Message.Seq)
-			require.Equal(t, body, string(answer.Message.Data))
-		})
-	}
-	t.Run("the topology login's read of a receipt that is not stored exits with the error", func(t *testing.T) {
-		exit, out := probe(t, append(slices.Clone(reader), "--request", get, "--data", `{"last_by_subj":"`+topology.ControllerFeedReceiptPrefix+`absent-feed"}`)...)
+	t.Run("the topology login reads the info of the receipts' stream", func(t *testing.T) {
+		exit, out := probe(t, append(slices.Clone(reader), "--request", info)...)
+		require.Equal(t, exitServed, exit, out)
+		require.Contains(t, out, "connected as service "+readerAccount)
+		prefix := "reply to " + info + ": "
+		at := strings.Index(out, prefix)
+		require.GreaterOrEqual(t, at, 0, out)
+		line, _, _ := strings.Cut(out[at+len(prefix):], "\n")
+		var answer struct {
+			Config struct {
+				Name string `json:"name"`
+			} `json:"config"`
+			State struct {
+				Messages uint64 `json:"messages"`
+			} `json:"state"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &answer), line)
+		require.Equal(t, topology.ControllerFeedReceiptsStream, answer.Config.Name, line)
+		require.Equal(t, uint64(1), answer.State.Messages, line)
+	})
+	t.Run("the topology login's read of the info of a stream that does not stand exits with the error", func(t *testing.T) {
+		exit, out := probe(t, append(slices.Clone(reader), "--request", "$JS.API.STREAM.INFO."+topology.KeptNoticesStream)...)
 		require.Equal(t, exitErrorReply, exit, out)
 		require.Contains(t, out, "answered with an error: 404 (")
 	})
@@ -396,7 +391,7 @@ func TestNatsprobeReadsAStoredReceiptAsTheTopologyLogin(t *testing.T) {
 		t.Cleanup(func() { _ = heard.Unsubscribe() })
 		require.NoError(t, admin.Flush())
 		bare := []string{"--service-token-file", write("reader-token-bare", platformToken(readerAccount, now, time.Hour))}
-		exit, out := probe(t, append(bare, "--request", get, "--data", `{"last_by_subj":"`+receipt+`"}`)...)
+		exit, out := probe(t, append(bare, "--request", info)...)
 		require.Equal(t, exitRefused, exit, out)
 		require.Contains(t, out, "refused: Permissions Violation for Subscription to ")
 		reply, err := heard.NextMsg(2 * time.Second)
@@ -406,6 +401,7 @@ func TestNatsprobeReadsAStoredReceiptAsTheTopologyLogin(t *testing.T) {
 		name, account string
 		login         []string
 	}{
+		{"the topology login", readerAccount, reader},
 		{"the JetStream reader", jsreadAccount, jsread},
 		{"control: the measurement login", measureAccount, measure},
 	} {

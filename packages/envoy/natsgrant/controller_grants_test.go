@@ -24,17 +24,16 @@ func absentEntries(have, want []string) []string {
 
 // TestTheControllerGrantEntries holds each grant of the controller delivery and feed subjects by its
 // rendered text: the listener grants take the calls and answers of the delivery service, the edge claim
-// and the feed intake, a dispatch entry serves the delivery service and reads the feed receipts, writes
-// the marked expiries and reads them and a mailbox's floor through DispatchStaged while Dispatch holds
-// none of that, DispatchListener writes the marked expiries, the listener grants answer the question
-// about a mailbox's floor, DispatchStaged reads no other service's consumer, and Edge publishes only its
-// own machine's claim and intake and hears only its own answers.
+// and the feed intake, a dispatch entry serves the delivery service, writes the marked expiries and asks
+// for a mailbox's floor through DispatchStaged while Dispatch holds none of that, DispatchListener
+// writes the marked expiries, the listener grants answer the question about a mailbox's floor,
+// DispatchStaged reads no other service's consumer, and Edge publishes only its own machine's claim and
+// intake and hears only its own answers.
 func TestTheControllerGrantEntries(t *testing.T) {
 	t.Parallel()
 	listenerPublish := []string{
 		"envoy.dispatch.marked-expiry.v1",
 		"envoy.controller-feed.receipt.>",
-		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
 		"envoy.dispatch.controller-delivery.*",
 		"envoy.dispatch.edge-controller-claim-reply.>",
 		"envoy.controller-feed.intake-answers.>",
@@ -51,14 +50,10 @@ func TestTheControllerGrantEntries(t *testing.T) {
 	hostPublish := slices.DeleteFunc(slices.Clone(listenerPublish), func(entry string) bool { return entry == floorPublish || entry == intakePublish })
 	hostSubscribe := slices.DeleteFunc(slices.Clone(listenerSubscribe), func(entry string) bool { return entry == floorSubscribe || entry == intakeSubscribe })
 	dispatchPublish := []string{
-		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
 		"envoy.dispatch.marked-expiry.v1",
 		"envoy.dispatch.controller-delivery.*",
 		"envoy.dispatch.controller-delivery-reply.*",
 		"envoy.dispatch.controller-projection-reply.*",
-		"$JS.API.CONSUMER.INFO.ENVOY_KEPT_NOTICES.dispatch-marked-expiries",
-		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_KEPT_NOTICES.dispatch-marked-expiries",
-		"$JS.ACK.ENVOY_KEPT_NOTICES.dispatch-marked-expiries.>",
 		"envoy.dispatch.historical-mail-floor.v1",
 	}
 	dispatchSubscribe := []string{
@@ -122,6 +117,46 @@ func TestTheControllerGrantEntries(t *testing.T) {
 	for _, entry := range []string{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*", "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"} {
 		require.NotContains(t, natsgrant.DispatchStaged().Publish, entry, "DispatchStaged reads another service's consumer")
 	}
+}
+
+// No grant that holds a controller right asks JetStream for a stored controller feed receipt or
+// for the marked expiries on Dispatch's durable, until INFRA-9600's test clears these calls. The topology service keeps the info read of the durable that it creates.
+func TestNoControllerGrantCallsJetStreamOnTheControllerStores(t *testing.T) {
+	t.Parallel()
+	receiptRead := "$JS.API.STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream
+	marked := topology.KeptNoticesStream + "." + topology.MarkedExpiryDurable
+	markedCalls := []string{
+		"$JS.API.CONSUMER.INFO." + marked,
+		"$JS.API.CONSUMER.MSG.NEXT." + marked,
+		"$JS.ACK." + marked + ".1.1.1.1.0",
+	}
+	dispatchEntry, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, "m", storeWords, true, nil)
+	require.NoError(t, err)
+	all := append([]string{receiptRead}, markedCalls...)
+	for _, row := range []struct {
+		name     string
+		grant    natsgrant.Permissions
+		subjects []string
+	}{
+		{"Listener", natsgrant.Listener("m", storeWords), all},
+		{"ListenerHost", natsgrant.ListenerHost("m", storeWords), all},
+		{"WebhookListener", natsgrant.WebhookListener("m", storeWords), all},
+		{"WebhookListenerHost", natsgrant.WebhookListenerHost("m", storeWords), all},
+		{"DispatchListener", natsgrant.DispatchListener("m", storeWords), all},
+		{"Host", natsgrant.Host("m"), all},
+		{"Dispatch", natsgrant.Dispatch("m", storeWords), all},
+		{"DispatchStaged", natsgrant.DispatchStaged(), all},
+		{"dispatch entry", dispatchEntry, all},
+		{"Edge", edge(t, "m", "PRIV"), all},
+		{"JSRead", natsgrant.JSRead(), all},
+		{"ControllerCutoverOperator", natsgrant.ControllerCutoverOperator(), all},
+		{"Topology", natsgrant.Topology(), []string{receiptRead}},
+	} {
+		for _, subject := range row.subjects {
+			require.False(t, publishes(row.grant, subject), "%s publishes %s", row.name, subject)
+		}
+	}
+	require.True(t, publishes(natsgrant.Topology(), markedCalls[0]), "control: the topology service reads the info of the durable that it creates")
 }
 
 // TestAnEmptiedStagedGrantHoldsNoDeny: the staged grant that a release leaves once it moves each entry

@@ -118,8 +118,8 @@ func Presence() []string {
 // then the listener's one call to the role service, the read of the successors of a role's holder
 // (native.RoleChainSubject) under its own machine id in the listener's spelling, the read of several
 // roles' holders in one request (RolesTogether), and last the controller grants: the deferred notice of
-// a kept copy's expiry (topology.MarkedExpirySubject), the controller feed receipts and their stream's
-// message read (topology.ControllerFeedReceiptSubjects), the calls to the controller delivery service
+// a kept copy's expiry (topology.MarkedExpirySubject), the controller feed receipts
+// (topology.ControllerFeedReceiptSubjects), the calls to the controller delivery service
 // with the answers to an edge's claim and to a feed's intake, and the answers to Dispatch's question
 // about a mailbox's floor. The reads of the records of moves and the subscription to their own reply
 // addresses (bus.TransferReplyPrefix) are here and not in listenerGrant, since Host is built on that
@@ -158,7 +158,7 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, successorsRead(machineID)...)
 	grant.Publish = append(grant.Publish, RolesTogether)
 	grant.Publish = append(grant.Publish, topology.MarkedExpirySubject)
-	grant.Publish = append(grant.Publish, topology.ControllerFeedReceiptSubjects, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
+	grant.Publish = append(grant.Publish, topology.ControllerFeedReceiptSubjects)
 	grant.Publish = append(grant.Publish, bus.ControllerDeliveryServicePrefix+"*", bus.EdgeControllerClaimReplyPrefix+">", bus.ControllerFeedIntakeAnswerPrefix+">")
 	grant.Publish = append(grant.Publish, bus.HistoricalMailFloorReplyPrefix+"*")
 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
@@ -752,8 +752,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // published grant: rights that code of this or a later release may ask for, which no Dispatch release
 // may require before production's brokers serve them. These are the question about a mailbox's floor
 // to the listeners (bus.HistoricalMailFloorSubject) with its answers, and the controller rights: the
-// controller delivery service and its replies, the controller feed receipts' message read, the
-// marked-expiry notice with the reads of its durable, and the cutover operator's requests to each
+// controller delivery service and its replies, the marked-expiry notice, and the cutover operator's requests to each
 // worker (bus.ControllerProjectionOperatorPrefix) with their answers (bus.ControllerProjectionReplyPrefix).
 // Dispatch publishes no such request: the ControllerCutoverOperator grant alone does. Dispatch writes no
 // marked-expiry notice either: the listener beside Dispatch writes it. That listener signs in with its
@@ -763,19 +762,16 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // renders it apart (dispatch-grant-staged.json) and leaves it out of dispatch-grant.json, so a
 // deployment's pin rule counts it on the broker's side alone. A later release moves each entry into
 // Dispatch. It holds allows alone: the auth service joins no deny of it, and built would add denies to
-// the empty lists that such a later release leaves.
+// the empty lists that such a later release leaves. It holds no JetStream call on
+// topology.ControllerFeedReceiptsStream or on the marked expiries' durable (topology.MarkedExpiryDurable)
+// until INFRA-9600's test clears them, and neither do the listeners or Topology.
 func DispatchStaged() Permissions {
-	markedConsumer := topology.KeptNoticesStream + "." + topology.MarkedExpiryDurable
 	return staged(
 		[]string{
-			jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream,
 			bus.ControllerDeliveryServicePrefix + "*",
 			bus.ControllerDeliveryReplyPrefix + "*",
 			bus.ControllerProjectionReplyPrefix + "*",
 			topology.MarkedExpirySubject,
-			jsAPI + "CONSUMER.INFO." + markedConsumer,
-			jsAPI + "CONSUMER.MSG.NEXT." + markedConsumer,
-			jsAck + markedConsumer + ".>",
 			bus.HistoricalMailFloorSubject,
 		},
 		[]string{
@@ -1303,13 +1299,10 @@ const TopologyInbox = ReplyRoot + "._topology"
 // that ENVOY_TOPOLOGY_ADD_LANES names.
 // It deletes topology.LeftoverStream, and no other stream. It reads the two stores of the role groups and writes the
 // record of each group there, since the run that makes them writes the first ones (internal/rolestore.CreateGroup).
-// It reads a stored controller feed receipt by sequence or by its subject (STREAM.MSG.GET of
-// topology.ControllerFeedReceiptsStream): with it an operator shows that an edge resent nothing after
-// its receipt. It is the one operator login that reads a receipt's body, which names a session, a
-// stream and a sequence of any project, since STREAM.MSG.GET cannot be scoped to a project. The
-// JetStream reader (JSRead), which a Legion pod signs in with, reads no stored message.
+// It reads no stored controller feed receipt: no login holds STREAM.MSG.GET of
+// topology.ControllerFeedReceiptsStream until INFRA-9600's test clears it.
 func Topology() Permissions {
-	publish := []string{jsAPI + "INFO", jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream}
+	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
 		stream := store.Name()
 		publish = append(publish,

@@ -2589,12 +2589,6 @@
     "steps": ["first-hold"]
   },
   {
-    "kind": "topology",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
-    "crosses": true
-  },
-  {
     "kind": "consumer-age",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",

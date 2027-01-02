@@ -452,11 +452,10 @@ func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
-// The topology service's login is the one operator login that reads a stored controller feed
-// receipt. Of stored messages it reads that stream's and the two role group stores' alone, by
-// STREAM.MSG.GET: no direct get, no message delete and no purge. Of streams it deletes
-// topology.LeftoverStream alone.
-func TestTopologyReadsOnlyTheReceiptsAndTheRoleGroupsMessages(t *testing.T) {
+// The topology service's login reads no stored controller feed receipt. Of stored messages it reads
+// the two role group stores' alone, by STREAM.MSG.GET: no direct get, no message delete and no purge.
+// Of streams it deletes topology.LeftoverStream alone.
+func TestTopologyReadsOnlyTheRoleGroupsMessages(t *testing.T) {
 	t.Parallel()
 	forbidden := []string{
 		"$JS.API.DIRECT.GET.>",
@@ -466,7 +465,6 @@ func TestTopologyReadsOnlyTheReceiptsAndTheRoleGroupsMessages(t *testing.T) {
 		"$JS.API.STREAM.DELETE.*",
 	}
 	require.Equal(t, []string{
-		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS collides with $JS.API.STREAM.MSG.GET.*",
 		"$JS.API.STREAM.MSG.GET.KV_" + bus.RoleGroupsBucket + " collides with $JS.API.STREAM.MSG.GET.*",
 		"$JS.API.STREAM.MSG.GET.KV_" + bus.RoleGroupsCopyBucket + " collides with $JS.API.STREAM.MSG.GET.*",
 		"$JS.API.STREAM.DELETE." + topology.LeftoverStream + " collides with $JS.API.STREAM.DELETE.*",
@@ -591,7 +589,7 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 
 func topologyPublish(t *testing.T) []string {
 	t.Helper()
-	publish := []string{"$JS.API.INFO", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS"}
+	publish := []string{"$JS.API.INFO"}
 	for _, store := range topology.Declared() {
 		var stream string
 		switch {
@@ -691,13 +689,12 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLogAndDeletesOnlyThe
 		"notifications.>",
 	}
 	require.ElementsMatch(t, []string{
-		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS collides with $JS.API.STREAM.MSG.GET.*",
 		"$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS collides with $JS.API.STREAM.DELETE.*",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups collides with $JS.API.STREAM.MSG.GET.*",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy collides with $JS.API.STREAM.MSG.GET.*",
 		"$KV.envoy_role_groups.group.small collides with $KV.>", "$KV.envoy_role_groups.group.rest collides with $KV.>",
 		"$KV.envoy_role_groups_copy.group.small collides with $KV.>", "$KV.envoy_role_groups_copy.group.rest collides with $KV.>",
-	}, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores, the first records of the role groups, the leftover and the read of a stored receipt")
+	}, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores, the first records of the role groups and the leftover")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 

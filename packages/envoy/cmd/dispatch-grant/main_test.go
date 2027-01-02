@@ -171,13 +171,9 @@ func TestTheStagedDocumentHoldsTheControllerEntriesAndTheReadsTheBrokerServesFir
 	t.Parallel()
 	staged := renderedDocument(t, "-staged")
 	require.ElementsMatch(t, []string{
-		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
 		"envoy.dispatch.controller-delivery.*",
 		"envoy.dispatch.controller-delivery-reply.*",
 		"envoy.dispatch.controller-projection-reply.*",
-		"$JS.API.CONSUMER.INFO.ENVOY_KEPT_NOTICES.dispatch-marked-expiries",
-		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_KEPT_NOTICES.dispatch-marked-expiries",
-		"$JS.ACK.ENVOY_KEPT_NOTICES.dispatch-marked-expiries.>",
 		"envoy.dispatch.historical-mail-floor.v1",
 		"envoy.dispatch.marked-expiry.v1",
 	}, staged.Publish.Allow)
