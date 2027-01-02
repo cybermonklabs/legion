@@ -1,4 +1,4 @@
-//go:build e2e && linux
+//go:build e2e
 
 package daemon
 
@@ -17,7 +17,6 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -27,6 +26,8 @@ import (
 )
 
 const workflowProductionModelWait = 90 * time.Second
+
+var setWorkflowProductionParentDeathSignal func(*exec.Cmd)
 
 type workflowProductionAgent struct {
 	pid        int
@@ -81,6 +82,9 @@ func startWorkflowProductionAgent(t *testing.T, setup composedWorkerInput, start
 	t.Helper()
 	if setup.ProductionRoot == "" {
 		return nil, nil
+	}
+	if setWorkflowProductionParentDeathSignal == nil {
+		return nil, errors.New("production gateway workers require Linux process lifetime tracking")
 	}
 	if !filepath.IsAbs(setup.ProductionRoot) || len(assignment) != 1 || assignment[0] == "" || start.BindingID == "" || start.Task == "" {
 		return nil, errors.New("the production agent needs an absolute checkout and the original bound task delivery")
@@ -150,8 +154,8 @@ func startWorkflowProductionAgent(t *testing.T, setup composedWorkerInput, start
 	command := exec.Command(broker, secret+"=ANTHROPIC_API_KEY", "--reason",
 		"INFRA-3570: run the composed workflow's real agent through the model gateway", "--wait", "30s", "--",
 		bun, extension, omp, home, socket, "workflow-gateway/"+model)
-	command.Dir, command.Env = home, setup.ProductionEnv
-	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	command.Dir, command.Env = setup.ProductionRoot, setup.ProductionEnv
+	setWorkflowProductionParentDeathSignal(command)
 	input, err := command.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -187,12 +191,24 @@ func startWorkflowProductionAgent(t *testing.T, setup composedWorkerInput, start
 		"First call workflow_receive with that task and binding. Its response supplies the facts for a controlled report. "+
 		"Then call workflow_report on the same binding, passing those facts as JSON text.\n\n%s",
 		start.Task, start.Issue, start.BindingID, start.Attempt, start.Launch, assignment[0])
-	if err := json.NewEncoder(input).Encode(map[string]string{"type": "prompt", "id": "workflow-assignment", "message": message}); err != nil {
-		a.stop()
-		return nil, errors.New("could not give the production agent its bound assignment")
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), workflowProductionModelWait)
 	defer cancel()
+	sent := make(chan error, 1)
+	go func() {
+		sent <- json.NewEncoder(input).Encode(map[string]string{"type": "prompt", "id": "workflow-assignment", "message": message})
+	}()
+	select {
+	case err := <-sent:
+		if err != nil {
+			a.stop()
+			return nil, errors.New("could not give the production agent its bound assignment")
+		}
+	case <-a.exited:
+		return nil, a.earlyExit("receiving")
+	case <-ctx.Done():
+		a.stop()
+		return nil, errors.New("the production agent did not take the assignment input within the wait")
+	}
 	select {
 	case pid := <-a.ready:
 		ticks, running, err := startTicks(pid)
@@ -242,6 +258,12 @@ func (a *workflowProductionAgent) author(t *testing.T, input composedWorkerRepor
 		return input.Facts, nil
 	}
 	a.mu.Lock()
+	select {
+	case <-a.factsReady:
+		a.mu.Unlock()
+		return report.Facts{}, errors.New("the production agent already received a report request for this assignment")
+	default:
+	}
 	a.facts, a.holdAfter = input.Facts, input.WaitForStop
 	close(a.factsReady)
 	a.mu.Unlock()
