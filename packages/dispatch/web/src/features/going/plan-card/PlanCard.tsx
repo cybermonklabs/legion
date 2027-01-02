@@ -1905,7 +1905,7 @@ export function TurnView({
   );
 }
 
-export function GoneLine({ now }: { readonly count: number; readonly now: boolean }): ReactNode {
+export function GoneLine({ now }: { readonly now: boolean }): ReactNode {
   return (
     <p
       aria-live={now ? "polite" : undefined}

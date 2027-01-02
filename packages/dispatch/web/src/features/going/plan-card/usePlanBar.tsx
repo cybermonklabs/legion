@@ -18,7 +18,7 @@ import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
 import { STOPPING_LABEL } from "../../writes/write-words";
-import { HISTORY_TITLE } from "../history/history-route";
+import { CONVERSATION_GONE, HISTORY_TITLE } from "../history/history-route";
 import {
   forgetOpenAsk,
   type OpenPlace,
@@ -94,7 +94,6 @@ import { loadRunView, runViewLoaded, useRunView } from "./run-view-store";
 import {
   BOUND_CODES,
   failureKept,
-  GONE_ONE,
   phaseOf,
   RECONNECTING_WORDS,
   type Run,
@@ -1059,9 +1058,8 @@ function EarlierTurns({
   const drawn: ReactNode[] = [];
   let gone: string[] = [];
   const lineFor = (now: number) => {
-    const count = gone.length + now;
-    if (count > 0) {
-      drawn.push(<view.GoneLine count={count} key={`gone-${gone[0] ?? "now"}`} now={now > 0} />);
+    if (gone.length + now > 0) {
+      drawn.push(<view.GoneLine key={`gone-${gone[0] ?? "now"}`} now={now > 0} />);
     }
     gone = [];
   };
@@ -2072,7 +2070,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           text: startFailed,
         }
       : gone
-        ? { action: undefined, own: false, text: GONE_ONE }
+        ? { action: undefined, own: false, text: CONVERSATION_GONE }
         : failure === undefined
           ? undefined
           : {
