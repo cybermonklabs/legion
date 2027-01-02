@@ -170,6 +170,12 @@ _STOPPED_WAITS = {
 
 _CLOSE_READ = "TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt"
 
+# The second half of the merge scenario: each test runs a daemon, a Dispatch server and the agents of one
+# plan, so each has a part of its own, as the attestation tests above.
+_MERGE_SCENARIO_TWO = {
+    "daemon_merge_sibling_test": "TestTheMergeScenarioLeavesTheSiblingItsMergeContainsToTheArchitect",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -197,6 +203,7 @@ PART_TESTS = (
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
     + [_CLOSE_READ]
+    + sorted(_MERGE_SCENARIO_TWO.values())
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -648,7 +655,7 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    for name, test in _ATTESTATION.items():
+    for name, test in _ATTESTATION.items() + _MERGE_SCENARIO_TWO.items():
         go_test_part(
             name = name,
             size = "small",
