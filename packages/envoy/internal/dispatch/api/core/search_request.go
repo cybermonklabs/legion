@@ -54,6 +54,7 @@ type SearchParameters struct {
 	lookedRows     int
 	conditionStops bool
 	countedBatch   bool
+	listedTitles   int
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`

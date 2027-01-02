@@ -40,8 +40,8 @@ const (
 )
 
 type searchKeywordListDepths struct {
-	rows, scan, kindRows, kindScan, looked int
-	again, counted, batched                bool
+	rows, scan, kindRows, kindScan, looked, titles int
+	again, counted, batched                        bool
 }
 
 var searchKeywordListProductionDepths = searchKeywordListDepths{
@@ -367,6 +367,9 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 	}
 	nameQuery := searchBM25NameQuery(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
+	if depths.titles > 0 {
+		few, ranked = searchBM25TitleTestsOf(nameQuery, searchKeywordListTitlesHeld, depths.titles)
+	}
 	var ownKinds, named, titles []string
 	for at, kind := range SearchIndexedKinds {
 		if kinds&(1<<at) != 0 {
@@ -399,8 +402,11 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 			titles = append(titles, searchBM25RankedTitleScan(kind, label, kindFilters, nameQuery, ranked))
 		}
 	}
-	if len(named) > 0 {
-		titles = append(titles, searchBM25FewTitlesScan(named, label, searchBM25FiltersOf(projects, p, "s.search", named...), nameQuery, few))
+	if filters := searchBM25FiltersOf(projects, p, "s.search", named...); len(named) > 0 && depths.titles > 0 {
+		ctes = append(ctes, searchKeywordListTitleNames(nameQuery, depths.titles))
+		titles = append(titles, searchKeywordListListedTitles(named, label, filters, nameQuery, few))
+	} else if len(named) > 0 {
+		titles = append(titles, searchBM25FewTitlesScan(named, label, filters, nameQuery, few))
 	}
 	if len(from.scans) == 0 {
 		return "", false
@@ -785,7 +791,7 @@ func (p SearchParameters) keywordListRead(path searchBM25Path, depths searchKeyw
 	if p.Until != nil {
 		window = searchUntil
 	}
-	depths.looked = cmp.Or(p.lookedRows, depths.looked)
+	depths.looked, depths.titles = cmp.Or(p.lookedRows, depths.looked), p.listedTitles
 	return searchKeywordListReadSQL(p.projectScope(), window, p.Kinds.candidateKinds(), p.missingIndexes, path, depths, parts)
 }
 
