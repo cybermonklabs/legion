@@ -30,7 +30,10 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 		return true
 	}
 	endedTaskProcess := state == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
-	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess {
+	// An over claim (supervise.ClaimOver) runs no process either: a stop, an own exit or the daemon's end of the
+	// session leaves it so on a done issue, and reports it (supervise's endReportsOver).
+	over := state == supervise.StateQueued && c.Over
+	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess || over {
 		if exact {
 			go w.wakeTaskClaimSlot(ctx, c)
 		} else if w.taskIssues != nil {
@@ -44,13 +47,16 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 }
 
 func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Claim) {
+	w.wakeTaskClaimStart(ctx, c, func() {})
+}
+
+func (w *workflowRuntime) wakeTaskClaimStart(ctx context.Context, c supervise.Claim, passed func()) {
 	launches, err := w.bootStore.TaskClaimLaunches(ctx, c.Token)
 	if err != nil {
 		w.log.Warn("read original task launches for an observation", "claim", c.Token, "error", err)
-		return
 	}
 	seen := map[string]bool{c.Issue: true}
-	w.wakeTaskObservation(ctx, c.Issue)
+	w.wakeTaskIssueThen(ctx, c.Issue, passed)
 	for _, launch := range launches {
 		if !seen[launch.Issue] {
 			seen[launch.Issue] = true
@@ -60,10 +66,14 @@ func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Cla
 }
 
 func (w *workflowRuntime) wakeTaskObservation(ctx context.Context, issue string) {
+	w.wakeTaskIssueThen(ctx, issue, func() {})
+}
+
+func (w *workflowRuntime) wakeTaskIssueThen(ctx context.Context, issue string, passed func()) {
 	if w.taskIssues == nil || ctx.Err() != nil {
 		return
 	}
-	if err := w.wakeTaskIssue(ctx, issue); err != nil && ctx.Err() == nil {
+	if err := w.wakeTaskIssue(ctx, issue, passed); err != nil && ctx.Err() == nil {
 		w.log.Warn("reconcile a task launch observation", "issue", issue, "error", err)
 	}
 }

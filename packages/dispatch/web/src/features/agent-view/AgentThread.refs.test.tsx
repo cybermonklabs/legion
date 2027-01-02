@@ -4,20 +4,19 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand } from "@legion/contracts";
+import type { AgentStreamCommand, ArtifactWithTrees, GraphReferences } from "@legion/contracts";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 // biome-ignore lint/style/noRestrictedImports: the plain Enter goes the way the input method's Enters went (`pressInputMethodKey`), so only the composition mark differs
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
-import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import * as listUnderField from "../refs/list-under-field";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

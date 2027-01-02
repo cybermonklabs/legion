@@ -36,6 +36,13 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if call.Gates != nil {
+		if err := refuseDesignGateWriter(r.Context(), s.Deps.Store.Pool, writer, r.PathValue("key")); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		core.MarkReadCheckPassed(r.Context())
+	}
 	if call.Fields.Labels != nil {
 		apiform.WarnLoneCR(r.Context(), "labels", (*call.Fields.Labels)...)
 	}

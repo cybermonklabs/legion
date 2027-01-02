@@ -26,8 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Nothing is ever refused for a gap. 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).getIssueCoverageV2,
 		Resource: "coverage", Kind: routing.KindReport,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},
-		Refusals:    core.DocumentRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},
+		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal),
 	}
 })

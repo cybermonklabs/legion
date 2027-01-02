@@ -37,6 +37,7 @@ func exchangeRequest(t *testing.T, s *oauthstore.Store, requestID string) *oauth
 	session.Subject = "ada@example.com"
 	session.Username = "ada@example.com"
 	session.JWKThumbprint = "thumbprint-of-the-callers-key"
+	session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
 	session.Extra["session"] = "implementer-g1"
 	session.Extra["person"] = "ada@example.com"
 	session.Extra["project"] = "ACME"

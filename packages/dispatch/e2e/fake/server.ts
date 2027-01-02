@@ -49,7 +49,7 @@ import {
   storedAnswer,
 } from "./request-keys";
 import { missingHeader } from "./required-headers";
-import { canonicalLogin, person, type World } from "./world";
+import { canonicalLogin, person, shareReplyState, type World } from "./world";
 
 export interface FakeOptions {
   readonly agentFrames?: readonly AgentStreamFrame[];
@@ -92,6 +92,7 @@ interface WrittenAnswer {
   readonly headers: Headers;
   readonly payload: string | Uint8Array<ArrayBuffer> | null;
   readonly read: unknown;
+  readonly responseCode?: "default";
 }
 
 const KEPT_ANSWER_MAX_BYTES = 1 << 20;
@@ -388,17 +389,20 @@ export function startFake(options: FakeOptions): Fake {
   let checked = 0;
   const hidden = hiddenEndpoints(options.endpoints, options.scenario);
   for (const line of hidden) log(`fake: hidden endpoint ${line}`);
+  const root = { ...options.world };
+  shareIssueState(options.world, root);
   const worlds = new Map<string, World>();
   const rules = new AnswerRules();
   const keys = new RequestKeys<WrittenAnswer>();
 
   function worldOf(request: Request): World {
     const login = signedInLogin(request);
-    if (login === undefined || login === options.world.signedInAs.login) return options.world;
+    if (login === undefined || login === root.signedInAs.login) return root;
     let held = worlds.get(login);
     if (held === undefined) {
-      held = { ...options.world, signedInAs: person(login) };
-      shareIssueState(options.world, held);
+      held = { ...root, signedInAs: person(login) };
+      shareIssueState(root, held);
+      shareReplyState(root, held);
       worlds.set(login, held);
     }
     return held;
@@ -471,7 +475,8 @@ export function startFake(options: FakeOptions): Fake {
         contractPath,
         answer.status,
         answer.read,
-        contentType
+        contentType,
+        answer.responseCode
       );
       if (off !== undefined) note(offContractAnswers, "off contract", off);
     }
@@ -685,7 +690,14 @@ export function startFake(options: FakeOptions): Fake {
       let kept: WrittenAnswer | undefined;
       let landed = false;
       const keep = (sending: Sending): Response => {
-        const answer = written(withHeaders(sending, echo));
+        let answer: WrittenAnswer;
+        try {
+          answer = written(withHeaders(sending, echo));
+        } catch (error) {
+          const name = requestName(request.method, url);
+          note(offContractAnswers, "off contract", `${name}: could not serialize the answer`);
+          throw error;
+        }
         const response = deliver(request, path, answer);
         if (write === undefined || !storedAnswer(write.route, answer.status, codeOf(answer.read))) {
           return response;
@@ -699,9 +711,12 @@ export function startFake(options: FakeOptions): Fake {
         const error = landed
           ? `Dispatch ran this request and answered ${answer.status}, but that answer is not replayed, since ${cause}: read what the request wrote to see it`
           : `Dispatch answered ${answer.status} to this request, but that answer is not kept, since ${cause}: the request wrote nothing, so it may be sent again under a new ${IDEMPOTENCY_KEY_HEADER}`;
-        kept = written(
-          refusalFor(request.method, path, IDEMPOTENCY_ANSWER_NOT_KEPT, error, answer.status)
-        );
+        kept = {
+          ...written(
+            refusalFor(request.method, path, IDEMPOTENCY_ANSWER_NOT_KEPT, error, answer.status)
+          ),
+          responseCode: "default",
+        };
         return response;
       };
       try {
