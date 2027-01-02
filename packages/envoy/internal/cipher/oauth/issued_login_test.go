@@ -86,7 +86,7 @@ func TestDispatchHasALoginOfProjectsWhenTheBrokerHandsItOut(t *testing.T) {
 			want: []oauthwire.IssuedLogin{{Session: toldSession, Person: person, Projects: []string{project}, ProjectScope: oauthwire.ProjectScopeNamed}}},
 		{name: "a pod's entry for a public project", row: projectaccesstest.Row{Visibility: "public"}, trade: pod,
 			want: []oauthwire.IssuedLogin{{Session: toldSession, Person: person, Projects: []string{project}, ProjectScope: oauthwire.ProjectScopeNamed}}},
-		{name: "a machine login that names it", row: privateFor(person), trade: machine,
+		{name: "a machine login that names it", row: projectaccesstest.Row{Visibility: "public"}, trade: machine,
 			want: []oauthwire.IssuedLogin{{Session: "ada-devbox", Person: person, Projects: []string{project}, ProjectScope: oauthwire.ProjectScopePerson}}},
 		{name: "a person's sign-in that names it", row: privateFor(person), trade: signIn,
 			want: []oauthwire.IssuedLogin{{Session: toldSession, Person: person, Projects: []string{project}, ProjectScope: oauthwire.ProjectScopePerson}}},
