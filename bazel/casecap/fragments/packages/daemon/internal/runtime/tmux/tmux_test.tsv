@@ -96,7 +96,6 @@
 ["TestNewSessionIDIsAVersion4UUID"]	300
 ["TestNoMemoryBeforeOrAfterTheBlockBuildsTheSamePane"]	300
 ["TestNoPaneIsToldAnXDGDirectory"]	300
-["TestNoPaneIsToldTheBytecodeCheckerNorMaySetIt"]	300
 ["TestOmpLauncherLaunchIsInnerCommand"]	300
 ["TestOnlyTheNamedRolesPanesAreToldTheirOwnOverlays"]	300
 ["TestPaneEnvMaySetXDGConfigHome"]	300

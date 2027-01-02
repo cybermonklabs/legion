@@ -6008,7 +6008,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestNewSessionIDIsAVersion4UUID"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestNoMemoryBeforeOrAfterTheBlockBuildsTheSamePane"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestNoPaneIsToldAnXDGDirectory"]	300	-
-//packages/daemon/internal/runtime/tmux:tmux_test	go	["TestNoPaneIsToldTheBytecodeCheckerNorMaySetIt"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestOmpLauncherLaunchIsInnerCommand"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestOnlyTheNamedRolesPanesAreToldTheirOwnOverlays"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestPaneEnvMaySetXDGConfigHome"]	300	-
@@ -7090,7 +7089,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAHelloDecisionDoesNotWaitOnTheRegistrationQueue"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAHelloDuringAFailingSendTriggersTheResend"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAHoldsLinesNameTheClaimOnce"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAJudgementAfterARunningReadTypesTheRecordUnderItsOwnCause"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAKeptDecisionOfAStartRowReachesItsClaimOnce"]	300	-
