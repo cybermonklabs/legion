@@ -3,6 +3,7 @@ import io
 import json
 import math
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -137,14 +138,29 @@ class HoldTest(unittest.TestCase):
         self.assertIn('::warning::Not judged: needs the build service: 1 shards of', ran.stdout)
 
 
-class ListedTest(unittest.TestCase):
-    """Run `listed` on a pull request's body with a stand-in for Bazel that answers from ANSWER."""
+# A stand-in for `bazel query` over TREE, the tests that each label of the tree expands to.
+BAZEL = '''#!/usr/bin/env python3
+import json, pathlib, re, sys
+root, query = pathlib.Path(__file__).parent, sys.argv[-1]
+with open(root / 'asked', 'a') as asked:
+    asked.write(query + '\\n')
+tree, names = json.loads((root / 'tree').read_text()), re.findall('"(@*//[^"]*)"', query)
+if query.startswith('kind("test_suite rule"'):
+    answer = [name for name in names if tree.get(name, [name]) != [name]]
+else:
+    answer = sorted({test for name in names for test in tree.get(name, [])})
+print('\\n'.join(answer))
+sys.exit(int((root / 'exit').read_text()) or (0 if all(name in tree for name in names) else 3))
+'''
 
-    def listed(self, body, answer='', selection=('//pkg:a_test',), exit_code=0):
+
+class ListedTest(unittest.TestCase):
+    """Run `listed` on a pull request's body with a stand-in for Bazel."""
+
+    def listed(self, body, tree=None, selection=('//pkg:a_test',), exit_code=0):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for name, text in (('event', json.dumps({'pull_request': {'body': body}})), ('answer', answer), ('env', ''),
-                           ('selection', ''.join(f'{label}\n' for label in selection)),
-                           ('bazel', f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > {root}/asked\ncat {root}/answer\nexit {exit_code}\n')):
+        for name, text in (('event', json.dumps({'pull_request': {'body': body}})), ('tree', json.dumps(tree or {})), ('env', ''),
+                           ('selection', ''.join(f'{label}\n' for label in selection)), ('exit', str(exit_code)), ('bazel', BAZEL)):
             (root / name).write_text(text)
         (root / 'bazel').chmod(0o755)
         env = {name: value for name, value in os.environ.items() if name not in SIGN_IN}
@@ -155,21 +171,36 @@ class ListedTest(unittest.TestCase):
 
     def test_the_listed_tests_join_the_selection_at_every_size(self):
         body = 'Repairs.\r\n```also-test\r\n//pkg:b_test\r\n@@//pkg:a_test\r\n//pkg:go_test\r\n```\r\nMore.\r\n'
-        ran, selection, env, asked = self.listed(body, '//pkg:a_test\n//pkg:b_test\n//pkg:go_test_shard_1\n//pkg:go_test_shard_2\n')
+        shards = ['//pkg:go_test_shard_1', '//pkg:go_test_shard_2']
+        ran, selection, env, asked = self.listed(body, {
+            '//pkg:a_test': ['//pkg:a_test'], '//pkg:b_test': ['//pkg:b_test'], '//pkg:go_test': shards})
         self.assertEqual(0, ran.returncode, ran.stderr)
-        self.assertEqual(['//pkg:a_test', '//pkg:b_test', '//pkg:go_test_shard_1', '//pkg:go_test_shard_2'], selection)
+        self.assertEqual(['//pkg:a_test', '//pkg:b_test', *shards], selection)
         self.assertEqual('LEGION_TEST_SIZES=small,medium,large,enormous\n', env)
         self.assertEqual('let all = tests(set("//pkg:a_test" "//pkg:b_test" "//pkg:go_test")) in '
-                         r'$all except attr(tags, "[\[ ]manual[,\]]", $all)', asked[-1])
+                         r'$all except attr(tags, "[\[ ]manual[,\]]", $all)', asked[0])
         self.assertNotIn('Not judged', ran.stdout)
 
     def test_a_listed_label_without_a_nonmanual_test_is_named_as_not_judged(self):
-        ran, selection, env, _ = self.listed('```also-test\n//pkg:b_test\n//gone:c_test\n```', '//pkg:b_test\n', exit_code=3)
+        ran, selection, env, _ = self.listed('```also-test\n//pkg:b_test\n//gone:c_test\n```', {'//pkg:b_test': ['//pkg:b_test']})
         self.assertEqual(0, ran.returncode, ran.stderr)
         self.assertEqual(['//pkg:a_test', '//pkg:b_test'], selection)
-        self.assertIn('::warning::Not judged: 1 listed labels are no nonmanual test of this tree: //gone:c_test', ran.stdout)
-        ran, selection, env, _ = self.listed('```also-test\n//gone:c_test\n```', exit_code=3)
+        self.assertIn('::warning::Not judged: 1 listed labels are no nonmanual test of this tree: //gone:c_test\n', ran.stdout)
+        ran, selection, env, _ = self.listed('```also-test\n//gone:c_test\n```')
         self.assertEqual((0, ['//pkg:a_test'], ''), (ran.returncode, selection, env))
+
+    def test_a_shard_does_not_stand_for_its_test(self):
+        shard, other = '//pkg:go_test_shard_1', '//pkg:go_test_shard_2'
+        body = f'```also-test\n//pkg:go_test\n{shard}\n```'
+        for name, tree, unjudged in (
+                ('the tree has the shard alone', {shard: [shard]}, True),
+                ('each shard of the test is manual', {shard: [shard], '//pkg:go_test': []}, True),
+                ('the test has another shard', {shard: [shard], '//pkg:go_test': [other]}, False)):
+            with self.subTest(name):
+                ran, selection, _, _ = self.listed(body, tree)
+                self.assertEqual(0, ran.returncode, ran.stderr)
+                self.assertIn(shard, selection)
+                self.assertEqual(unjudged, 'no nonmanual test of this tree: //pkg:go_test\n' in ran.stdout, ran.stdout)
 
     def test_a_body_without_a_list_changes_nothing_and_asks_nothing(self):
         for body in (None, '', 'Text with //pkg:b_test.\n```\n//pkg:b_test\n```\n', '```also-test\n```'):
@@ -178,14 +209,41 @@ class ListedTest(unittest.TestCase):
                 self.assertEqual((0, '', ['//pkg:a_test'], '', None), (ran.returncode, ran.stdout, selection, env, asked))
 
     def test_a_line_that_is_no_label_or_a_failed_query_fails_the_step(self):
-        for line in ('//...', '//pkg:b_test //pkg:c_test', '//pkg:x") union //...', 'pkg:b_test', '-//pkg:b_test'):
+        for line in ('//...', '//pkg:b_test //pkg:c_test', '//pkg:x") union //...', 'pkg:b_test', '-//pkg:b_test', '//...:all',
+                     '//pkg/...:all', '//pkg/...:b_test', '//pkg/.../sub:b_test', '//pkg:all', '//:all', '//pkg:all-targets', '//pkg:*',
+                     '@@//pkg:all'):
             with self.subTest(line=line):
                 ran, selection, _, asked = self.listed(f'```also-test\n//pkg:b_test\n{line}\n```')
                 self.assertEqual((1, ['//pkg:a_test'], None), (ran.returncode, selection, asked))
-                self.assertIn(f'needs one label a line, as //package:test, and holds: {line}', ran.stderr)
+                self.assertIn(f'needs one label a line, as //package:test, and holds: {line.lstrip("@")}', ran.stderr)
+        ran, selection, _, asked = self.listed('```also-test\n//pkg:all_test\n//pkg:all.b_test\n//pkg/a..b:all/x_test\n```')
+        self.assertEqual((0, 1), (ran.returncode, len(asked)), ran.stderr)
         ran, selection, _, _ = self.listed('```also-test\n//pkg:b_test\n```', exit_code=7)
         self.assertEqual((1, ['//pkg:a_test']), (ran.returncode, selection))
         self.assertIn('Bazel could not read the listed tests (exit 7)', ran.stderr)
+
+
+class GuideTest(unittest.TestCase):
+    """Run the guide's two commands on a record with one test of each outcome."""
+
+    def test_the_guides_commands_name_each_test_without_a_judged_pass(self):
+        attempts = {'attempts_complete': True}
+        tests = {'//pkg:passed_test': dict(attempts, status='PASSED'), '//pkg:no_cases_test': dict(attempts, status='PASSED'),
+                 '//pkg:failed_test': dict(attempts, status='FAILED'), '//pkg:timeout_test': dict(attempts, status='TIMEOUT'),
+                 '//pkg:flaky_test': dict(attempts, status='FLAKY'), '//pkg:unknown_test': dict(attempts, status='UNKNOWN'),
+                 '//pkg:partial_test': {'status': 'PASSED', 'attempts_complete': False},
+                 '//pkg:aborted_test': dict(attempts, status='PASSED', abort_reason='INCOMPLETE')}
+        record = {'tests': tests, 'missing': ['//pkg:missing_test'],
+                  'unjudged_labels': ['//pkg:failed_test', '//pkg:missing_test', '//pkg:no_cases_test']}
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'run-record.json').write_text(json.dumps(record))
+        guide = (WORKFLOWS.parents[1] / 'docs/testing/which-tests-a-ci-job-ran.md').read_text()
+        section = guide.split('\n## Tests that a pull request lists\n')[1].split('\n## ')[0]
+        commands = re.findall('^```sh\n(.*?)^```$', section, re.DOTALL | re.MULTILINE)
+        first, second = [subprocess.run(['bash', '-c', command], cwd=root, check=True, capture_output=True, text=True).stdout.split()
+                         for command in commands]
+        self.assertEqual([f'//pkg:{name}_test' for name in ('aborted', 'failed', 'flaky', 'missing', 'partial', 'timeout', 'unknown')], first)
+        self.assertEqual(['//pkg:no_cases_test'], second)
 
 
 class SelectionStepTest(unittest.TestCase):

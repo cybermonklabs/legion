@@ -42,7 +42,8 @@ RUNNER_BOUND = {'//packages/daemon/internal/daemon:daemon_test'}
 HOSTED_LABELS_PER_WORKER = 14
 
 LIST = re.compile(r'^```also-test[ \t]*\n(.*?)^```[ \t]*$', re.DOTALL | re.MULTILINE)
-LABEL = re.compile(r'//[a-zA-Z0-9_./+-]*:[a-zA-Z0-9_./+=,@~-]+')
+# One target: //pkg/...:x and //pkg:all are patterns, which can name every test of the tree.
+LABEL = re.compile(r'//(?!(?:[^:]*/)?\.\.\.[/:])[a-zA-Z0-9_./+-]*:(?!all(?:-targets)?$)[a-zA-Z0-9_./+=,@~-]+')
 
 
 def local(label):
@@ -83,21 +84,31 @@ def listed_labels():
     return labels
 
 
-def listed(selection):
-    labels = listed_labels()
-    if not labels:
-        return
-    query = (f'let all = tests(set({" ".join(map(json.dumps, labels))})) in '
-             r'$all except attr(tags, "[\[ ]manual[,\]]", $all)')
+def query_labels(query):
+    """The labels that Bazel answers query with, leaving out the names that this tree does not have."""
     startup = ['--host_jvm_args=-Xmx8g'] if signs_in() else []
     ran = subprocess.run([os.environ.get('BAZEL') or 'bazel', *startup, 'query', '--package_path=%workspace%', '--keep_going',
                           '--output=label', query], stdout=subprocess.PIPE, text=True)
     # Bazel exits 3 when it answers without the labels that this tree does not have.
     if ran.returncode not in (0, 3):
         sys.exit(f'::error::Bazel could not read the listed tests (exit {ran.returncode}).')
-    found = {local(label) for label in ran.stdout.split()}
-    tests = found | {label.rpartition('_shard_')[0] for label in found}
-    unjudged = [label for label in labels if label not in tests]
+    return {local(label) for label in ran.stdout.split()}
+
+
+def nonmanual_tests(labels):
+    return query_labels(f'let all = tests(set({" ".join(map(json.dumps, labels))})) in '
+                        r'$all except attr(tags, "[\[ ]manual[,\]]", $all)')
+
+
+def listed(selection):
+    labels = listed_labels()
+    if not labels:
+        return
+    found = nonmanual_tests(labels)
+    rest = [label for label in labels if label not in found]
+    # A test with shards is a test suite of them, so the suite's own members say whether it is judged.
+    suites = query_labels(f'kind("test_suite rule", set({" ".join(map(json.dumps, rest))}))') if rest and found else set()
+    unjudged = [label for label in rest if label not in suites or not nonmanual_tests([label])]
     if unjudged:
         print(f'::warning::Not judged: {len(unjudged)} listed labels are no nonmanual test of this tree: {" ".join(unjudged)}')
     if not found:

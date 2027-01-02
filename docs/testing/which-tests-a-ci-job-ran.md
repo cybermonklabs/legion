@@ -84,8 +84,8 @@ To run them with the larger tests of the changed packages, list them in the pull
 
 Save the body, then add the `full-ci` label: the run reads the body as it was when the run started.
 `Larger package tests` adds each listed test of any size, and each shard of a listed test that has shards.
-Its log names under `Not judged` each listed label that is manual or that the tree does not have.
-A line that is no `//package:test` label fails the job.
+Its log names under `Not judged` each listed label that is manual or that the tree does not have, also when a shard of that test is listed beside it.
+A line that is no `//package:test` label fails the job, and so does a pattern such as `//package:all` or `//package/...:all`.
 With a list, `Find an earlier Full CI run` skips no run, since an earlier one could have read another list.
 
 [The full suite's](../deployment.md#the-full-run-of-main) record gives the list, with each test that failed, timed out, was flaky or aborted, or has a missing, unknown or partial result:
@@ -95,10 +95,19 @@ jq -r '[.tests | to_entries[] | select(.value.status != "PASSED" or .value.attem
   + .missing | unique[]' run-record.json
 ```
 
+That list leaves out the tests that passed without a report of their test cases, because a full run has hundreds of them and a body holds at most 65,536 characters.
+This command names them:
+
+```sh
+jq -r '.tests as $tests | .unjudged_labels[] | select($tests[.].status == "PASSED")' run-record.json
+```
+
 This run gives the author an early answer and no verdict.
 An earlier pass of another test proves nothing about the new tree, unless Bazel itself returns that result from its cache for this tree.
 So only a full run of the exact tree, in which each test has a result, says that the tree passes.
 The early answer misses:
+
+- a test that passed without a report of its test cases, which the full run does not count as judged
 
 - a test that passed before, in a package that the change does not touch, although the change reaches it through a library, a `BUILD` or `.bzl` file, a glob, a tool or a lock file
 
