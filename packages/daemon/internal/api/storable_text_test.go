@@ -64,36 +64,6 @@ func TestTheBodyDecoderRefusesAStringHoldingANul(t *testing.T) {
 	}
 }
 
-func TestACompletionHidesNoNulBehindARepeatedMember(t *testing.T) {
-	t.Parallel()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	implementer, run := newRetroAfterCloseClaim(t, h)
-
-	for _, tc := range []struct {
-		name, commit, members, place string
-		at                           int
-	}{
-		{name: "planReason", commit: "c0ffee01", members: `"summary":"retro done","planRating":4,"planReason":"fit\u0000","planReason":null`, place: "planReason", at: 4},
-		{name: "summary", commit: "c0ffee02", members: `"summary":"retro\u0000 done","summary":null,"planRating":4,"planReason":"fit"`, place: "summary", at: 6},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			wantRefusal(t, h.completeRaw(implementer.grant(t), fmt.Sprintf(`,"commit":%q,%s`, tc.commit, tc.members)), http.StatusBadRequest,
-				"invalid request body: "+nulError(tc.place, tc.at))
-			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("facts after the refusal = %#v, want none applied", got)
-			}
-		})
-	}
-
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done",
-		PlanRating: new(4), PlanReason: new("fit")}))
-	want := ratedReport(implementer.issue, implementer.token, run)
-	want.PlanRating.Reason = "fit"
-	if got := facts.recorded(); !oneRetroReport(got, want) {
-		t.Fatalf("the corrected retro reached intake as %+v, want the one authorized rating %+v", got, want)
-	}
-}
-
 func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 	t.Parallel()
 	h := newEveryRouteHarness(t)
@@ -105,10 +75,6 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 	unread := map[string]any{"note": nulText}
 	noString := nulRow{unread, `json: unknown field "note"`}
 	noBody := nulRow{unread, ""}
-	taskReads := nulRow{
-		map[string]any{"claimToken": "legion-legion-1-implementer", "sessionId": nulText, "secret": "secret"},
-		nulError("sessionId", 2),
-	}
 	rows := map[string]nulRow{
 		"/":                                  noBody,
 		"GET /legion/v1/state":               noBody,
@@ -116,79 +82,42 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"GET /healthz":                       noBody,
 		"GET /readyz":                        noBody,
 
-		"POST /legion/v1/claims/register":                        reads("bootToken"),
-		"POST /legion/v1/claims/ready":                           reads("sessionId"),
-		"POST /legion/v1/claims/ready-for-update":                reads("sessionId"),
-		"POST /legion/v1/claims/exit":                            reads("reason"),
-		"POST /legion/v1/claims/turn-outcome":                    reads("message"),
-		"POST /legion/v1/claims/activity":                        reads("sessionId"),
-		"POST /legion/v1/claims/owed":                            reads("sessionId"),
-		"POST /legion/v1/claims/task":                            taskReads,
-		"POST /legion/v1/claims/release-records":                 noBody,
-		"POST /legion/v1/claims/wait":                            reads("waitingOn"),
-		"POST /legion/v1/claims/wait-news":                       reads("waitId"),
-		"POST /legion/v1/repositories/visibility":                noBody,
-		"POST /legion/v1/grants":                                 reads("sessionId"),
-		"POST /legion/v1/controller/secret":                      noString,
-		"POST /legion/v1/controller/notice":                      noString,
-		"POST /legion/v1/controller/github-credential":           reads("secret"),
-		"POST /legion/v1/handoff/complete":                       reads("summary"),
-		"POST /legion/v1/reviews/submit":                         reads("body"),
-		"POST /legion/v1/issues/status":                          noBody,
-		"POST /legion/v1/claims/fresh-session":                   reads("issue"),
-		"POST /legion/v1/claims/compact":                         reads("issue"),
-		"POST " + cancelTurnPath:                                 reads("turn"),
-		"POST /legion/v1/agents/stop":                            reads("issue"),
-		"POST /legion/v1/agents/retry":                           reads("issue"),
-		"POST /legion/v1/agents/suspend":                         noBody,
-		"POST /legion/v1/agents/resume":                          noBody,
-		"POST /legion/v1/issues/pod-update":                      reads("issue"),
-		"POST " + issueRetryPath:                                 reads("issue"),
-		"POST " + issuePodDeletePath:                             reads("reason"),
-		"POST /legion/v1/project/pause":                          reads("reason"),
-		"POST /legion/v1/project/resume":                         reads("grantId"),
-		"POST /legion/v1/project/p0-bound":                       reads("reason"),
-		"POST /legion/v1/project/p0-bound/clear":                 reads("reason"),
-		"POST " + checkRescheduleRoute:                           reads("issue"),
-		"POST /legion/v1/gates/register":                         noBody,
-		"POST /legion/v1/plans/register":                         reads("artifactId"),
-		"POST /legion/v1/tasks/take":                             reads("task"),
-		"POST /legion/v1/tasks/stop":                             noBody,
-		"POST /legion/v1/waves/release":                          noBody,
-		"POST /legion/v1/phase/backward":                         reads("reason"),
-		"POST /legion/v1/phase/retry":                            noBody,
-		"POST /legion/v1/escalations":                            reads("reason"),
-		"POST /legion/v1/stall/stopped":                          reads("tool"),
-		"POST /legion/v1/signoff":                                reads("issue"),
-		"POST /legion/v1/roots/close":                            reads("reason"),
-		"POST /legion/v1/defects/report":                         reads("defect"),
-		"POST /legion/v1/defects/withdraw":                       reads("reason"),
-		"POST /legion/v1/children/park":                          noBody,
-		"POST /legion/v1/children/rerun":                         noBody,
-		"POST /legion/v1/reviews/assign":                         reads("repo"),
-		"POST /legion/v1/intake/replay":                          reads("consumer"),
-		"POST /legion/v1/intake/discard":                         reads("reason"),
-		"POST /legion/v1/operator/claims":                        reads("tree"),
-		"GET /legion/v1/operator/claims":                         noBody,
-		"POST /legion/v1/operator/claims/{token}/deliver":        reads("task"),
-		"POST /legion/v1/operator/claims/{token}/suspend":        noBody,
-		"POST /legion/v1/operator/claims/{token}/resume":         noBody,
-		"POST /legion/v1/operator/claims/{token}/stop":           noBody,
-		"POST /legion/v1/operator/claims/{token}/retry":          noString,
-		"POST /legion/v1/operator/claims/{token}/compact":        noBody,
-		"POST /legion/v1/operator/claims/{token}/forget-session": noBody,
-		"POST /legion/v1/operator/claims/{token}/release-names":  noBody,
-		"POST /legion/v1/operator/claims/{token}/close":          noBody,
-		"POST /legion/v1/operator/intake/replay":                 reads("consumer"),
-		"POST /legion/v1/operator/intake/discard":                reads("reason"),
-		"POST /legion/v1/operator/project/pause":                 reads("reason"),
-		"POST /legion/v1/operator/project/resume":                noString,
-		"POST /legion/v1/operator/project/release":               reads("bound"),
-		"GET /legion/v1/operator/project/release":                noBody,
-		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
-		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
-		"POST " + OperatorCheckRescheduleRoute:                   reads("issue"),
-		"POST " + OperatorActorDeleteRoute:                       reads("issue"),
+		"POST /legion/v1/claims/register":                       reads("bootToken"),
+		"POST /legion/v1/grants":                                reads("sessionId"),
+		"POST /legion/v1/controller/secret":                     noString,
+		"POST /legion/v1/controller/github-credential":          reads("secret"),
+		"POST /legion/v1/claims/fresh-session":                  reads("issue"),
+		"POST /legion/v1/claims/compact":                        reads("issue"),
+		"POST " + cancelTurnPath:                                reads("turn"),
+		"POST /legion/v1/agents/stop":                           reads("issue"),
+		"POST /legion/v1/agents/retry":                          reads("issue"),
+		"POST /legion/v1/issues/pod-update":                     reads("issue"),
+		"POST " + issueRetryPath:                                reads("issue"),
+		"POST " + issuePodDeletePath:                            reads("reason"),
+		"POST /legion/v1/project/pause":                         reads("reason"),
+		"POST /legion/v1/project/resume":                        reads("grantId"),
+		"POST /legion/v1/project/p0-bound":                      reads("reason"),
+		"POST /legion/v1/project/p0-bound/clear":                reads("reason"),
+		"POST " + checkRescheduleRoute:                          reads("issue"),
+		"POST /legion/v1/intake/replay":                         reads("consumer"),
+		"POST /legion/v1/intake/discard":                        reads("reason"),
+		"POST /legion/v1/operator/claims":                       reads("tree"),
+		"GET /legion/v1/operator/claims":                        noBody,
+		"POST /legion/v1/operator/claims/{token}/stop":          noBody,
+		"POST /legion/v1/operator/claims/{token}/retry":         noString,
+		"POST /legion/v1/operator/claims/{token}/compact":       noBody,
+		"POST /legion/v1/operator/claims/{token}/release-names": noBody,
+		"POST /legion/v1/operator/claims/{token}/close":         noBody,
+		"POST /legion/v1/operator/intake/replay":                reads("consumer"),
+		"POST /legion/v1/operator/intake/discard":               reads("reason"),
+		"POST /legion/v1/operator/project/pause":                reads("reason"),
+		"POST /legion/v1/operator/project/resume":               noString,
+		"POST /legion/v1/operator/project/release":              reads("bound"),
+		"GET /legion/v1/operator/project/release":               noBody,
+		"POST /legion/v1/operator/project/p0-bound":             reads("reason"),
+		"POST /legion/v1/operator/project/p0-bound/clear":       reads("reason"),
+		"POST " + OperatorCheckRescheduleRoute:                  reads("issue"),
+		"POST " + OperatorActorDeleteRoute:                      reads("issue"),
 	}
 
 	served := (&server{}).routes()

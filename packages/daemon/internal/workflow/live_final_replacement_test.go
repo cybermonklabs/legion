@@ -53,7 +53,7 @@ func TestAnEndFactKeepsTheCoveringSampleOfAReplacedLaunch(t *testing.T) {
 		if err := records.KeepRead(ctx, tx, original, start); err != nil {
 			return err
 		}
-		return records.KeepStartTotals(ctx, tx, run.Ref, record.StartTotals{
+		return records.KeepStartLaunch(ctx, tx, run.Ref, record.StartLaunch{
 			Generation: original.Generation, Live: true, FromZero: replacement.Generation, Read: &start,
 		})
 	})
@@ -105,8 +105,8 @@ func TestAnEndFactKeepsTheCoveringSampleOfAReplacedLaunch(t *testing.T) {
 			t.Fatalf("at end sampling claim %s had %+v, want live launch 2 with only the baseline at 1", agent, launches)
 		}
 		if open := runWaitOf(t, pool, run.Ref); open.Mark != record.RunOpen || open.Claim != agent ||
-			open.StartTotals == nil || open.StartTotals.Generation != original.Generation || !open.StartTotals.Live ||
-			open.StartTotals.FromZero != replacement.Generation || !reflect.DeepEqual(open.StartTotals.Read, &start) {
+			open.StartLaunch == nil || open.StartLaunch.Generation != original.Generation || !open.StartLaunch.Live ||
+			open.StartLaunch.FromZero != replacement.Generation || !reflect.DeepEqual(open.StartLaunch.Read, &start) {
 			t.Fatalf("at end sampling run %v was %+v, want an open run for launch %v with its start sample at 1", run.Ref, open, original)
 		}
 

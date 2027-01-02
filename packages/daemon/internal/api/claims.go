@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -49,18 +48,6 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.registerController(w, r, req)
-}
-
-func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
-	m, ok := s.supervisor.Machine(token)
-	if !ok {
-		return nil, supervise.Claim{}, false
-	}
-	held := m.Claim()
-	if len(held.CapabilityHash) == 0 || subtle.ConstantTimeCompare(held.CapabilityHash, capabilityHash(secret)) != 1 {
-		return nil, supervise.Claim{}, false
-	}
-	return m, held, true
 }
 
 func capabilityHash(secret string) []byte {

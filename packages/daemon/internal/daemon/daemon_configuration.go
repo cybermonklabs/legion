@@ -34,8 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
-	"github.com/sjawhar/legion/daemon/internal/workerevent"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type overrides struct {
@@ -117,11 +115,6 @@ type overrides struct {
 	keepOverMachines        bool
 	beforeDecision          func(claim.Token, supervise.Event)
 	experimentSource        func(uint64) (uint64, error)
-	totalsRead              func(agents []claim.Token, reads workflow.FactReads)
-	modelTotalsJoined       func(claim.Token)
-	totalsClock             supervise.Clock
-	finalsWaitBegan         func(agents []claim.Token)
-	taskConfirmedApplied    func(token claim.Token, delivery string, err error)
 	beforeAdmissionMove     func(ctx context.Context, issue, operation string) error
 	holdCatchUp             func(ctx context.Context)
 	launchMarkRefused       func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
@@ -147,21 +140,16 @@ type plan struct {
 	installed               *appauth.Installed
 	left                    *appauth.LeftOut
 	launchReads             *appauth.LaunchReads
-	stepStands              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	stepStands              func(ctx context.Context, c supervise.Claim, task supervise.StartTask) (bool, error)
 	recordStartFailure      func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
-	waitHolds               func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
 	waitTaskCurrent         func(context.Context, supervise.Claim, string) (bool, error)
 	lookHolds               func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds          func(ctx context.Context, issue string) (bool, error)
-	retroAfterCloseHolds    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
-	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
+	retroAfterCloseHolds    func(ctx context.Context, c supervise.Claim, task supervise.StartTask) (bool, error)
+	taskText                func(ctx context.Context, c supervise.Claim, task supervise.StartTask) (string, error)
 	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
 	readReportRetryStart    func(context.Context, supervise.Claim) (supervise.StartWork, error)
-	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	workingCopy             func(ctx context.Context, c supervise.Claim, task string) (string, error)
 	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
 	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
@@ -177,16 +165,11 @@ type plan struct {
 	launchRounds            *launchRounds
 	launchMarks             *launchMarks
 	pauseFlag               *pauseFlag
-	taskConfirmed           func(context.Context, supervise.Claim)
 	taskStartDue            func(supervise.Claim, func())
 	launchStarted           func(c supervise.Claim) bool
-	workerEvent             func(context.Context, workerevent.Event) error
-	workerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
-	workerPrompt            func(context.Context, workerevent.Event, supervise.Delivery, string) error
 	workerRelease           string
 	sessionLost             func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault       func(c supervise.Claim, detail string)
-	providerErrorRunReached func(c supervise.Claim, reason string)
 	roleFailed              func(supervise.RoleFailure)
 	claimWriteRefused       func(supervise.WriteRefusal)
 	tools                   map[string]string
@@ -248,7 +231,6 @@ type plan struct {
 	beforeDecision          func(claim.Token, supervise.Event)
 	streamListen            func(network, address string) (net.Listener, error)
 	fleetAlerts             func(*fleetalert.Writer)
-	totalsClock             supervise.Clock
 	paneModes               paneuser.Modes
 	paneActs                paneActs
 	projectHold             *projectHold
@@ -291,10 +273,6 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	if podStartClock == nil {
 		podStartClock = clock
 	}
-	totalsClock := o.totalsClock
-	if totalsClock == nil {
-		totalsClock = clock
-	}
 	orphanSweep := o.orphanSweep
 	if orphanSweep == 0 {
 		orphanSweep = orphanSweepInterval
@@ -333,7 +311,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
-		totalsClock: totalsClock, paneModes: paneModes,
+		paneModes:   paneModes,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		p.paneActs = ownActs{}

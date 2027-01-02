@@ -305,6 +305,9 @@ _STAGE_DIRS = [
     "skills",
 ]
 
+# scripts/daemon-contract.sh reads the contract that a packed pi-legion declares from this file.
+_CONTRACT_SOURCE = "packages/daemon/internal/api/version.go"
+
 # Only these root-level files are copied into the staging tree.
 _ROOT_ALLOW = frozenset({"package.json", "bun.lock", ".bun-version"})
 
@@ -372,6 +375,8 @@ def _stage_working_copy(tmpdir_path):
             CHECKOUT / d, work / d,
             symlinks=True, ignore=_copy_ignore,
         )
+    (work / _CONTRACT_SOURCE).parent.mkdir(parents=True)
+    shutil.copy2(CHECKOUT / _CONTRACT_SOURCE, work / _CONTRACT_SOURCE)
 
     _make_writable(work)
 

@@ -945,7 +945,6 @@ type ImportedTaskProcess struct {
 	Claim      string
 	Session    string
 	Generation uint64
-	DeliveryID string
 }
 
 func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess, opened ...LegacyTaskRun) error {
@@ -965,14 +964,6 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
 				on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, p.Launch, p.BindingID,
 				p.Claim, p.Session, int64(p.Generation), p.TeamRun); err != nil {
 				return err
-			}
-			if p.DeliveryID != "" {
-				launch := storedTaskLaunch{DeliveryID: p.DeliveryID, TaskLaunch: p.TaskLaunch, TaskLaunchProof: p.TaskLaunchProof}
-				if _, err := tx.Exec(ctx, `update pending_task_deliveries set task_launch = $3::jsonb
-					where claim_token = $1 and delivery_id = $2 and confirmed_at is null and task_launch is null`,
-					p.Claim, p.DeliveryID, launch); err != nil {
-					return err
-				}
 			}
 		}
 		_, err := tx.Exec(ctx, `update task_workflow_imports set imported_at = clock_timestamp(), receipt = $3::jsonb

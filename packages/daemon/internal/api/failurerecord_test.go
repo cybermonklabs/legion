@@ -148,17 +148,6 @@ func decodeFailureState(t *testing.T, body []byte) servedFailureState {
 	return served
 }
 
-func startedTask(t *testing.T, h *harness, issue string, role claim.Role) string {
-	t.Helper()
-	var task string
-	if err := h.store.Pool().QueryRow(h.ctx, `select coalesce(max(payload->>'task'), '') from outbox
-		where kind = 'supervise' and payload->>'op' = 'start' and issue = $1 and payload->>'role' = $2`,
-		issue, string(role)).Scan(&task); err != nil {
-		t.Fatalf("read the %s's start of %s: %v", role, issue, err)
-	}
-	return task
-}
-
 func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

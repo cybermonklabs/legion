@@ -66,12 +66,3 @@ func (c *handlerChain) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	}
 	return c.settle(ctx, tx)
 }
-
-func (c *handlerChain) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
-	for _, handler := range c.handlers {
-		if reader, ok := handler.(intake.Reader); ok {
-			ctx = reader.ReadFact(ctx, pool, fact)
-		}
-	}
-	return ctx
-}

@@ -12,9 +12,9 @@ import sys
 
 
 def held_of(text, mark):
-    """How many bytes of the version the hostile stub writes into its manifest, mark and then its
+    """How many bytes of the long answer the hostile stub gives the gate's probe, mark and then its
     filler `x`, text holds, or None where text holds no mark. An error the daemon cut keeps its two
-    ends (paneuser.CutText), so the version stands in it twice: the mark and the run of filler
+    ends (paneuser.CutText), so the answer stands in it twice: the mark and the run of filler
     after it, and, before the rest of the gate's sentence, the run the end kept, which this counts
     as every other run of at least 64 of the filler after the mark's own."""
     head = re.search(re.escape(mark) + "x*", text)
@@ -158,7 +158,7 @@ def longest_since(args):
     return 0
 
 
-def version_held(args):
+def answer_held(args):
     count = held_of(args[0], args[1])
     if count is None:
         return 1
@@ -186,42 +186,17 @@ def launch_failure(args):
         cut = int(named.group(1)) if named else 0
         shown = line[:200].decode(errors="replace")
         kind = "the error in full" if whole else "its start"
-        print(f"      a line of {len(line)} bytes, holding {kind}, whose error holds {held} bytes of the version and names {cut} bytes cut: {shown}")
+        print(f"      a line of {len(line)} bytes, holding {kind}, whose error holds {held} bytes of the answer and names {cut} bytes cut: {shown}")
         if held > kept:
-            wrong.append(f"a line holds {held} bytes of the version, more than the {kept} the daemon keeps of what a helper answered")
+            wrong.append(f"a line holds {held} bytes of the answer, more than the {kept} the daemon keeps of what a helper answered")
         if len(line) > kept + fields:
             wrong.append(f"a line is {len(line)} bytes, more than the {kept} the daemon keeps of a line and {fields} for the fields of the record itself")
         if whole:
             found += 1
             if not named or cut < written - held:
-                wrong.append(f"the error in full names {cut} bytes cut, and the version is {written} bytes of which it holds {held}")
+                wrong.append(f"the error in full names {cut} bytes cut, and the answer is {written} bytes of which it holds {held}")
     if not found:
-        wrong.append(f"no record of the daemon since the manifest was rewritten holds the failed launch of {claim} in full with the long version")
-    return verdict(wrong)
-
-
-def gate_passed(args):
-    path, offset, mark, passed = args[0], int(args[1]), args[2], args[3]
-    kept, fields = int(args[4]), int(args[5])
-    found, wrong = 0, []
-    for line, record in records(lines_from(path, offset)):
-        message = str(record.get("msg", ""))
-        if not message.startswith(passed):
-            continue
-        held = held_of(message, mark)
-        if held is None:
-            continue
-        found += 1
-        cut, level = record.get("cut_bytes"), record.get("level")
-        print(f"      a line of {len(line)} bytes, at {level}, holds {held} bytes of the version, cut_bytes={cut}: {message[:160]}")
-        if held > kept:
-            wrong.append(f"a line of the gate holds {held} bytes of the version, more than the {kept} the daemon keeps of a line")
-        if not isinstance(cut, int) or cut <= 0:
-            wrong.append(f"a line of the gate holding the version names cut_bytes={cut}, and the relay names the bytes it cut")
-        if len(line) > kept + fields:
-            wrong.append(f"a line of the gate is {len(line)} bytes, more than the {kept} the daemon keeps of a line and {fields} for the fields of the record itself")
-    if not found:
-        wrong.append("no line of the daemon since the contract was put back is the gate's line of a pass holding the long version")
+        wrong.append(f"no record of the daemon since the probe answered at length holds the failed launch of {claim} in full with the long answer")
     return verdict(wrong)
 
 
@@ -312,9 +287,8 @@ COMMANDS = {
     "entries": entries,
     "fixup": fixup,
     "longest": longest_since,
-    "version-held": version_held,
+    "answer-held": answer_held,
     "launch-failure": launch_failure,
-    "gate-passed": gate_passed,
     "boot-named": boot_named,
     "boot-named-nothing-under": boot_named_nothing_under,
     "standing": standing,

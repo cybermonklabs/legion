@@ -376,7 +376,7 @@ bun_script_test(
         "tsgo",
         "--noEmit",
     ],
-    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    data = _TEST_DATA + glob(["**/*.test.ts"]) + ["//packages/claude-envoy:channel_server"],
     overlay = API_GENERATED,
     tools = ["node"],
 )

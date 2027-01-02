@@ -11,8 +11,6 @@ import (
 
 var registrationViewDeadline = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 
-var registrationViewKeys = []string{"registrationDeadline", "launchFailures", "launchFailureLimit"}
-
 func registrationViewClaim(role claim.Role, failures int) supervise.Claim {
 	token, _ := claim.NewToken("legion", "LEGION-208", role)
 	c := claimInPod(token, statePodUID)

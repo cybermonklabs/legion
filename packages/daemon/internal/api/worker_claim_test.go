@@ -252,7 +252,7 @@ func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 			spawns := len(h.runtime.CallsOf("Spawn"))
 
 			recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims",
-				SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester, OldPrompt: "Reply ready and wait.", Task: "Test it."})
+				SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester, OldPrompt: "Reply ready and wait."})
 			launched := h.runtime.CallsOf("Spawn")[spawns:]
 			if !tc.moves {
 				if recorder.Code != http.StatusCreated || len(launched) != 1 || launched[0].Spec.Claim != keyed || launched[0].Spec.Role != claim.RoleTester {
@@ -310,7 +310,6 @@ func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
 	}).Handler
 	first := body
-	first.Task = "This task must not be sent."
 
 	got := h.operator(http.MethodPost, route, first)
 

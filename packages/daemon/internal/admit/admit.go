@@ -573,10 +573,6 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 			_, _, err := a.promote(ctx, tx)
 			return nil, err
 		}
-		if _, confirmed := fact.(intake.TaskConfirmed); confirmed {
-			a.fact.owes = true
-			return nil, nil
-		}
 		a.oweWritten(ctx)
 		return nil, nil
 	}
@@ -3889,9 +3885,6 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if !raise && !workflow.OwedEntry(run, held.root, held.role, entry.Entry) {
 			continue
 		}
-		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), held.issue.Phase, c.State) {
-			continue
-		}
 		reached, err := a.architectReached(ctx, tx, held.issue, entry, run)
 		if err != nil {
 			return nil, err
@@ -3982,10 +3975,6 @@ func (a *Admission) owedWorkerEntries(ctx context.Context, tx pgx.Tx, read slotR
 			if !workflow.OwedEntry(run, held.root, held.role, entry) {
 				continue
 			}
-			if c := run.Claim; c != nil && c.Pending != nil &&
-				c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), held.step.Phase, c.State) {
-				continue
-			}
 		}
 		owed = append(owed, owedWorkerEntry{worker: *held, repair: repair})
 	}
@@ -4018,7 +4007,6 @@ func (held *phaseWorker) currentRetainedEntry(ctx context.Context, c *record.Rol
 func (held *phaseWorker) entryCovered(run record.RoleRun) bool {
 	entry := held.run.Entry.Entry
 	given := workflow.GivenEntry(run, held.role)
-	c := run.Claim
 	if given > entry {
 		return true
 	}
@@ -4028,13 +4016,6 @@ func (held *phaseWorker) entryCovered(run record.RoleRun) bool {
 			cmp.Or(gotBranch, claim.IssueBranch(held.issue.Key)) == branch
 	}
 	generation := held.issue.GenerationOf("start", held.role)
-	if c != nil && c.Pending != nil && c.PendingHasText && c.Tree == held.root.Key {
-		p := c.Pending
-		if p.StillWorked(generation, held.deliveryPhase, c.State) && cmp.Or(p.Role, c.Role) == held.role &&
-			(p.Entry == entry || p.PhaseAssignment && p.PhaseAssignmentEntry == entry) && matchesWork(p.PlanTask, p.Branch) {
-			return true
-		}
-	}
 	stop := workflow.ActingStop(run, held.root)
 	for _, queued := range run.Queued {
 		q := queued.Request

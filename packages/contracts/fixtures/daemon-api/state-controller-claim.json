@@ -147,7 +147,6 @@
             }
           ]
         },
-        "pluginContract": 193,
         "updateState": "none",
         "step": {
           "at": "2126-10-06T18:03:01Z",
@@ -198,7 +197,6 @@
                 }
               ]
             },
-            "pluginContract": 193,
             "updateState": "none",
             "step": {
               "at": "2126-10-06T18:03:01Z",
@@ -356,7 +354,6 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
   "wakesWaiting": [],
-  "claimsToRefresh": 0,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,
@@ -544,16 +541,11 @@
           }
         },
         "session_store": "postgres",
-        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",
           "token_expiry_seconds": 1800,
           "exchange_audience": "fixture-exchange-audience"
-        },
-        "plugins": {
-          "pi_legion": "10.4.0",
-          "pi_envoy": "https://[a URL with credentials]/pi-envoy-10.4.0.tgz"
         },
         "setup": [
           "/bin/sh",
@@ -753,7 +745,6 @@
       "stalled": false
     }
   ],
-  "lowestPluginContract": 193,
   "intakeGiveUps": {
     "consumers": [],
     "newest": []

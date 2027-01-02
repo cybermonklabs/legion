@@ -140,7 +140,7 @@ func TestAChildArchitectsDeathsInItsTurnsTellItsCurrentParentAlone(t *testing.T)
 	die()
 	die()
 	turn()
-	handle("end the turn", supervise.StreamTurnEnd{Claim: token, Generation: machine.Claim().Generation})
+	handle("end the turn", supervise.StreamTurnEnd{Claim: token})
 	if deaths := machine.Claim().Budgets.Deaths; deaths != 0 {
 		t.Fatalf("the turn that ended left %d deaths, want none", deaths)
 	}

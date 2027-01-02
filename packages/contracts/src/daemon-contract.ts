@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 const DAEMON_VERSION = join("packages", "daemon", "internal", "api", "version.go");
 
 export interface PluginManifest {
-  readonly legion?: { readonly daemonApiVersion?: number; readonly skills?: readonly string[] };
+  readonly legion?: { readonly daemonApiVersion?: number };
   readonly [key: string]: unknown;
 }
 

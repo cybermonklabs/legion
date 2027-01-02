@@ -62,7 +62,7 @@ func TestAMachineThatMissedItsClaimsMoveLaunchesNothingInItsFormerTree(t *testin
 	before, after := launchedClaimMovedToAnotherTree(t, s)
 	processes := fake.NewRuntime()
 	m := machineOn(t, s, before, processes)
-	if err := m.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); !errors.Is(err, ErrStaleWriter) {
+	if err := m.StartTaskProcess(t.Context(), "", "", false, supervise.EndsWithIssue, nil); !errors.Is(err, ErrStaleWriter) {
 		t.Errorf("a launch written from the former tree = %v, want ErrStaleWriter", err)
 	}
 	if calls := processes.Calls(); len(calls) != 0 {
@@ -186,7 +186,7 @@ func TestATaskProcessStoppedWithItsLocatorKeptEndsItsSessionOnce(t *testing.T) {
 				}
 				runOn := func(session, launch string) {
 					t.Helper()
-					if err := m.StartTaskProcess(ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
+					if err := m.StartTaskProcess(ctx, "", "", false, supervise.EndsWithIssue, nil); err != nil {
 						t.Fatalf("start the task's process for %s: %v", session, err)
 					}
 					generation := m.Claim().Generation

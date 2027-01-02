@@ -222,15 +222,15 @@ func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModel
 	}
 	run := readRun()
 	if modelTotals {
-		if run.Mark != record.RunOpen || run.StartTotals == nil || run.StartTotals.Generation != 2 || run.StartTotals.Read != nil {
+		if run.Mark != record.RunOpen || run.StartLaunch == nil || run.StartLaunch.Generation != 2 || run.StartLaunch.Read != nil {
 			t.Fatalf("run before its start sample returned = %+v, want the open original run with unknown start totals on launch 2", run)
 		}
 		peer.send(shimwire.ModelTotalsResult{ID: baseline.ID, OK: true, Totals: &shimwire.Totals{Read: 2, SetModel: model,
 			Counts: []shimwire.ModelCount{{Model: model, Calls: 1}}}})
 		testwait.Receive(t, "the sampler to finish keeping the start observation", sampled)
 		run = readRun()
-		if run.StartTotals == nil || run.StartTotals.Generation != 2 || run.StartTotals.Read == nil || run.StartTotals.Read.Totals.Read != 2 {
-			t.Fatalf("run after its start sample = %+v, want exact start read 2 of launch 2; sampler log:\n%s", run.StartTotals, walk.logs.String())
+		if run.StartLaunch == nil || run.StartLaunch.Generation != 2 || run.StartLaunch.Read == nil || run.StartLaunch.Read.Totals.Read != 2 {
+			t.Fatalf("run after its start sample = %+v, want exact start read 2 of launch 2; sampler log:\n%s", run.StartLaunch, walk.logs.String())
 		}
 		answer()
 		answer()

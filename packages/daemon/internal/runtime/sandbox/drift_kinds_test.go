@@ -360,6 +360,26 @@ func TestAPodRecordedBelowTheShippedFloorGivesTheFloorKind(t *testing.T) {
 	}
 }
 
+// A pod that an earlier release made, whose launcher names no agent program, stands: no reason of it opens a round.
+func TestAPodOfAnEarlierReleaseOpensNoRoundUnderTheShippedFloor(t *testing.T) {
+	t.Parallel()
+	const made = "390"
+	for _, tc := range []struct {
+		name  string
+		floor int
+		opens bool
+	}{
+		{name: "the shipped floor", floor: api.DaemonAPIFloor},
+		{name: "a floor above the pod", floor: 481, opens: true},
+	} {
+		g, r2, loc := recordedAt(t, made, Contracts{Daemon: api.DaemonAPIVersion, Floor: tc.floor})
+		got := driftReasonsOf(t, g, r2, loc)
+		if got.OpensRound() != tc.opens || (len(floorReasons(got)) == 1) != tc.opens {
+			t.Errorf("%s: a pod made at %s gives %+v, want a reason that opens a round: %t", tc.name, made, got, tc.opens)
+		}
+	}
+}
+
 func TestAPodAtTheFloorHasNoFloorKind(t *testing.T) {
 	t.Parallel()
 	g, r2, loc := recordedAt(t, "230", Contracts{Daemon: 240, Floor: 230})

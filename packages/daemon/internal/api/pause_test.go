@@ -296,10 +296,9 @@ func TestPauseRoutes(t *testing.T) {
 				wantRefusal(t, h.request(http.MethodPost, target, OperatorPauseRequest{Reason: "x"}, header), http.StatusForbidden, invalidOperatorToken)
 			}
 		}
-		worker := newLiveClaim(t, h.harness, "LEGION-208", claim.RoleImplementer)
-		grant := worker.grant(t)
-		h.pauseRefused(controllerPauseRoute, ProjectPauseRequest{GrantID: grant, Reason: "a worker's pause"}, nil, http.StatusForbidden, "CONTROLLER_REQUIRED")
-		h.pauseRefused(controllerResumeRoute, ProjectResumeRequest{GrantID: grant}, nil, http.StatusForbidden, "CONTROLLER_REQUIRED")
+		const grant = "never-minted"
+		h.pauseRefused(controllerPauseRoute, ProjectPauseRequest{GrantID: grant, Reason: "another's pause"}, nil, http.StatusForbidden, "GRANT_UNAVAILABLE")
+		h.pauseRefused(controllerResumeRoute, ProjectResumeRequest{GrantID: grant}, nil, http.StatusForbidden, "GRANT_UNAVAILABLE")
 		if n := h.pauseCount(); n != 0 {
 			t.Fatalf("the refused calls left %d pauses, want none", n)
 		}
@@ -417,7 +416,6 @@ func TestPauseRoutes(t *testing.T) {
 		}
 		reviewer, _ := h.launch("LEGION-210", claim.RoleReviewer)
 		h.ready(reviewer, "ses_reviewer", 1)
-		controllerClaim, _ := h.launchController()
 
 		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
 		before, err := snapshotClaims(h.ctx, h.store, testProject)
@@ -441,7 +439,6 @@ func TestPauseRoutes(t *testing.T) {
 			{"legion claims retry", route(implementer, "retry"), nil, bearer},
 			{"legion claims compact", route(implementer, "compact"), nil, bearer},
 			{"legion claims spawn", "/legion/v1/operator/claims", SpawnRequest{Tree: "LEGION-212", Issue: "LEGION-212", Role: claim.RoleArchitect, Task: "Plan it."}, bearer},
-			{"legion claims deliver", route(implementer, "deliver"), DeliverRequest{Task: "Do it."}, bearer},
 		}
 		for _, request := range refused {
 			failure := h.pauseRefused(request.target, request.body, request.header, http.StatusConflict, projectPaused)
@@ -461,13 +458,6 @@ func TestPauseRoutes(t *testing.T) {
 		}
 		if _, made := h.supervisor.Machine(spawned); made {
 			t.Fatalf("the refused spawn made %s", spawned)
-		}
-		if m, _ := h.supervisor.Machine(implementer); m.Claim().Pending != nil {
-			t.Fatalf("the refused delivery left %s a task: %+v", implementer, m.Claim().Pending)
-		}
-
-		if recorder := h.operator(http.MethodPost, route(controllerClaim, "deliver"), DeliverRequest{Task: "Read the state."}); recorder.Code != http.StatusOK {
-			t.Fatalf("deliver to the controller while paused = %d, want 200; body %s", recorder.Code, recorder.Body)
 		}
 		for _, step := range []struct {
 			token  claim.Token
@@ -518,7 +508,6 @@ func TestPauseRoutes(t *testing.T) {
 			{"legion claims retry", route(architect, "retry"), nil, bearer},
 			{"legion claims compact", route(architect, "compact"), nil, bearer},
 			{"legion claims spawn", "/legion/v1/operator/claims", SpawnRequest{Tree: "OTHER-7", Issue: "OTHER-7", Role: claim.RoleArchitect, Task: "Plan it."}, bearer},
-			{"legion claims deliver", route(architect, "deliver"), DeliverRequest{Task: "Read the state."}, bearer},
 		} {
 			failure := h.pauseRefused(request.target, request.body, request.header, http.StatusConflict, projectPaused)
 			if failure.Pause == nil || failure.Pause.ID != began.ID {

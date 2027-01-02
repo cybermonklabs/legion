@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
+import { SHELL_COMMAND_REPORT_TEXT } from "@legion/contracts/agent-stream"
 import { type RenderInboundResult, renderInbound } from "@legion/envoy-client/delivery"
 import { createCommandScope, type RunningShellCommand } from "@legion/envoy-client/shell-host"
 import { until } from "@legion/test-fixtures/wait"
@@ -13,10 +14,14 @@ import { createChannelRouter } from "./envoy-channel-server"
 import { modSession } from "./mod-session"
 import { type ClaudeShellState, createClaudeShellAdapter } from "./shell-adapter"
 import {
+  alive,
+  awaitProcessExit,
   executeShellCommand,
+  readChildPid,
   runTestShellLine,
   scratch,
   stopAllCommands,
+  terminalClaudeStop,
   testCommands,
 } from "./shell-entrypoint-helpers"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "./user-turn-router"
@@ -92,6 +97,92 @@ describe("production adapter acceptance: real host factories", () => {
       expect(starts).toEqual([sid])
     },
   )
+
+  test("turn Stop through production Claude adapter: command and child stay alive, then shutdown kills both", async () => {
+    const pidFile = join(directory, "prod-claude-child.pid")
+    const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
+    const injections: Array<{ sid: string; report: string; mid: string }> = []
+
+    const state = claudeState("ses_prod_claude", directory)
+    const adapter = createClaudeShellAdapter(
+      state,
+      {
+        onCommandStarted: () => {
+          onStarted()
+        },
+        onContextInject: async (sid, report, mid) => {
+          injections.push({ sid, report, mid })
+        },
+      },
+      () => process.env,
+    )
+
+    const running = runTestShellLine(
+      adapter,
+      "ses_prod_claude",
+      `!sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 0.2; printf prod_claude_output'`,
+      { limitMs: 10_000, messageId: "msg_prod_claude" },
+    )
+    await started
+    expect(testCommands.get("ses_prod_claude")).toBeDefined()
+
+    const childPid = await readChildPid(pidFile)
+
+    const claudeStop = terminalClaudeStop("ses_prod_claude", "turn_prod")
+    const stopResult = await claudeStop.stopTurn("turn_prod")
+    expect(stopResult.outcome).toBe("stopped")
+
+    expect(alive(childPid)).toBe(true)
+    expect(testCommands.get("ses_prod_claude")).toBeDefined()
+
+    const outcome = await running
+    expect(outcome).toBeDefined()
+    expect(outcome?.result?.output).toBe("prod_claude_output")
+    expect(outcome?.result?.status).toBeUndefined()
+    expect(injections).toHaveLength(1)
+    expect(injections[0]?.sid).toBe("ses_prod_claude")
+    expect(injections[0]?.mid).toBe("msg_prod_claude")
+    expect(injections[0]?.report).toContain("prod_claude_output")
+    expect(testCommands.get("ses_prod_claude")).toBeUndefined()
+  })
+
+  test("turn Stop through production Claude adapter: shutdown kills child after turn stop left it alive", async () => {
+    const pidFile = join(directory, "prod-kill-child.pid")
+    const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
+
+    const state = claudeState("ses_kill_claude", directory)
+    const adapter = createClaudeShellAdapter(
+      state,
+      {
+        onCommandStarted: () => {
+          onStarted()
+        },
+      },
+      () => process.env,
+    )
+
+    const running = runTestShellLine(
+      adapter,
+      "ses_kill_claude",
+      `!sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 300'`,
+      { limitMs: 30_000, messageId: "msg_kill_claude" },
+    )
+    await started
+
+    const childPid = await readChildPid(pidFile)
+
+    const claudeStop = terminalClaudeStop("ses_kill_claude", "turn_kill")
+    const stopResult = await claudeStop.stopTurn("turn_kill")
+    expect(stopResult.outcome).toBe("stopped")
+    expect(alive(childPid)).toBe(true)
+    expect(testCommands.get("ses_kill_claude")).toBeDefined()
+
+    stopAllCommands()
+    const outcome = await running
+    expect(outcome?.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped)
+
+    await awaitProcessExit(childPid)
+  })
 
   test("program switch through production adapters: directory, stale rejection, output, context injection", async () => {
     const claudeDir = join(directory, "claude-workspace")

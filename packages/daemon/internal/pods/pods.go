@@ -45,7 +45,6 @@ type IdleClaim struct {
 	State              supervise.ClaimState
 	HasProcess         bool
 	LastStartRow       int64
-	LastTurnAt         time.Time
 	LastTurnStart      time.Time
 	ActivityAt         time.Time
 	ActivityBackground bool

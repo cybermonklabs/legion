@@ -59,7 +59,6 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 	succeeded := []step{
 		{method: http.MethodPost, target: "/legion/v1/operator/claims", body: workerSpawn, pattern: "POST /legion/v1/operator/claims", claim: worker},
 		{method: http.MethodPost, target: route(worker, "stop"), pattern: "POST /legion/v1/operator/claims/{token}/stop", claim: worker},
-		{method: http.MethodPost, target: route(architectToken, "deliver"), body: DeliverRequest{Task: "look at the tree"}, pattern: "POST /legion/v1/operator/claims/{token}/deliver", claim: architectToken},
 		{method: http.MethodPost, target: route(architectToken, "close"), pattern: "POST /legion/v1/operator/claims/{token}/close", claim: architectToken},
 	}
 	for i, s := range succeeded {

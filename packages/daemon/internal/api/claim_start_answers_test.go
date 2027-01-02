@@ -695,30 +695,6 @@ func TestAFreshSessionOfAnArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	}
 }
 
-func TestAnOperatorsDeliverToAnEndedClaimQueuesTheTaskAndStartsNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
-		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
-	}
-	h.ready(architectToken, "ses_architect", 1)
-	ended(t, h, architectToken)
-	launches := len(h.runtime.CallsOf("Spawn")) + len(h.runtime.CallsOf("Resume"))
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver", DeliverRequest{Task: "Look at the tree again."})
-
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("the deliver = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	after := h.stored(architectToken)
-	if after.State != supervise.StateQueued || after.Pending == nil || after.Pending.Task != "Look at the tree again." {
-		t.Errorf("the architect is %s holding %+v, want it queued holding the operator's task", after.State, after.Pending)
-	}
-	if got := len(h.runtime.CallsOf("Spawn")) + len(h.runtime.CallsOf("Resume")); got != launches {
-		t.Errorf("the deliver asked the runtime for %d launches, want none", got-launches)
-	}
-}
-
 func TestAStartThatFailsAfterTheAnswerReachesTheClaimsStateWhileTheArchitectRetries(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

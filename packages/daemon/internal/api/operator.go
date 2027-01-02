@@ -173,6 +173,10 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	if s.refusedWhilePaused(w, r, "spawn", c) {
 		return
 	}
+	if req.Task != "" {
+		s.refuse(w, r, http.StatusConflict, "spawn refused: "+supervise.ErrTaskByCommand.Error()+". This request launched no agent and sent no task.")
+		return
+	}
 	if claim.IsTreeArchitect(req.Role, req.Issue, req.Tree) {
 		if _, err := s.trees.OpenOperatorTreeLifecycle(ctx, s.project, req.Tree, s.drawExperiments(req.Tree)); errors.Is(err, treelifecycle.ErrCleanupReserved) {
 			s.refuse(w, r, http.StatusConflict, fmt.Sprintf("operator tree %s is waiting for durable cleanup: %v", req.Tree, err))

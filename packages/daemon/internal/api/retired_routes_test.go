@@ -2,20 +2,14 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TestTheRetiredTaskParkGateAndPodReleaseRoutesRecordNothing calls each retired route the way a
-// released plugin did, with the body that plugin sent, with no body and with a body that does not
-// decode. Each call is refused, and none of them applies a fact, queues an outbox row, writes a
-// design gate, or reads or writes Dispatch. The design-gate call names an approved document of the
-// root, so the former route would have registered it.
-func TestTheRetiredTaskParkGateAndPodReleaseRoutesRecordNothing(t *testing.T) {
+func TestTheRoutesOfTheOldStartAnswerNoRouteAndRecordNothing(t *testing.T) {
 	t.Parallel()
 	const root, child, document = "LEGION-208", "LEGION-209", "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
@@ -23,6 +17,7 @@ func TestTheRetiredTaskParkGateAndPodReleaseRoutesRecordNothing(t *testing.T) {
 	statuses.documents = map[string]string{document: root}
 	statuses.approved = map[string]int{document: 7}
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+	grant := controllerGrant(t, h).GrantID
 
 	count := func(table string) int {
 		t.Helper()
@@ -37,56 +32,26 @@ func TestTheRetiredTaskParkGateAndPodReleaseRoutesRecordNothing(t *testing.T) {
 	for _, table := range tables {
 		before[table] = count(table)
 	}
+	stored := h.stored(architect.token)
 	readsBefore := len(statuses.reads)
 
-	const removed = http.StatusGone
-	for _, retired := range []struct {
-		name, method, path string
-		status             int
-		message            string
-		olderBody          func() any
-	}{
-		{name: "task park", method: http.MethodPost, path: "/legion/v1/children/park", status: removed,
-			message:   "This route is removed. " + record.EndChildRule,
-			olderBody: func() any { return map[string]any{"grantId": architect.grant(t), "issue": child} }},
-		{name: "design gate", method: http.MethodPost, path: "/legion/v1/gates/register", status: removed,
-			message: gateRouteRemoved,
-			olderBody: func() any {
-				return map[string]any{"grantId": architect.grant(t), "issue": root, "artifactId": document, "version": 7}
-			}},
-		{name: "pod release records", method: http.MethodPost, path: "/legion/v1/claims/release-records", status: removed,
-			message: "This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records, and nothing replaces this read.",
-			olderBody: func() any {
-				return map[string]any{"claimToken": string(architect.token), "secret": "old-secret", "since": "2026-11-01T12:00:00Z"}
-			}},
-		{name: "pod release confirmation", method: http.MethodPost, path: "/legion/v1/issues/pod-release-confirmation", status: http.StatusNotFound,
-			message:   "no route",
-			olderBody: func() any { return map[string]any{"grantId": architect.grant(t), "issue": root} }},
+	sent := map[string]any{"grantId": grant, "issue": child, "artifactId": document, "version": 7, "task": "build", "reason": "a reason",
+		"summary": "done", "claimToken": string(architect.token), "sessionId": architect.session, "secret": "a secret", "generation": 1}
+	for _, path := range []string{
+		"/legion/v1/agents/resume", "/legion/v1/agents/suspend", "/legion/v1/children/park", "/legion/v1/children/rerun",
+		"/legion/v1/claims/activity", "/legion/v1/claims/exit", "/legion/v1/claims/owed", "/legion/v1/claims/ready", "/legion/v1/claims/ready-for-update",
+		"/legion/v1/claims/release-records", "/legion/v1/claims/task", "/legion/v1/claims/turn-outcome", "/legion/v1/claims/wait", "/legion/v1/claims/wait-news",
+		"/legion/v1/controller/notice", "/legion/v1/defects/report", "/legion/v1/defects/withdraw", "/legion/v1/escalations", "/legion/v1/gates/register",
+		"/legion/v1/handoff/complete", "/legion/v1/issues/pod-release-confirmation", "/legion/v1/issues/status",
+		"/legion/v1/operator/claims/" + string(architect.token) + "/deliver", "/legion/v1/operator/claims/" + string(architect.token) + "/forget-session",
+		"/legion/v1/operator/claims/" + string(architect.token) + "/resume", "/legion/v1/operator/claims/" + string(architect.token) + "/suspend",
+		"/legion/v1/phase/backward", "/legion/v1/phase/retry", "/legion/v1/plans/register", "/legion/v1/repositories/visibility",
+		"/legion/v1/reviews/assign", "/legion/v1/reviews/submit", "/legion/v1/roots/close", "/legion/v1/signoff", "/legion/v1/stall/stopped",
+		"/legion/v1/tasks/stop", "/legion/v1/tasks/take", "/legion/v1/waves/release",
 	} {
-		for _, body := range []struct {
-			name string
-			body func() any
-		}{
-			{"the body a released plugin sent", retired.olderBody},
-			{"no body", func() any { return nil }},
-			{"a body that does not decode", func() any { return "{" }},
-		} {
-			t.Run(retired.name+"/"+body.name, func(t *testing.T) {
-				response := h.request(retired.method, retired.path, body.body(), nil)
-				if response.Code != retired.status {
-					t.Fatalf("%s %s = %d, want %d: %s", retired.method, retired.path, response.Code, retired.status, response.Body)
-				}
-				var failure Failure
-				if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
-					t.Fatalf("decode the refusal %s: %v", response.Body, err)
-				}
-				wantCode := "ROUTE_REMOVED"
-				if retired.status == http.StatusNotFound {
-					wantCode = ""
-				}
-				if failure.Code != wantCode || failure.Error != retired.message {
-					t.Fatalf("%s %s answered %+v, want code %q saying %q", retired.method, retired.path, failure, wantCode, retired.message)
-				}
+		for name, body := range map[string]any{"a whole body": sent, "no body": nil, "a body that does not decode": "{"} {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				wantRefusal(t, h.operator(http.MethodPost, path, body), http.StatusNotFound, "no route")
 			})
 		}
 	}
@@ -95,6 +60,9 @@ func TestTheRetiredTaskParkGateAndPodReleaseRoutesRecordNothing(t *testing.T) {
 		if after := count(table); after != before[table] {
 			t.Errorf("%s rows after the refusals = %d, want the %d before them", table, after, before[table])
 		}
+	}
+	if after := h.stored(architect.token); !reflect.DeepEqual(after, stored) {
+		t.Errorf("the refusals changed the claim:\nbefore %+v\nafter  %+v", stored, after)
 	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Errorf("the refusals applied facts %#v, want none", got)

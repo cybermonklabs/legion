@@ -77,20 +77,12 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 		t.Run(op.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
-			registered := h.registered(h.bootToken(token), "ses_implementer")
-			var worker GrantResponse
-			minted := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
-				SessionID: "ses_implementer", Secret: registered.Secret, Tree: "LEGION-208", Issue: "LEGION-209",
-			}, nil)
-			if minted.Code != http.StatusOK {
-				t.Fatalf("mint the worker's grant = %d; body %s", minted.Code, minted.Body)
-			}
-			decodeInto(t, minted, &worker)
+			h.registered(h.bootToken(token), "ses_implementer")
 			before := h.stored(token)
 
 			refused(t, h.request(http.MethodPost, op.route,
-				ClaimRequest{GrantID: worker.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil),
-				http.StatusForbidden, "CONTROLLER_REQUIRED")
+				ClaimRequest{GrantID: "never-minted", Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil),
+				http.StatusForbidden, "GRANT_UNAVAILABLE")
 
 			refusedSaying(t, askAgentAction(t, h, op.route, "LEGION-209", claim.RoleController),
 				http.StatusBadRequest, "INVALID_ROLE",
@@ -206,19 +198,7 @@ var agentDoorActions = []agentDoorAction{
 	{"cancel_turn", cancelTurnPath, cancelTurnOp},
 }
 
-func treeArchitect(t *testing.T, h *harness) liveClaim {
-	t.Helper()
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	seedTree(t, h, "LEGION-208")
-	return architect
-}
-
-func askAsArchitect(t *testing.T, h *harness, architect liveClaim, route, issue string, role claim.Role) *httptest.ResponseRecorder {
-	t.Helper()
-	return h.request(http.MethodPost, route, ClaimRequest{GrantID: architect.grant(t), Issue: issue, Role: string(role)}, nil)
-}
-
-func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
+func TestAGrantTheDaemonNeverMintedIsRefusedAtEveryAgentDoor(t *testing.T) {
 	t.Parallel()
 	stopped := func(t *testing.T, h *harness) claim.Token {
 		t.Helper()
@@ -245,13 +225,12 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 		}
 		t.Run(op.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
-			architect := treeArchitect(t, h)
 			token := agent(t, h)
 			before := h.stored(token)
 			calls := len(h.runtime.Calls())
 
-			refusedSaying(t, askAsArchitect(t, h, architect, op.route, "LEGION-209", claim.RoleImplementer),
-				http.StatusForbidden, "CONTROLLER_REQUIRED", op.as.name+" requires a controller grant")
+			refused(t, h.request(http.MethodPost, op.route, ClaimRequest{GrantID: "never-minted", Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil),
+				http.StatusForbidden, "GRANT_UNAVAILABLE")
 
 			if after := h.stored(token); !reflect.DeepEqual(after, before) {
 				t.Fatalf("the refused request changed the claim:\nbefore %+v\nafter  %+v", before, after)

@@ -138,7 +138,7 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		writeAnswer(w, http.StatusOK, view)
+		writeAnswer(w, http.StatusOK, observedOf(view))
 		return
 	}
 	state, ok := s.projectState(w, r)

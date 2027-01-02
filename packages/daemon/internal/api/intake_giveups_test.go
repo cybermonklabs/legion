@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -538,8 +537,6 @@ func TestTheGiveUpRoutesRefuseEveryCallerButTheOperatorAndTheController(t *testi
 	h := newHarness(t)
 	stand := &countingGiveUps{}
 	serveGiveUps(h, stand)
-	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer).grant(t)
-	architect := newLiveClaim(t, h, "LEGION-210", claim.RoleArchitect).grant(t)
 	selection := IntakeSelection{GiveUp: 41}
 	wrongToken := "not-the-operator-token"
 	wrongBearer := http.Header{"Authorization": {"Bearer " + wrongToken}}
@@ -576,12 +573,6 @@ func TestTheGiveUpRoutesRefuseEveryCallerButTheOperatorAndTheController(t *testi
 				{"a grant the daemon never minted", func() *httptest.ResponseRecorder {
 					return h.request(http.MethodPost, route.controller, route.withGrant("never-minted"), nil)
 				}, http.StatusForbidden, "GRANT_UNAVAILABLE"},
-				{"a phase worker's grant", func() *httptest.ResponseRecorder {
-					return h.request(http.MethodPost, route.controller, route.withGrant(worker), nil)
-				}, http.StatusForbidden, "CONTROLLER_REQUIRED"},
-				{"an architect's grant", func() *httptest.ResponseRecorder {
-					return h.request(http.MethodPost, route.controller, route.withGrant(architect), nil)
-				}, http.StatusForbidden, "CONTROLLER_REQUIRED"},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					recorder := row.request()

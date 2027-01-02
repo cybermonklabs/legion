@@ -97,9 +97,6 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if c.UpdateRound != "" {
 		return false
 	}
-	if c.Pending != nil && c.Pending.StillWorked(issue.Generation, current, c.State) {
-		return false
-	}
 	stop := ActingStop(run, root)
 	return stop == 0 && c.Tree == root.Key && !queuedStartActs(run, stop, current)
 }

@@ -48,17 +48,9 @@ func TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProjec
 	t.Parallel()
 	h, asked, _ := podUpdateHarness(t, func(string) (PodUpdateResponse, error) { return podUpdateAnswer, nil })
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
-	registered := h.registered(h.bootToken(token), "ses_implementer")
-	var worker GrantResponse
-	minted := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
-		SessionID: "ses_implementer", Secret: registered.Secret, Tree: "LEGION-208", Issue: "LEGION-209",
-	}, nil)
-	if minted.Code != http.StatusOK {
-		t.Fatalf("mint the worker's grant = %d; body %s", minted.Code, minted.Body)
-	}
-	decodeInto(t, minted, &worker)
+	h.registered(h.bootToken(token), "ses_implementer")
 
-	refused(t, askPodUpdate(h, worker.GrantID, "LEGION-209"), http.StatusForbidden, "CONTROLLER_REQUIRED")
+	refused(t, askPodUpdate(h, "never-minted", "LEGION-209"), http.StatusForbidden, "GRANT_UNAVAILABLE")
 	controller := controllerGrant(t, h).GrantID
 	refused(t, askPodUpdate(h, controller, "legion-209"), http.StatusBadRequest, "INVALID_ISSUE")
 	refused(t, askPodUpdate(h, controller, "OTHER-209"), http.StatusNotFound, "NO_CLAIM")

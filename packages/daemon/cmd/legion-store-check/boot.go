@@ -27,7 +27,7 @@ func (c *check) boot(ctx context.Context) (word, error) {
 		"SettleRetiredControllerNotice for each queued notice that the new daemon no longer sends, and the notice is deleted")
 	c.report.note("boot calls not run, because they need Dispatch, GitHub, a runtime or the deployment's settings: the state_boot row and the claims' states that are published with it " +
 		"(a waiting state row then gets the run of that boot), backfillRepositories and the publications of openWorkflow, " +
-		"reconcileTaskAdmissionAtBoot, the end of an interrupted Dispatch recovery, the import of each task workflow, the catch-ups, recoverReports, replayLaunches, replayTerminal, recoverLateCounts, " +
+		"reconcileTaskAdmissionAtBoot, the end of an interrupted Dispatch recovery, the import of each task workflow, the catch-ups, recoverReports, replayLaunches, replayTerminal, " +
 		"reconcileDesignNewsAtBoot, the restore of agents and of the runs of their programs, and the fact DaemonBooted")
 	return c.bootOn(ctx, "boot", migrated, booted)
 }

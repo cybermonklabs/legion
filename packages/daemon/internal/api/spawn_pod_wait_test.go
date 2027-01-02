@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,18 +15,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *testing.T) {
+func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityWaitsForThePodsRound(t *testing.T) {
 	t.Parallel()
 	const (
 		pod  = "pod-legion-208"
-		task = "Check the change against its plan and report pass or fail."
 		role = claim.RoleImplementer
 	)
 	h := newHarness(t)
 	clock := &turnClock{}
 	h.supervisor.deps.Clock = clock
 	body := spawnBody()
-	body.Role, body.Task = role, task
+	body.Role = role
 	noDraw := func(context.Context, pgx.Tx) error { return nil }
 	if _, err := h.store.OpenOperatorTreeLifecycle(t.Context(), testProject, body.Tree, noDraw); err != nil {
 		t.Fatalf("open the tree for the %s: %v", role, err)
@@ -54,8 +52,8 @@ func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *te
 	}
 	var answered OperatorClaim
 	decodeInto(t, recorder, &answered)
-	if answered.State != string(ClaimStarting) || answered.Pending == nil || answered.Pending.Task != task {
-		t.Fatalf("the spawn answered the %s %s holding %+v, want it starting (written launching) and holding the spawn's task", role, answered.State, answered.Pending)
+	if answered.State != string(ClaimStarting) {
+		t.Fatalf("the spawn answered the %s %s, want it starting (written launching)", role, answered.State)
 	}
 	token := answered.Token
 	m, ok := h.supervisor.Machine(token)
@@ -79,23 +77,15 @@ func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *te
 		t.Fatalf("after the retry the %s is %s with process %+v and %d launch failures, want it launched and nothing charged",
 			role, launched.State, launched.Locator, launched.Budgets.LaunchFailures)
 	}
-	conn := connected(h, token)
 	h.ready(token, "ses_"+string(role), launched.Generation)
-	settled(h, token)
-	prompts := conn.Prompts()
-	if len(prompts) != 1 || !strings.Contains(prompts[0].Message, task) {
-		t.Fatalf("the %s's agent was sent %#v at its ready, want the one task the spawn carried", role, prompts)
-	}
 }
 
 // An operator's spawn of the implementer whose launch GitHub refuses the role's token for
 // (runtime.CredentialRefused) or cannot mint it for yet (runtime.CredentialWaits, here a rate limit
 // that asks for a minute). The machine holds or waits the launch, charging nothing, and its decision
-// answers no error, so the route answers a start that waits: 201 with the claim launching, holding
-// the spawn's task. The minute's retry launches the claim once GitHub mints the token, and its
-// agent, at its ready, is sent the task the spawn carried. The control is the decision that
-// answered GitHub's answer as its error: the route answered 500 and returned before the task.
-func TestAnOperatorsSpawnWhoseGitHubTokenIsHeldOrWaitsKeepsItsTask(t *testing.T) {
+// answers no error, so the route answers a start that waits: 201 with the claim launching. The
+// minute's retry launches the claim once GitHub mints the token.
+func TestAnOperatorsSpawnWhoseGitHubTokenIsHeldOrWaitsIsLaunchedLater(t *testing.T) {
 	t.Parallel()
 	for name, refusal := range map[string]error{
 		"refused": &runtime.CredentialRefused{Err: errors.New("the implement App's github_apps.implement.token_command released no installation on acme")},
@@ -103,14 +93,13 @@ func TestAnOperatorsSpawnWhoseGitHubTokenIsHeldOrWaitsKeepsItsTask(t *testing.T)
 	} {
 		t.Run(name, func(t *testing.T) {
 			const (
-				task = "Implement the change and open its pull request."
 				role = claim.RoleImplementer
 			)
 			h := newHarness(t)
 			clock := &turnClock{}
 			h.supervisor.deps.Clock = clock
 			body := spawnBody()
-			body.Role, body.Task = role, task
+			body.Role = role
 			noDraw := func(context.Context, pgx.Tx) error { return nil }
 			if _, err := h.store.OpenOperatorTreeLifecycle(t.Context(), testProject, body.Tree, noDraw); err != nil {
 				t.Fatalf("open the tree for the %s: %v", role, err)
@@ -130,8 +119,8 @@ func TestAnOperatorsSpawnWhoseGitHubTokenIsHeldOrWaitsKeepsItsTask(t *testing.T)
 			}
 			var answered OperatorClaim
 			decodeInto(t, recorder, &answered)
-			if answered.State != string(ClaimStarting) || answered.Pending == nil || answered.Pending.Task != task {
-				t.Fatalf("the spawn answered the %s %s holding %+v, want it starting (written launching) and holding the spawn's task", role, answered.State, answered.Pending)
+			if answered.State != string(ClaimStarting) {
+				t.Fatalf("the spawn answered the %s %s, want it starting (written launching)", role, answered.State)
 			}
 			m, ok := h.supervisor.Machine(answered.Token)
 			if !ok {
@@ -149,12 +138,7 @@ func TestAnOperatorsSpawnWhoseGitHubTokenIsHeldOrWaitsKeepsItsTask(t *testing.T)
 			if launched.Locator == nil || launched.Budgets.LaunchFailures != 0 {
 				t.Fatalf("the minute's retry left the claim with process %v and %d launch failures, want it launched, charged nothing", launched.Locator, launched.Budgets.LaunchFailures)
 			}
-			conn := connected(h, answered.Token)
 			h.ready(answered.Token, "ses_"+string(role), launched.Generation)
-			settled(h, answered.Token)
-			if prompts := conn.Prompts(); len(prompts) != 1 || !strings.Contains(prompts[0].Message, task) {
-				t.Fatalf("the %s's agent was sent %#v at its ready, want the one task the spawn carried", role, prompts)
-			}
 		})
 	}
 }

@@ -1904,8 +1904,9 @@ the complete shape (rendered in the [configuration reference](/legion/legion/ref
 1. Put `legion` and `legiond` from the daemon's release in one directory (`legion controller start`
    runs in the `legiond` beside `legion`), then install Oh My Pi, then Legion's two plugins from
    npm (`omp plugin install @sjawhar/pi-envoy && omp plugin install @sjawhar/pi-legion`).
-   `@sjawhar/pi-legion` must speak the daemon's contract: the `legion.daemonApiVersion` of its
-   `package.json` is the first line of `legion version --contracts`. Set `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
+   `@sjawhar/pi-legion` must come from the daemon's release: the `legion.daemonApiVersion` of its
+   `package.json` is the number of the API that the daemon serves, and the command refuses any
+   other. Set `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
 2. Copy the example, set `project` to the daemon's project and `daemon_url` to the daemon's API as
    your machine reaches it (through a port-forward or a tunnel if need be), and put the operator
    token, the Envoy token, the agents' NATS seed (optional) and a Dispatch token for the controller

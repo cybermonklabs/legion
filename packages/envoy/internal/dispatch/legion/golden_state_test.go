@@ -19,15 +19,6 @@ func daemonAPIFixture(name string) string {
 	return filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "daemon-api", name)
 }
 
-// narrowedStatePath is the state the Legion daemon serves a caller at contract 199, below the P0
-// start's entry: `packages/daemon/internal/api/state_golden_test.go`'s
-// TestStateNarrowedRepositoriesGolden asks the daemon's own route for it and writes it here, so
-// these bytes are what the daemon's shaping leaves out for such a caller rather than a reading of
-// it.
-func narrowedStatePath() string {
-	return daemonAPIFixture("state-narrowed-repositories.json")
-}
-
 // goldenAdmission is the admission block of a state document, key by key as the daemon wrote it,
 // so a test reads what the golden carries without going through the decode it is testing.
 func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
@@ -157,42 +148,4 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestTheDecodeOfADaemonBelowTheEntryHasNoP0Holders: the daemon's own body for a caller below the
-// P0 start's entry carries no `admission.p0Holders`, as no state of a daemon before that entry
-// does, and the decode reads it, and the read records it, as no number rather than 0, so the
-// board's header gives null for it (dispatch://INFRA-5636). The rest of the block still decodes,
-// so what is absent is the number alone.
-func TestTheDecodeOfADaemonBelowTheEntryHasNoP0Holders(t *testing.T) {
-	t.Parallel()
-	body, err := os.ReadFile(narrowedStatePath())
-	if err != nil {
-		t.Fatalf("read the daemon's narrowed state golden: %v", err)
-	}
-	if _, carried := goldenAdmission(t, body)["p0Holders"]; carried {
-		t.Fatal("the narrowed golden's admission carries p0Holders, so it is no body of a caller below the P0 start's entry and this test proves nothing")
-	}
-	server := stateServer(t, string(body))
-
-	state, _, err := New(server.URL).State(t.Context())
-	if err != nil {
-		t.Fatalf("decode the daemon's narrowed state document: %v", err)
-	}
-	if state.Admission == nil || state.Admission.Cap == nil || len(state.Admission.Active) == 0 {
-		t.Fatalf("the admission block decodes to %+v, want the daemon's cap and slot holders", state.Admission)
-	}
-	if state.Admission.P0Holders != nil {
-		t.Errorf("admission.p0Holders decodes to %d, want none: the daemon sent no number", *state.Admission.P0Holders)
-	}
-	for _, observation := range state.Observations() {
-		if observation.IssueKey != AdmissionKey || observation.Field != FieldAdmission {
-			continue
-		}
-		if recorded := AdmissionOf(observation.Value); recorded == nil || recorded.P0Holders != nil {
-			t.Errorf("the read records the admission block %s, want it with no number of P0 holders", observation.Value)
-		}
-		return
-	}
-	t.Fatal("the read records no admission block, so this test proves nothing")
 }

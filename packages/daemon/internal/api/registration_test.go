@@ -146,11 +146,7 @@ func runRole(h *harness, b *registrationBroker, role claim.Role, uid, session, t
 	run.atHello = count()
 	run.answer = h.registered(boot, session)
 	run.atRegistration = count()
-	if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: session, Secret: run.answer.Secret, Generation: run.answer.Generation,
-	}, nil); recorder.Code != http.StatusNoContent {
-		h.t.Fatalf("ready %s = %d; body %s", token, recorder.Code, recorder.Body)
-	}
+	h.readyAt(token, session, run.answer)
 	run.afterReady = count()
 	return token, run
 }
@@ -242,7 +238,7 @@ func TestTheDaemonRegistersTheIdItChose(t *testing.T) {
 
 	inPod(h, token, "pod-uid-second", 2, true)
 	h.relaunch(token)
-	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 || resumes[0].Spec.ResumeSessionID != chosen {
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 || resumes[0].Spec.ResumeSession != chosen {
 		t.Fatalf("resumes = %+v, want one resuming the chosen id %s", resumes, chosen)
 	}
 	h.connected(token, "pod-uid-second")
@@ -264,7 +260,7 @@ func TestARelaunchRegistersTheResumedSession(t *testing.T) {
 
 	inPod(h, token, "pod-uid-second", 2, true)
 	boot := h.relaunch(token)
-	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != "/sessions/ses_reviewer.jsonl" {
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 || resumes[0].Spec.ResumeSession != "ses_reviewer" {
 		t.Fatalf("resumes = %+v, want the recorded session resumed once", resumes)
 	}
 	h.connected(token, "pod-uid-second")
@@ -479,7 +475,6 @@ func TestNoRegistrationWithoutTheKey(t *testing.T) {
 		h.hello(tester, "pod-uid-second", "tp-second")
 		resumed := h.registered(boot, "ses_tester")
 		for _, answer := range []claim.RegisterResponse{omp.answer, claude.answer, resumed} {
-			answer.Secret = ""
 			o.answers = append(o.answers, answer)
 		}
 		for _, token := range []claim.Token{tester, implementer} {

@@ -67,19 +67,14 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
 	}
-	kind, cut := daemonEnd, "the daemon ended the session in its turn: "+reason
+	kind := daemonEnd
 	if request.ProjectRelease {
-		kind, cut = releaseEnd, "the daemon ended the session in its turn: the project release's bound passed"
+		kind = releaseEnd
 	}
 	release := request.Release && !request.ProjectRelease
 	if m.claim.State == StateWorking {
 		if !m.deadTurn() && request.CutsTurn {
 			m.log.Info("supervise: the end cuts the claim's turn off", "reason", reason, "projectRelease", request.ProjectRelease)
-			if m.compacting == nil {
-				if err := m.interrupted(ctx, cut, ordinaryEnd); err != nil {
-					return fmt.Errorf("take back the task of %s before its end: %w", m.claim.Token, err)
-				}
-			}
 			return m.endNow(ctx, kind, release)
 		}
 		if !m.deadTurn() {
@@ -114,7 +109,7 @@ func (m *Machine) cutShortEndFailed(request RequestEnd, cutShort bool, err error
 	if !cutShort {
 		return err
 	}
-	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+	m.arm(TimerPause, m.deps.Timeouts.Probe)
 	if m.claim.State == StateQueued {
 		if m.owedWrite != nil {
 			m.log.Warn("supervise: the write of the end of the start it cut short failed; the claim's next decision, at the probe interval at the latest, writes the end again",
@@ -174,9 +169,7 @@ func (m *Machine) oweLaunchAfterTheResume(pause int64) {
 }
 
 func (m *Machine) pauseEndOwesLaunch() bool {
-	p := m.claim.Pending
-	return m.claim.BootRelaunchOwed || m.launchMet() || slices.Contains(booting, m.claim.State) || m.claim.DeathCharged ||
-		m.deadTurn() && p != nil || p != nil && p.ConfirmedAt.IsZero()
+	return m.claim.BootRelaunchOwed || m.launchMet() || slices.Contains(booting, m.claim.State) || m.claim.DeathCharged
 }
 
 func (m *Machine) pauseEnded(request RequestEnd) bool {
@@ -255,9 +248,6 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))
 		m.stopRow = 0
 	}
-	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
-		m.endRetires = p.ID
-	}
 	m.awaitRecord(after)
 	write := m.persist
 	if kind == releaseEnd && m.claim.UpdateRound != "" {
@@ -278,13 +268,9 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 }
 
 func (m *Machine) leaveRoundForRelease(ctx context.Context) error {
-	drops := m.dropsUpdateTask()
 	m.log.Info("supervise: the project release ends the claim's session and takes it out of its update round",
-		"round", m.claim.UpdateRound, "dropsAsk", drops)
+		"round", m.claim.UpdateRound)
 	m.clearUpdate()
-	if drops {
-		return m.retirePending(ctx)
-	}
 	return m.persist(ctx)
 }
 
@@ -351,9 +337,6 @@ func (m *Machine) supersededStart(ctx context.Context, request string, row int64
 }
 
 func (m *Machine) claimHoldsTask(ctx context.Context) (bool, error) {
-	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil {
-		return true, nil
-	}
 	if m.deps.TaskClaim == nil {
 		return false, nil
 	}
@@ -486,16 +469,7 @@ const (
 )
 
 func (m *Machine) endOverADeadProcess(ctx context.Context, kind endKind) error {
-	cause, at := m.claim.LastDeathCause, m.claim.LastDeathAt
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(m.goneDeath), m.deps.Clock.Now()
-	if method, err := m.takeBackInterrupted(ctx, "the process the task's turn ran on is gone", m.goneDeath.OutOfMemory); err != nil {
-		if writeFailureOf(err) == WriteOwed {
-			m.oweWrite(method, err)
-		} else {
-			m.claim.LastDeathCause, m.claim.LastDeathAt = cause, at
-		}
-		return err
-	}
 	m.recordEnd(ctx, endDied(m.goneDeath), m.goneDeath.Cause.Kind, false, false, false)
 	m.awaitRecord(afterRecord{stops: []processStop{{loc: cloneLocator(m.claim.Locator), made: true,
 		session: m.claim.Session, sessionFile: m.claim.SessionFile}}})

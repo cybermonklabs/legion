@@ -81,17 +81,13 @@ func TestTheControllerDeletesAPodOnlyWhenItMayAndThereIsOne(t *testing.T) {
 	t.Parallel()
 	h, deletes := podDeleteHarness(t)
 	token, _ := h.launchIn("LEGION-208", "LEGION-212", claim.RoleImplementer)
-	registered := h.registered(h.bootToken(token), "ses_implementer")
-	var worker GrantResponse
-	decodeInto(t, h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
-		SessionID: "ses_implementer", Secret: registered.Secret, Tree: "LEGION-208", Issue: "LEGION-212",
-	}, nil), &worker)
+	h.registered(h.bootToken(token), "ses_implementer")
 	controller := controllerGrant(t, h).GrantID
 	ask := func(grant, issue, reason string) *httptest.ResponseRecorder {
 		return askPodDelete(h, PodDeleteRequest{GrantID: grant, Issue: issue, Reason: reason})
 	}
 
-	refused(t, ask(worker.GrantID, "LEGION-209", "its node is gone"), http.StatusForbidden, "CONTROLLER_REQUIRED")
+	refused(t, ask("never-minted", "LEGION-209", "its node is gone"), http.StatusForbidden, "GRANT_UNAVAILABLE")
 	refused(t, ask(controller, "legion-209", "its node is gone"), http.StatusBadRequest, "INVALID_ISSUE")
 	refused(t, ask(controller, "OTHER-7", "its node is gone"), http.StatusNotFound, "NO_POD")
 	if recorder := ask(controller, "LEGION-209", ""); recorder.Code != http.StatusBadRequest {

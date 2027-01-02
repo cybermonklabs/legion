@@ -136,8 +136,6 @@ slow_command_timeout_seconds: 600
 probe_interval_seconds: 20
 controller_wake_interval_seconds: 1800
 launch_failure_limit: 4
-prompt_failure_limit: 5
-prompt_retire_limit: 3
 worker_wakes_per_minute: 12
 worker_wake_burst: 2
 operator_token_file: /var/run/legion/OPERATOR_TOKEN
@@ -201,7 +199,6 @@ runtime:
     context: legion-daemon@fixture-cluster
     session_store: postgres
     session_dsn_secret: SESSION_DSN_FIXTURE
-    capture_session_evidence: true
     scheduling:
       node_selector: {node.kubernetes.io/instance-type: m7i.xlarge}
       tolerations:

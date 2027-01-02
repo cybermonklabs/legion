@@ -25,7 +25,6 @@ the task agents in one canonical `agents/` directory.
 
 The manifest names no `omp.skills`, because Oh My Pi gives every session each skill such a
 directory holds.
-`legion.skills: ["dist/skills"]` tells the boot gate where the rebuilt Legion skills ship.
 
 `scripts/pi-plugin-prepack.sh` at the repository root is the Oh My Pi plugins' `prepack`: it builds
 the entry, writes the notices (for pi-legion, also the licence of each package the tarball bundles
@@ -39,12 +38,10 @@ to `["dist/legion.js"]` before `bun pm pack`, in a tree it then discards, and th
 (`scripts/e2e/lib/pack-plugin.sh`) rewrites a staged copy of the package and never writes the
 checkout's. Nothing commits a version — the committed manifest's `.version` stays where it last
 was, and the `pi-legion-v` tag the release makes records the release. The same three steps write
-the daemon API contract the plugin was built against into the manifest's `legion` key
-(`daemonContract` in `packages/contracts/src/daemon-contract.ts`: the greatest number of
-`released-contracts.json` plus the checkout's count of entry fixtures), and the
-bundle inlines it. The committed manifest declares none, so a plugin linked from the checkout
-declares no contract and the boot gate refuses it.
-The packaging check executes the declared-contract bundle and reads both its registration body and contract header.
+the number of the daemon's API, `DaemonAPIVersion` in `packages/daemon/internal/api/version.go`,
+into the manifest's `legion` key, and the bundle inlines it. The committed manifest declares no
+number, so `legion controller start` refuses a plugin linked from the checkout.
+The packaging check runs the packed bundle and reads the number in its registration body.
 
 The prepack builds `extensions/legion.ts` with `bun run build`, so a local build and a pack use the
 same flags: the bundle's whitespace is minified (`--minify-whitespace`) and no source map ships.

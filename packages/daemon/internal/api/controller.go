@@ -59,16 +59,6 @@ type ControllerRepository struct {
 	Skills []RepositorySkillFile
 }
 
-// WatchedWorkflow is an entry of the controller registration's `watchedWorkflows`, which no daemon
-// fills: shapeAnswer serves the key only to a caller between the watched-workflows entry and the
-// daemon-slack-and-watched-workflows-gone entry, whose records describe it.
-type WatchedWorkflow struct {
-	Owner    string   `json:"owner"`
-	Repo     string   `json:"repo"`
-	Workflow string   `json:"workflow"`
-	Events   []string `json:"events"`
-}
-
 type ControllerCredentialRequest struct {
 	Secret  string `json:"secret"`
 	Default string `json:"default,omitempty"`
@@ -94,13 +84,11 @@ type ControllerRename struct {
 }
 
 type ControllerRegisterResponse struct {
-	ClaimToken       claim.Token           `json:"claimToken"`
-	Role             claim.Role            `json:"role"`
-	Generation       uint64                `json:"generation"`
-	Secret           string                `json:"secret"`
-	Replaces         string                `json:"replaces,omitempty"`
-	WatchedWorkflows []WatchedWorkflow     `json:"watchedWorkflows,omitempty"`
-	RepositorySkills []RepositorySkillFile `json:"repositorySkills,omitempty"`
+	ClaimToken claim.Token `json:"claimToken"`
+	Role       claim.Role  `json:"role"`
+	Generation uint64      `json:"generation"`
+	Secret     string      `json:"secret"`
+	Replaces   string      `json:"replaces,omitempty"`
 }
 
 func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
