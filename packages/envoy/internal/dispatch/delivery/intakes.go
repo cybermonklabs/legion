@@ -74,7 +74,7 @@ type IntakeDeps struct {
 	GitHub       *githubapp.Client
 	Broker       *events.Broker
 	SettingsWake <-chan struct{}
-	Pushes       PushImports
+	Pushes       ArchitectureImports
 	Attributor   *Attributor
 	WindowRepos  []string
 	WindowCI     CIRecords

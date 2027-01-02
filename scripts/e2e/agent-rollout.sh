@@ -42,8 +42,8 @@ beside this script without that setting. It finds --run-dir in AGENT_ROLLOUT_DIR
   SITE records AGENT DIR     writes two files into DIR. older has the saved conversation of the agent
                              and the record file of the older Envoy plugin, as JSON lines. launcher has
                              the journal of the agent's launcher, its state.json
-  SITE lose ISSUE            for --control open-task: the next start of the daemon knows no open task
-                             of ISSUE
+  SITE lose ISSUE            for --control open-task: as SITE roles without a role, but the daemon that
+                             then starts knows no open task of ISSUE
   SITE work ISSUE            prints the answer of the staging Dispatch to
                              GET /api/v2/issues/ISSUE/workflow
   SITE agents ISSUE...       prints what the daemon and the pods say now:
@@ -659,8 +659,9 @@ for move in 1 2 3; do
     rest
     conclude $((move - 1)) "move $move: the run never stood ready for it"
   fi
-  if [ "$move" = 2 ] && [ "$control" = open-task ]; then site lose "$busy_issue" || unknown "the control did not take the open task"; fi
-  if [ "$move" = 2 ]; then site roles; else site roles "${forward[@]}"; fi || unknown "move $move: the daemon did not start again"
+  if [ "$move" = 2 ] && [ "$control" = open-task ]; then
+    site lose "$busy_issue" || unknown "the control did not take the open task, or the daemon did not start again"
+  elif [ "$move" = 2 ]; then site roles; else site roles "${forward[@]}"; fi || unknown "move $move: the daemon did not start again"
   within "$retry_limit" '' look "$dir/during-$move.json" || unknown "move $move: nobody can read what the daemon or Dispatch says"
   let_go
   within "$settle_limit" "move $move: the agents that were in a turn started again" moved_now || [ -e "$dir/after-$move.json" ] ||

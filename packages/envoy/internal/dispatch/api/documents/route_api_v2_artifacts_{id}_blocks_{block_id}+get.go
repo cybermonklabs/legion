@@ -26,7 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: &routing.IDRoute{
 			Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound,
 		},
-		Refusals:    core.DocumentRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, documentkit.BlockMissingRefusal, core.ArtifactNotDocumentRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, documentkit.BlockMissingRefusal, core.ArtifactNotDocumentRefusal),
 	}
 })
