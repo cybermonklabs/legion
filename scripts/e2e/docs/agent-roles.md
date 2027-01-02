@@ -7,6 +7,8 @@ Call it as `scripts/e2e/agent-roles.sh --program NAME [--case CASE] [--run-dir D
 `NAME` is `claude`, `codex`, `omp` or the name of another ACP program.
 `scripts/e2e/agent-roles.sh --help` lists the cases and the settings.
 Without `--case`, `claude`, `codex` and `omp` run each case but `fourth-program`, and another program runs that one.
+`--case role-mail` also takes `--run RUN`, and each run has its line in `scripts/e2e/agent-roles.runs`.
+There, a line that begins with `go` needs Go and no copy of the system.
 
 ## What it reads
 
@@ -62,10 +64,24 @@ When a command gets another name, change it there.
 |`model-errors`|The model answers 529 until the last try, three times: plainly, with the daemon down for one try, and with a new pod between two tries. Then it answers 429, and then 401|The gateway has an answer 529 to the same agent for each try, each try names that status as its reason, the number of tries is the same in the three runs, the architect is told once each time with the error (a second message that names neither the error nor the agent is not seen), and both refusals have their reason in the daemon's record: 429 from the provider, and the failed authentication from the adapter|
 |`model-and-cost`|It has the implementer end a few turns|The daemon has each completed turn of the implementer's conversation, with the model of the configuration and a cost, and the gateway has a request with that model in the time of the turn|
 |`missing-capability`|It takes one entry after another out of the program's configuration file|The program does not start, and the error names the entry. Without `session/load`, the architect does not start|
+|`role-mail`|`moved`: it gives the implementer a new conversation, while another session claims its role each second without force. The other runs are those of the test `TestRoleMail`|The implementer's newest session has the role at the end. The other session never got it, and at least one of its claims came after the old `envoy-agent` ended and before the new session had the role. Each test ran to its end and passed|
 |`fourth-program`|It asks the daemon about the program with its one new file and without it, and a person watches the agent, writes to it and stops a turn|The daemon takes the program with the file and refuses it without, its configuration names a file with the same content, no file of ours names the program, the report counts, and the live view shows, writes and stops|
 
 A turn that fails its authentication is refused by the ACP adapter and not by the provider, so the status 401 stands for a refusal of the adapter.
 The judge reads the code and the words of the error to see that it was so.
+
+The runs of `role-mail` other than `moved` have the real `envoy-agent`, listener and NATS server, and a stand-in for the launcher (`packages/envoy/internal/beside/rolemail_test.go`).
+They need no staging, no program and no settings, only Go:
+
+|Run|What happens|What must hold|
+|---|---|---|
+|`replaced`|Session B replaces A, and its claim of the role is held back until session C has replaced B and has the role. Another session claims the role each second|The late claim is refused, and C has the role at the end|
+|`deferred`|Three messages of the role are open, and the launcher refuses the first for now|The agent sees the first before the third|
+|`refused`|The launcher refuses a message for good, and `envoy-agent` is killed before Envoy has the refusal|After the restart, the sender hears of the refusal|
+|`window`|16 messages are open, the launcher takes the first and refuses the others for now, and a 17th comes|The agent sees the second before the 17th|
+|`later`|The launcher has three messages, the turn fails after it saved the first, and then it refuses the second for now|The agent sees the second before the third|
+
+`TestRoleMailSeesItsFaults` plants two faults, and the same judgement must name each: the old session ends before the new one has its answer, and no message waits for an earlier one.
 
 `whole-issue` stops after its first look when the daemon refuses a role, when the image lacks a command, or when the project does not run each role on the program.
 The project must then be configured before the case can show more.
