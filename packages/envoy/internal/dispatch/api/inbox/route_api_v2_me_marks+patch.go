@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that has one, as the row's resolved_priority says), urgency (low, med, high, blocking, none), project (a " +
 			"key, none), issue or artifact}, each " +
 			"absent list meaning every value - with set read_through, marking read the unread threads it narrows " +
-			"to whose newest reply is at or before read_through, an agent reply marked read by id; dismissed_through, " +
+			"to whose newest reply is at or before read_through, an agent thread with no move of its agent's read_through; dismissed_through, " +
 			"taking out of the Inbox the threads it narrows to whose newest reply is at or before it; or {dismissed: " +
 			"false, dismissed_through?}, putting back the dismissed threads it narrows to, dismissed at or before " +
 			"dismissed_through where it is given. Each time is RFC3339 and no more than a minute ahead of the server. " +

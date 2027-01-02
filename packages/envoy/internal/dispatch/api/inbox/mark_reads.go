@@ -110,8 +110,8 @@ var pagedMarksOf = map[string]pagedMarks{
 		seen: seenWhere(func(_, viewer string) string { return access.ProjectClause("project_key", viewer) }),
 	},
 	"message": {
-		id: "r.comment_id", idType: "uuid", columns: "dismissed_at",
-		from:   `from user_agent_comment_thread_dismissed r where r.login = $1`,
+		id: "r.thread_id", idType: "uuid", columns: "dismissed_at",
+		from:   `from user_threads r where r.login = $1 and r.agent_session_id is not null and r.dismissed_at is not null`,
 		listed: func(viewer string) string { return `from ` + inboxsql.AgentDismissals(viewer) + ` r where true` },
 		seen: func(id, listed, viewer string) string {
 			return `marked as materialized (

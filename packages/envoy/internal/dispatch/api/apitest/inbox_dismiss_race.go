@@ -19,7 +19,7 @@ func AgentThreadDismissal(t *testing.T, database *store.Store, login, rootID str
 	t.Helper()
 	var at *time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
-		select max(dismissed_at) from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2
+		select max(dismissed_at) from user_threads where login = $1 and thread_id = $2 and agent_session_id is not null
 	`, login, rootID).Scan(&at); err != nil {
 		t.Fatalf("read %s's dismissal of the agent thread %s: %v", login, rootID, err)
 	}

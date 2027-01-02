@@ -265,7 +265,7 @@ var RowSecurityClasses = RowSecurityList{
 	"user_agent_read":                {Class: RowSecurityOwned, Unfound: ownSessionMark, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true, Leaving: "20270102064920_agent_marks_leave_the_key_fill"},
 	"user_agent_reply_read":          {Class: RowSecurityOwned, Unfound: ownSessionMark, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true},
 	"user_agent_state":               {Class: RowSecurityOwned, Unfound: ownSessionMark, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true, Leaving: "20270102064920_agent_marks_leave_the_key_fill"},
-	"user_agent_thread_dismissed":    {Class: RowSecurityOwned, Parents: from{messageOf("message_id")}, Unkeyed: true, MeetsInOneRow: "the statement takes one person's threads, and a message gives its keys to one row of each person"},
+	"user_agent_thread_dismissed":    {Class: RowSecurityOwned, Parents: from{messageOf("message_id")}, Unkeyed: true, MeetsInOneRow: "the statement takes one person's threads, and a message gives its keys to one row of each person", Leaving: dismissedConversationsLeave},
 	"user_agents":                    {Class: RowSecurityOwned, Owner: "'person:' || t.login", Surface: "content", Activated: true},
 	"user_ask_snooze":                {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true, Leaving: "20270102061503_ask_snoozes_leave_the_key_fill"},
 	"user_document_reads":            {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.login`, Writer: true, Unkeyed: true},

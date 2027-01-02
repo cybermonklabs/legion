@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -257,16 +256,10 @@ func TestARestoreThatWaitsBehindAnotherWriteKeepsANewerDismissal(t *testing.T) {
 			through := testserver.DatabaseNow(t, database.Pool)
 			newer := through.Add(time.Minute)
 			response := pressBehindAnotherWrite(t, seed, aheadAtTheIssue(t, seed), func(held pgx.Tx) {
-				for _, dismissal := range []string{
-					`update user_threads set dismissed_at = $1 where login = 'alice' and thread_id = $2`,
-					`update user_agent_comment_thread_dismissed set dismissed_at = $1 where login = 'alice' and comment_id = $2`,
-				} {
-					thread := seed.First
-					if strings.Contains(dismissal, "agent") {
-						thread = seed.Agent
-					}
-					if _, err := held.Exec(context.Background(), dismissal, newer, thread); err != nil {
-						t.Fatalf("dismiss the thread %s again: %v", thread, err)
+				for _, thread := range []string{seed.First, seed.Agent} {
+					if changed, err := held.Exec(context.Background(), `update user_threads set dismissed_at = $1 where login = 'alice' and thread_id = $2`,
+						newer, thread); err != nil || changed.RowsAffected() != 1 {
+						t.Fatalf("dismiss the thread %s again: %v %v", thread, changed, err)
 					}
 				}
 			}, func() *httptest.ResponseRecorder {
@@ -298,7 +291,7 @@ func TestARestoreOnlyTriesTheDismissalThatAReplyTakesAway(t *testing.T) {
 	replying := holdSessionReply(t, database, seed.AgentReply)
 	restored := apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/dismiss",
 		map[string]any{"threads": []string{row}, "restore": true}, "alice")
-	apitest.AwaitInboxRowAttempt(t, seed.Trace, apiinbox.InboxDismissLockAgentThreadsForTest)
+	apitest.AwaitInboxRowAttempt(t, seed.Trace, apiinbox.InboxDismissLockAgentRootsForTest)
 	replying.Commit(t)
 	if response := apitest.AwaitResponse(t, restored); response.Code != http.StatusOK || apitest.DismissedBy(t, response) != 0 {
 		t.Errorf("the restore answered %d %s, want 200 with no thread: the reply had put the thread back", response.Code, response.Body.String())
@@ -363,7 +356,7 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 		apitest.AgentThreadDismissal(t, database, "alice", seed.Agent))
 }
 
-func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *testing.T) {
+func TestAPersonsOwnAgentReplyAndADismissOfItsRootRunOneAfterTheOther(t *testing.T) {
 	t.Parallel()
 	t.Run("the dismiss holds the root first", func(t *testing.T) {
 		seed := testserver.SeedHeldInboxRead(t)
@@ -423,6 +416,70 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 			t.Errorf("after Dismiss committed last, the mark is %v, want it later than the reply's time %s", mark, written.CreatedAt)
 		}
 	})
+}
+
+// TestMarksOfBothBuildsTakeTheirLocksInOneOrder: a write of a conversation takes the person's lock alone and then the first post,
+// so it meets no write of the release before, which takes the person's lock shared and then a dismissal, in the other order.
+func TestMarksOfBothBuildsTakeTheirLocksInOneOrder(t *testing.T) {
+	t.Parallel()
+	t.Run("a restore of the release before runs", func(t *testing.T) {
+		t.Parallel()
+		seed := testserver.SeedHeldInboxRead(t)
+		row := apiinbox.InboxDismissAgentPrefixForTest + seed.Agent
+		if dismissed := testserver.DismissRows(t, seed.Handler, seed.Database, "alice", row); dismissed != 1 {
+			t.Fatalf("dismissed = %d, want the agent thread", dismissed)
+		}
+		older := apitest.BeginGateHold(t, seed.Database, "a restore of the release before")
+		exec := func(statement string, args ...any) {
+			t.Helper()
+			if _, err := older.Tx.Exec(t.Context(), statement, args...); err != nil {
+				t.Fatalf("restore as the release before does: %v", err)
+			}
+		}
+		exec(`select pg_advisory_xact_lock_shared($1::int4, hashtext($2))`, core.PersonMarksLockNamespaceForTest, "alice")
+		exec(`select 1 from user_agent_comment_thread_dismissed
+			where login = $1 and comment_id = any($2::uuid[])
+			order by comment_id
+			for no key update`, "alice", []string{seed.Agent})
+		restored := apitest.ServeRequest(t, seed.Handler, http.MethodPost, "/api/v1/me/inbox/dismiss",
+			map[string]any{"threads": []string{row}, "restore": true}, "alice")
+		apitest.AwaitMarkTurnPlaces(t, seed.Database, nil, 1, 0, restored)
+		exec(`delete from user_agent_comment_thread_dismissed
+			where login = $1 and comment_id = any($3::uuid[])
+			  and dismissed_at <= coalesce($2::text::timestamptz, 'infinity')
+			returning comment_id::text, false`, "alice", nil, []string{seed.Agent})
+		older.Commit(t)
+		if response := apitest.AwaitResponse(t, restored); response.Code != http.StatusOK || apitest.DismissedBy(t, response) != 0 {
+			t.Errorf("the restore answered %d %s, want 200 with no thread: the one before it had put the thread back", response.Code, response.Body.String())
+		}
+		requireSameConversations(t, seed.Database)
+	})
+	t.Run("a dismissal waits for the first post", func(t *testing.T) {
+		t.Parallel()
+		seed := testserver.SeedHeldInboxRead(t)
+		body := testserver.DismissBodyV2(t, seed.Database, "alice", apitest.MessageV2(seed.Agent))
+		post := apitest.HoldGateRow(t, seed.Database, "the first post", `select 1 from comments where id = $1 for update`, seed.Agent)
+		dismiss := make(chan *httptest.ResponseRecorder, 1)
+		go func() { dismiss <- apitest.PatchMarksV2(t, seed.Handler, "alice", body) }()
+		apitest.AwaitInboxRowAttempt(t, seed.Trace, apiinbox.InboxDismissLockAgentRootsForTest)
+		reply := apitest.StartOwnAgentReply(t, seed.Handler, seed.AgentReply)
+		apitest.AwaitMarkTurnPlaces(t, seed.Database, post.Tx, 0, 2, dismiss, reply)
+		post.Release()
+		response := testwait.Receive(t, "Dismiss to answer", dismiss)
+		apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
+		if changed := apitest.MarksUpdatedV2(t, response); changed != 1 {
+			t.Errorf("Dismiss changed %d threads, want the Agent thread", changed)
+		}
+		apitest.RequireOwnWriteStatus(t, testwait.Receive(t, "the own reply to answer", reply), http.StatusCreated)
+		requireSameConversations(t, seed.Database)
+	})
+}
+
+func requireSameConversations(t *testing.T, database *store.Store) {
+	t.Helper()
+	if apart := storetest.ConversationsApart(t, database); len(apart) != 0 {
+		t.Errorf("the older tables differ from user_threads for %q", apart)
+	}
 }
 
 func TestDismissLeavesAnAgentThreadWhoseOlderReplyCommitsAtItsRoot(t *testing.T) {

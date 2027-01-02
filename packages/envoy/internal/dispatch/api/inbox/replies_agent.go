@@ -19,7 +19,7 @@ var myAgentRootIsDirect = `
 		exists (
 			select 1 from (
 				select c.id, c.direct_session_id, c.reply_to, c.author, c.body
-				from comments c where c.id = d.comment_id
+				from comments c where c.id = d.thread_id
 				offset 0
 			) root
 			where ` + inboxsql.MyAgentRootFilter("root") + `
@@ -29,7 +29,7 @@ var myAgentRootIsDirect = `
 func myAgentDismissedRootsHead(viewer string) string {
 	return inboxsql.MyAgentMarks + `
 	roots as (
-		select d.comment_id as root_id, d.dismissed_at
+		select d.thread_id as root_id, d.dismissed_at, d.read_through, d.dismissed_at as dismissal
 		from ` + inboxsql.AgentDismissals(viewer) + ` d
 		where ` + myAgentRootIsDirect
 }
@@ -41,9 +41,9 @@ func myAgentDismissedRoots(viewer string) string {
 
 var (
 	myAgentDismissedCursor = `
-		  and (d.dismissed_at, d.comment_id) < ($5::text::timestamptz, $6::uuid)`
+		  and (d.dismissed_at, d.thread_id) < ($5::text::timestamptz, $6::uuid)`
 	myAgentDismissedPageCut = `
-		order by d.dismissed_at desc, d.comment_id desc
+		order by d.dismissed_at desc, d.thread_id desc
 		limit $4
 	)`
 	myAgentDismissedPage = myAgentDismissedRootsHead(inboxsql.EveryRow) + myAgentDismissedPageCut
@@ -79,7 +79,7 @@ func myAgentRootListed(root, viewerParam string) string {
 func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward bool, viewerParam string) string {
 	if state == myRepliesStateDismissed {
 		head := myAgentDismissedRootsHead(viewerParam) + `
-		  and ` + myAgentRootListed("d.comment_id", viewerParam)
+		  and ` + myAgentRootListed("d.thread_id", viewerParam)
 		if forward {
 			return myAgentDismissedForward(head, from, viewerParam)
 		}
