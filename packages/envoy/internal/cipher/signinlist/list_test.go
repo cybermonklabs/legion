@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -193,13 +195,13 @@ func TestTheListIsCountedAndLoggedOnceForEachChange(t *testing.T) {
 	}
 	rounds(2)
 	lines(map[string]int{"is read again": 1, CountsMessage: 3, brokenMessage: 0, "level=ERROR": 5})
-	requireSeries(t, registry, "after a restore", map[string]string{"unknown_ends_total": "2", "breaks_total": "1"})
+	requireSeries(t, registry, "after a restore", map[string]string{"unknown_ends_total": "2", "breaks_total": "2"})
 
 	service.End("token", "token-4")
 	service.Forget(service.Position().Number)
 	rounds(2)
 	lines(map[string]int{brokenMessage: 1, CountsMessage: 4})
-	requireSeries(t, registry, "after a gap", map[string]string{"unknown_ends_total": "2", "breaks_total": "2"})
+	requireSeries(t, registry, "after a gap", map[string]string{"unknown_ends_total": "2", "breaks_total": "3"})
 }
 
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -235,6 +237,127 @@ func TestADoubtIsStoredAndToldAlsoWhereNoCutCanBegin(t *testing.T) {
 			}
 			if got := strings.Count(logged.String(), doubtedMessage); got != 1 {
 				t.Errorf("the log tells of the doubt %d times, want once:\n%s", got, logged.String())
+			}
+		})
+	}
+}
+
+func TestTheServiceCannotHaveTheListWaitLongerThanTheCutAllows(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ wait, took, want time.Duration }{
+		"an answer at once":       {0, 0, time.Second},
+		"an answer that waited":   {0, 3 * time.Second, 0},
+		"a wait of the service":   {3 * time.Second, 0, 3 * time.Second},
+		"a wait that is too long": {time.Hour, 0, 5 * time.Second},
+	} {
+		if got := max(pause(row.wait, row.took), 0); got != row.want {
+			t.Errorf("after %s the next request waits %s, want %s", name, got, row.want)
+		}
+	}
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestADoubtThatTheStoreFindsIsToldAgainAfterTheCommand(t *testing.T) {
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	service := signinendstest.New("h1")
+	list, registry := openList(t, service)
+	away := errors.New("the service is away")
+	service.Fail(away)
+	round := func(want error) {
+		t.Helper()
+		_, err := list.read(t.Context())
+		list.log(err)
+		if !errors.Is(err, want) {
+			t.Fatalf("the read ended with %v, want %v", err, want)
+		}
+	}
+	for times := 1; times <= 2; times++ {
+		start, _, err := list.store.Start(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []string{"A", "B"} {
+			at := signinends.Position{History: "h1", Number: 2, EntryID: entry}
+			if err := list.store.Apply(t.Context(), signinends.Reply{Step: signinends.Seen, Start: start, Position: at}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		service.Fail(nil)
+		round(signinends.ErrBroken)
+		round(signinends.ErrBroken)
+		if got := strings.Count(logged.String(), doubtedMessage); got != times {
+			t.Errorf("after doubt %d the log tells of one %d times:\n%s", times, got, logged.String())
+		}
+		requireSeries(t, registry, "after the doubt", map[string]string{"unknown_ends_total": "0", "breaks_total": strconv.Itoa(times)})
+		service.Fail(away)
+		if _, err := list.store.ClearDoubt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		round(away)
+	}
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestARecoveryThatIsVoidAgainAndAgainIsToldOnce(t *testing.T) {
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	list, _ := openList(t, signinendstest.New("h1"))
+	void := func(times, want int) {
+		t.Helper()
+		for range times {
+			list.log(ErrSuperseded)
+		}
+		if got := strings.Count(logged.String(), voidedMessage); got != want {
+			t.Errorf("the log tells %d times of void recoveries, want %d:\n%s", got, want, logged.String())
+		}
+	}
+	void(5, 0)
+	list.recovering = true
+	void(2, 0)
+	void(5, 1)
+	list.log(nil)
+	void(2, 1)
+	void(1, 2)
+}
+
+func TestAPositionThatAnotherCopyStoresDuringARecoveryDoesNotVoidIt(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		entry string
+		want  error
+	}{"an entry that the read finds": {"h1-6", nil}, "an entry that it does not find": {"other", ErrSuperseded}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service := signinendstest.New("h1")
+			list, _ := openList(t, service)
+			other, _, err := list.store.Start(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := list.store.Apply(t.Context(), signinends.Reply{Step: signinends.Seen, Start: other, Position: service.Position()}); err != nil {
+				t.Fatal(err)
+			}
+			for number := range 5 {
+				service.End("token", "token-"+strconv.Itoa(number+1))
+			}
+			list.reader.Client = overtaken{service, func() {
+				service.End("token", "token-6")
+				if err := list.store.Apply(t.Context(), signinends.Reply{
+					Step: signinends.Seen, Start: other, Position: signinends.Position{History: "h1", Number: 6, EntryID: row.entry},
+				}); err != nil {
+					t.Error(err)
+				}
+			}}
+			if _, err := list.read(t.Context()); !errors.Is(err, row.want) {
+				t.Errorf("the read ended with %v, want %v", err, row.want)
+			}
+			got, _, err := list.store.Start(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if applied := got.Position == service.Position() && len(got.Seen) == 0; applied != (row.want == nil) {
+				t.Errorf("the list is applied up to %v, with %v signed beyond", got.Position, got.Seen)
 			}
 		})
 	}

@@ -30,6 +30,8 @@ const (
 	doubtedMessage     = "broker: the sign-in service's list of ends has gone back, contradicts itself or has begun another history, so no session gets in until somebody has looked at the service and runs envoy-broker " + ClearDoubtCommand
 )
 
+const voidedMessage = "broker: other brokers have applied the sign-in service's list of ends each time while this one read it whole, so this one has not ended the stop of the list"
+
 // CountsMessage is what the log says each time the list begins to count.
 const CountsMessage = "broker: the sign-in service has confirmed its list of ends, so sessions get in by it"
 
@@ -63,6 +65,8 @@ type List struct {
 	unknown int
 	broken  string
 	failed  bool
+
+	recovering bool
 }
 
 // Open opens the list with a pool of its own for the sign-ins, and asks neither the database nor the service
@@ -107,11 +111,14 @@ func (l *List) Run(ctx context.Context, begun func(context.Context) error) {
 			return
 		}
 		l.log(err)
-		if l.clock.Sleep(ctx, max(wait, readEvery-l.clock.Now().Sub(began))) != nil {
+		if l.clock.Sleep(ctx, pause(wait, l.clock.Now().Sub(began))) != nil {
 			return
 		}
 	}
 }
+
+// pause is the time until the next request, where the service asks for wait and the last one took took.
+func pause(wait, took time.Duration) time.Duration { return max(wait, readEvery-took) }
 
 func (l *List) read(ctx context.Context) (time.Duration, error) {
 	start, err := l.start(ctx)

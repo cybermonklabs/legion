@@ -515,6 +515,26 @@ func TestTwoEntriesOfOneNumberAreAStopUntilTheCommand(t *testing.T) {
 	}
 }
 
+func TestTwoHistoriesBeforeTheFirstPositionAreAStop(t *testing.T) {
+	t.Parallel()
+	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h2")
+	start, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	for _, at := range []signinends.Position{{History: "h1", Number: 5, EntryID: "h1-5"}, {History: "h2", Number: 3, EntryID: "h2-3"}} {
+		require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Seen, Start: start, Position: at}))
+	}
+	stopped, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	require.True(t, stopped.Doubted)
+	at := signinends.Position{History: "h2", Number: 3, EntryID: "h2-3"}
+	require.ErrorIs(t, s.Apply(t.Context(), signinends.Reply{
+		Step: signinends.CaughtUp, Start: start, Position: at, Signed: []byte("signed"), Seen: []signinends.Position{at},
+	}), signinlist.ErrSuperseded)
+	_, err = s.ClearDoubt(t.Context())
+	require.NoError(t, err)
+	following(t, s, service)
+}
+
 func TestAnotherEntryAtTheAppliedNumberIsAStopBeforeAnybodyStoresTheDoubt(t *testing.T) {
 	t.Parallel()
 	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
