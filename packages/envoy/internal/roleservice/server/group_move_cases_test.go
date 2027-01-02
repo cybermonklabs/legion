@@ -69,8 +69,10 @@ type agent struct {
 	role  string
 	epoch uint64
 	heard *nats.Subscription
+	stops []stopOfARole
 
 	mu    sync.Mutex
+	back  time.Time
 	kept  []relayed
 	waits bool
 	owed  []*nats.Msg
@@ -90,12 +92,37 @@ func (p *programs) newAgentAs(t *testing.T, sessionID, account, registrar string
 	return a
 }
 
+type stopOfARole struct{ from, until time.Time }
+
+func (a *agent) stopsServing(from time.Time) {
+	if n := len(a.stops); n == 0 || !a.stops[n-1].until.IsZero() {
+		a.stops = append(a.stops, stopOfARole{from: from})
+	}
+}
+
+func (a *agent) servesAgain() {
+	if n := len(a.stops); n > 0 && a.stops[n-1].until.IsZero() {
+		a.stops[n-1].until = time.Now()
+	}
+}
+
+func (a *agent) metAStop(sent, stored time.Time) bool {
+	return slices.ContainsFunc(a.stops, func(s stopOfARole) bool {
+		return !stored.Before(s.from) && (s.until.IsZero() || !sent.After(s.until))
+	})
+}
+
 func (a *agent) listens(t *testing.T) {
 	t.Helper()
+	a.conn.SetReconnectHandler(func(*nats.Conn) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.back = time.Now()
+	})
 	var err error
 	a.heard, err = a.conn.Subscribe(bus.DeliverSubject(a.identity), func(message *nats.Msg) {
 		if message.Header.Get(bus.ConnectionProbeHeader) == "" {
-			frame := relayed{sequence: message.Header.Get(bus.RelayHeaderStreamSeq), reconnects: a.conn.Stats().Reconnects}
+			frame := relayed{sequence: message.Header.Get(bus.RelayHeaderStreamSeq), storedAt: message.Header.Get(bus.RelayHeaderStoredAt)}
 			if err := json.Unmarshal(message.Data, &frame.item); err != nil {
 				t.Errorf("%s was sent %s: %v", a.identity, message.Data, err)
 			}
@@ -112,6 +139,7 @@ func (a *agent) listens(t *testing.T) {
 func (a *agent) keeps(frame relayed, message *nats.Msg) (answersLater bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	frame.back = a.back
 	a.kept = append(a.kept, frame)
 	if a.waits {
 		a.owed = append(a.owed, message)
@@ -487,8 +515,8 @@ func (a *agent) heardSoFar() string {
 
 func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening) reading {
 	t.Helper()
-	places, newest, over := map[string]arrival{}, map[string]int{}, map[string]uint64{}
-	cutOff := map[string]bool{}
+	places, newest := map[string]arrival{}, map[string]int{}
+	connected, cutOff := map[string]time.Time{}, map[string]time.Time{}
 	var read reading
 	for at, frame := range a.mail() {
 		words := frame.item.PayloadSummary
@@ -518,20 +546,27 @@ func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening) re
 		n, err := strconv.Atoi(number)
 		require.NoError(t, err)
 		if n < newest[sender] {
-			late := fmt.Sprintf("%q after %d", words, newest[sender])
-			if cutOff[words] {
+			stored, err := time.Parse(time.RFC3339Nano, frame.storedAt)
+			require.NoError(t, err)
+			sent, later := time.UnixMilli(frame.item.IssuedAt), false
+			for over := n + 1; over <= newest[sender]; over++ {
+				place, got := places[fmt.Sprintf("%s: %d", sender, over)]
+				later = later || got && place.sequence < sequence
+			}
+			late := fmt.Sprintf("%q on %d after %d, stored at %s", words, sequence, newest[sender], stored.Format("05.000"))
+			if back, was := cutOff[words]; was && !later && stored.Before(back) && !a.metAStop(sent, stored) {
 				read.CutOff = append(read.CutOff, late)
 			} else {
 				read.Late = append(read.Late, late)
 			}
 			continue
 		}
-		if frame.reconnects > over[sender] {
+		if frame.back.After(connected[sender]) {
 			for missed := newest[sender] + 1; missed < n; missed++ {
-				cutOff[fmt.Sprintf("%s: %d", sender, missed)] = true
+				cutOff[fmt.Sprintf("%s: %d", sender, missed)] = frame.back
 			}
 		}
-		newest[sender], over[sender] = n, frame.reconnects
+		newest[sender], connected[sender] = n, frame.back
 	}
 	for _, words := range slices.Sorted(maps.Keys(want)) {
 		if _, got := places[words]; !got {

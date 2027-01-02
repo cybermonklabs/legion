@@ -354,6 +354,13 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 	for {
 		d := m.Decide(ctx, time.Now)
 		moving := m.State.Own.Side == roles.GroupMoving
+		if moving {
+			b.here.stopsServing(m.State.StopAt)
+			b.there.stopsServing(m.State.StopAt)
+		} else if m.State.Own.Side != "" {
+			b.here.servesAgain()
+			b.there.servesAgain()
+		}
 		if !moving && !stoppedAt.IsZero() {
 			t.Logf("the stop on the way to the %s lasted %s", m.State.Goal, time.Since(stoppedAt).Round(time.Millisecond))
 			stoppedAt = time.Time{}

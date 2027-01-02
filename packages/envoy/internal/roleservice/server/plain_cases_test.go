@@ -483,9 +483,10 @@ func (s sender) ask(t *testing.T, question *nats.Msg) (*nats.Msg, error) {
 }
 
 type relayed struct {
-	sequence   string
-	item       contracts.Envelope
-	reconnects uint64
+	sequence string
+	item     contracts.Envelope
+	storedAt string
+	back     time.Time
 }
 
 type session struct {
