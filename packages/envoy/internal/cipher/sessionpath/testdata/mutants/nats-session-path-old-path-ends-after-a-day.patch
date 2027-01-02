@@ -1,0 +1,14 @@
+# nats-session-path-old-path-ends-after-a-day: a session whose noted use is a day old keeps the old path from ending no more, and one that stopped 23 hours ago is left behind.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheOldPathDoesNotEndWhileASessionIsOnIt
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -37,7 +37,7 @@
+ 	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '792 hours')`
+ 	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '792 hours')`
+ 	renewedAfter     = `interval '1 hour'`
+-	holdsTheEnd      = `interval '25 hours'`
++	holdsTheEnd      = `interval '24 hours'`
+ )
+ 
+ const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,

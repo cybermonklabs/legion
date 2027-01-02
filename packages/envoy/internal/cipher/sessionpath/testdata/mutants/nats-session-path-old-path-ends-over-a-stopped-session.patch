@@ -1,0 +1,16 @@
+# nats-session-path-old-path-ends-over-a-stopped-session: only a session that signed in within the last minute keeps the old path from ending, so an agent that was stopped today is left behind.
+# package: ./cmd/cipherd/
+# must fail: TestTheOldPathEndsOnceNobodyIsLeftOnIt
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheOldPathDoesNotEndWhileASessionIsOnIt
+--- a/packages/envoy/internal/cipher/sessionpath/old_path.go
++++ b/packages/envoy/internal/cipher/sessionpath/old_path.go
+@@ -139,7 +139,7 @@
+ 			select p.session, coalesce(p.holder, '') as holder, p.path, p.programs, p.actor, p.used_at,
+ 				exists (select from `+s.table("session_path_changes")+` c where c.session = p.session) as moved
+ 			from `+s.table("session_paths")+` p where p.path not in ('native', 'ended') and `+counts+`
+-		) p where p.path <> 'legacy' or p.moved or p.used_at > clock_timestamp() - `+holdsTheEnd+` order by p.session`)
++		) p where p.path <> 'legacy' or p.moved or p.used_at > clock_timestamp() - interval '1 minute' order by p.session`)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("sessionpath: read the sessions on the old path: %w", err)
+ 	}

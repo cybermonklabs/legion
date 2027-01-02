@@ -70,18 +70,23 @@ func (c clientOfBothSides) requireServed(t *testing.T, token, when string) {
 	}
 }
 
+func (s *pathStand) asksTheLogin(t *testing.T) listenertest.Options {
+	t.Helper()
+	account := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(account, []byte(accountToken(t, s.cluster, s.key, listenerAccount)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return listenertest.Options{PublicURL: true, Env: []string{
+		"ENVOY_AGENT_SECRETS_URL=http://" + s.brokers[0].Addr, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + account,
+	}}
+}
+
 func TestASessionWithoutAPathIsServedByOneSide(t *testing.T) {
 	t.Parallel()
 	seed, key := testnats.User(t)
 	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"), testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
 	s.start(t, []string{offersNative})
-	account := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(account, []byte(accountToken(t, s.cluster, s.key, listenerAccount)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	side := s.startOldSide(t, seed, listenertest.Options{PublicURL: true, Env: []string{
-		"ENVOY_AGENT_SECRETS_URL=http://" + s.brokers[0].Addr, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + account,
-	}})
+	side := s.startOldSide(t, seed, s.asksTheLogin(t))
 	moved := s.session(t, "ses_moved")
 	moved.requireAdmittedOn(t, "legacy")
 	s.move(t, moved.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})

@@ -139,6 +139,8 @@ func TestATokenRequestThatSaysWhatItsProgramRunsIsToldThePath(t *testing.T) {
 		{"too_old", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.ProgramTooOld}, nil,
 			map[string]any{"envoy_path": "native", "envoy_path_problem": "program_too_old"},
 			oauthwire.SessionPath{Path: "native", Problem: "program_too_old"}},
+		{"old_path_ended", sessionpath.Told{Problem: sessionpath.OldPathEnded}, nil,
+			map[string]any{"envoy_path_problem": "old_path_ended"}, oauthwire.SessionPath{Problem: "old_path_ended"}},
 		{"unfinished_restore", sessionpath.Told{Problem: sessionpath.TryAgain}, nil,
 			map[string]any{"envoy_path_problem": "try_again"}, oauthwire.SessionPath{Problem: "try_again"}},
 		{"unread_table", sessionpath.Told{}, errPathUnread,

@@ -619,6 +619,14 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		requireAnswer(t, "a registration of a program that knows the old path alone", status, body, http.StatusConflict, install)
 		return oneRefusal(refusal.PathTooOld)
 	})
+	rows.row(t, refusal.PathEnded, func(t *testing.T) map[refusal.Cause]int {
+		const sessionID = "ses_refused_ended"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
+			answer.StoredPath, answer.StoredPathPlace, answer.PathProblem = "ended", new(int64(0)), "old_path_ended"
+		})))
+		requireAnswer(t, "a registration of a session whose old path has ended", status, body, http.StatusConflict, "start a new session in its place")
+		return oneRefusal(refusal.PathEnded)
+	})
 	rows.row(t, refusal.PathElsewhere, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_elsewhere"
 		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {

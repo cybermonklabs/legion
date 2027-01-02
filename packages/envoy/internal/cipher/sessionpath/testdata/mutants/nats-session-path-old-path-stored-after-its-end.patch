@@ -1,0 +1,14 @@
+# nats-session-path-old-path-stored-after-its-end: a first path of a token from before the end of the old path is stored as legacy after it.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestSignInsAtOnceWithTheEndOfTheOldPathLeaveNobodyOnIt
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -510,7 +510,7 @@
+ func (s Store) insertPath() string {
+ 	return `insert into ` + s.table("session_paths") + ` as p (session, path, link, set_at, used_at, holder, programs, actor)
+ 		select $1::text, $2::text, $3::text, clock_timestamp(), clock_timestamp(), nullif($4::text, ''), $5::text[], $6::boolean
+-		where $2::text <> 'legacy' or not ` + s.oldPathHasEnded() + overARowThatCountsAsNone +
++		where true` + overARowThatCountsAsNone +
+ 		` or excluded.path = 'native' and ` + s.pathOfARow() + ` = 'ended'`
+ }
+ 

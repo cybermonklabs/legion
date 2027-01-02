@@ -208,6 +208,7 @@ func TestASetLetsInTheSessionsOfItsPathsAlone(t *testing.T) {
 		"told nothing":                 {oauthwire.SessionPath{}, sessionpath.Legacy},
 		"told native, but is too old":  {oauthwire.SessionPath{Path: "native", Problem: string(sessionpath.ProgramTooOld)}, sessionpath.Legacy},
 		"told only that it is too old": {oauthwire.SessionPath{Problem: string(sessionpath.ProgramTooOld)}, sessionpath.Legacy},
+		"told that its path has ended": {oauthwire.SessionPath{Problem: string(sessionpath.OldPathEnded)}, sessionpath.Legacy},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

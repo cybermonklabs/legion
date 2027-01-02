@@ -4,7 +4,7 @@
 # must fail: TestAKeptRefusalHidesNoChangeThatTheMoveMade
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -72,6 +72,9 @@
+@@ -69,6 +69,9 @@
  }
  
  func (s Store) change(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest) (verdict, error) {
@@ -14,15 +14,15 @@
  	made, err := s.madeBefore(ctx, tx, r)
  	if err != nil {
  		return verdict{}, err
-@@ -86,11 +89,6 @@
+@@ -95,11 +98,6 @@
  	if r.From == FromNone {
- 		changed, stored, err := s.storeWhereNone(ctx, tx, r.Session)
- 		return verdict{changed: changed, stores: stored}, err
--	}
+ 		return s.storeWhereNone(ctx, tx, r.Session)
+ 	}
 -	if r.From != FromAny {
 -		if code, err := s.refusedBefore(ctx, tx, r); code != "" || err != nil {
 -			return verdict{refused: &ChangeRefused{Code: code, Before: true}}, err
 -		}
- 	}
+-	}
  	savepoint, err := tx.Begin(ctx)
  	if err != nil {
+ 		return verdict{}, fmt.Errorf("sessionpath: begin the change: %w", err)

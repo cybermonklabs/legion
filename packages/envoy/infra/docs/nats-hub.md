@@ -1105,12 +1105,13 @@ the pod 64 MiB more.
 ### A session's mail path
 
 The auth service stores one mail path for each session: `legacy`, today's way, or `native`. A
-session gets its path at its first connection and keeps it, whatever the settings say later. Its
-program learns the path from its token answer, and the hub gives the connection the rights of the
-stored path. A session on `legacy` that has not connected for 33 days counts as new. Envoy forgets a
-session 30 days after its last heartbeat, and the noted use can be almost two days older than that: a
-use is noted again only once it is a day old, and it is also noted when a listener says that it serves
-the session (below).
+session gets its path at its first connection and keeps it, whatever the settings say later, until
+[the old path ends](#the-end-of-the-old-path). Its program learns the path from its token answer, and the hub gives the connection the rights of the
+stored path. A session on `legacy` that has not connected for 33 days counts as new. One that had gone
+back from `native` still gets `legacy` then, since only a move gives it `native` again. Envoy forgets a
+session 30 days after its last heartbeat, and the noted use can be up to an hour and 15 minutes older: a
+use is noted again only once the noted one is an hour old, and it is also noted when a listener says
+that it serves the session (below).
 
 A host whose mail comes over a listener's relay never signs in at the hub. So a listener says it when it
 is about to serve a session on the old path: `POST /v1/oauth/introspect` with the session's token,
@@ -1124,15 +1125,18 @@ path can be on both sides.
 | --- | --- | --- |
 | No path, and the hub would store `legacy` at a sign-in with this token | `legacy`, as a first sign-in stores it | `legacy`: it serves the session |
 | No path, and the hub would store `native` or refuse the token, for example because Dispatch holds its person | nothing | `none` and the problem `try_again`: it does not serve |
-| On `legacy` | the day of its last use | `legacy`: it serves |
+| On `legacy` | the time of its last use, where the noted one is an hour old | `legacy`: it serves |
 | On `native` | nothing | `native`: it does not serve |
+| Its old path has ended, and it has no new one ([The end of the old path](#the-end-of-the-old-path)) | nothing | `ended`, and the problem that its program is told: it does not serve |
 | A path that cannot be told, also during a restore | nothing | `unknown` and the problem `try_again` |
 
 The hub also refuses a token whose entry in `BROKER_EXCHANGE_INTROSPECTORS` leaves out `nats`. That
 alone does not count here: where the entry names the listener, the session gets `legacy` as in the
 first row, since the listener is the only one that serves it. For the same reason such a token is never
 told `native` for a session without a path, whatever the setting for new sessions says. If the entry
-names `nats` later, the session is on `legacy` at the hub too, until someone moves it.
+names `nats` later, the session is on `legacy` at the hub too, until someone moves it. Once the old path
+has ended, such a token is told `native` all the same, and the hub still refuses it, so its session has
+no mail.
 
 Only a caller with the name `listener` in `BROKER_API_ACCOUNTS` may say it. The name `token-reader` is
 for every other service that reads tokens back.
@@ -1146,7 +1150,7 @@ Four settings of the broker, all of them optional:
 
 | Setting | Values | Default |
 | --- | --- | --- |
-| `BROKER_NATS_SESSION_PROFILES` | `legacy`; `legacy,native`, with which the stack offers `native`; `restore`, while the paths are set again after a restore of their database | `legacy` |
+| `BROKER_NATS_SESSION_PROFILES` | `legacy`; `legacy,native`, with which the stack offers `native`; `native`, which also ends the old path for the whole stack ([below](#the-end-of-the-old-path)); `restore`, while the paths are set again after a restore of their database | `legacy` |
 | `BROKER_NATS_NATIVE_SESSIONS` | session ids parted by spaces, at most 256: `native` is offered to these alone | empty: to every session |
 | `BROKER_NATS_NEW_SESSION_PATH` | `legacy` or `native`: the path of a new session whose program can run it | `legacy` |
 | `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line stays while any session is on `native`, also after the offer has ended | empty |
@@ -1157,7 +1161,8 @@ Otherwise two copies tell one session different paths, and a copy at the hub tha
 A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` still stops the start.
 
 `native` can name only a session whose id is letters, digits, `-`, `_`, `=` and `/`. Any other session
-starts on `legacy` and stays there, whatever the settings say. A move of it to `native` is refused as
+starts on `legacy` and stays there, whatever the settings say, until the old path ends. Then it gets no
+path any more, and its program is told `old_path_ended`. A move of it to `native` is refused as
 `not_offered`, and the broker does not start where `BROKER_NATS_NATIVE_SESSIONS` names one.
 
 A session on `native` gets the rights of `natsgrant.NativeSession` under its own id and the context id of
@@ -1169,7 +1174,8 @@ others, so another cause in the same minute can hide this one. The session's own
 refused a session for its mail path`, names the label alone.
 
 The broker does not start with `native` offered and no install line, with new sessions on `native`
-that is not offered to every session, or with session ids named and no offer.
+that is not offered to every session, or with session ids named and no offer. Nor does it with
+`BROKER_NATS_SESSION_PROFILES=native` where new sessions do not all get `native`.
 
 **The requests.** The operator's entry of `BROKER_NATS_SERVICES` may send them, and so may the entry
 of the tool that moves sessions, `session-move/-/*=<account>`, except where the table says otherwise.
@@ -1184,6 +1190,8 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE`,
 | The same with `{"from": "any", "to": "<path>", "transfer": "<id>", "place": <number>}`, or without the last two | Sets the path whatever is stored. The operator's alone, and only with `restore` |
 | `GET /v1/nats/sessions/{session}/path` | The path, its `link`, what the program can run (`program_paths`, which holds both for an actor, a session that acts for others), whether the stack offers `native` to this session (`offered`), and each change |
 | `GET /v1/nats/sessions?changed_since=<time>` | Each session with a change since then, in pages |
+| `POST /v1/nats/sessions/{session}/end` with `{"reason": "<text>"}` | Ends a session on `legacy`, and logs the reason. The same request again gets the first end again. The operator's alone, and not with `restore` |
+| `PUT /v1/nats/old-path` with `{"ended": false}` | Takes the end of the old path back. The operator's alone, and not with `restore`. A copy with `BROKER_NATS_SESSION_PROFILES=native` refuses it as `setting_is_native` |
 
 The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
 left. Do not compare that time with another clock. Send the same request again until
@@ -1192,8 +1200,9 @@ server of the hub, and of a second set, has said that it holds no connection fro
 5 to 10 seconds after it. While a server gives no answer, it comes at `from_path_ends` and no later. So it
 does while there are servers [where the broker does not look](#two-sets-of-servers).
 
-Some refusals end a move: `no_path` and `other_path`, and, while the move has made no change yet,
-`program_too_old` and `not_offered`. The broker keeps them, so each later request of the session with
+Some refusals end a move: `no_path`, `other_path` and `old_path_ended`, the refusal of each move to
+`legacy` once the old path has ended, and, while the move has made no change yet, `program_too_old` and
+`not_offered`. The broker keeps them, so each later request of the session with
 that `transfer` gets the same `error` again, in both directions. A request whose change was made gets
 that change, as always. A new try takes a new `transfer`. After any other refusal, such as
 `change_open` or a 503, the same request can still succeed.
@@ -1220,6 +1229,74 @@ any more. The session's token stays good. Where the cut is on, a connection that
    new one when it signs in again.
 4. After `other_path`, or where no answer came, go back to step 1. The request without an answer may have
    been carried out, and then the path has a `link` that nobody was told.
+
+#### The end of the old path
+
+`BROKER_NATS_SESSION_PROFILES=native` ends `legacy` for the whole stack. The first copy that starts
+with it reads the stored paths and ends the old path, once and for every copy. From then on:
+
+- A session without a path gets `native`. One whose program is too old for it gets no mail: its token
+  answer names `native`, the problem `program_too_old` and the line of `BROKER_NATS_NATIVE_INSTALL`.
+- No move leads to `legacy` any more.
+- A session that had gone back from `native`, or whose id `native` cannot name, gets no path any more.
+  Its program is told `old_path_ended`. Start a new session in its place.
+
+**Set it only once all of this holds.** The auth service sees none of it but the setting for new sessions.
+
+- Every copy of the auth service, and every copy that gives out tokens, has run a release that knows the
+  word for 25 hours. An older one does not start with it. One that still runs goes on storing `legacy` for
+  new sessions after the end, and such a session has no mail at the newer copies. It also notes a
+  session's use only once a day, so before the 25 hours are over the end can pass over an agent at work.
+- 72 hours have passed since the last copy of the auth service, and the last listener, ended that stored
+  no path, or stored it in another database than the one in use now. A listener stores paths from Envoy
+  103.0.0 on. A new, empty login database starts the 72 hours anew, and one that moved with its data does
+  not. Each rise of `envoy_listener_serves_untold_total` starts them anew too: that listener served a
+  session, and its account had no right to say so. Read the metric right after the last listener with the
+  new release has started, and again before you set the value. A session of that time can have no stored
+  path, and then no start names it as left.
+- Every copy of the listener runs a release that refuses a session whose path has ended, with the reason
+  `path_ended`. An older one goes on serving a session that had gone back to the old path and was then
+  ended.
+- Every pod whose program beside the agent is `envoy-agent` runs a release whose `envoy-agent` knows the
+  reason `path_ended`. The one of this release does not yet: it only logs the reason and asks again, and
+  its agent does not hear that no message comes any more.
+- `BROKER_NATS_NEW_SESSION_PATH` is `native`. With another value the start is refused.
+- No move is open: each `envoy-admin session move` has brought its move to an end, and the alarm
+  `envoy_session_move_unfinished` is quiet.
+- Each entry in `BROKER_EXCHANGE_INTROSPECTORS` names `nats`. A session whose entry leaves it out has its
+  mail from a listener alone, and no mail once the old path has ended.
+
+Do not roll the auth service back below the first of these releases, or a listener below the one that
+knows `path_ended`, while the old path has ended.
+
+**The start is refused while a session is left on the old path.** The copies that run go on, and nothing
+has ended. The new copy logs one line for each such session, `session mail paths: a session is left on the
+old path`, with the person or service behind it, its last connection, what its program can run and what to
+do with it (`to_do`). Left is:
+
+- a session on `legacy` whose noted use is less than 25 hours old;
+- a session on `legacy` that was ever moved, however long ago it connected;
+- a session whose stored path this release does not know.
+
+The use of an agent at work is noted every hour, and 15 minutes later at most. So a session that counts
+as away has been away for more than 23 hours. Its stored path stays, and counts as `ended` once the old
+path has ended. When it comes back, it gets what a new session gets, and it hears that mail may be
+missing: what its topics brought before it came back does not reach it.
+
+For each session that is left, do one of these:
+
+- Move it: `envoy-admin session move`. Update its program first where the line says so.
+- End it, once its person agrees: `envoy-admin session end <session> --reason <text>`. Its topics and its
+  unread mail are gone. At its next connection it gets `native` where its program can run it and new
+  sessions get `native`. A session that had gone back, or whose id `native` cannot name, gets no path any
+  more. One whose id `native` cannot name can only be ended.
+- Start a release that knows its stored path, where this one does not. This release can neither move nor
+  end such a session.
+
+**To take the end back,** set `BROKER_NATS_SESSION_PROFILES=legacy,native` on every copy, then run
+`envoy-admin old-path resume`. Each session that the end had passed over is on `legacy` again. One that is
+on `native` by then stays there, and one that a person ended stays ended. A copy that starts with
+`native` ends the old path again.
 
 **One list of projects.** A session on `native` has one list at a time: the projects that its token
 sees, the kind of access to them, and the person or service behind the token. Mail is copied by that

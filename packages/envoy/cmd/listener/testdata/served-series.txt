@@ -392,6 +392,7 @@ envoy_registrations_refused_total{cause="not_ready"}
 envoy_registrations_refused_total{cause="not_requested"}
 envoy_registrations_refused_total{cause="other"}
 envoy_registrations_refused_total{cause="path_elsewhere"}
+envoy_registrations_refused_total{cause="path_ended"}
 envoy_registrations_refused_total{cause="path_too_old"}
 envoy_registrations_refused_total{cause="path_unknown"}
 envoy_registrations_refused_total{cause="port"}

@@ -24,11 +24,16 @@ import (
 const (
 	signInWait    = 30 * time.Second
 	longestAnswer = 1 << 20
+	sessions      = "/v1/nats/sessions/"
 )
 
 // NewSignIn is the sign-in service at base, which takes the token that reader gives. Each request
 // reads the token anew, since a move lasts longer than one.
 func NewSignIn(base string, reader natscred.TokenReader) (sessionmove.SignIn, error) {
+	return newSignIn(base, reader)
+}
+
+func newSignIn(base string, reader natscred.TokenReader) (*signIn, error) {
 	parsed, err := url.Parse(base)
 	if err != nil || !cipherclient.TrustedBrokerURL(base) || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, errors.New("the sign-in service's URL must be https, or http on a loopback host, with no credential and no query")
@@ -70,7 +75,7 @@ func isSide(word string) bool {
 }
 
 func isPath(word string) bool {
-	return isSide(word) || word == sessionmove.PathNone || word == sessionmove.PathUnknown
+	return isSide(word) || word == sessionmove.PathNone || word == sessionmove.PathEnded || word == sessionmove.PathUnknown
 }
 
 func (s *signIn) Read(ctx context.Context, sessionID string) (sessionmove.Path, error) {
@@ -81,7 +86,7 @@ func (s *signIn) Read(ctx context.Context, sessionID string) (sessionmove.Path, 
 		Offered  *bool            `json:"offered"`
 		Changes  []recordedChange `json:"changes"`
 	}
-	if err := s.ask(ctx, http.MethodGet, sessionID, nil, &answer); err != nil {
+	if err := s.ask(ctx, http.MethodGet, pathOf(sessionID), nil, &answer); err != nil {
 		return sessionmove.Path{}, err
 	}
 	if !isPath(answer.Path) || answer.Link != "" && !native.ValidLink(answer.Link) || answer.Offered == nil || answer.Changes == nil {
@@ -114,7 +119,7 @@ func (s *signIn) Change(ctx context.Context, sessionID string, request sessionmo
 		Change *changeAnswer `json:"change"`
 		Ended  *bool         `json:"from_path_ended"`
 	}
-	if err := s.ask(ctx, http.MethodPut, sessionID, map[string]string{
+	if err := s.ask(ctx, http.MethodPut, pathOf(sessionID), map[string]string{
 		"transfer": request.TransferID, "from": string(from), "to": string(request.To), "after": request.After,
 	}, &answer); err != nil {
 		return sessionmove.Answer{}, err
@@ -129,7 +134,9 @@ func (s *signIn) Change(ctx context.Context, sessionID string, request sessionmo
 	return sessionmove.Answer{Path: answer.Path, Change: change}, nil
 }
 
-func (s *signIn) ask(ctx context.Context, method, sessionID string, body map[string]string, answer any) error {
+func pathOf(sessionID string) string { return sessions + url.PathEscape(sessionID) + "/path" }
+
+func (s *signIn) ask(ctx context.Context, method, address string, body, answer any) error {
 	unanswered := func(err error) error { return &sessionmove.Unanswered{Err: err} }
 	token, err := s.token.Read()
 	if err != nil {
@@ -143,7 +150,7 @@ func (s *signIn) ask(ctx context.Context, method, sessionID string, body map[str
 		}
 		sent = bytes.NewReader(raw)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, s.base+"/v1/nats/sessions/"+url.PathEscape(sessionID)+"/path", sent)
+	request, err := http.NewRequestWithContext(ctx, method, s.base+address, sent)
 	if err != nil {
 		return unanswered(errors.New("the request could not be made"))
 	}

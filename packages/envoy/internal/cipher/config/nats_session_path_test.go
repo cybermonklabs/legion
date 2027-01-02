@@ -44,6 +44,8 @@ func TestTheSettingsOfTheSessionPaths(t *testing.T) {
 		"legacy": {map[string]string{NATSSessionProfilesVariable: "legacy", NATSNewSessionPathVariable: "legacy"}, NATSSessionPaths{Rules: sessionpath.Rules{NewSessions: sessionpath.Legacy}}},
 		"offered": {map[string]string{NATSSessionProfilesVariable: "legacy,native", NATSNewSessionPathVariable: "native", NATSNativeInstallVariable: " tool 1.2.3 or later "},
 			NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}, Install: "tool 1.2.3 or later"}},
+		"the-old-path-ends": {map[string]string{NATSSessionProfilesVariable: "native", NATSNewSessionPathVariable: "native", NATSNativeInstallVariable: "tool 1.2.3"},
+			NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}, Install: "tool 1.2.3", EndsOldPath: true}},
 		"offered-to-two": {map[string]string{NATSSessionProfilesVariable: "legacy,native", NATSNativeSessionsVariable: " ses_A  ses_b "},
 			NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered, OfferedTo: []string{"ses_A", "ses_b"}}}},
 		"restore":        {map[string]string{NATSSessionProfilesVariable: "restore"}, NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Restoring}}},
@@ -67,7 +69,6 @@ func TestTheSettingsOfTheSessionPaths(t *testing.T) {
 func TestTheSettingsOfTheSessionPathsRefuse(t *testing.T) {
 	t.Parallel()
 	for name, setting := range map[string]struct{ variable, value string }{
-		"native-alone":        {NATSSessionProfilesVariable, "native"},
 		"another-order":       {NATSSessionProfilesVariable, "native,legacy"},
 		"no-session-id":       {NATSNativeSessionsVariable, "ses_a ses.b"},
 		"no-id-of-native":     {NATSNativeSessionsVariable, "ses_a ses:b"},

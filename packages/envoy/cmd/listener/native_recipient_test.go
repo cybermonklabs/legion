@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -85,6 +86,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		movedAlone                          = "ses_agent_known_by_its_move"
 		stays, staysOn, staysRuns           = "ses_moved_registered", "ses_after_moved_registered", "ses_moved_registered_runs"
 		movesLate                           = "ses_moves_while_held"
+		ended, endedBack                    = "ses_agent_path_ended", "ses_agent_back_path_ended"
 	)
 	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	records := followMoves(t, relay.sessionConsumerRig)
@@ -100,14 +102,22 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	putLegionAgent(t, agents, legionAgentEntry(movedAgain, "INFRA-307", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(movedAlone, "INFRA-308", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(staysOn, "INFRA-309", "implementer"))
-	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, agent, returned, unreadableAgent, moved, back, movedAgain)
+	putLegionAgent(t, agents, legionAgentEntry(ended, "INFRA-310", "implementer"))
+	putLegionAgent(t, agents, legionAgentEntry(endedBack, "INFRA-311", "implementer"))
+	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, agent, returned, unreadableAgent, moved, back, movedAgain, ended, endedBack)
 	records.put(t, moved, moveEnded(native.SideNative, false))
 	for _, sessionID := range []string{movedAlone, stays, staysRuns} {
 		records.put(t, sessionID, moveEnded(native.SideNative, false))
 	}
 	records.put(t, back, moveEnded(native.SideLegacy, true))
 	records.put(t, movedAgain, moveEnded(native.SideLegacy, true))
+	records.put(t, endedBack, moveEnded(native.SideLegacy, true))
 	records.look(t)
+	for _, sessionID := range []string{ended, endedBack} {
+		if side := records.delivery.askSide(testwait.Context(t), sessionID, &sessionpath.Told{Path: "ended"}).Side; side != sessionpath.NotOld {
+			t.Fatalf("the side of %s, whose path has ended, is %d", sessionID, side)
+		}
+	}
 	records.put(t, movedAgain, moveEnded(native.SideNative, false))
 	for sessionID, marks := range map[string]bool{marked: true, markedRuns: true, stays: false, staysRuns: false, movesLate: false} {
 		entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"INFRA"}, AdmissionToken: sessionID, Delivery: session.DeliveryConsumer, Epoch: "e"}
@@ -185,6 +195,8 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		{returned, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
 		{moved, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{back, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
+		{ended, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
+		{endedBack, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
 		{movedAgain, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{unreadable, "", "", http.StatusServiceUnavailable, 0, 0, http.StatusServiceUnavailable},
 		{unreadableAgent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
