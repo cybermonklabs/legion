@@ -1,4 +1,5 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
+load("//bazel/go:build_inputs_test.bzl", "go_build_inputs_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
@@ -111,6 +112,15 @@ go_module_seed(
 )
 
 # keep
+go_build_inputs_test(
+    name = "unused_seed_inputs_test",
+    size = "small",
+    mnemonic = "GoModuleSeed",
+    target_under_test = ":unused_seed",
+    whole_workspace = True,
+)
+
+# keep
 dead_code_report(
     name = "unused",
     testonly = True,
@@ -135,6 +145,15 @@ dead_code_report(
     pending = _PENDING,
     seed = ":unused_seed",
     tool = "//bazel/tools:golangci_lint",
+)
+
+# keep
+go_build_inputs_test(
+    name = "unused_inputs_test",
+    size = "small",
+    mnemonic = "DeadCode",
+    target_under_test = ":unused",
+    whole_workspace = True,
 )
 
 # keep

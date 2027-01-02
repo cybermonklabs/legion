@@ -1,10 +1,10 @@
 kind: Changed
 body: >-
-  The Bazel actions that build the hooked test binaries, the forced-order race test binaries and
-  their Go build-cache seeds read each `go.mod` of the workspace with its requirements in one
-  sorted block and without the directness annotations Go keeps for `go mod tidy`. An edit that
-  only moves an `// indirect`
-  marker now leaves those actions as they are, so the build reuses the compiled standard library
+  The Bazel actions that build the hooked test binaries and the forced-order race test binaries,
+  the dead-code reports, and their Go build-cache seeds read each `go.mod` of the workspace with
+  its requirements in one sorted block and without the directness annotations Go keeps for
+  `go mod tidy`. An edit that only moves an `// indirect` marker now leaves those actions as they
+  are, so the build reuses the compiled standard library
   and the other modules' packages instead of compiling them again. `go.work`, the checksum files,
   every version and every replacement stay inputs as the checkout holds them, so a real change to
   what the build compiles still builds it again.

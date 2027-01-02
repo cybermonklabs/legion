@@ -20,6 +20,7 @@ other modules from `seed`, a go_module_seed, and compiles this repository's pack
 entry of the seed only for the same files, flags and imports, so the findings are those of a run without it.
 """
 
+load("//bazel/go:build_inputs.bzl", "go_build_manifests_attr", "go_build_tar_inputs")
 load("//bazel/go:module_seed.bzl", "GO_ENVIRONMENT")
 
 _RUN = """
@@ -77,11 +78,7 @@ def _memory_7000(_os, _inputs_size):
 _MEMORY = {5000: _memory_5000, 7000: _memory_7000}
 
 def _dead_code_report_impl(ctx):
-    for file in ctx.files.srcs:
-        if not file.is_source:
-            fail("%s: %s is built by another target, and the action copies source files by their paths from the root" % (ctx.label, file.short_path))
-    sources = ctx.actions.declare_file(ctx.label.name + ".sources")
-    ctx.actions.write(sources, "".join([file.path + "\n" for file in ctx.files.srcs]))
+    sources = go_build_tar_inputs(ctx, ctx.files.srcs, ctx.attr._manifests, "sources")
     pending = ctx.actions.declare_file(ctx.label.name + ".pending")
     ctx.actions.write(pending, "".join([directory + "\n" for directory in ctx.attr.pending]))
     report = ctx.actions.declare_file(ctx.label.name + ".txt")
@@ -92,7 +89,7 @@ def _dead_code_report_impl(ctx):
             sdk.go.path,
             ctx.file._proxy.path,
             ctx.executable.tool.path,
-            sources.path,
+            sources.listing.path,
             pending.path,
             report.path,
             "//%s:%s" % (ctx.label.package, ctx.label.name),
@@ -100,7 +97,7 @@ def _dead_code_report_impl(ctx):
             ctx.file.seed.path if ctx.file.seed else "",
         ] + ctx.attr.flags,
         inputs = depset(
-            [sources, pending, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + ctx.files.srcs + ctx.files.seed,
+            [sources.listing, pending, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + sources.files + ctx.files.seed,
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         tools = [ctx.executable.tool, ctx.executable._seedcache],
@@ -130,6 +127,7 @@ dead_code_report = rule(
             doc = "Every file the run reads, each a source file, copied under its path from the root.",
         ),
         "tool": attr.label(allow_files = True, cfg = "exec", executable = True, mandatory = True),
+        "_manifests": go_build_manifests_attr(),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
         "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
     },
