@@ -285,6 +285,8 @@ func TestAnApprovedRowReadsItsRecordOnceItHoldsItsRunsWriteLock(t *testing.T) {
 	}
 	if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || !changedSinceMember("name", "harbour-notes.md")(fresh.Rows[0]) {
 		t.Fatalf("the plan is %s with its row %s showing %s, want it waiting again with the name now", fresh.State, fresh.Rows[0].State, fresh.Rows[0].Before)
+	} else if !fresh.Rows[0].ChangedSinceApproval {
+		t.Errorf("the row that waits again reads %+v, want it marked changed since its approval, so the person reads why it waits", fresh.Rows[0])
 	}
 }
 
