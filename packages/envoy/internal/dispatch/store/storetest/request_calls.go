@@ -400,6 +400,8 @@ const (
 	catalogueAsk = `insert into public.asks (id, issue_key, author, question, anchor, block_id, block_artifact_id, search, project_key)
 		values ('` + catalogueAskID + `', 'CAT-1', '{"kind":"session","id":"cat-session"}', 'catalogueword',
 			'{"artifact_id":"` + catalogueArtifactID + `","block_id":"b1"}', 'b1', '` + catalogueArtifactID + `', 'catalogueword', 'CAT') on conflict do nothing`
+	catalogueAskBlock = `insert into public.ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, project_key)
+		values ('` + catalogueAskID + `', 'b1', 'ask/` + catalogueAskID + `#b1', 0, 'paragraph', '', 'catalogueword', 1, now(), 'CAT') on conflict do nothing`
 	catalogueComments = `insert into public.comments (id, issue_key, artifact_id, author, body, anchor, search, project_key) values
 		('` + catalogueCommentID + `', null, '` + catalogueArtifactID + `', '{"kind":"user","id":"a"}', 'catalogueword',
 			'{"artifact_id":"` + catalogueArtifactID + `","block_id":"b1"}', 'catalogueword', 'CAT'),
@@ -483,6 +485,10 @@ func ownerCalls(statements ...string) []OwnerFunctionCall {
 }
 
 var ownerFunctionProofs = map[string]OwnerFunctionProof{
+	"backlink_mark_links": {
+		Rows:  []string{catalogueAsk, catalogueAskBlock},
+		Calls: ownerCalls(`select public.backlink_mark_links(array['ask_block'], array['ask/` + catalogueAskID + `#b1'])`),
+	},
 	"dispatch_agent_standings": {
 		Rows: []string{catalogueProject, catalogueSession},
 		Calls: []OwnerFunctionCall{{

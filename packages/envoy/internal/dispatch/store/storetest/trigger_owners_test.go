@@ -14,9 +14,6 @@ import (
 // The switch refuses while a table of the tasks is open to requests (tablesLeftOpen in store).
 const ownerWithTheTaskTables = "the change that decides whose rows the tables of the tasks hold makes it run as its owner, and no project can be private before that"
 
-const ownerWithTheKeptCounts = "migration 20261225210000_kept_count_request_reader makes it run as its owner and has every stored count made anew once, " +
-	"and no project can be private before that"
-
 // callersTriggers holds the reason of each trigger function that touches a table with row security
 // and yet runs with the rights of the request whose write fires it.
 var callersTriggers = map[string]string{
@@ -28,13 +25,7 @@ var callersTriggers = map[string]string{
 	"asks_normalize_approved_carries_version": "it copies a value of a review into the saved question, which names the document itself: " +
 		"as its owner it could show the writer a value of a hidden document. This build writes the value with the question, " +
 		"so the trigger reads a review only for a row of an earlier build, which writes as the tables' owner",
-	"backlink_mark_ask_block_refs":     ownerWithTheKeptCounts,
-	"backlink_mark_ask_blocks":         ownerWithTheKeptCounts,
-	"backlink_mark_block_refs":         ownerWithTheKeptCounts,
-	"backlink_mark_comment_block_refs": ownerWithTheKeptCounts,
-	"backlink_mark_graph_tuples":       ownerWithTheKeptCounts,
-	"backlink_mark_message_block_refs": ownerWithTheKeptCounts,
-	"backlink_mark_refs":               ownerWithTheKeptCounts,
+	"backlink_mark_ask_blocks": "it reads the changed rows alone: it names ask_blocks in the text of its error",
 	"search_text_versions_inserted": "only the fill of the keyword index inserts into search_text_versions, as the tables' owner. " +
 		"Once a request writes there, it runs as its owner, since it ends the item's earlier versions",
 	"role_holders_mirror": "it reads no other row, and writes the saved row's holder into a table that has the same policy; " +
