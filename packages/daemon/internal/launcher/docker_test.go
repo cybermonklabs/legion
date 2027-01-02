@@ -1484,12 +1484,12 @@ func TestNoSecondDockerdStartsWhileAProcessOfTheLastOneLives(t *testing.T) {
 	if control.LockTries != "replace=allowed unlink=allowed" {
 		t.Fatalf("control: the probe run as rootlesskit's child tries the lock file's name with %q, want replace=allowed unlink=allowed, so a refusal proves nothing", control.LockTries)
 	}
-	report := r.run(t, false)
-	if !report.RuntimeLocked {
+	ran := r.run(t, false)
+	if !ran.RuntimeLocked {
 		t.Errorf("dockerd runs without holding the lock of its runtime directory %s", r.plan.RunDir)
 	}
-	if busy := unix.EBUSY.Error(); report.LockTries != "replace="+busy+" unlink="+busy {
-		t.Errorf("a privileged container tries the name of dockerd's lock file with %q, want both refused with %q: a name it can move off the held inode lets the next start lock another", report.LockTries, busy)
+	if busy := unix.EBUSY.Error(); ran.LockTries != "replace="+busy+" unlink="+busy {
+		t.Errorf("a privileged container tries the name of dockerd's lock file with %q, want both refused with %q: a name it can move off the held inode lets the next start lock another", ran.LockTries, busy)
 	}
 	survivor, err := unix.Open(lock, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
