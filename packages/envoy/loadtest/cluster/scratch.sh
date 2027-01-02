@@ -2194,6 +2194,12 @@ scratch_written() {
   sql_pod_psql 600 dispatch -c "select (select coalesce(sum(write_bytes), 0)::bigint from pg_stat_io where object = 'relation') || ' ' || (pg_current_wal_insert_lsn() - '0/0')::bigint" 2>>"$1"
 }
 
+# The indexes of a database outside PostgreSQL's own schemas, with the names of those that no query may use.
+SCRATCH_INDEXES_SQL="select json_build_object('count', count(*), 'valid', count(*) filter (where usable), 'bytes', coalesce(sum(bytes), 0),
+  'names', coalesce(json_agg(name order by name), '[]'), 'invalid', coalesce(json_agg(name order by name) filter (where not usable), '[]'))
+  from (select n.nspname || '.' || c.relname as name, i.indisvalid and i.indisready and i.indislive as usable, pg_relation_size(c.oid) as bytes
+    from pg_index i join pg_class c on c.oid = i.indexrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname !~ '^pg_') x"
+
 scratch_freeze() {
   local started log=$RUN_DIR/logs/$CMD-freeze.log rc=0 sql began before after
   sql_pod_up "$CMD: the freeze"
@@ -2230,8 +2236,9 @@ scratch_freeze() {
     die "$CMD: reading the copy server's now() after the freeze failed ('$SCRATCH_FROZEN_AT'); $log says why"
   }
   SCRATCH_SIZE=$(sql_pod_psql 600 dispatch -c "select pg_database_size('dispatch')" 2>>"$log") || rc=$?
+  ((rc != 0)) || SCRATCH_INDEXES=$(sql_pod_psql 600 dispatch -c "$SCRATCH_INDEXES_SQL" 2>>"$log") || rc=$?
   restore_delete
-  ((rc == 0)) && [[ $SCRATCH_SIZE =~ ^[0-9]+$ ]] || die "$CMD: reading database dispatch's size failed ('$SCRATCH_SIZE'); $log says why"
+  ((rc == 0)) && [[ $SCRATCH_SIZE =~ ^[0-9]+$ ]] || die "$CMD: reading database dispatch's size ('$SCRATCH_SIZE') or its indexes failed; $log says why"
 }
 
 prepare_ready() {
@@ -2456,7 +2463,7 @@ prepare_ship() {
   [ -z "${OPT[neighbour-profile]:-}" ] || files+=(neighbour-seed.json)
   # shellcheck disable=SC2016
   jq -n --slurpfile i "$RUN_DIR/instance.json" --slurpfile state "$STATE" \
-    --slurpfile steps <(printf '%s\n' "$SCRATCH_STEPS") --argjson z "$SCRATCH_SIZE" \
+    --slurpfile steps <(printf '%s\n' "$SCRATCH_STEPS") --argjson z "$SCRATCH_SIZE" --slurpfile ix <(printf '%s\n' "$SCRATCH_INDEXES") \
     --slurpfile fx <(printf '%s\n' "$PREPARE_SEED_FIXTURE") \
     --slurpfile g <(printf '%s\n' "$PREPARE_GRAPH_DROP") --arg t "$PREPARE_GRAPH_BUILD_TIMEOUT" \
     --slurpfile disk <(printf '%s\n' "$PREPARE_DISK") --slurpfile before <(printf '%s\n' "$PREPARE_BEFORE_WRITES") \
@@ -2471,7 +2478,7 @@ prepare_ship() {
     def one($name): if length == 1 then .[0] else error($name + " must contain one JSON document") end;
     def counts: if length == 0 then null else .[0] | '"$COPY_FILL_COUNTS"' end;
     ($i | one("instance.json")) as $i | ($state | one("state.json")) as $state
-    | ($steps | one("SCRATCH_STEPS")) as $steps | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
+    | ($steps | one("SCRATCH_STEPS")) as $steps | ($ix | one("SCRATCH_INDEXES")) as $ix | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
     | ($g | one("PREPARE_GRAPH_DROP")) as $g | ($disk | one("PREPARE_DISK")) as $disk
     | ($before | one("PREPARE_BEFORE_WRITES")) as $before | ($settings | one("SCRATCH_SETTINGS")) as $settings
     | ($tio | one("SCRATCH_TRACK_IO")) as $tio | ($lg | one("PREPARE_LARGEST_GRAPH")) as $lg
@@ -2481,7 +2488,7 @@ prepare_ship() {
     | {instance: $i, snapshot: ($state.restore.snapshot | tostring),
       seed: (if $seed == null then null else $seed + {fixture_preparation: $fx} end),
       steps: $steps, frozen_at: $fz, fill_resumes: ($state.fill_resumes // {}), mark: $mark, guard_sha256: $gs, guard_before: $gb, guard_after: $ga,
-      database_size_bytes: $z, meaning_graphs_dropped: $g, dispatch_env: ($state.dispatch_env // {}),
+      database_size_bytes: $z, indexes: $ix, meaning_graphs_dropped: $g, dispatch_env: ($state.dispatch_env // {}),
       build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t, m1_delete_after: $m1,
       disk: $disk, before_multiply: $before, settings: $settings, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
@@ -2742,6 +2749,7 @@ derive_run() {
   reuse_check_complete "$DERIVE_COPY_ID" derive
   [ -z "$PRODUCTION_FLAGS_FILE" ] || scratch_settings
   scratch_freeze
+  derive_indexes_check "$prepared"
   derive_ship "$prepared"
   down_run
   RUN_TAKEN=""
@@ -2758,11 +2766,33 @@ derive_snapshot() {
   [ -n "$DERIVE_COPY_ID" ] || die "derive: the clone's public.loadtest_copy_progress holds no census, so $1 is no copy that a shape run could start"
 }
 
+# derive_indexes_check PREPARED: derive.json lets the runs clone the copy, so a move that lost an index ends before it is
+# written. An index can shrink between the two readings by itself, so the sizes are only shown.
+derive_indexes_check() {
+  local before said=()
+  before=$(jq -c '.indexes // empty' "${OPT[prepare-record]:-/dev/null}") || die "derive: reading the indexes of $1 from its prepare.json failed"
+  [ -n "$before" ] || {
+    note "derive: no prepare.json gives the indexes of $1, so the clone's are compared with nothing"
+    return 0
+  }
+  # shellcheck disable=SC2016
+  mapfile -t said < <(jq -rn --slurpfile b <(printf '%s\n' "$before") --slurpfile a <(printf '%s\n' "$SCRATCH_INDEXES") '
+    def named($what): if . == [] then empty else "\($what) \(join(", "))" end;
+    $b[0] as $b | $a[0] as $a
+    | "the clone has \($a.count) indexes, \($a.valid) of them valid, in \($a.bytes) bytes; its source had \($b.count), \($b.valid) valid, in \($b.bytes) bytes",
+      (select($a.count != $b.count or $a.valid < $b.valid)
+        | [($b.names - $a.names | named("missing:")), ($a.names - $b.names | named("only in the clone:")), ($a.invalid - $b.invalid | named("not valid:"))] | join("; "))')
+  ((${#said[@]} > 0)) || die "derive: comparing the clone's indexes with those of $1 failed"
+  note "derive: ${said[0]}"
+  ((${#said[@]} == 1)) || die "derive: the clone's indexes are not those of $1, so derive.json is not written and no run clones it: ${said[1]}"
+}
+
 derive_ship() {
   # shellcheck disable=SC2016
   jq -n --arg p "$1" --slurpfile i "$RUN_DIR/instance.json" --argjson steps "$SCRATCH_STEPS" --argjson z "$SCRATCH_SIZE" \
+    --slurpfile ix <(printf '%s\n' "$SCRATCH_INDEXES") \
     --arg d "$DERIVE_SNAPSHOT" --arg fz "$SCRATCH_FROZEN_AT" --arg sh "${OPT[shapes]}" --argjson set "$SCRATCH_SETTINGS" \
-    '{prepared: $p, instance: $i[0], steps: $steps, database_size_bytes: $z, dump_snapshot: $d,
+    '{prepared: $p, instance: $i[0], steps: $steps, database_size_bytes: $z, indexes: $ix[0], dump_snapshot: $d,
       finished_at: ([$steps[] | select(.step == "checkpoint")] | last | .ended_at), frozen_at: $fz, disk_type: $i[0].dataDiskType,
       shapes: ($sh | split(",")), settings: $set}' \
     >"$RUN_DIR/derive.json" || die "derive: writing $RUN_DIR/derive.json failed"
