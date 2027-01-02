@@ -1,0 +1,31 @@
+Fault: a check task with no role is refused instead of selected as a reviewer.
+Expect: select plan version 2 through the daemon's relay = [0-9]+ .*check without a task role
+diff --git a/packages/daemon/internal/plan/blocks.go b/packages/daemon/internal/plan/blocks.go
+index 08784d097a3a..00504da7127f 100644
+--- a/packages/daemon/internal/plan/blocks.go
++++ b/packages/daemon/internal/plan/blocks.go
+@@ -87,7 +87,7 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
+ 		if parent := parents[block.ID]; parent != "" && !held[parent] {
+ 			task.MissingParent = parent
+ 		}
+-		if runnable && task.Authored == nil && checksWithoutRole(block) {
++		if runnable && task.Authored == nil && checksWithoutRole(block) && strings.TrimSpace(block.Attributes["check"]) == "" {
+ 			if task.Authored, err = authoredTask(block, string(claim.RoleReviewer)); err != nil {
+ 				return Plan{}, err
+ 			}
+diff --git a/packages/envoy/internal/dispatch/api/issues/plan_document.go b/packages/envoy/internal/dispatch/api/issues/plan_document.go
+index cd12dc50dc4c..aca20a97fb6c 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plan_document.go
++++ b/packages/envoy/internal/dispatch/api/issues/plan_document.go
+@@ -130,7 +130,10 @@ func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
+ 				}
+ 			}
+ 			tasks[i].Check = &report.PlanCheck{Reference: check, Issue: checkRef.IssueKey, Block: checkRef.Block, Merger: merger}
+-			tasks[i].Role = cmp.Or(tasks[i].Role, role, "reviewer")
++			if tasks[i].Role == "" && role == "" {
++				return core.Errorf(apicode.PlanInput, "task %s names a check without a task role", tasks[i].ID)
++			}
++			tasks[i].Role = cmp.Or(tasks[i].Role, role)
+ 		}
+ 	}
+ 	return bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks)

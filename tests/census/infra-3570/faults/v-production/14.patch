@@ -1,0 +1,29 @@
+Fault: a plan edit that selects another check retargets the pending attempt of the check task to that check.
+Expect: the pending attempt of verify lost its original check .* after the edit that selects check other
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 0068de965276..92a67d6b63fc 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -474,6 +474,22 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 		CancelAll:       len(tasks) == 0 && len(reasons) != 0,
+ 		PassesOverOwner: passesOver,
+ 	}, actor, time.Now())
++	if err == nil && len(set) != 0 {
++		for _, task := range tasks {
++			if task.Check == nil {
++				continue
++			}
++			check, marshalErr := json.Marshal(task.Check)
++			if marshalErr != nil {
++				err = marshalErr
++				break
++			}
++			if _, err = tx.Exec(ctx, `update workflow_task_attempts set task = jsonb_set(task, '{check}', $3::jsonb)
++				where issue_key = $1 and task->>'id' = $2 and jsonb_typeof(task->'check') = 'object'`, key, task.ID, string(check)); err != nil {
++				break
++			}
++		}
++	}
+ 	var cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage
+ 	if err == nil && len(reasons) != 0 && len(set) != 0 {
+ 		cancelledWorkers, obsoletePulls, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)

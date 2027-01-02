@@ -1,0 +1,16 @@
+Fault: a check task is released on its merged work's report, before its named merge's protected delivery.
+Expect: verify started before its prerequisite passed
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index da0bf136677d..2a09d16d7314 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -486,6 +486,9 @@ func (r *dependencyResultsReader) inputsForMode(ctx context.Context, workflow *T
+ 	}
+ 	readLocal := func(input *PlanTask) (*TaskDependencyResult, error) {
+ 		if task.Check != nil && task.Check.Merger == input.ID {
++			if source := workflow.Plan.taskByID(input.MergeOf); source != nil {
++				return r.taskResult(ctx, workflow.Issue, source.TaskKey(), exactReports, false)
++			}
+ 			result, err := r.explicitMergeResultWithIdentity(ctx, workflow, *input, true)
+ 			if err != nil || result == nil || task.Check.Repository != "" && !strings.EqualFold(task.Check.Repository, result.Repository) {
+ 				return nil, err
