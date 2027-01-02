@@ -16,6 +16,7 @@ import (
 func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	const documents = 3
@@ -32,8 +33,6 @@ func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *t
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	facts.LetRowsDiffer(t, database.Pool)
-
 	drainBlockIndex(t, service, "seed")
 	before := blockStates(t, database)
 	if len(before) == 0 {

@@ -53,7 +53,7 @@ func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRemoved(t *testing.
 		t.Errorf("after the title was made again the node of %s is %s and states the changed_by_run %+v, want it live and stating none",
 			again.RefKey, state, changed)
 	}
-	apitest.RequireTheCensusAgreesOver(t, rig.Database, "after the title was made again", graphstore.KindInteraction+"_visibility_state")
+	apitest.RequireTheCensusAgreesOver(t, rig.Database, "after the title was made again", graphstore.KindInteraction)
 }
 
 func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRetired(t *testing.T) {
