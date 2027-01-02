@@ -105,7 +105,7 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 		for at, row := range fixture.privateRows[2:] {
 			seed.mention(row.nodeKind, row.nodeID, "ACME-1", seed.at(171+at))
 		}
-		privateAsk := seed.ask("PRIV-2", seed.at(177))
+		privateAsk, privateMessage := seed.ask("PRIV-2", seed.at(177)), seed.message("PRIV-2", seed.at(178))
 		fixture.privateRows = append(fixture.privateRows,
 			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemAsk, privateAsk, "b1", 0, "ACME-1", seed.at(177))},
 			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemComment, privateMessage, "b1", 0, "ACME-1", seed.at(178))})

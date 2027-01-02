@@ -43,7 +43,13 @@ func TestTheTupleRuleNamesEveryNodeKindAsATarget(t *testing.T) {
 func TestTheGraphNodeKindEnumIsTheRegistrysKinds(t *testing.T) {
 	t.Parallel()
 	field, _ := reflect.TypeFor[model.GraphNode]().FieldByName("Kind")
-	if got, want := strings.Split(field.Tag.Get("enum"), ","), ResolvableKinds(); !slices.Equal(got, want) {
+	var want []string
+	for _, kind := range ResolvableKinds() {
+		want = append(want, graphstore.StoredLinkKind(kind))
+	}
+	slices.Sort(want)
+	want = slices.Compact(want)
+	if got := strings.Split(field.Tag.Get("enum"), ","); !slices.Equal(got, want) {
 		t.Errorf("model.GraphNode's kind enum is %q, and the registry loads %q: a client generated from the OpenAPI document reads the enum", got, want)
 	}
 }

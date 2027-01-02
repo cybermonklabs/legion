@@ -952,7 +952,7 @@ SEED_COUNTS_SQL="select json_build_object(
   'ref_targets', (select count(*) from public.artifacts where name like 'ref-target-%'),
   'ref_target_versions', (select count(*) from public.artifact_versions v join public.artifacts a on a.id = v.artifact_id where a.name like 'ref-target-%'),
   'ref_sources', (select count(*) from public.artifacts where name = 'references.md'),
-  'artifact_refs', (select count(*) from public.refs where to_kind = 'artifact'),
+  'artifact_refs', (select count(distinct (from_kind, from_id, to_id)) from public.text_links where to_kind = 'artifact'),
   'events', (select count(*) from public.events))"
 export SEED_COUNTS_SQL
 

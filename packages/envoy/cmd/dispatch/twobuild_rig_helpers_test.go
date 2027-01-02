@@ -5,51 +5,20 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	workerLeaseNamespace int32 = 0x4C4F4F50
-
-	previousReferenceExcerptLease = "reference-excerpts"
-	previousRefsFormsLease        = "refs-forms-result"
-	storeRefsFormsLease           = "refs-forms-store"
-	decisionsRefsFormsLease       = "refs-forms-decisions"
-	legacyRefsFormsLease          = "refs-forms"
-)
-
-const unlockWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
-
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
-
-type processOutputs []*dispatchProcess
-
-func (o processOutputs) String() string {
-	var out strings.Builder
-	for i, p := range o {
-		if p == nil {
-			continue
-		}
-		if i > 0 {
-			out.WriteString("\n---\n")
-		}
-		out.WriteString(p.Output.String())
-	}
-	return out.String()
-}
+const previousReferenceExcerptLease = "reference-excerpts"
 
 func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	t.Helper()
@@ -89,47 +58,6 @@ func holdIndexWorkerLeases(t *testing.T, label string, database *store.Store, pr
 		release()
 		wakeTwoBuildBlockIndex(t, database)
 	}
-}
-
-func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("%s: acquire a connection to hold worker leases: %v", label, err)
-	}
-	var taken []string
-	defer func() {
-		if len(taken) == len(leases) {
-			return
-		}
-		if len(taken) == 0 {
-			conn.Release()
-			return
-		}
-		_ = duty.FreeSessionLock(conn, unlockWorkerLeases, workerLeaseNamespace, taken)
-	}()
-	for _, name := range leases {
-		testwait.Until(t, fmt.Sprintf("%s: the %q lease to come free", label, name), func() (withOutput[string], bool) {
-			var held bool
-			if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-				workerLeaseNamespace, name).Scan(&held); err != nil {
-				t.Fatalf("%s: take the %q lease: %v", label, name, err)
-			}
-			return readWith("pg_try_advisory_lock answered false: another session holds it", processOutputs(processes)), held
-		})
-		taken = append(taken, name)
-	}
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			if err := duty.FreeSessionLock(conn, unlockWorkerLeases, workerLeaseNamespace, leases); err != nil {
-				t.Errorf("%s: free held worker leases: %v", label, err)
-			}
-		})
-	}
-	t.Cleanup(release)
-	return release
 }
 
 func wakeTwoBuildBlockIndex(t *testing.T, database *store.Store) {

@@ -135,12 +135,12 @@ type AskText struct {
 // document block holds the ask (AskBlockHeldSQL) - decides, so a mention has one source:
 //
 //   - An ask no block holds - `dispatch ask`, POST /api/v1/issues/{key}/asks - is read whole:
-//     its question's links are the references of its question, and its part pairs the
-//     references of each part's own text.
+//     its rows of text_links without a block are the references of its question, and those with one
+//     the references of each part's own text.
 //   - An ask a document block holds indexes its answer alone. The document's version scan and
 //     its block index own the question and the options, which the block writes: an edit of such
 //     an ask writes its text into the document (docs.SetAskBlockText),
-//     so the ask's row is a copy of the block. So its question has no link of its own, and of its parts only
+//     so the ask's row is a copy of the block. So its question has no reference, and of its parts only
 //     the answer pairs links, from the answer's own written words (model.AskAnswer.Text): the
 //     labels an answer selects are option labels, which the block's option lines already hold.
 //   - An ask whose block has left its document - settlement retracted it, or a person took an
@@ -180,7 +180,7 @@ func AskIndexedText(ask model.Ask, held bool) AskText {
 // ask in its own name, a person's editor takes an answered ask's block out and the row keeps its
 // answer, and a closed issue's settlement retracts nothing. What every one of them changes is the
 // document's block index (document_blocks), which the same version's index writes beside the
-// block's own links: so the ask reads its question exactly while no block of the
+// block's own links (text_links): so the ask reads its question exactly while no block of the
 // document indexes it, and a block that comes back takes the question back. A change of that index
 // owes each ask whose block it adds or drops a new index. The block must be of a waiting type: an
 // id that a block of another type carries holds no ask's question, and the trigger tests the same.
@@ -275,7 +275,8 @@ func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, an
 // part's stored excerpt is cut around the dashboard URLs of r's deployment (BlockExcerpt).
 //
 // The parts are the rest of the ask's text beside its question, so the write that queues them
-// is where it settles what the forms queue holds for the ask (RefsFormsOwed). A write that queued the question's
+// is where it settles what the forms queue holds for the ask (RefsFormsOwed), after it has written
+// the links of both. A write that queued the question's
 // reconciliation before the parts settles it in the statement that ends the parts' index
 // (ItemIndexing.SettlingForms); one that writes the parts alone - an answer, a resolution, a
 // restoration, the block index of an owed ask - reconciles the question's own references after

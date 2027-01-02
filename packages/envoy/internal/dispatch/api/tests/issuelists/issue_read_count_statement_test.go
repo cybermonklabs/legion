@@ -5,14 +5,12 @@ package issuelists_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -40,11 +38,34 @@ func TestAnIssueReadCountsTheLinksThatItsViewerMaySee(t *testing.T) {
 		{name: "author", login: "alice"},
 		{name: "unrelated person", login: "carol"},
 	}
-	read := func(who viewer, target string, trees bool, wantCut string, rewrite refs.CountStatement) string {
+	read := func(who viewer, target string, trees bool, rewrite refs.CountStatement) string {
 		t.Helper()
-		return readIssue(t, handler, issueRead{
-			as: who.name, login: who.login, shared: who.shared, target: target, trees: trees, cut: wantCut, rewrite: rewrite,
-		})
+		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, who.login)
+		if who.shared {
+			request.Header.Set("Authorization", "Bearer agent-token")
+		}
+		if trees {
+			request.Header.Set(texttrees.Header, "1")
+		}
+		if rewrite != nil {
+			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s (trees %v): status=%d body=%s", target, who.name, trees, response.Code, response.Body.String())
+		}
+		return response.Body.String()
+	}
+	count := func(body string) *int {
+		t.Helper()
+		var answer struct {
+			Count *int `json:"referenced_by_count"`
+		}
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("decode issue count: %v: %s", err, body)
+		}
+		return answer.Count
 	}
 	var issues []string
 	for _, name := range []string{"first", "second"} {
@@ -66,7 +87,7 @@ func TestAnIssueReadCountsTheLinksThatItsViewerMaySee(t *testing.T) {
 
 		before := make(map[string]int, len(viewers))
 		for _, who := range viewers {
-			n := issueBacklinkCount(t, read(who, "/api/v1/issues/"+key, false, "", nil))
+			n := count(read(who, "/api/v1/issues/"+key, false, nil))
 			if n == nil {
 				t.Fatalf("%s issue's default count is null for %s", name, who.name)
 			}
@@ -109,7 +130,7 @@ func TestAnIssueReadCountsTheLinksThatItsViewerMaySee(t *testing.T) {
 			}
 		}
 		for _, who := range viewers {
-			n := issueBacklinkCount(t, read(who, "/api/v1/issues/"+key, false, "", nil))
+			n := count(read(who, "/api/v1/issues/"+key, false, nil))
 			added := 2
 			if who.login == "alice" {
 				added = 3

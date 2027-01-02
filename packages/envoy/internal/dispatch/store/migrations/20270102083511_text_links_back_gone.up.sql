@@ -8,3 +8,4 @@ drop trigger text_links_back_update on public.text_links;
 drop trigger text_links_back_delete on public.text_links;
 drop function public.text_links_back();
 drop function public.text_links_follow_row();
+drop function public.text_link_old_kind(text, text);

@@ -237,9 +237,11 @@ func (j *TableCopyJob) step(ctx context.Context) (bool, error) {
 		if err != nil {
 			return err
 		}
-		working, err := j.fillOn(ctx, tx, &held, &place)
 		switch {
-		case err != nil, working:
+		case place.Analyze:
+			place.Analyze, err = false, j.analyze(ctx, tx)
+		case held.CopiedAt == nil:
+			err = j.fill(ctx, tx, &held, &place)
 		case len(place.Differs) > 0:
 			err = MarkTableCopyOpen(ctx, tx, j.name, place.Differs[:1])
 			place.Differs = place.Differs[1:]
@@ -319,7 +321,7 @@ func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 
 func (j *TableCopyJob) nextOpenText(ctx context.Context, tx pgx.Tx) ([]OpenTableCopyItem, error) {
 	for after := j.round.after; ; {
-		items, err := ReadTableCopyOpen(ctx, tx, j.name, tableCopyAgain, after, 1)
+		items, err := ReadTableCopyOpen(ctx, tx, j.name, []string{TableCopyFailed, TableCopyToBuild}, after, 1)
 		if err != nil || len(items) == 0 || !j.clock.Now().Before(j.slow[items[0].text()].due) {
 			return items, err
 		}
@@ -338,19 +340,6 @@ func (j *TableCopyJob) tryLater(item OpenTableCopyItem) {
 	}
 	slow.due = j.clock.Now().Add(cmp.Or(j.interval, wait))
 	j.slow[item.text()] = slow
-}
-
-var tableCopyAgain = []string{TableCopyFailed, TableCopyToBuild}
-
-func (j *TableCopyJob) fillOn(ctx context.Context, tx pgx.Tx, held *TableCopy, place *tableCopyPlace) (bool, error) {
-	switch {
-	case place.Analyze:
-		place.Analyze = false
-		return true, j.analyze(ctx, tx)
-	case held.CopiedAt == nil:
-		return true, j.fill(ctx, tx, held, place)
-	}
-	return false, nil
 }
 
 func (j *TableCopyJob) fill(ctx context.Context, tx pgx.Tx, held *TableCopy, place *tableCopyPlace) error {

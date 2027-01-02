@@ -415,6 +415,12 @@ func TestTheKeysOfALongListAreCheckedUnderTheSettingBeforeIt(t *testing.T) {
 	`, document, refKey, blocks); err != nil {
 		t.Fatalf("store the blocks: %v", err)
 	}
+	if _, err := tx.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, project_key, made_by, made_at, source_event)
+		select 'block', $1 || '#block-' || i, 'paragraph', 'project', 'live', 'CORE', '{"kind":"user","id":"alice"}', now(), 0 from generate_series(1, $2::int) as i
+	`, refKey, blocks); err != nil {
+		t.Fatalf("store the nodes of the blocks: %v", err)
+	}
 	for _, statement := range []string{
 		`create temporary table key_checks (mode text)`,
 		`create function note_key_check() returns trigger language plpgsql as $$ begin

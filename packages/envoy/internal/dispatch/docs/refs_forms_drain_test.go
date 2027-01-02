@@ -103,7 +103,7 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	comment := createRawComment(t, database, "The plan: dispatch://CORE-2/plan.")
-	tab := createRawComment(t, database, "The verification tab: https://dispatch.example/issues/CORE-2/verification.")
+	message := createRawMessage(t, database, "The verification tab: https://dispatch.example/issues/CORE-2/verification.")
 	var ask string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into asks (issue_key, author, question, created_at)
@@ -127,7 +127,6 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 		t.Fatalf("the forms queue holds %v after the pass, want the message's own row alone, which the older build drains", owed)
 	}
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
-	assertRef(t, database, "comment", tab, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "comment", message, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "ask", ask, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)

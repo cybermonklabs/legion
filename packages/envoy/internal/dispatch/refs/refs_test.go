@@ -432,7 +432,7 @@ func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
 		insert into events (id, seq, type, actor, payload, notify) overriding system value
-		values ($1, $1, 'comment.edited', '{"kind":"user","id":"alice"}', '{}', false)`, eventID); err != nil {
+		values ($1::bigint, $1::bigint, 'comment.edited', '{"kind":"user","id":"alice"}', '{}', false)`, eventID); err != nil {
 		t.Fatalf("write the event of the references: %v", err)
 	}
 	if _, err := replaceRefs(ctx, tx, fromKind, fromID, text.Refs(text.ExtractAt(body, text.NewOrigins("https://dispatch.example"))), insertedAt, true); err != nil {

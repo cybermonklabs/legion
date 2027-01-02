@@ -61,6 +61,19 @@ func createRawComment(t *testing.T, database *store.Store, body string) string {
 	return id
 }
 
+func createRawMessage(t *testing.T, database *store.Store, body string) string {
+	t.Helper()
+	var id string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into messages (issue_key, author, body, created_at)
+		values ('CORE-1', '{"kind":"session","id":"s1"}', $1, $2)
+		returning id::text
+	`, body, refsGrammarWritten).Scan(&id); err != nil {
+		t.Fatalf("write the message: %v", err)
+	}
+	return id
+}
+
 func owedTexts(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -114,7 +127,7 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 		t.Fatalf("write an ask no block holds: %v", err)
 	}
 	comment := createRawComment(t, database, "Blocked on CORE-2, see dispatch://CORE-1/ask/"+ask[:8]+".")
-	short := createRawComment(t, database, "See #q1.")
+	message := createRawMessage(t, database, "See #q1.")
 
 	var notes string
 	if err := database.Pool.QueryRow(ctx, `
@@ -140,6 +153,7 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `
 		delete from block_grammar_owed;
 		update comment_block_state set owed_at = null;
+		update message_block_state set owed_at = null;
 		update ask_block_state set owed_at = null;
 	`); err != nil {
 		t.Fatalf("settle the other queues: %v", err)
@@ -161,7 +175,6 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	}
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
-	assertRef(t, database, "comment", short, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "comment", message, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "ask", standing, "issue", "CORE-2", refsGrammarWritten)
 	// The ask q1 settles writes its question's edge as well: the spec's block index, as a build
