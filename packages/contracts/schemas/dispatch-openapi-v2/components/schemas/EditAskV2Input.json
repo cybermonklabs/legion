@@ -35,8 +35,8 @@
         "$ref": "#/components/schemas/AskOption"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "question": {
