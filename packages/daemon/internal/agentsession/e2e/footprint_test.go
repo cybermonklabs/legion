@@ -357,7 +357,7 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 		t.Logf("REPORT: over target: the idle driver holds %s, above %s", mib(at1000), mib(driverIdleTarget))
 	}
 	if grew := at1000 - at50; grew > 16<<20 {
-		t.Errorf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(grew))
+		t.Fatalf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(grew))
 	}
 
 	busyTool := r.memoryWithToolsHeld(driver, len(held))
