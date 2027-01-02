@@ -27,11 +27,12 @@ func (state *roomState) everKeptLocked() bool {
 	return !state.keptUntil.IsZero()
 }
 
-func (s *Service) keepOpen(state *roomState) {
+func (s *Service) keepOpen(room string) {
 	until := s.roomIdleClock.Now().Add(keptAfterEdit)
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	state.keptUntil = until
+	if state := s.lockExistingState(room); state != nil {
+		state.keptUntil = until
+		s.unlockState(room, state)
+	}
 }
 
 func (state *roomState) idleLocked() bool {

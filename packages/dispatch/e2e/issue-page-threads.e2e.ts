@@ -146,6 +146,7 @@ import {
   threadsView,
   waitingPages,
 } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
 import { isLiveSocket } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
 import { settingsDrawn } from "./settings-drawn";
@@ -318,8 +319,7 @@ async function expectOneDirection(page: Page, where: string): Promise<void> {
 
 async function chordTT(page: Page): Promise<void> {
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("t");
+  await pressChord(page, "t", "t");
 }
 
 async function recordsById(

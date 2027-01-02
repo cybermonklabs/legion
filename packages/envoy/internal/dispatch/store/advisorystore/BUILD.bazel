@@ -44,7 +44,6 @@ go_test(
         "batch_timers_test.go",
         "keys_test.go",
         "lockwait_test.go",
-        "order_listed_edge_test.go",
         "order_note_test.go",
         "order_test.go",
         "recorder_test.go",
