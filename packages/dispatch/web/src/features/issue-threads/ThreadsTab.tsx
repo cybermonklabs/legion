@@ -528,8 +528,8 @@ function ThreadsOfIssue({
   const location = useLocation();
   const [box, boxRef] = useState<HTMLDivElement | null>(null);
   const width = useShownBoxWidth(box);
-  const columns = holdsBothPanes(width) === true;
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const columns = !phone && holdsBothPanes(width) !== false;
   const mark = inboxEntryState(location.state);
   const record = openInLayout(named, columns, mark);
   const view = threadsViewOf(location.search);
