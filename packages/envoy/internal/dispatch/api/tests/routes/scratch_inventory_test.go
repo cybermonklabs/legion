@@ -63,6 +63,7 @@ func TestAScratchModuleRouteNeedsNoCentralList(t *testing.T) {
 	for _, each := range walks {
 		t.Run(each.test, func(t *testing.T) {
 			t.Parallel()
+			t.Logf("PROBE the scratch walk %s starts with %d as_of rows, own %d", each.test, len(inventory.asOf), len(inventory.own))
 			each.walk(t, inventory)
 		})
 	}

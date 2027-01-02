@@ -158,6 +158,12 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, inventory rou
 						continue
 					}
 					comparison := testserver.AsOfComparison{Route: routes[row.Route], Cut: cut, World: world, Window: row.Window, Removed: read.Removed}
+					if strings.Contains(row.Route, "scratch-remarks") {
+						present := rig.Read(t, caller, read.Target, false)
+						t.Errorf("PROBE %s as %s: at the cut %d %s | as of it %d %s (header %q) | at present %d %s | problems %q | statements %q",
+							row.Route, caller.Name, atTheCut.Status, atTheCut.Body, answer.Status, answer.Body, answer.Header.Get(contracts.DispatchAsOfHeader),
+							present.Status, present.Body, comparison.Problems(atTheCut, answer), statements)
+					}
 					problems := comparison.Problems(atTheCut, answer)
 					problems = append(problems, asOfReadWrites(statements)...)
 					if problem := world.HiddenShown(read, caller, answer); problem != "" {
