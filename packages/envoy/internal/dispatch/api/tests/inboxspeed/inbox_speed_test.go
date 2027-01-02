@@ -42,19 +42,23 @@ type found struct {
 	} `json:"links"`
 }
 
-type speed struct {
-	guard sync.Mutex
+type counts struct {
 	calls int
 	texts int
 	bytes int
 	spent time.Duration
 }
 
-func (s *speed) take() speed {
+type speed struct {
+	guard sync.Mutex
+	counts
+}
+
+func (s *speed) take() counts {
 	s.guard.Lock()
 	defer s.guard.Unlock()
-	taken := speed{calls: s.calls, texts: s.texts, bytes: s.bytes, spent: s.spent}
-	s.calls, s.texts, s.bytes, s.spent = 0, 0, 0, 0
+	taken := s.counts
+	s.counts = counts{}
 	return taken
 }
 
