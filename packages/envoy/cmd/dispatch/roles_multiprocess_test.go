@@ -214,7 +214,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobVerificationWriter:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -1176,7 +1176,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
-	{name: "verification-writer", otherTest: "TestRunWokenRetriesALeaseHeldElsewhereUntilThePassRuns"},
+	{name: "verification-writer", otherTest: "TestTheVerificationWriterRunsInOneWorkerAndMovesWhenItsHolderStops"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
@@ -2182,8 +2182,8 @@ var workerAloneWork = []workerAloneRow{
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
 	{job: jobVerificationWriter, unitTests: []string{
-		"TestTheVerificationWriterStartsOnlyWithItsEntries",
-		"TestTheWriterPostsTheDecisionOfEachOpenPullRequestOfAnOwedIssue",
+		"TestTheVerificationWriterPostsItsDecisionThroughTheRealPublisher",
+		"TestTheVerificationWriterRunsInOneWorkerAndMovesWhenItsHolderStops",
 	}},
 }
 

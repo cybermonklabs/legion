@@ -756,6 +756,13 @@ func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
 	return gh, appClient(t, gh)
 }
 
+// ServeHTTP answers r as the fake GitHub does, for a caller that serves the fake behind its own
+// server, such as a Dispatch process's GitHub stand-in. A request the fake does not serve fails the
+// test that made the fake.
+func (g *GitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.serve(w, r)
+}
+
 // NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
 // just now and requiring ci-ok. It starts a conflict worker over the origin fixture and an
 // evaluator for Repo on a held fake clock.
