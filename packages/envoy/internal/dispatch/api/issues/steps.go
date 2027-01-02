@@ -24,7 +24,6 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -418,7 +417,7 @@ func (s *Server) recordedStepConversations(ctx context.Context, q store.Queryer,
 	if err != nil {
 		return stepConversations{}, err
 	}
-	rows, err := q.Query(ctx, stepConversationRootsFor[sightkit.ConversationReaderOf(viewer)], sessions, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, stepConversationRoots, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return stepConversations{}, fmt.Errorf("read recorded conversations: %w", err)
 	}
@@ -532,31 +531,29 @@ func (s *Server) sessionsWithReadableContent(ctx context.Context, ids []string) 
 	return readable, nil
 }
 
-// The roots that Steps counts are the roots that the conversation page lists
-// (agentConversationRoots in api/conversations): the same two sources, the roots targeted at the
-// session and the roots that one of its deliveries names, each passed by
-// sightkit.AgentConversationRootClause for the same kind of viewer. So a session with a root is named
-// with no further check, and the page shows the reader that root.
-var stepConversationRootsFor = [...]string{
-	sightkit.EveryRowReader: stepConversationRoots(sightkit.EveryRowReader),
-	sightkit.OpenReader:     stepConversationRoots(sightkit.OpenReader),
-	sightkit.LimitedReader:  stepConversationRoots(sightkit.LimitedReader),
-}
-
-func stepConversationRoots(reader sightkit.ConversationReader) string {
-	readable := sightkit.AgentConversationRootClause(reader, "m", "session.id", "$2")
-	return `
+// stepConversationRoots counts the roots that the conversation page lists (agentCommentRoots in
+// api/conversations): the direct posts to the session, the posts that mention it and the posts that
+// one of its deliveries names where the reader may read that delivery (access.DeliveryClause), each
+// passed by core.AgentConversationRootClause. So a session with a root is named with no further
+// check, and the page shows the reader that root.
+var stepConversationRoots = `
 	select session.id, exists (
-		select from messages m
-		where m.in_reply_to is null and m.target = 'session:' || session.id
-		  and ` + readable + `
+		select from comments c
+		where c.reply_to is null and c.direct_session_id = session.id
+		  and ` + readableStepConversationRoot + `
 	) or exists (
-		select from message_deliveries d join messages m on m.id = d.message_id
-		where d.session_id = session.id and m.in_reply_to is null
-		  and ` + readable + `
+		select from comment_mentions m join comments c on c.id = m.comment_id
+		where m.target = 'session:' || session.id and c.reply_to is null
+		  and ` + readableStepConversationRoot + `
+	) or exists (
+		select from comment_deliveries d join comments c on c.id = d.comment_id
+		where d.session_id = session.id and c.reply_to is null
+		  and ` + access.DeliveryClause("d.target", "d.session_id", "$2") + `
+		  and ` + readableStepConversationRoot + `
 	)
 	from (select distinct id from unnest($1::text[]) session(id)) session`
-}
+
+var readableStepConversationRoot = core.AgentConversationRootClause("c", "session.id", "$2")
 
 // ReadIssueSteps reads an issue's historical and native steps from one snapshot.
 func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
@@ -610,6 +607,7 @@ type issueStepsFacts struct {
 	passes                  map[string]workflowstore.RecordedStepPass
 	visiblePositionalPasses map[string]*time.Time
 	allRuns                 map[string][]model.StepRecord
+	hiddenPulls             map[string][]workflowstore.StepPullRequest
 }
 
 func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
@@ -655,6 +653,12 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 		for _, run := range every[key] {
 			facts.allRuns[run.Task] = append(facts.allRuns[run.Task], run.Record())
 			ended[run.ID] = run.EndedAt
+		}
+		facts.hiddenPulls = make(map[string][]workflowstore.StepPullRequest)
+		for _, run := range slices.Concat(nodes, attempts) {
+			if run.PullRequest != nil && run.HiddenFrom(core.ReferenceSeen(ctx)) {
+				facts.hiddenPulls[run.Task] = append(facts.hiddenPulls[run.Task], *run.PullRequest)
+			}
 		}
 		facts.passes = make(map[string]workflowstore.RecordedStepPass)
 		for task, steps := range facts.allRuns {

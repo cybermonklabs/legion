@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import type { StepRecord } from "@legion/contracts";
-import type { IssueRuns } from "@legion/contracts/dispatch-api-v2";
+import type { IssueSteps, StepRecord } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -15,7 +14,6 @@ import {
 import { pageOf } from "../../test/page-answer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
-import type { TaskRuns } from "../dispatch-commands/steps";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchNoRouteError } from "../dispatch-http";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
@@ -240,32 +238,19 @@ const config = {
   error: null,
 };
 
-const RUNS_PATH = "/api/v2/issues/LEG-1/runs";
+const STEPS_PATH = "/api/v2/issues/LEG-1/step-tasks";
 
-interface IssueSteps {
-  readonly issue: string;
-  readonly tasks: readonly TaskRuns[];
-}
-
-function runsOf({ issue, tasks }: IssueSteps): IssueRuns {
-  return {
-    issue,
-    tasks: tasks.flatMap(({ task, document, needs, planned }) =>
-      planned === undefined ? [] : [{ task, document, needs, planned }]
-    ),
-    runs: tasks.flatMap(({ steps }) => steps),
-    attestations: [],
-    holders: [],
-    holders_revision: 3,
-    next: null,
+function stepTasksOf({ tasks }: IssueSteps) {
+  return (call: FakeDispatchCall): Response => {
+    const { pathname, searchParams } = call.url;
+    if (pathname !== STEPS_PATH) {
+      return Response.json({ code: "NOT_FOUND", error: pathname }, { status: 404 });
+    }
+    const limit = Number(searchParams.get("limit") ?? 50);
+    const offset = Number(searchParams.get("offset") ?? 0);
+    const items = tasks === null ? null : tasks.slice(offset, offset + limit);
+    return Response.json({ items, total: tasks?.length ?? 0, limit, offset });
   };
-}
-
-function serving(answer: IssueRuns) {
-  return ({ url: { pathname } }: FakeDispatchCall): Response =>
-    pathname === RUNS_PATH
-      ? Response.json(answer)
-      : Response.json({ code: "NOT_FOUND", error: pathname }, { status: 404 });
 }
 
 function runSteps(dispatch: FakeDispatchFetch, issue = "LEG-1") {
@@ -285,12 +270,8 @@ function runSteps(dispatch: FakeDispatchFetch, issue = "LEG-1") {
   });
 }
 
-function readSteps(answer: IssueSteps) {
-  return readRuns(runsOf(answer));
-}
-
-async function readRuns(answer: IssueRuns) {
-  const dispatch = fakeDispatchFetch({ handler: serving(answer) });
+async function readSteps(answer: IssueSteps) {
+  const dispatch = fakeDispatchFetch({ handler: stepTasksOf(answer) });
   const result = await runSteps(dispatch);
   return {
     result,
@@ -308,7 +289,7 @@ describe("dispatch steps", () => {
 
     const { result, requests } = await readSteps(answer);
 
-    expect(requests).toEqual([`GET ${RUNS_PATH}`]);
+    expect(requests).toEqual([`GET ${STEPS_PATH}`]);
     expect(result.text).toBe(
       [
         "LEG-1: 2 steps in 1 tasks",
@@ -323,13 +304,13 @@ describe("dispatch steps", () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
       tasks: [
-        { task: "default", needs: null, document: null, steps: [mergedByGitHub, implementer] },
+        { task: "default", needs: null, document: null, steps: [implementer, mergedByGitHub] },
       ],
     };
 
     const { result } = await readSteps(answer);
 
-    expect(result.text.split("\n")[1]).toBe(
+    expect(result.text.split("\n")[2]).toBe(
       "default 0 merge merger - attempt 1 - - - 2026-11-16T12:00:00Z passed set - answered unknown"
     );
   });
@@ -358,8 +339,8 @@ describe("dispatch steps", () => {
               attempt: 2,
               profile: "legacy",
             },
-            { ...implementer, id: "7a2c4e8f-1b3d-5f7a-9c2e-4d6f8a0b2c49" },
-            { ...older, id: "8a2c4e8f-1b3d-5f7a-9c2e-4d6f8a0b2c49" } as StepRecord,
+            implementer,
+            older as StepRecord,
           ],
         },
       ],
@@ -389,10 +370,10 @@ describe("dispatch steps", () => {
           needs: null,
           document: null,
           steps: [
-            { ...implementer, attempt: 2, repo: "acme/widgets", pull_request: 13 },
-            { ...implementer, id: "6a2c4e8f-1b3d-5f7a-9c2e-4d6f8a0b2c49" },
-            { ...older, id: "7a2c4e8f-1b3d-5f7a-9c2e-4d6f8a0b2c49" } as StepRecord,
             { ...fixRun, attempt: 1, profile: "rebuilt", repo: "acme/widgets", pull_request: 12 },
+            { ...implementer, attempt: 2, repo: "acme/widgets", pull_request: 13 },
+            implementer,
+            older as StepRecord,
           ],
         },
       ],
@@ -404,10 +385,10 @@ describe("dispatch steps", () => {
     const run =
       "legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown";
     expect(result.text.split("\n").slice(1)).toEqual([
+      `${line} 1 legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T10:30:00Z 2026-11-16T10:50:00Z passed set - answered unknown profile rebuilt pr acme/widgets#12 at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci`,
       `${line} 2 ${run} pr acme/widgets#13`,
       `${line} 1 ${run}`,
       `${line} 1 ${run}`,
-      `${line} 1 legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T10:30:00Z 2026-11-16T10:50:00Z passed set - answered unknown profile rebuilt pr acme/widgets#12 at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci`,
     ]);
   });
 
@@ -415,6 +396,7 @@ describe("dispatch steps", () => {
   test("the five records end in their set model and their answers", async () => {
     const records: readonly StepRecord[] = [
       { ...implementer, id: "0a1b2c3d-4e5f-5a6b-8c7d-9e0f1a2b3c4d", model: "X" },
+      { ...tester, id: "1b2c3d4e-5f6a-5b7c-9d8e-0f1a2b3c4d5e" },
       {
         ...implementer,
         id: "2c3d4e5f-6a7b-5c8d-8e9f-1a2b3c4d5e6f",
@@ -441,21 +423,20 @@ describe("dispatch steps", () => {
         set_model: "A",
         answers: [],
       },
-      { ...tester, id: "1b2c3d4e-5f6a-5b7c-9d8e-0f1a2b3c4d5e" },
     ];
     const firstWords = [
       "default 2 step implementer implementation attempt 1 legion-leg-leg-1-implementer X 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed",
+      "default 3 step tester testing attempt 1 legion-leg-leg-1-tester - 2026-11-16T10:00:00Z running running",
       "default 2 step implementer implementation attempt 2 legion-leg-leg-1-implementer A 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed",
       "default 2 step implementer implementation attempt 3 legion-leg-leg-1-implementer A 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed",
       "default 2 step implementer implementation attempt 4 legion-leg-leg-1-implementer - 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed",
-      "default 3 step tester testing attempt 1 legion-leg-leg-1-tester - 2026-11-16T10:00:00Z running running",
     ];
     const ends = [
       "set - answered unknown",
+      "set - answered running",
       "set A answered unknown",
       "set A answered A=41(93%),B=3(7%)",
       "set A answered none",
-      "set - answered running",
     ];
     const answer: IssueSteps = {
       issue: "LEG-1",
@@ -621,13 +602,13 @@ describe("dispatch steps", () => {
           task: "default",
           needs: null,
           document: null,
-          steps: [implementer, { ...tester, start_commit: HEAD_Y }, { ...fixRun, fix_check: null }],
+          steps: [implementer, { ...fixRun, fix_check: null }, { ...tester, start_commit: HEAD_Y }],
         },
       ],
     };
 
     const { result } = await readSteps(answer);
-    const [, uncommitted, running, unchecked] = result.text.split("\n");
+    const [, uncommitted, unchecked, running] = result.text.split("\n");
 
     expect(uncommitted).toBe(
       "default 2 step implementer implementation attempt 1 legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown"
@@ -924,10 +905,15 @@ describe("dispatch steps", () => {
   });
 
   test("an issue with no plan and no step prints 0 steps in 0 tasks", async () => {
-    const { result } = await readSteps({ issue: "LEG-1", tasks: [] });
+    for (const answer of [
+      { issue: "LEG-1", tasks: [] },
+      { issue: "LEG-1", tasks: null },
+    ]) {
+      const { result } = await readSteps(answer);
 
-    expect(result.text).toBe("LEG-1: 0 steps in 0 tasks");
-    expect(result.details).toEqual({ issue: "LEG-1", tasks: [] });
+      expect(result.text, JSON.stringify(answer)).toBe("LEG-1: 0 steps in 0 tasks");
+      expect(result.details, JSON.stringify(answer)).toEqual({ issue: "LEG-1", tasks: [] });
+    }
   });
 
   test("a Dispatch with no steps route fails the read, and answers no steps", async () => {
@@ -945,23 +931,66 @@ describe("dispatch steps", () => {
 
     await expect(runSteps(dispatch)).rejects.toBeInstanceOf(DispatchNoRouteError);
     expect(new Set(dispatch.calls.map((call) => `${call.method} ${call.url.pathname}`))).toEqual(
-      new Set([`GET ${RUNS_PATH}`])
+      new Set([`GET ${STEPS_PATH}`])
     );
   });
 
-  test("one request reads every task, however many the issue has", async () => {
-    const tasks = Array.from({ length: 450 }, (_, index) => {
-      const task = `t${index + 1}`;
-      const id = `run-${String(index + 1).padStart(3, "0")}`;
-      return { task, needs: null, document: null, steps: [{ ...implementer, id, task }] };
-    });
-    const dispatch = fakeDispatchFetch({ handler: serving(runsOf({ issue: "LEG-1", tasks })) });
+  function manyTasks(count: number): NonNullable<IssueSteps["tasks"]> {
+    return Array.from({ length: count }, (_, index) => ({
+      task: `t${index + 1}`,
+      needs: null,
+      document: null,
+      steps: [{ ...implementer, id: `run-${index + 1}`, task: `t${index + 1}` }],
+    }));
+  }
+
+  test.each([
+    [51, ["limit=200&offset=0"]],
+    [200, ["limit=200&offset=0", "limit=200&offset=199"]],
+    [450, ["limit=200&offset=0", "limit=200&offset=199", "limit=200&offset=398"]],
+  ])("prints every one of %d tasks", async (count, pages) => {
+    const tasks = manyTasks(count);
+    const dispatch = fakeDispatchFetch({ handler: stepTasksOf({ issue: "LEG-1", tasks }) });
 
     const result = await runSteps(dispatch);
 
-    expect(dispatch.paths).toEqual([RUNS_PATH]);
-    expect(result.text.split("\n")[0]).toBe("LEG-1: 450 steps in 450 tasks");
+    expect(dispatch.paths).toEqual(pages.map((query) => `${STEPS_PATH}?${query}`));
+    const [header, ...lines] = result.text.split("\n");
+    expect(header).toBe(`LEG-1: ${count} steps in ${count} tasks`);
+    expect(lines.map((line) => line.split(" ")[0])).toEqual(tasks.map(({ task }) => task));
     expect(result.details).toEqual({ issue: "LEG-1", tasks });
+  });
+
+  test("reads the tasks again when they changed between two pages", async () => {
+    const tasks = manyTasks(250);
+    const dispatch = fakeDispatchFetch({
+      handler: (call) => {
+        const answer = stepTasksOf({ issue: "LEG-1", tasks })(call);
+        if (dispatch.calls.length === 1) tasks.shift();
+        return answer;
+      },
+    });
+
+    const result = await runSteps(dispatch);
+
+    expect(dispatch.calls).toHaveLength(4);
+    expect(result.details).toEqual({ issue: "LEG-1", tasks });
+  });
+
+  test("fails, and prints no part of the tasks, when they changed during each reading", async () => {
+    const tasks = manyTasks(250);
+    const dispatch = fakeDispatchFetch({
+      handler: (call) => {
+        const answer = stepTasksOf({ issue: "LEG-1", tasks })(call);
+        tasks.shift();
+        return answer;
+      },
+    });
+
+    await expect(runSteps(dispatch)).rejects.toThrow(
+      `The list ${STEPS_PATH} changed during each of 3 readings, so this command did not read all of it. Run the command again.`
+    );
+    expect(dispatch.calls).toHaveLength(6);
   });
 
   test("a GitHub reference prints the key Dispatch resolved it to", async () => {
@@ -973,7 +1002,7 @@ describe("dispatch steps", () => {
       handler: (call) =>
         call.url.pathname === "/api/v2/issues"
           ? Response.json(pageOf([{ key: "LEG-1" }], call.url))
-          : serving(runsOf(answer))(call),
+          : stepTasksOf(answer)(call),
     });
 
     const result = await runSteps(dispatch, "acme/widgets#7");
@@ -982,194 +1011,30 @@ describe("dispatch steps", () => {
     expect(result.details).toEqual({ issue: "LEG-1", tasks: answer.tasks });
   });
 
-  describe("the runs of an answer in the order in which they were made", () => {
-    const planDocument = { artifact_id: "0c2e4a6b-8d1f-4a3c-9e5b-7d9f1b3c5e60", version: 2 };
-    const older = { artifact_id: planDocument.artifact_id, version: 1 };
-    const build = { ...implementer, task: "build", step: 1, plan_document: older };
-    const notStarted: StepRecord = {
-      ...build,
-      id: "f0000000-0000-5000-8000-000000000001",
-      kind: "merge",
-      step: 0,
-      role: "merger",
-      type: "",
-      agent: "",
-      model: "",
-      started_at: null,
-    };
-    const first = { ...build, id: "e0000000-0000-5000-8000-000000000002" };
-    const second: StepRecord = {
-      ...build,
-      id: "d0000000-0000-5000-8000-000000000003",
-      attempt: 2,
-      started_at: "2026-11-16T09:00:00.5Z",
-      result: "failed",
-    };
-    const third: StepRecord = {
-      ...build,
-      id: "c0000000-0000-5000-8000-000000000004",
-      attempt: 3,
-      started_at: "2026-11-16T09:00:00.500000001Z",
-    };
-    const tied: StepRecord = { ...third, id: "c0000000-0000-5000-8000-000000000006", attempt: 4 };
-    const again: StepRecord = {
-      ...build,
-      id: "b0000000-0000-5000-8000-000000000005",
-      generation: 2,
-      plan_document: planDocument,
-      started_at: "2026-11-16T07:00:00Z",
-      ended_at: null,
-      result: "",
-    };
-    const docs = { ...docsDraft, plan_document: older };
-    const check: StepRecord = { ...docsReview, task: "check", plan_document: older };
-
-    const plan: IssueRuns["tasks"] = [
-      {
-        task: "review",
-        document: planDocument,
-        needs: ["build"],
-        planned: [{ step: 1, name: "reviewer", state: "not started" }],
-      },
-      {
-        task: "build",
-        document: planDocument,
-        needs: [],
-        planned: [{ step: 1, name: "implementer", state: "running" }],
-      },
-    ];
-    const answer: IssueRuns = {
+  test("a task whose list of runs is null holds no run, beside a task that holds one", async () => {
+    const answer: IssueSteps = {
       issue: "LEG-1",
-      tasks: plan,
-      runs: [check, tied, third, second, again, first, docs, notStarted],
-      next: null,
+      tasks: [
+        { task: "docs", needs: null, document: null, steps: null },
+        { task: "default", needs: null, document: null, steps: [implementer] },
+      ],
     };
 
-    test("print under their tasks: the plan's tasks in its order, then each other task by its first run, and a task's runs by generation, start and id", async () => {
-      const { result, requests } = await readRuns(answer);
-
-      expect(requests).toEqual([`GET ${RUNS_PATH}`]);
-      const line = "build 1 step implementer implementation attempt";
-      const agent = "legion-leg-leg-1-implementer anthropic/claude-opus-5";
-      const end = "2026-11-16T09:40:00Z";
-      expect(result.text).toBe(
-        [
-          "LEG-1: 8 steps in 4 tasks",
-          "task review needs [build]: 1 reviewer not started",
-          "task build needs []: 1 implementer running",
-          `build 0 merge merger - attempt 1 - - - ${end} passed set - answered unknown`,
-          `${line} 1 ${agent} 2026-11-16T09:00:00Z ${end} passed set - answered unknown`,
-          `${line} 2 ${agent} 2026-11-16T09:00:00.5Z ${end} failed set - answered unknown`,
-          `${line} 3 ${agent} 2026-11-16T09:00:00.500000001Z ${end} passed set - answered unknown`,
-          `${line} 4 ${agent} 2026-11-16T09:00:00.500000001Z ${end} passed set - answered unknown`,
-          `${line} 1 ${agent} 2026-11-16T07:00:00Z running running set - answered running`,
-          `docs 1 step implementer implementation attempt 1 ${agent} 2026-11-16T08:00:00Z 2026-11-16T08:30:00Z passed set - answered unknown`,
-          "check 2 step reviewer review attempt 2 legion-leg-leg-1-reviewer openai/gpt-6.1-sol 2026-11-16T11:00:00Z 2026-11-16T11:20:00Z failed set - answered unknown",
-        ].join("\n")
-      );
-      expect(result.details).toEqual({
-        issue: "LEG-1",
-        tasks: [
-          { ...plan[0], steps: [] },
-          { ...plan[1], steps: [notStarted, first, second, third, tied, again] },
-          { task: "docs", document: null, needs: null, steps: [docs] },
-          { task: "check", document: null, needs: null, steps: [check] },
-        ],
-      });
-    });
-
-    test("read the same with and without the members that a limited member's answer leaves out", async () => {
-      const limited = await readRuns(answer);
-      const full = await readRuns({
-        ...answer,
-        attestations: [
-          {
-            issue: "LEG-1",
-            generation: 1,
-            task: "default",
-            attester: "tester",
-            place: 3,
-            repo: "acme/app",
-            pull_request: 7,
-            step: tester.id,
-            entry: 1,
-            attempt: 1,
-            source_head: HEAD_X,
-            read_head: HEAD_X,
-            verdict: "pass",
-            report: null,
-            writer: { kind: "session", id: "ses-daemon" },
-            written_at: "2026-11-16T11:10:00Z",
-          },
-        ],
-        holders: [
-          {
-            role: "tester",
-            session: "ses-tester",
-            claim: "running",
-            works_step: true,
-            recorded_at: "2026-11-16T10:00:00Z",
-          },
-        ],
-        holders_revision: 3,
-      });
-
-      expect(limited.result).toEqual(full.result);
-    });
-  });
-
-  test("a task that the plan gives no step prints its runs alone, and its details name no planned step", async () => {
-    const { result } = await readRuns({
-      ...runsOf({ issue: "LEG-1", tasks: [] }),
-      tasks: [{ task: "default", document: null, needs: [], planned: [] }],
-      runs: [implementer],
-    });
-
-    expect(result.text.split("\n")).toHaveLength(2);
-    expect(result.text.split("\n")[1]).toStartWith("default 2 step implementer");
-    expect(result.details).toStrictEqual({
-      issue: "LEG-1",
-      tasks: [{ task: "default", document: null, needs: [], steps: [implementer] }],
-    });
-  });
-
-  const taken: StepRecord = {
-    ...implementer,
-    id: "9a1c3e5b-7d2f-4b6a-8c0e-1f3a5c7e9b24",
-    step: 1,
-    agent: "",
-    session: "",
-    model: "",
-    ended_at: null,
-    result: "",
-    report: null,
-  };
-
-  test("a taken run that no session has yet prints as running, with no agent", async () => {
-    const { result } = await readSteps({
-      issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, document: null, steps: [taken] }],
-    });
+    const { result } = await readSteps(answer);
 
     expect(result.text).toBe(
       [
-        "LEG-1: 1 steps in 1 tasks",
-        "default 1 step implementer implementation attempt 1 - - 2026-11-16T09:00:00Z running running set - answered running",
+        "LEG-1: 1 steps in 2 tasks",
+        "default 2 step implementer implementation attempt 1 legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown",
       ].join("\n")
     );
-  });
-
-  test("a run with a result and no end prints - for its end, then its result", async () => {
-    const { result } = await readSteps({
+    expect(result.details).toEqual({
       issue: "LEG-1",
       tasks: [
-        { task: "default", needs: null, document: null, steps: [{ ...taken, result: "stopped" }] },
+        { task: "docs", needs: null, document: null, steps: [] },
+        { task: "default", needs: null, document: null, steps: [implementer] },
       ],
     });
-
-    expect(result.text.split("\n")[1]).toBe(
-      "default 1 step implementer implementation attempt 1 - - 2026-11-16T09:00:00Z - stopped set - answered unknown"
-    );
   });
 });
 
@@ -1228,7 +1093,7 @@ describe("dispatch steps on the command line", () => {
       ["steps", "LEG-1"],
     ]) {
       const label = argv.join(" ");
-      const server = dispatchServing({ handler: serving(runsOf(answer)) });
+      const server = dispatchServing({ handler: stepTasksOf(answer) });
 
       const { code, stdout } = await run(server, argv);
 
@@ -1236,7 +1101,7 @@ describe("dispatch steps on the command line", () => {
       expect(
         server.reads.map((url) => url.pathname),
         label
-      ).toEqual([RUNS_PATH]);
+      ).toEqual([STEPS_PATH]);
       expect(stdout, label).toContain(
         [
           "LEG-1: 2 steps in 1 tasks",
@@ -1248,7 +1113,7 @@ describe("dispatch steps on the command line", () => {
   });
 
   test("an issue with no plan and no step exits 0 and prints 0 steps in 0 tasks", async () => {
-    const server = dispatchServing({ handler: serving(runsOf({ issue: "LEG-1", tasks: [] })) });
+    const server = dispatchServing({ handler: stepTasksOf({ issue: "LEG-1", tasks: [] }) });
 
     const { code, stdout } = await run(server, ["steps", "--issue", "LEG-1"]);
 
@@ -1264,7 +1129,7 @@ describe("dispatch steps on the command line", () => {
       expect(
         server.reads.map((url) => url.pathname),
         label
-      ).toEqual([RUNS_PATH]);
+      ).toEqual([STEPS_PATH]);
       expect(stdout, label).toContain(refusal);
       expect(stdout, label).not.toContain("steps in");
     }
@@ -1288,7 +1153,7 @@ describe("dispatch steps on the command line", () => {
     await refused(
       page,
       "502 page",
-      `HTTP_502: GET ${page.url}${RUNS_PATH} answered 502 Bad Gateway with a body that is not ` +
+      `HTTP_502: GET ${page.url}${STEPS_PATH}?limit=200&offset=0 answered 502 Bad Gateway with a body that is not ` +
         `Dispatch's error JSON ("502 Bad Gateway"), which looks like a proxy or gateway page ` +
         "rather than Dispatch's own answer, so a retry may succeed."
     );
@@ -1312,7 +1177,7 @@ describe("dispatch steps on the command line", () => {
     const steps = await runUnknown(["steps", "--issue", "LEG-999"]);
     const read = await runUnknown(["read", "--issue", "LEG-999"]);
 
-    expect(steps.reads).toEqual(["/api/v2/issues/LEG-999/runs"]);
+    expect(steps.reads).toEqual(["/api/v2/issues/LEG-999/step-tasks"]);
     expect(read.reads).toContain("/api/v2/issues/LEG-999");
     expect(read.code).toBe(1);
     expect(read.stdout).toContain("ISSUE_NOT_FOUND: no issue LEG-999");

@@ -1,0 +1,77 @@
+kind: Changed
+body: |-
+  From the first minute of release 1, a direct post, a broadcast's copy and a definition's side
+  question go to a session as a `comment.created` frame. The repeat of a send that the release before
+  tried first goes out as one too, under that release's key, so a session has the post once.
+
+  What an agent on an older plugin gets, until its program starts again on a plugin that reads
+  comments: a direct post is a card and not the agent's own turn. The card names the command that
+  answers it, `dispatch message --in-reply-to <id> --body '…'`, once each listener runs a build
+  that passes it. The agent still answers a side question. A command that a person types to it
+  arrives as a card and does not run, and the person gets no outcome; before release 1, Oh My Pi
+  runs `/model`, `/compact` and `/effort`, and Claude Code runs `/effort` and `/compact`. Codex no
+  longer tells the person that `/status` and `/compact` did not run.
+  A person's Stop no longer withdraws a Send that still waits: an Oh My Pi agent gets it at once
+  after the Stop, as a card, and starts to work on it. In tests, a second Stop ended that work once
+  the page showed the new turn, and a quick double press did not. Those turns waited for the model;
+  no test stopped a running tool call. The message stays in the agent's conversation. A Claude Code
+  agent does not get it, and the page goes on saying that it was sent.
+  Of a post over about
+  32,000 characters the agent gets only the start. A still older plugin can miss the post. Dispatch
+  tells the person nothing of this. Plugins read comments from pi-envoy 33.6.0, claude-envoy 18.6.0
+  and codex-envoy 18.6.0 on.
+
+  What changes with an older Legion daemon, until it is replaced: a notice that the daemon tries again
+  after more than 24 hours can come twice. Its controller sees no closing reason that is posted after
+  release 1 goes live, whichever command posts it. After a restart it can take an earlier message for
+  the outcome, or says that there is none. The issue itself shows each reason.
+
+  While the release before runs, beside release 1 or after a rollback:
+  - It shows each old message of an issue twice, as the message with its old text and as the comment.
+    A page of the older web app that is still open does so until it is loaded again, also for a
+    post that a person sends to one agent. "Use BTW instead", pressed on such an Agents page, sends
+    the same words a second time.
+  - An open page of the older web app does not show an agent's answer to a direct post, or keeps
+    saying "Sending to …", until it is loaded again. Retry there sends the old text of an edited
+    message. A reply that was typed there and not sent is in none of its boxes after a reload, but
+    release 1's page shows it again in the same tab.
+  - Its search by meaning can still find a message by words that an edit took out.
+  - An edit on release 1 changes the comment alone, so after a rollback the older build shows the
+    message's old text.
+  - It can show a question as open that release 1 saw answered. Release 1 keeps the first answer and
+    shows a second one as a reply.
+  - If two programs hold one session and take the same old message at the same moment, one at each
+    build, the older build can accept it once more after release 1 has. Both programs then show the
+    message. One acceptance stays stored, and no text is lost.
+  - A direct post, a Retry of an old message and a mention that an edit added to one wait while an
+    older process sends, and after a rollback until release 1 serves again. A `/model`, or a post
+    for a running session only, that waited more than a minute arrives as a card and changes nothing.
+  - It shows no direct post of release 1 and stores no answer to one. From pi-envoy 33.9.0 and
+    claude-envoy 18.9.0 on, a plugin tells its agent of an answer that was not stored. The plugins of
+    this release keep the answer and send it again themselves. They tell the agent after ten minutes,
+    or when Dispatch refuses the answer for good. Claude Code and Codex send nothing while the
+    session stays closed.
+  - An old `/api/v1` address can end while this release runs. It then answers 410 with a hint to
+    update and stores nothing, and the person does not see an answer that an outdated plugin sent
+    there. A read or a search there gets the same 410 and gives nothing.
+
+  The message lists, `GET /issues/{key}/messages` and `GET /agents/{session_id}/messages`, hold each
+  thread whose first post was a message, came to a recipient through a message route, or is a
+  person's comment on the issue that names one recipient alone, with a delivery. Each thread has its
+  replies, and the second list holds the agent's direct posts too. Every other comment is in the
+  comment lists alone, also a post that a message route wrote to nobody.
+
+  On the new issue page, Contents lists each old message of yours that starts a thread, as it lists
+  your comments. Before, it listed one only where something other than a message was placed under it.
+
+  A newer plugin, or an open page of release 1, beside a Dispatch from before release 1, as while the
+  plugins are updated first and after a rollback: `dispatch comment --session` fails with 404 after a
+  few tries, and `dispatch send-to-agent --session <id>` writes to one agent there.
+  `dispatch comment --reply-to <id>`, and `dispatch read`, `edit-comment` and `delete-comment` with
+  `--comment <id>`, find no message by its id before release 1 has run, and after a rollback none that
+  went to an agent on no issue. A command that fails ends with an error and changes nothing.
+  `dispatch message` and `dispatch read --message` keep working, except on a post of release 1 to an
+  agent on no issue. The page's post to such an agent fails there until the page is loaded again.
+time: 2026-12-29T03:17:00Z
+custom:
+  Issue: INFRA-9373
