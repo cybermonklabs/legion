@@ -1,11 +1,18 @@
 package outbox
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestARelayWithNoNATSDeliversIntents: where NATS is off, the outbox's relay-only loop - the same
@@ -65,5 +72,41 @@ func TestARelayWithNoNATSDeliversIntents(t *testing.T) {
 		if publishedAt(t, rig.database, event) != nil {
 			t.Fatalf("event %d was published by an outbox with no publisher, want it left unpublished", event)
 		}
+	}
+}
+
+// Where NATS is off, no batch wakes the intent pass, and the first attempt of a post announces itself to nobody. The
+// outbox here never gets a LISTEN connection, and its clock stands still, so only the event of a mention that is written
+// while the outbox rests can have it sent.
+func TestARelayWithNoNATSSendsANewMentionOnItsEventAlone(t *testing.T) {
+	t.Parallel()
+	const session, later = "s-quiet", "s-later"
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{session: answersStored}, nil))
+	waits := rig.mention(t, "s-later, in an hour.", nil, "session:"+later)
+	seedExec(t, rig.database, "a mention whose next try is in an hour", `
+		update comment_deliveries set send_next_try_at = now() + interval '1 hour' where comment_id = $1`, waits)
+	deps := rig.deps(t)
+	deps.Publisher = nil
+	deps.Events = hubtest.Wakes(t, rig.database, events.EventsChannel)[0]
+	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	outbox := New(deps)
+	outbox.clock = clocktest.New(time.Time{})
+	rests := make(chan struct{}, 1)
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) {
+		select {
+		case rests <- struct{}{}:
+		default:
+		}
+	})
+	t.Cleanup(runOn(t, outbox))
+	testwait.Receive(t, "the end of the outbox's first intent pass", rests)
+
+	comment := rig.mention(t, "s-quiet, with NATS off.", nil, "session:"+session)
+	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
+	if settled := awaitIntentSettled(t, rig.database, intent.ID); settled.State != model.IntentSent {
+		t.Fatalf("the intent of the mention settled as %+v, want sent", settled)
 	}
 }
