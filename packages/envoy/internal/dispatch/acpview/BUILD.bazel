@@ -15,6 +15,7 @@ go_library(
         "read.go",
         "relay.go",
         "source.go",
+        "tool.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/acpview",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -29,6 +30,7 @@ go_library(
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_pmezard_go_difflib//difflib",
         "@org_golang_x_sync//singleflight",
     ],
 )
@@ -43,7 +45,9 @@ go_test(
         "read_test.go",
         "relay_test.go",
         "sets_test.go",
+        "tool_test.go",
     ],
+    data = ["//packages/contracts:fixtures/acp-tool-calls.json"],  # keep
     embed = [":acpview"],
     race = "on",
     shards = 6,  # keep

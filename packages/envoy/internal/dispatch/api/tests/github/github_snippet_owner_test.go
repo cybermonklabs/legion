@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -90,8 +89,7 @@ func TestASnippetOfAPrivateProjectsRepositoryReachesItsReadersAloneUnderRowSecur
 			nameRepository(t, rig)
 			publicProjectNaming(t, rig, "OPEN", openRepository)
 			rig.Github.Files[openRepository+"@"+apitest.SnippetCommit+":main.go"] = apitest.SnippetLines(30)
-			limited := []string{"carol", "dave"}
-			apitest.SeedExec(t, rig.Database, "two restricted members", `insert into people (email, member_kind) select unnest($1::text[]), 'restricted'`, limited)
+			apitest.SeedExec(t, rig.Database, "two restricted members", `insert into people (email, member_kind) values ('carol', 'restricted'), ('dave', 'restricted')`)
 			apitest.SeedExec(t, rig.Database, "carol on VAULT's access list", `insert into project_access (project_key, principal_kind, principal, added_by)
 				values ('VAULT', 'person', 'carol', jsonb_build_object('kind', 'user', 'id', 'alice'))`)
 			closeSnippetTablesToRequests(t, rig)
@@ -100,16 +98,14 @@ func TestASnippetOfAPrivateProjectsRepositoryReachesItsReadersAloneUnderRowSecur
 
 			read := func(process http.Handler, login, repository, ref string, shown bool) {
 				t.Helper()
-				ofRepository, atQuery := apitest.SnippetTarget(repository, ref, "main.go", 10, 12), apitest.SnippetsTarget(repository, ref, "main.go", 10, 12)
-				for _, target := range []string{ofRepository, strings.Replace(ofRepository, "/api/v2", "/api/v1", 1), atQuery} {
+				ofRepository := apitest.SnippetTarget(repository, ref, "main.go", 10, 12)
+				for _, target := range []string{
+					ofRepository, strings.Replace(ofRepository, "/api/v2", "/api/v1", 1), apitest.SnippetsTarget(repository, ref, "main.go", 10, 12),
+				} {
 					request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
 					request.Header.Set("If-None-Match", "*")
 					response := httptest.NewRecorder()
 					process.ServeHTTP(response, request)
-					if target == atQuery && slices.Contains(limited, login) {
-						apitest.WantAccess(t, login+"'s read of "+target, response, http.StatusForbidden, apicode.RestrictedMember)
-						continue
-					}
 					answer, body := testserver.SnippetAnswer(t, response)
 					if shown {
 						requireLines(t, answer, rig.Github.CommitOf(repository, ref), 10, 12)

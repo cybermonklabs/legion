@@ -457,7 +457,7 @@ The writes, with ACTOR {"kind":"session","id":"00000000-0000-7000-8000-000000000
   5 agent PATCH /api/v2/projects/ACME {"gated_steps":["spec"],"actor":ACTOR}
       -> 200, project.updated of ACME, event 5, project sequence 2. The event carries rank_order
       priority_first. rank_order is read-only; this patch changes gated_steps, not that setting
-      (api/tests/routes/v2_project_rank_order_test.go).
+      (api/tests/requests/v2_project_rank_order_test.go).
 
 The reads and the four files:
   project-updated.log.json      GET /api/v1/events/log?after=4&limit=1 -> 200, event 5

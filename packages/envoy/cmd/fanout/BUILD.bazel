@@ -51,11 +51,14 @@ exports_files(
 go_srcs(
     name = "go_sources",
     testonly = True,
+    visibility = ["//packages/envoy/cmd/architecture-check:__pkg__"],
     deps = [
         ":fanout",
         "//packages/envoy/internal/fanout/copywrite",
         "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/fanouttest/cmd/driver",
         "//packages/envoy/internal/fanout/fanouttest/cmd/pace",
+        "//packages/envoy/internal/fanout/fanouttest/driver",
         "//packages/envoy/internal/fanout/fanouttest/pace",
         "//packages/envoy/internal/fanout/followers",
         "//packages/envoy/internal/fanout/logread",
@@ -73,20 +76,6 @@ go_srcs(
         "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/fanout/unanswered",
     ],
-)
-
-# keep
-go_test(
-    name = "architecture_note_test",
-    size = "small",
-    timeout = "short",
-    srcs = ["architecture_note_test.go"],
-    data = [
-        ":go_sources",
-        "//:dispatch_architecture",
-    ],
-    deadline = 60,
-    deps = ["//packages/envoy/internal/dispatch/architecture/notes"],
 )
 
 # keep
@@ -252,7 +241,6 @@ go_test(
 _SERVICE = "//packages/envoy/internal/fanout/service"
 
 _CONTROLS = [
-    ("accept-first-tag", _SERVICE, "hubcheck_live_test", "TestARefusedBuildServesNothing/first_tag", "fan-out serves on a build that is not permitted:"),
     ("accept-late-end", _SERVICE, "logins_live_test", "TestNoLoginServesPastTheCapOrItsToken/the_cap", "fan-out serves on a login past 10m0s"),
     ("answer-outlives-storing-pair", _SERVICE, "hubcheck_live_test", "TestTheAnswersEndWithTheStoringConnections", "fan-out still answers after its storing connections ended:"),
     ("copies-not-granted", "//packages/envoy/natsgrant", "fanout_live_test", "TestTheProgramCopiesOnTwoSetsOfServers", "a server refused the program as fanout: Permissions Violation for Publish to \"notifications.envoy.mailbox.session.ses_"),

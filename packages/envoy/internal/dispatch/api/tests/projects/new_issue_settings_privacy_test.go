@@ -31,7 +31,7 @@ func closeNewIssueSettingsToRequests(t *testing.T, database *store.Store) {
 
 func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 	t.Parallel()
-	const administrator, limited = "administrator@example.com", "a limited member of another project"
+	const administrator = "administrator@example.com"
 	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Admins: []string{administrator}}), func(f *testserver.SightFixture) {
 		saved := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, "/api/v2/settings/new-issue",
 			map[string]any{"label": "intake", "session": apitest.SightHiddenSession}, "alice")
@@ -56,25 +56,20 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		name            string
 		read            func(path string) *httptest.ResponseRecorder
 		private, public core.NewIssueSettings
+		closed          string
 	}{
-		{"a person on the project", asPerson(apitest.SightControl), named, named},
-		{"a person off the project", asPerson(apitest.SightOutsider), withheld, named},
-		{"an administrator off the project", asPerson(administrator), withheld, named},
-		{limited, asPerson(apitest.SightRestricted), withheld, withheld},
-		{"an agent whose token does not list the project", asAgentOf(apitest.SightControl), withheld, named},
+		{"a person on the project", asPerson(apitest.SightControl), named, named, ""},
+		{"a person off the project", asPerson(apitest.SightOutsider), withheld, named, ""},
+		{"an administrator off the project", asPerson(administrator), withheld, named, ""},
+		{"a limited member of another project", asPerson(apitest.SightRestricted), withheld, withheld, "/api/v1/settings/new-issue"},
+		{"an agent whose token does not list the project", asAgentOf(apitest.SightControl), withheld, named, ""},
 	}
 	paths := []string{"/api/v1/settings/new-issue", "/api/v2/settings/new-issue"}
-	refusesLimited := func(reader, path string, answer *httptest.ResponseRecorder) bool {
-		if reader != limited || path != paths[0] {
-			return false
-		}
-		apitest.WantAccess(t, reader+" reads "+path, answer, http.StatusForbidden, apicode.RestrictedMember)
-		return true
-	}
 	for _, reader := range readers {
 		for _, path := range paths {
 			answer := reader.read(path)
-			if refusesLimited(reader.name, path, answer) {
+			if path == reader.closed {
+				apitest.WantAccess(t, reader.name+" reads "+path, answer, http.StatusForbidden, apicode.RestrictedMember)
 				continue
 			}
 			apitest.RequireTaken(t, reader.name+" reads "+path, answer, http.StatusOK)
@@ -96,7 +91,8 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		}
 		for _, path := range paths {
 			answer := reader.read(path)
-			if refusesLimited(reader.name, path, answer) {
+			if path == reader.closed {
+				apitest.WantAccess(t, "with every project public "+reader.name+" reads "+path, answer, http.StatusForbidden, apicode.RestrictedMember)
 				continue
 			}
 			if answer.Code != http.StatusOK || answer.Body.String() != string(want)+"\n" {

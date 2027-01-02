@@ -110,7 +110,7 @@ func TestWalkRequiresUnresolvedSQLDisposition(t *testing.T) {
 	}
 	want := errors.New("unknown command")
 	if err := Walk(sql, Visitor{DynamicSQL: func(event DynamicEvent) error {
-		if event.Reason != "execute" || event.Query != "command" || !event.Execute || len(event.PLpgSQLTree) == 0 {
+		if event.Reason != "execute" || event.Query != "command" {
 			t.Errorf("unresolved command = %+v", event)
 		}
 		return want

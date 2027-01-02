@@ -6,12 +6,14 @@ go_library(
     name = "records",
     srcs = [
         "decode.go",
+        "handovers.go",
         "records.go",
         "sessions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/records",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/fanout/look",
@@ -36,18 +38,25 @@ go_test(
         "records_live_test.go",
         "restored_live_test.go",
         "sessions_live_test.go",
+        "unfinished_live_test.go",
     ],
     deadline = 60,  # keep
     gotags = ["natslive"],  # keep
+    shards = 3,  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":records",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/catchup/duties",
         "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/lists",
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/slice",
         "//packages/envoy/internal/fanout/state",

@@ -126,10 +126,6 @@ func TestATokenListsOnlyProjectsItsMakerSees(t *testing.T) {
 			what := row.maker + " mints a token that lists " + strings.Join(row.projects, ",") + " on " + version
 			response := apitest.DispatchRequest(t, handler, http.MethodPost, version+"/me/agent-tokens",
 				map[string]any{"name": what, "projects": row.projects, "scopes": []string{model.ScopePerson}}, row.maker)
-			if row.maker == apitest.AccessRestricted && version == "/api/v1" {
-				apitest.WantAccess(t, what, response, http.StatusForbidden, apicode.RestrictedMember)
-				continue
-			}
 			if !row.refusal.IsZero() {
 				apitest.WantAccess(t, what, response, http.StatusBadRequest, row.refusal)
 				continue

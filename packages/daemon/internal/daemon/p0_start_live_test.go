@@ -80,6 +80,7 @@ func (r *p0StartLive) handOver(n int, parent string, priority liveDispatchPriori
 	key := fmt.Sprintf("%s-%d", r.cfg.Project, n)
 	r.board.place(key, "todo", parent, true)
 	r.board.prioritize(key, priority)
+	r.board.sequence(key, "U", 2)
 	var parentKey any
 	ancestors := []string{}
 	if parent != "" {

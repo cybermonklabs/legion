@@ -11,10 +11,10 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/me/agent-tokens",
-	Caller:  routing.Caller{Kind: routing.CallerPerson},
-	Sight:   routing.SightOwn, FullMembersOnly: true,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/me/agent-tokens",
+	Caller:     routing.Caller{Kind: routing.CallerPerson},
+	Sight:      routing.SightOwn,
 	OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens},
 	Description: "List the caller's personal agent tokens, newest first, each with the scopes it holds and its expires_at: a read-only token's scopes hold read." +
 		" The response lists metadata and scopes for read-only and writable personal tokens together. A request made with a token leaves out each other token that lists a project the request may not see.",

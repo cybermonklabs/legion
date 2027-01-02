@@ -158,19 +158,29 @@ func (caughtUpWindowFeed) Consumer(context.Context) (WindowConsumer, error) {
 // that records each event itself and reconciles as production does, through Sweep.
 func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
 
+// RecordRepositoryBranchForTest records branch as repo's default branch, read at readAt, as the
+// repository branch pass does after GitHub answers it.
+func RecordRepositoryBranchForTest(ctx context.Context, pool *store.Pool, broker *events.Broker, repo, branch string, readAt time.Time) error {
+	return recordRepositoryBranch(ctx, pool, broker, repo, branch, readAt)
+}
+
 // RefreshRepositoryBranches is one pass over the repositories whose default branch or GitHub id is
-// due a read, or whose finished pull requests are still owed the answer of a changed default branch.
-// It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the
-// last wait that it stores. A repository with no recorded id goes first until it fails, and then the
-// one that has waited longest. One whose read fails, or the write of what that read answered, waits
-// before its next read. A newer record of the branch by another process ends the wait of a failed
-// read, since the App then sees the repository, and leaves that of a failed write. Where the time of
-// the pass is over, only its first repository stores that wait: the end of the pass says nothing
-// about a later one, which keeps its place, so no repository can be the first of every pass and none
-// loses its turn to the ones before it.
+// due a read, and then over those whose finished pull requests are still owed the answer of a changed
+// default branch.
 //
-// The corrections that a repository still owes need no answer of GitHub, so neither a failed read nor
-// its wait holds them back. Where one of them fails, the next pass tries it again.
+// The reads last at most repositoryBranchReadsLimit, and at most repositoryBranchDelayLimit more for
+// the last wait that they store. A repository with no recorded id goes first until it fails, and then
+// the one that has waited longest. One whose read fails, or the write of what that read answered,
+// waits before its next read. A newer record of the branch by another process ends the wait of a
+// failed read, since the App then sees the repository, and leaves that of a failed write. Where the
+// time of the reads is over, only their first repository stores that wait: the end of that time says
+// nothing about a later one, which keeps its place, so no repository can be the first of every pass
+// and none loses its turn to the ones before it.
+//
+// The corrections need no answer of GitHub and have repositoryCorrectionsLimit of their own, so
+// neither a failed read, nor its wait, nor reads that use up their time hold them back. Where one of
+// them fails, the next pass tries it again, and their order is random so that failing ones cannot
+// keep the others out.
 func RefreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client) error {
 	return refreshRepositoryBranches(ctx, pool, broker, client, "")
 }
