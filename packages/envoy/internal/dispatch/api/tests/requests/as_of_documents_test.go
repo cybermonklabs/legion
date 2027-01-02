@@ -583,7 +583,7 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 				[]apitest.CutBulkStatement{
 					{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
 					{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
-					{Text: askedOnEachIssue, Arguments: []any{"OTHER", from}},
+					{Text: askedOnEachIssueOf, Arguments: []any{"OTHER", from, first, last}},
 				}))
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
@@ -591,6 +591,24 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 		}
 	})
 }
+
+// askedOnEachIssueOf is askedOnEachIssue on the issues numbered $3 to $4 alone: each batch asks on its own
+// issues, so the asks grow by a batch at a time, not by every issue written so far.
+const askedOnEachIssueOf = `
+	with ask as (
+		select gen_random_uuid() as id, i.key, $2::timestamptz + i.number * interval '1 microsecond' as at, '{"kind":"session","id":"another-agent"}'::jsonb as author
+		from issues i where i.project_key = $1 and i.number between $3 and $4
+	), opened as (
+		insert into asks (id, issue_key, author, question, created_at) select id, key, author, 'A question?', at from ask
+	), written as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select key, (select coalesce(max(e.seq), 0) + 1 from events e where e.issue_key = key), 'ask.opened', author,
+			jsonb_build_object('id', id, 'issue_key', key, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at, 'state', 'open'),
+			false, at
+		from ask
+		returning id, created_at
+	)
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	t.Parallel()

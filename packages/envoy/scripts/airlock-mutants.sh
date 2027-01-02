@@ -29,6 +29,7 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/projectaccess
 	internal/cipher/proxy
 	internal/dispatch/access
+	../../dispatch/internal/access
 	internal/ciphertoken
 	internal/visible
 	internal/cipherclient
@@ -94,7 +95,7 @@ A nats-*.patch or a service-end-*.patch lives in the testdata/mutants of natsgra
 natslayout/verify, natscensus, natsproof, listenerwire/native, internal/cipher/natscallout, internal/cipher/closer,
 internal/cipher/ends, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/oauthstore, internal/cipher/api, internal/cipher/oauth,
-internal/cipher/projectaccess, internal/cipher/proxy, internal/dispatch/access, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/calls, internal/catchup/chains, internal/catchup/copies, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/mailrules, internal/catchup/stores, internal/catchup/topics, internal/roleservice, scripts/testdata/revocation-probe, infra/core,
+internal/cipher/projectaccess, internal/cipher/proxy, internal/dispatch/access or ../../dispatch/internal/access, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/calls, internal/catchup/chains, internal/catchup/copies, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/mailrules, internal/catchup/stores, internal/catchup/topics, internal/roleservice, scripts/testdata/revocation-probe, infra/core,
 infra/gcp, infra/barrierread, infra/census, infra/hubfile, infra/accountgate or infra/provider.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),

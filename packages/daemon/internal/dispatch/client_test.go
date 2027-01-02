@@ -151,6 +151,30 @@ func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 	}
 }
 
+func TestConfirmTaskWorkerKeyCannotUseTheLegacyQueryOnAMixedReplica(t *testing.T) {
+	t.Parallel()
+	var wroteLegacyLaunch bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet:
+			writeJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+		case r.URL.Query().Get("report_write_route") == "reports":
+			wroteLegacyLaunch = true
+			writeJSON(t, w, json.RawMessage(`{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			writeJSON(t, w, json.RawMessage(`{"code":"QUERY_VALUE_INVALID","error":"unknown report write route"}`))
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	binding := report.Binding{Session: "worker-session", WorkerKey: new(strings.Repeat("A", 43)),
+		TeamRun: "d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7", BindingID: "4639ffd5-d7d4-4a0f-864d-136ef2fc4c3c", ReadinessRevision: 7}
+	if _, err := client.ConfirmTaskLaunch(t.Context(), "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", 1, binding); err == nil || wroteLegacyLaunch {
+		t.Fatalf("a legacy replica accepted a key-required launch: write=%t, err=%v", wroteLegacyLaunch, err)
+	}
+}
+
 func TestConfirmTaskLaunchTellsADispatchThatKeepsNoTaskTextsFromOneThatDoes(t *testing.T) {
 	bound := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -927,9 +951,9 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch r.URL.Path {
-		case "/api/v2/repositories/acme/widgets/app-installation":
+		case "/api/internal/repositories/acme/widgets":
 			writeJSON(t, w, map[string]bool{"installed": true})
-		case "/api/v2/repositories/acme/gadgets/app-installation":
+		case "/api/internal/repositories/acme/gadgets":
 			writeJSON(t, w, map[string]bool{"installed": false})
 		default:
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
@@ -1943,6 +1967,71 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 	}
 }
 
+func TestNoticeBodiesSinceReadsACutMessageAsACommentOnlyWhereTheAddressEnded(t *testing.T) {
+	const id = "f1c0ffee-0000-4000-8000-000000000001"
+	const message, comment = "/api/v2/messages/" + id, "/api/v2/comments/" + id
+	body := strings.Repeat("m", 40000) + "\n\n<!-- legion-outbox:7 -->"
+	writer := map[string]any{"kind": "session", "id": "legion-daemon:LEGION", "proven": true}
+	for _, tc := range []struct {
+		name, code    string
+		status        int
+		commentStatus int
+		edited        any
+		asked         []string
+		byWriter      bool
+		refusal       int
+	}{
+		{name: "a message that Dispatch answers", status: http.StatusOK, asked: []string{message}, byWriter: true},
+		{name: "an address that ended", status: http.StatusGone, code: "API_ROUTE_ENDED", commentStatus: http.StatusOK,
+			asked: []string{message, comment}, byWriter: true},
+		{name: "an address that ended, and a comment that was edited", status: http.StatusGone, code: "API_ROUTE_ENDED", commentStatus: http.StatusOK,
+			edited: "2026-09-24T01:02:00Z", asked: []string{message, comment}},
+		{name: "an address that ended, and a comment that Dispatch does not have", status: http.StatusGone, code: "API_ROUTE_ENDED",
+			commentStatus: http.StatusNotFound, asked: []string{message, comment}, refusal: http.StatusNotFound},
+		{name: "a message that Dispatch does not have", status: http.StatusNotFound, code: "MESSAGE_NOT_FOUND", asked: []string{message}, refusal: http.StatusNotFound},
+		{name: "a caller that may not read it", status: http.StatusForbidden, code: "FORBIDDEN", asked: []string{message}, refusal: http.StatusForbidden},
+		{name: "a Dispatch that failed", status: http.StatusInternalServerError, code: "INTERNAL", asked: []string{message}, refusal: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				if r.URL.Path == "/api/v2/issues/LEGION-5/events" {
+					writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{{"seq": 9, "type": "message.created", "created_at": "2026-09-23T01:02:00Z",
+						"actor": writer, "payload": map[string]any{"id": id, "body": body[:32000], "body_truncated": true}}}))
+					return
+				}
+				asked = append(asked, r.URL.Path)
+				status, code := tc.status, tc.code
+				if r.URL.Path == comment {
+					status, code = tc.commentStatus, "COMMENT_NOT_FOUND"
+				}
+				if status != http.StatusOK {
+					writeJSONStatus(t, w, status, map[string]string{"code": code, "error": "refused"})
+					return
+				}
+				writeJSON(t, w, map[string]any{"id": id, "body": body, "edited_at": tc.edited, "replies": []any{}})
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:LEGION"))
+			bodies, err := client.NoticeBodiesSince(context.Background(), "LEGION-5", time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC))
+			if !slices.Equal(asked, tc.asked) {
+				t.Errorf("addresses asked = %v, want %v", asked, tc.asked)
+			}
+			if tc.refusal != 0 {
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Status != tc.refusal {
+					t.Fatalf("the read = %v, want Dispatch's %d", err, tc.refusal)
+				}
+				return
+			}
+			if want := []NoticeBody{{Event: "message.created", Body: body, ByWriter: tc.byWriter}}; err != nil || !slices.Equal(bodies, want) {
+				t.Fatalf("the read = %d posts, %v, want the whole message with ByWriter %t", len(bodies), err, tc.byWriter)
+			}
+		})
+	}
+}
+
 func TestNoticeBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	deleted := map[string]any{"deleted_at": "2026-09-23T01:03:00Z", "deleted_by": map[string]string{"kind": "user", "id": "alice"}}
@@ -2243,7 +2332,7 @@ func clientWrites() []clientWrite {
 			body: `{"gated_steps":["criteria","spec"],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutProjectController", route: "PUT /api/v2/projects/OTHER/controller",
+			method: "PutProjectController", route: "PUT /api/internal/projects/OTHER/controller",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				record, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
 					Session: new("ses-controller"), StatusSession: new("ses-controller"), Revision: 7,
@@ -2257,7 +2346,7 @@ func clientWrites() []clientWrite {
 			answer: `{"session":"ses-controller","status_session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
 		},
 		{
-			method: "PutProjectControllerWithoutP0", route: "PUT /api/v2/projects/OTHER/controller",
+			method: "PutProjectControllerWithoutP0", route: "PUT /api/internal/projects/OTHER/controller",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				_, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
 					StatusSession: new("ses-controller"), Revision: 8,
@@ -2268,11 +2357,11 @@ func clientWrites() []clientWrite {
 			answer: `{"session":null,"written_at":null,"revision":8}`,
 		},
 		{
-			method: "PutDesignGates", route: "PUT /api/v1/issues/OTHER-7/design-gates",
+			method: "PutDesignGates", route: "PATCH /api/v2/issues/OTHER-7",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutDesignGates(ctx, "OTHER-7", []DesignGateDocument{{Step: "spec", ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}}, new(true))
 			},
-			body: `{"gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"open":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"design_gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"design_gates_open":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "PutRoleHolders", route: "PUT /api/v2/issues/OTHER-7/role-holder-session-set",

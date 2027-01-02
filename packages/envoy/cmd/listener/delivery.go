@@ -117,7 +117,7 @@ type listenerDeliveryHandlerConfig struct {
 	publishDeadLetter          func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 	publishExpiryNotice        func(ctx context.Context, notice bus.KeptCopyExpiry) error
 	unplaceableRetryWindow     time.Duration
-	wakeStore                  wakeStore
+	wakesSharedOnly            bool
 	consumerHold               time.Duration
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards
@@ -1065,7 +1065,7 @@ func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	case session.AgentHasRecord:
-		if cfg.edge == nil && !envoyReceipt(item) && read.entry.ServedElsewhere() && decidedOnNewPath(cfg, message, item, sessionID, read.entry, true, dedupe.Attempt{}) {
+		if cfg.edge == nil && !envoyReceipt(item) && cfg.recipients.movedAway(sessionID, read.entry) && decidedOnNewPath(cfg, message, item, sessionID, read.entry, true, dedupe.Attempt{}) {
 			return
 		}
 		if read.entry.ConsumerHoldsStored(message.storedSeq()) {

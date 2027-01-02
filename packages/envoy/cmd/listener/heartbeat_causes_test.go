@@ -382,9 +382,6 @@ func TestAFollowMadeAgainOutlastsTheUnansweredUpdateThatLeftIt(t *testing.T) {
 	c.register(t, s, "the heartbeat after that registration", wantUnchangedPath)
 }
 
-// holdRemoval keeps back the write with which an unsubscribe takes left off s's interest row, and
-// ends the unsubscribe before that write is answered. land lets the write reach the bucket, and
-// returns once the bucket has answered it.
 func (c *causeCase) holdRemoval(t *testing.T, rows *testnats.UnansweredRelay, s *causeSession, left string) (land func()) {
 	t.Helper()
 	release := make(chan struct{})
@@ -882,8 +879,8 @@ func TestAHeartbeatPastTheTrustKeepsTheTimeOfItsEntryWrite(t *testing.T) {
 
 func TestARegistrationIsNotRememberedWhileTheSideIsNotKnown(t *testing.T) {
 	t.Parallel()
-	c, session := newCauseCase(t, causeRigConfig{}), newCauseSession(t, "side_not_known", "notifications.team.moves")
-	records := followMoves(t, c.a.sessionConsumerRig)
+	c, records := newMovesCase(t)
+	session := newCauseSession(t, "side_not_known", "notifications.team.moves")
 	c.register(t, session, "the first registration", wantFullPath)
 	awaitPulled(t, c.a.consumers, []string{session.id})
 	c.register(t, session, "the heartbeat after it", wantUnchangedPath)

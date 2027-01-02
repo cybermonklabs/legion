@@ -27,7 +27,8 @@ var Roles = []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, Role
 // RolesByCommand are the roles whose agents can read their task with a dispatch command and report it
 // with one: their text and the end of their task's text name only commands. The launcher runs the
 // program of no other role.
-var RolesByCommand = []Role{RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger}
+// The controller has no task: it reads the board of its project itself.
+var RolesByCommand = []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger, RoleController}
 
 func ProjectToken(project string) (string, error) {
 	return listenerwire.LegionProjectToken(project)

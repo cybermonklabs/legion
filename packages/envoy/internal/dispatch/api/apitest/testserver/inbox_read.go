@@ -16,7 +16,10 @@ func SeedInboxRead(t *testing.T) apitest.InboxReadSeed {
 
 func SeedHeldInboxRead(t *testing.T) apitest.InboxReadSeed {
 	t.Helper()
-	return SeedInboxReadOn(t, TestServerOptions{InboxStatementBound: apitest.PastTheRun})
+	trace := &apitest.StatementTrace{}
+	seed := SeedInboxReadOn(t, TestServerOptions{InboxStatementBound: apitest.PastTheRun, Tracer: trace})
+	seed.Trace = trace
+	return seed
 }
 
 func SeedInboxReadOn(t *testing.T, options TestServerOptions) apitest.InboxReadSeed {

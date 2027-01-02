@@ -255,6 +255,34 @@ Turn `ownReplyInbox` on first too. An image that knows the setting refuses to st
 without `ENVOY_MACHINE_ID`, and the component does not check that both inputs are set.
 Each change between `listener` and `service` replaces the app's pods once.
 
+`sessionDelivery` says how Dispatch reaches sessions: `listener`, the default, through the listener's
+routes, or `envoy`, through Envoy's public interfaces. At `envoy` the component sets
+`DISPATCH_SESSION_DELIVERY=envoy` on `envoy-dispatch` in the Deployment of every `roles` entry, and on
+the migrate Job with `migrateStep`. At `listener`, or unset, it leaves the variable unset. It refuses
+any other value.
+`dispatchEndpoints`, `false` by default, sets `ENVOY_DISPATCH_ENDPOINTS=on` on `<hostname>-listener`, which
+then answers what Dispatch asks at `envoy`. It needs `natsAudience`: only the login that `natsAudience`
+gives the listener may read the list of private projects, and the endpoints do not start without that
+list. `clusterOnly` refuses both inputs.
+Turn them on in this order, each in an update of its own:
+
+1. Images of this stack's listener and of Dispatch that know both settings, and `legion-envoy` 95.0.0 or
+   later on every other listener that serves the hub's sessions, so that each writes presence records.
+2. `ownReplyInbox`, as above, and `dispatchEndpoints`. Wait until `dispatch_endpoints` on the listener's
+   `/healthz` says that it serves them.
+3. `sessionDelivery: envoy`. The component does not check that the first two are done. An image that
+   knows the setting refuses to start at `envoy` without `ENVOY_MACHINE_ID`.
+
+The update is done once `/readyz` of each new Dispatch pod names nothing in `missing`, and one message to
+a running session has arrived once. Without `migrateStep` the pods' readiness probe reads `/healthz`, whose
+status does not change for a missing right, so read `/readyz` yourself, and alert on the ERROR
+`dispatch: NATS access is missing`. Turn them off in the other order.
+At `envoy`, Dispatch stores what it sends to one session on `notifications.dispatch.agent.<project>.<session>`,
+also while `DISPATCH_SESSION_COPY_FORM` is unset, so go back to no image of a listener that does not read that
+subject.
+Each change of `sessionDelivery` replaces the app's pods once, and each of `dispatchEndpoints` the
+listener's.
+
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
 controls the regional part of its network (A cluster and a database instance the component does
@@ -894,7 +922,7 @@ Lower the budget only in a later apply, after the old pods have stopped.
 When splitting an all-role Deployment into separate API/rooms and worker Deployments, budget the old all-role pods at their old build's `dispatchConnectionsPerPod` and configured pool sizes until they stop, not at the new API pods' demand.
 
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
-the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
+the other databases keep 171, four Legion daemons at a pool of 32 each, the secrets broker's 39 during its roll (two replicas and a surge pod, each at 10 pooled connections, two `LISTEN`s, one for the end of a pod or an account) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time.
 Budget each process at the larger of `dispatchConnectionsPerPod` and the most connections that a compatible bridge release opens, so both a roll and a rollback fit.
 The bridge releases 65.7.0 to 65.9.0 open 145 connections and no other opens more than 144, so 145 sets the larger bound in this example: five processes need `roles.server: 725`.
@@ -911,14 +939,14 @@ Declare each concurrently running operator in `otherProcesses`, with its command
 `lens-kind-add` can open only the shared pool and the lanes and migrates nothing, so declare it with `connections: 50`, though it holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
-The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or other operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+The instance's budget is 800 less 171 less 3, 626.
+With no backfill Job or other operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 626, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
 The following block budgets for five processes at that larger bound and is accepted:
 
 ```yaml
 connectionBudget:
   maxConnections: 910
-  otherDatabases: 165
+  otherDatabases: 171
   roles:
     server: 725
   otherProcesses:
@@ -930,11 +958,11 @@ connectionBudget:
 ```
 
 With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 53 }` or `- { kind: backfill-graph-store, count: 1, connections: 53 }` adds 53 to the account, and with both 106; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
-The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at 800 leaves a budget of 604.
+The other databases' backends also pass 171 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at 800 leaves a budget of 604.
 So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 53 on top;
 or lowers the app's shared pool with `roles` and an entry's `poolSizes` (Dispatch role Deployments), setting `shared` to the `requests` pool's peak (the server's system pool) that a measurement under the deployment's own load reads, plus the 4 connections of the request pool (`store.requestPartSize`), or 2 in an entry that runs `worker` alone, and plus `store.IndexBuildConnections` in an entry whose roles include `worker`, while the `leases` pool stays at its entry's lease callers, its floor;
 or does both.
-Keeping the daemons' pools within the 165 keeps the other databases' backends within what `otherDatabases` declares; it does not change the account.
+Keeping the daemons' pools within the 171 keeps the other databases' backends within what `otherDatabases` declares; it does not change the account.
 
 Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.
 
@@ -1734,7 +1762,8 @@ already binds (above), a `replicas`,
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `priorityClassName` that is empty, not a DNS subdomain or a
+other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `sessionDelivery` other than `listener` or
+`envoy`, `dispatchEndpoints` without `natsAudience`, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a

@@ -1,22 +1,22 @@
-import { Button, Chip, CONTROL_WRAP, MD_CLEARANCE_FOR_28 } from "@legion/design/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { projectArchitectureSourcesQuery } from "../../api/queries";
-import { readWithinBound } from "../../api/read-bound";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
-} from "../../api/types";
+} from "@legion/contracts/dispatch-api-v2";
+import { Button, Chip, CONTROL_WRAP, MD_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../../api/client";
+import { projectArchitectureSourcesQuery } from "../../api/queries";
+import { readWithinBound } from "../../api/read-bound";
 import { CONTROL } from "../../components/control-names";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import {
   addressPath,
   choiceParam,
@@ -30,6 +30,7 @@ import {
   withAddressFields,
 } from "../../lib/page-address";
 import { isPlainClick } from "../../lib/plain-click";
+import { closestMatching, roveFocus } from "../../lib/roving";
 import {
   badgeHigh,
   badgeLow,
@@ -58,8 +59,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { closestMatching, roveFocus } from "../shell/roving";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";
@@ -445,6 +444,7 @@ function ArchitectureTreeView({
               selected={view === count.view}
               size="page"
               smallOnPhone
+              wrap
             />
           ))}
         </p>
@@ -452,7 +452,7 @@ function ArchitectureTreeView({
 
       <nav
         aria-label="Component level"
-        className={`flex flex-wrap items-center gap-1 text-sm [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
+        className={`flex flex-wrap items-center gap-1 text-sm [overflow-wrap:anywhere] xl:any-pointer-coarse:pt-1 ${textSecondaryOnCanvas}`}
       >
         {view === "no-work" ? (
           <>

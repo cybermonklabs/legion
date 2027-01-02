@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  An issue's Threads tab now uses the same list and reading pane as Dispatch's Inbox, so it acts as
+  the Inbox does:
+  - In a window from 880 to 1023 px wide, the Threads tab now shows one column, as the Inbox does.
+  - A row stays in its place while the focus or the pointer is on it, or while an answer sent from
+    it is still out, also when the list no longer has it.
+  - In one column, a swipe across the open thread opens the next or the previous thread.
+    Previous and Next now also show from 880 to 1023 px.
+  - With a question open beside the list, a digit picks its option also when the focus is on the
+    page or on another row, and it no longer changes the issue's priority.
+  - In Waiting on me, a focused row that stops matching the filter (for example, a thread resolved
+    while the filter is State: Open) stays under the focus until the focus leaves it.
+time: 2027-01-01T18:11:43Z
+custom:
+  Issue: INFRA-9221

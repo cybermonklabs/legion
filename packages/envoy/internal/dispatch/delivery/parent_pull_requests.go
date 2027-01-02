@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -385,10 +386,11 @@ type parentRowMove struct {
 }
 
 func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parentRowCandidate) (parentRowMove, error) {
-	for _, key := range []string{row.repo, row.urlRepo} {
-		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
-			return parentRowMove{}, err
-		}
+	if err := LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{
+		{Repository: row.repo, Number: row.number},
+		{Repository: row.urlRepo, Number: row.number},
+	}); err != nil {
+		return parentRowMove{}, err
 	}
 	var urlRepo *string
 	err := tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,

@@ -1,0 +1,43 @@
+{
+  "id": "20270102030148-dispatch-check-states-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/delivery/check_states.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/delivery/check_states_compute.go",
+    "packages/envoy/internal/dispatch/api/delivery/check_states_publish.go",
+    "packages/envoy/internal/dispatch/api/delivery/check_states_rows.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/delivery/check_states.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/delivery/check_states.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/delivery/check_states.go",
+    "packages/envoy/internal/dispatch/api/delivery/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/delivery/check_states.go",
+    "packages/envoy/internal/dispatch/api/delivery/check_states_compute.go",
+    "packages/envoy/internal/dispatch/api/delivery/check_states_publish.go",
+    "packages/envoy/internal/dispatch/api/delivery/check_states_rows.go",
+    "packages/envoy/internal/dispatch/api/delivery/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "073f8ea61c84d7fe7568aeb624cf1ced838affe7"
+}

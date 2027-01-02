@@ -80,12 +80,8 @@ const DefaultAcknowledgementWait = bus.PublishBound
 
 // Options are what a Publisher publishes with. Each zero value is the default.
 type Options struct {
-	// AcknowledgementWait bounds each call of Stored as a whole: the wait for the subject's turn,
-	// the flush before the publish, the stream's acknowledgement and any confirming read of its
-	// configuration. 0 is DefaultAcknowledgementWait.
 	AcknowledgementWait time.Duration
-	// Clock arms the acknowledgement wait. nil is the wall clock (clock.Real).
-	Clock clock.Timeouts
+	Clock               clock.Timeouts
 }
 
 // Publisher stores the daemon's messages over one NATS connection (Stored). It is safe for
@@ -249,21 +245,6 @@ func (e *Outage) Error() string {
 
 func (e *Outage) Unwrap() error { return e.Err }
 
-const (
-	codeHeaderExceedsMaximum jetstream.ErrorCode = 10097
-	codeStreamNotMatch       jetstream.ErrorCode = 10060
-	codeStoreFailed          jetstream.ErrorCode = 10077
-	codeDuplicateInProcess   jetstream.ErrorCode = 10158
-)
-
-const storeMessageTooLarge = "message too large"
-
-var limitsReached = []string{
-	"maximum messages exceeded",
-	"maximum bytes exceeded",
-	"maximum messages per subject exceeded",
-}
-
 // Stored publishes env to subject, under id as its Nats-Msg-Id and Nats-Expected-Stream set to
 // ENVOY_NOTIFICATIONS (bus.Stream), and answers the stream's acknowledgement (the package's doc
 // names every answer). subject must be one contracts.LegionStateSubject or native.AgentInputSubject
@@ -375,22 +356,11 @@ func failure(subject string, err error) error {
 }
 
 func streamAnswer(subject string, code jetstream.ErrorCode, description string, err error) error {
-	switch code {
-	case jetstream.JSErrCodeStreamMessageExceedsMaximum, codeHeaderExceedsMaximum:
-		return &Refused{Reason: ReasonTooLarge, Subject: subject, Err: err}
-	case codeStreamNotMatch:
-		return &Refused{Reason: ReasonUncaptured, Subject: subject, Err: err}
-	case codeStoreFailed:
-		if description == storeMessageTooLarge {
-			return &Refused{Reason: ReasonTooLarge, Subject: subject, Err: err}
-		}
-		if slices.Contains(limitsReached, description) {
-			return &Outage{Reason: ReasonStreamFull, Subject: subject, Err: err}
-		}
-	case codeDuplicateInProcess:
-		return &Outage{Reason: ReasonInProcess, Subject: subject, Err: err}
+	reason, refused := native.PublishErrorReason(int(code), description)
+	if refused {
+		return &Refused{Reason: Reason(reason), Subject: subject, Err: err}
 	}
-	return &Outage{Reason: ReasonStreamError, Subject: subject, Err: err}
+	return &Outage{Reason: Reason(reason), Subject: subject, Err: err}
 }
 
 const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream

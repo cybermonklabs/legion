@@ -7,6 +7,7 @@ go_test(
     srcs = [
         "schema_fields_test.go",
         "undeclared_kinds_test.go",
+        "work_record_links_test.go",
     ],
     data = [":envoy_go_files"],  # keep
     deps = [
@@ -19,7 +20,10 @@ go_test(
 # keep
 tree_files(
     name = "envoy_go_files",
-    srcs = ["//packages/envoy:go_tree"],
+    srcs = [
+        "//dispatch/internal:go_tree",
+        "//packages/envoy:go_tree",
+    ],
     exclude_name_suffixes = ["_test.go"],
     name_suffixes = [".go"],
 )

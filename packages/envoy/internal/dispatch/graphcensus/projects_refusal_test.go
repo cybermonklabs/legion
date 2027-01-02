@@ -35,7 +35,7 @@ func TestAProjectFindingAloneRefusesTheStoreCensus(t *testing.T) {
 		{classMissing, refs.BlockNodeKind, func(kind *ProjectKindReport) { kind.Missing = 1 }},
 		{classGone, graphstore.KindArtifact, func(kind *ProjectKindReport) { kind.Gone = 1 }},
 		{classUnscoped, graphstore.KindComment, func(kind *ProjectKindReport) { kind.Unscoped = 1 }},
-		{classDiffers, graphstore.KindMessage, func(kind *ProjectKindReport) { kind.Differs = 1 }},
+		{classDiffers, graphstore.KindAsk, func(kind *ProjectKindReport) { kind.Differs = 1 }},
 		{classOrphaned, graphstore.KindIssue, func(kind *ProjectKindReport) { kind.Orphaned = 1 }},
 	} {
 		t.Run(class.name, func(t *testing.T) {

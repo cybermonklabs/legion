@@ -18,8 +18,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -180,9 +182,10 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 				t.Fatalf("read %s: %v", row.sessionID, err)
 			}
 			item := dispatchItem(row.sessionID)
+			item.Payload = cmp.Or(row.payload, item.Payload)
 			var read legionEntryRead
 			got, err := decideSend(ctx, rig.deps, &target, sendDuty{
-				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload), probe: rig.deps.probeOf(row.sessionID),
+				address: row.sessionID, subject: item.Topic, item: item, probe: rig.deps.probeOf(row.sessionID),
 				handOff: legionHandOff(rig.deps, row.sessionID, item.Topic, item, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(row.sessionID)), &read),
 			})
 			if err != nil || got != row.want {
@@ -352,6 +355,87 @@ func (rig *endpointsRig) sendAsDispatch(t *testing.T, sessionID string, fields m
 	recorder := httptest.NewRecorder()
 	rig.mux.ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), testDispatchPrincipal)))
 	return readSendAnswer(t, recorder)
+}
+
+// TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath sends a post of a private project as Dispatch does, through the route and
+// through the resolve. An agent whose present login names another project gets it on neither path: the answer is a refusal that says
+// why, the stream stores nothing, and nobody is woken. An agent whose login names the project gets the same post, and so does one whose
+// posts a later session reads, since that session's login decides then. An agent that registered with such a login through another
+// listener gets it too while this listener's copy still holds the login before.
+func TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath(t *testing.T) {
+	t.Parallel()
+	rig := newEndpointsRig(t)
+	rig.deps.privateProjects = listedCopy("PRIV")
+	rig.deps.privateProjects.stale = time.Hour
+	rig.readsListEntries(t)
+	rig.deps.delivery.recipients.clock = clock.Real()
+	rig.serve(t)
+	loginFor := func(project string) func(*session.SessionEntry) {
+		return func(entry *session.SessionEntry) {
+			entry.Projects, entry.BrokerToken, entry.ProjectsCheckedAt = []string{project}, true, time.Now().UnixMilli()
+		}
+	}
+	registered := func(t *testing.T, sessionID, project string) {
+		rig.register(t, sessionID, deliveryModes(nil))
+		rig.standIn(t, sessionID)
+		rig.storeEntry(t, sessionID, loginFor(project))
+	}
+	registeredElsewhereSince := func(t *testing.T, sessionID, project string) {
+		registered(t, sessionID, "INFRA")
+		rig.deps.sessions.StopWatch()
+		rig.putEntry(t, sessionID, loginFor(project))
+	}
+	listed := func(t *testing.T, sessionID, project string) { rig.putListEntry(t, sessionID, project, nil) }
+	handedOn := func(t *testing.T, sessionID, project string) {
+		rig.putListEntry(t, sessionID+"_next", "PRIV", nil)
+		rig.putListEntry(t, sessionID, project, func(list *listentry.List) {
+			list.Topics, list.Handover = nil, &listentry.HandoverTo{To: sessionID + "_next", Since: 1, OfList: 1}
+		})
+	}
+	for _, row := range []struct {
+		name, sessionID, project string
+		joins                    func(t *testing.T, sessionID, project string)
+		outcome                  string
+	}{
+		{"registered, for another project", "ses_left", "INFRA", registered, listenerwire.DispatchOutcomeRefused},
+		{"registered, for this project", "ses_stayed", "PRIV", registered, sessionStateConnected},
+		{"on the new path, for another project", "ses_left_there", "INFRA", listed, listenerwire.DispatchOutcomeRefused},
+		{"on the new path, for this project", "ses_stayed_there", "PRIV", listed, sessionStateStopped},
+		{"on the new path, for another project, and a session for this one reads its posts", "ses_replaced", "INFRA", handedOn, sessionStateStopped},
+		{"registered, for this project since this listener's copy", "ses_back", "PRIV", registeredElsewhereSince, sessionStateConnected},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			row.joins(t, row.sessionID, row.project)
+			const payload = `{"event":{"type":"message.created","issue_key":"PRIV-1","actor":{"kind":"user","id":"alice"},"payload":{` +
+				`"id":"5a660655-04ad-4ce0-8a9b-93dd03c412b7","issue_key":"PRIV-1","author":{"kind":"user","id":"alice"},"body":"look",` +
+				`"target":"session:ses_left","in_reply_to":null,"created_at":"2026-11-23T20:00:00Z","deliveries":[]}},"delivery":{"attempt":1,"mode":"steer"}}`
+			item := dispatchItem(row.sessionID)
+			item.Payload = payload
+			status, stored, refusal := http.StatusOK, uint64(1), ""
+			if row.outcome == listenerwire.DispatchOutcomeRefused {
+				status, stored, refusal = http.StatusForbidden, 0, listenerwire.NoLoginForPost
+			}
+			resolved := rig.resolve(t, resolveRequest(item, row.sessionID))
+			if said, _ := resolved["error"].(string); resolved["outcome"] != row.outcome || said != refusal {
+				t.Errorf("the resolve answers %v, want the outcome %s and the error %q", resolved, row.outcome, refusal)
+			}
+			if sent := rig.sendAsDispatch(t, row.sessionID, map[string]any{"payload": payload}); sent.status != status || !strings.Contains(sent.raw, refusal) {
+				t.Errorf("the route answers %d %s, want %d and %q", sent.status, sent.raw, status, refusal)
+			}
+			subject := contracts.LegacyAgentSubject(row.sessionID)
+			info, err := rig.harness.client.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
+			if err != nil {
+				t.Fatalf("read the stream: %v", err)
+			}
+			if info.State.Subjects[subject] != stored {
+				t.Errorf("the stream holds %d posts for %s, want %d", info.State.Subjects[subject], row.sessionID, stored)
+			}
+			awaitNoWakeInFlight(t, rig.deps.wakes)
+			if woken := storedWakeCopies(t, rig.harness.client, wakeKindAgent, row.sessionID); row.outcome == listenerwire.DispatchOutcomeRefused && len(woken) != 0 {
+				t.Errorf("the stream holds the wakes %v of %s, want none", woken, row.sessionID)
+			}
+		})
+	}
 }
 
 func (rig *endpointsRig) lookUp(t *testing.T, path string) (int, map[string]any) {
