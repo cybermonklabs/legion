@@ -64,9 +64,10 @@ func (s *Postgres) keepDecision(ctx context.Context, tx pgx.Tx, decision ParkedD
 const keptAskReopenedSource = "kept-ask-reopened:"
 
 const (
-	keptApprovalGivenSource = "kept-approval-given"
-	approvalWithdrawnSource = "approval-withdrawn"
-	approvalAnswerSource    = "approval-answer"
+	keptApprovalGivenSource        = "kept-approval-given"
+	approvalWithdrawnSource        = "approval-withdrawn"
+	approvalAnswerSource           = "approval-answer"
+	carriedApprovalWithdrawnSource = "carried-approval-withdrawn"
 )
 
 func (s *Postgres) ForgetReopenedAsk(ctx context.Context, tx pgx.Tx, issue, ref string, opened EventMark, answerAt *time.Time) (DecisionKind, error) {
@@ -112,7 +113,7 @@ func (s *Postgres) KeptAskReopened(ctx context.Context, tx pgx.Tx, mark Decision
 	return reopened, nil
 }
 
-const parkedApprovalTakenBack = `exists (
+const parkedApprovalTakenBack = `(exists (
 	select 1 from processed_events withdrawal where withdrawal.source = '` + approvalWithdrawnSource + `'
 	and withdrawal.event_id::jsonb->>'artifact' = kept.artifact
 	and (withdrawal.event_id::jsonb->>'at')::timestamptz = kept.at
@@ -123,7 +124,13 @@ const parkedApprovalTakenBack = `exists (
 		and (answer.event_id::jsonb->>'at')::timestamptz = kept.at
 		and (kept.seq is null or (answer.event_id::jsonb->>'seq')::bigint = kept.seq)
 		and (kept.version is null or (answer.event_id::jsonb->>'version')::integer = kept.version)
-		and coalesce(answer.event_id::jsonb->>'ask', '') not in ('', withdrawal.event_id::jsonb->>'ask'))))`
+		and coalesce(answer.event_id::jsonb->>'ask', '') not in ('', withdrawal.event_id::jsonb->>'ask'))))
+	or exists (select 1 from processed_events withdrawal where withdrawal.source = '` + carriedApprovalWithdrawnSource + `'
+		and withdrawal.event_id::jsonb->>'issue' = kept.issue
+		and withdrawal.event_id::jsonb->>'artifact' = kept.artifact
+		and (withdrawal.event_id::jsonb->>'version')::integer = kept.version
+		and withdrawal.event_id::jsonb->>'actor' = kept.actor
+		and (withdrawal.event_id::jsonb->>'at')::timestamptz = kept.at))`
 
 // KeptDecisionTakenBack reports whether a kept decision's answer was withdrawn or its ask reopened.
 func KeptDecisionTakenBack(ctx context.Context, tx pgx.Tx, store Store, mark DecisionMark) (bool, error) {
@@ -135,8 +142,8 @@ func KeptDecisionTakenBack(ctx context.Context, tx pgx.Tx, store Store, mark Dec
 	}
 	var taken bool
 	err := tx.QueryRow(ctx, `select `+parkedApprovalTakenBack+`
-		from (values ($1::text, $2::text, $3::timestamptz, nullif($4::bigint, 0), nullif($5::integer, 0)))
-		as kept(issue, artifact, at, seq, version)`, mark.Issue, mark.Artifact, mark.At, mark.Seq, mark.Version).Scan(&taken)
+		from (values ($1::text, $2::text, $3::timestamptz, nullif($4::bigint, 0), nullif($5::integer, 0), $6::text))
+		as kept(issue, artifact, at, seq, version, actor)`, mark.Issue, mark.Artifact, mark.At, mark.Seq, mark.Version, mark.Actor).Scan(&taken)
 	if err != nil {
 		return false, fmt.Errorf("read whether a person took back the approval on %s: %w", mark.Ref, err)
 	}
@@ -151,6 +158,11 @@ func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([
 	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
 		where owner.tree = $1 order by kept.issue, kept.ref for update of kept`, tree); err != nil {
 		return nil, KeptApproval{}, fmt.Errorf("lock the decisions owed to %s: %w", tree, err)
+	}
+	if _, err := tx.Exec(ctx, `delete from parked_decisions kept using issues owner
+		where owner.tree = $1 and kept.issue = owner.key and kept.decision = $2
+		and `+parkedApprovalTakenBack, tree, DecisionDesignApproved); err != nil {
+		return nil, KeptApproval{}, fmt.Errorf("forget the withdrawn decisions owed to %s: %w", tree, err)
 	}
 	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, tree); err != nil {
 		return nil, KeptApproval{}, fmt.Errorf("lock the approval kept for %s: %w", tree, err)
@@ -204,7 +216,9 @@ func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool)
 		coalesce(kept.seq, 0), kept.artifact, coalesce(kept.version, 0), coalesce(kept.claimed_by, 0),
 		coalesce(kept.held_by_claim, ''), coalesce(kept.held_by_delivery, '')
 		from parked_decisions kept join issues owner on owner.key = kept.issue
-		where owner.tree = $1 and (not $2 or (`+string(keptNameable)+`)) order by kept.at desc, kept.ref`, tree, nameable)
+		where owner.tree = $1 and (not $2 or ((`+string(keptNameable)+`)
+			and not (kept.decision = $3 and `+parkedApprovalTakenBack+`)))
+		order by kept.at desc, kept.ref`, tree, nameable, DecisionDesignApproved)
 	if err != nil {
 		return nil, fmt.Errorf("read the decisions owed to %s: %w", tree, err)
 	}
@@ -357,13 +371,33 @@ func recordedApprovalAsk(ctx context.Context, tx pgx.Tx, artifact string, versio
 	return ask, nil
 }
 
+// CarriedApprovalReview identifies a review Dispatch carried from an earlier approval.
+type CarriedApprovalReview struct {
+	Artifact string
+	Version  int
+	Actor    string
+	At       time.Time
+}
+
+// RecordWithdrawnCarriedApproval records that Dispatch marked the carried review as withdrawn.
+func RecordWithdrawnCarriedApproval(ctx context.Context, tx pgx.Tx, issue string, review CarriedApprovalReview) error {
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+		values ($1, jsonb_build_object('issue', $2::text, 'artifact', $3::text, 'version', $4::integer,
+			'actor', $5::text, 'at', $6::timestamptz)::text)
+		on conflict do nothing`, carriedApprovalWithdrawnSource, issue, review.Artifact, review.Version, review.Actor, review.At); err != nil {
+		return fmt.Errorf("record that the carried approval of %s version %d was taken back: %w", review.Artifact, review.Version, err)
+	}
+	return nil
+}
+
 // ApprovalWithdrawal is what a take-back of an answer on an approval request did to the approvals the
 // daemon keeps. Forgotten is the approval kept for the tree root that the answer gave. Unmatched names
 // each approval of a document that the answer reviewed, kept or told before the daemon recorded which
 // answer gave it, that the take-back could not be matched to: it stays as it was.
 type ApprovalWithdrawal struct {
-	Forgotten KeptApproval
-	Unmatched []KeptApproval
+	Forgotten       KeptApproval
+	Unmatched       []KeptApproval
+	UnmatchedParked []string
 }
 
 // ForgetWithdrawnApproval records that a person took back the answer they gave at answerAt on the
@@ -397,14 +431,23 @@ func (s *Postgres) ForgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, issue
 			return ApprovalWithdrawal{}, fmt.Errorf("remember that a person took back the answer on %s of %s: %w", issue, document, err)
 		}
 	}
+	var withdrawal ApprovalWithdrawal
 	if len(named) > 0 {
 		if _, err := tx.Exec(ctx, `delete from parked_decisions kept
-			where kept.issue = $1 and kept.decision = $2 and kept.at = $3 and kept.artifact = any($4::text[])
-			and `+parkedApprovalTakenBack, issue, DecisionDesignApproved, answerAt, named); err != nil {
-			return ApprovalWithdrawal{}, fmt.Errorf("forget the parked approval on %s: %w", issue, err)
+			where kept.issue = $1 and kept.decision = $2 and kept.artifact = any($3::text[])
+			and `+parkedApprovalTakenBack, issue, DecisionDesignApproved, named); err != nil {
+			return ApprovalWithdrawal{}, fmt.Errorf("forget the parked approvals on %s: %w", issue, err)
+		}
+		rows, err := tx.Query(ctx, `select ref from parked_decisions
+			where issue = $1 and decision = $2 and (artifact = '' or (artifact = any($3::text[]) and version is null))
+			order by ref`, issue, DecisionDesignApproved, named)
+		if err != nil {
+			return ApprovalWithdrawal{}, fmt.Errorf("read the unmatched parked approvals on %s: %w", issue, err)
+		}
+		if withdrawal.UnmatchedParked, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return ApprovalWithdrawal{}, fmt.Errorf("read the unmatched parked approvals on %s: %w", issue, err)
 		}
 	}
-	var withdrawal ApprovalWithdrawal
 	kept, document, found, err := s.readmittedWithAnswer(ctx, tx, root)
 	if err != nil {
 		return ApprovalWithdrawal{}, err

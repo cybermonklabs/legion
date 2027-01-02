@@ -62,12 +62,14 @@ func (e *Engine) forgetUndoneDecision(ctx context.Context, tx pgx.Tx, key, ask s
 }
 
 func (e *Engine) forgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskOpened) error {
-	if fact.Kind != record.AskApproval || fact.WithdrawnAnswerAt == nil {
+	documents := fact.ApprovalWithdrawalDocuments()
+	if len(documents) == 0 {
 		return nil
 	}
-	documents := fact.WithdrawnDocuments
-	if len(documents) == 0 && fact.Artifact != "" {
-		documents = []string{fact.Artifact}
+	for _, review := range fact.WithdrawnCarries {
+		if err := record.RecordWithdrawnCarriedApproval(ctx, tx, fact.Key, review); err != nil {
+			return err
+		}
 	}
 	withdrawal, err := e.store.ForgetWithdrawnApproval(ctx, tx, fact.Key, fact.Ask, documents, *fact.WithdrawnAnswerAt)
 	if err != nil {
@@ -82,6 +84,10 @@ func (e *Engine) forgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, fact in
 		e.warnOnCommit(ctx, "workflow: a take-back could not be matched to an approval the daemon kept before it recorded which answer gave it, so that approval stays",
 			"issue", fact.Key, "ask", fact.Ask, "answer_at", *fact.WithdrawnAnswerAt, "step", unmatched.Step.OrSpec(),
 			"artifact", unmatched.Artifact, "approved", unmatched.Approved, "latest", unmatched.Latest)
+	}
+	for _, ref := range withdrawal.UnmatchedParked {
+		e.warnOnCommit(ctx, "workflow: a take-back could not be matched to a parked approval, so the approval stays owed",
+			"issue", fact.Key, "ask", fact.Ask, "answer_at", *fact.WithdrawnAnswerAt, "ref", ref)
 	}
 	forgotten := withdrawal.Forgotten
 	if forgotten.Approved == 0 {
