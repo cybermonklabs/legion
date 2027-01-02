@@ -15,13 +15,13 @@ import (
 // A typed block that an earlier build wrote before one of its attributes existed does not hold
 // that attribute. It reads with the attribute's default, as the browser editor reads it, and the
 // rendering writes that default. A tree built without the attribute validates and renders the same.
+func calloutWithoutKindAndTitle() *Node {
+	return synthDoc(&Node{Type: "callout", Attrs: Attrs{BlockID: Some("callout-1")}, Children: []*Node{paragraph("Body.")}})
+}
+
 func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
 	t.Parallel()
-	const want = ":::callout{#callout-1 kind=\"note\" title=\"\"}\nBody.\n:::\n"
-	tree, err := Parse(":::callout{#callout-1 kind=\"warning\" title=\"Read this\"}\nBody.\n:::\n")
-	if err != nil {
-		t.Fatalf("parse callout: %v", err)
-	}
+	tree := recorded(t, ":::callout{#callout-1 kind=\"warning\" title=\"Read this\"}\nBody.\n:::\n")
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment("prosemirror")
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
@@ -45,20 +45,10 @@ func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
 	if got := read.Children[0].Attrs.Block; got["kind"] != "note" || got["title"] != "" {
 		t.Fatalf("callout attributes = %#v, want kind note and an empty title", got)
 	}
-	if rendered, err := Render(read); err != nil || rendered != want {
-		t.Fatalf("render the read callout = %q, %v; want %q", rendered, err, want)
-	}
+	requireBlocks(t, "the read callout", read, ":::callout{#callout-1 kind=\"note\" title=\"\"}\nBody.\n:::\n")
 
-	built := &Node{Type: "doc", Children: []*Node{{
-		Type:     "callout",
-		Attrs:    Attrs{BlockID: Some("callout-1")},
-		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
-	}}}
-	if err := built.Validate(); err != nil {
+	if err := calloutWithoutKindAndTitle().Validate(); err != nil {
 		t.Fatalf("validate a callout without kind and title: %v", err)
-	}
-	if rendered, err := Render(built); err != nil || rendered != want {
-		t.Fatalf("render a callout without kind and title = %q, %v; want %q", rendered, err, want)
 	}
 }
 
@@ -177,10 +167,7 @@ func TestAnEnumDefaultANewerStoreMovedInstallsAsThisBuildsOwn(t *testing.T) {
 	}
 	// What the default decides: a block whose markdown writes no value reads it, so a build
 	// that installed a default it cannot name would answer one its own readers refuse.
-	read, err := Parse(":::" + block + "{#b-c1}\nBody.\n:::\n")
-	if err != nil {
-		t.Fatalf("parse a %s that writes no %s: %v", block, attribute, err)
-	}
+	read := recorded(t, ":::"+block+"{#b-c1}\nBody.\n:::\n")
 	if got := read.Children[0].Attrs.Block[attribute]; got != own {
 		t.Errorf("a %s that writes no %s reads %v, want this build's own default %v", block, attribute, got, own)
 	}
@@ -299,63 +286,24 @@ const planTaskSizeCreatableSince = 19
 // grammar (`1h30m`, `2h`) among them, since no build stores one. This build, at
 // planTaskSizeCreatableSince, creates size: a write takes the plain count alone, refuses the `m`
 // form, hours and every other spelling, refuses a count outside 1..10,000 that it sets, and writes
-// the plain integer back. The round trips through JSON, Yjs and Markdown write the size. A build
+// the plain integer back (TestAPlanTaskWritesItsSizeInMarkdownAsWholeMinutes). The round trips
+// through JSON and Yjs keep the size. A build
 // before the raise writes a size as that release does (TestAStoredPlanTaskSizeIsKeptBeforeTheRaise
 // and TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt hold its writes).
 func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	t.Parallel()
-	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;CONTRIBUTING.md&#x22;]\""
 	corpus := minutesTestCorpus(t)
-	for name, values := range map[string][]string{
-		"size":   corpus.Invalid,
-		"skills": {"not-json", "[1]", "{}", "[&#x22;skill&#x22;,false]"},
-		"docs":   {"not-json", "[1]", "{}"},
-	} {
-		for _, value := range values {
-			if name == "size" {
-				// Character references carry a line ending through the directive reader.
-				value = escapeDirectiveAttribute(value)
-			}
-			markdown := ":::plan_task{#task " + name + "=\"" + value + "\"}\nBody.\n:::\n"
-			if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
-				t.Errorf("reading %s=%q = %v, want ErrSchema", name, value, err)
-			}
-		}
-	}
-	for _, row := range corpus.Valid {
-		tree, err := Parse(":::plan_task{#task size=\"" + row.Written + "\"" + lists + "}\nBody.\n:::\n")
-		if err != nil {
-			t.Fatalf("this build reading size=%q: %v", row.Written, err)
-		}
+	for _, row := range slices.Concat(corpus.Valid, corpus.Stored, corpus.Held) {
+		tree := recorded(t, sizedPlanTask(row.Written))
 		if got := tree.Children[0].Attrs.Block["size"]; got != row.Minutes {
 			t.Errorf("this build reads size=%q as %v (%T), want the number %v", row.Written, got, got, row.Minutes)
 		}
 	}
-	for _, row := range append(slices.Clone(corpus.Stored), corpus.Held...) {
-		tree, err := Parse(":::plan_task{#task size=\"" + row.Written + "\"" + lists + "}\nBody.\n:::\n")
-		if err != nil {
-			t.Fatalf("this build reading the stored size=%q: %v", row.Written, err)
-		}
-		if got := tree.Children[0].Attrs.Block["size"]; got != row.Minutes {
-			t.Errorf("this build reads the stored size=%q as %v (%T), want the number %v", row.Written, got, got, row.Minutes)
-		}
-	}
-	sizeRefusal := `attribute "size" ` + minutesAttributeRule
-	plain, err := Parse(":::plan_task{#task}\nBody.\n:::\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	plain := recorded(t, ":::plan_task{#task}\nBody.\n:::\n")
 	if size := plain.Children[0].Attrs.Block["size"]; size != nil {
 		t.Errorf("omitted size = %#v, want absent", size)
 	}
-	rendered, err := Render(plain)
-	if err != nil || strings.Contains(rendered, "size=") {
-		t.Errorf("omitted size rendered as %q: %v", rendered, err)
-	}
-	empty, err := Parse(":::plan_task{#task skills=\"[]\" docs=\"[]\"}\nBody.\n:::\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	empty := recorded(t, ":::plan_task{#task skills=\"[]\" docs=\"[]\"}\nBody.\n:::\n")
 	for _, name := range []string{"skills", "docs"} {
 		if values, ok := empty.Children[0].Attrs.Block[name].([]string); !ok || len(values) != 0 {
 			t.Errorf("empty %s = %#v, want an empty string list", name, empty.Children[0].Attrs.Block[name])
@@ -368,10 +316,7 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	for _, row := range corpus.Valid {
 		written, minutes := row.Written, row.Minutes
 		t.Run(written, func(t *testing.T) {
-			tree, err := ParseForWrite(":::plan_task{#task size=\""+written+"\""+lists+"}\nBody.\n:::\n", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			tree := recorded(t, sizedPlanTask(written))
 			attrs := tree.Children[0].Attrs.Block
 			if attrs["size"] != minutes {
 				t.Errorf("size = %v (%T), want numeric minutes %v", attrs["size"], attrs["size"], minutes)
@@ -403,28 +348,61 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 			if err != nil || !tree.EqualWithBlockIDs(read) {
 				t.Fatalf("metadata Yjs round trip: %v", err)
 			}
-			rendered, err := Render(read)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if spelled := fmt.Sprintf(" size=\"%.0f\" ", minutes); !strings.Contains(rendered, spelled) {
-				t.Errorf("rendered %q, want it to spell the size as%s", rendered, spelled)
-			}
-			back, err = Parse(rendered)
-			if err != nil || !tree.Equal(back) || back.Children[0].ID() != "task" {
-				t.Fatalf("metadata markdown round trip lost content, attributes or the task id: %v", err)
-			}
 		})
 	}
-	for _, row := range append(slices.Clone(corpus.Stored), corpus.Held...) {
-		markdown := ":::plan_task{#task size=\"" + row.Written + "\"" + lists + "}\nBody.\n:::\n"
-		if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), sizeRefusal) {
+}
+
+func sizedPlanTask(size string) string {
+	return ":::plan_task{#task size=\"" + escapeDirectiveAttribute(size) + "\" skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;CONTRIBUTING.md&#x22;]\"}\nBody.\n:::\n"
+}
+
+func TestAPlanTaskWritesItsSizeInMarkdownAsWholeMinutes(t *testing.T) {
+	t.Parallel()
+	corpus := minutesTestCorpus(t)
+	for name, values := range map[string][]string{
+		"skills": {"not-json", "[1]", "{}", "[&#x22;skill&#x22;,false]"},
+		"docs":   {"not-json", "[1]", "{}"},
+	} {
+		for _, value := range values {
+			markdown := ":::plan_task{#task " + name + "=\"" + value + "\"}\nBody.\n:::\n"
+			if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
+				t.Errorf("reading %s=%q = %v, want ErrSchema", name, value, err)
+			}
+		}
+	}
+	sizeRefusal := `attribute "size" ` + minutesAttributeRule
+	rendered, err := Render(recorded(t, ":::plan_task{#task}\nBody.\n:::\n"))
+	if err != nil || strings.Contains(rendered, "size=") {
+		t.Errorf("omitted size rendered as %q: %v", rendered, err)
+	}
+	for _, row := range corpus.Valid {
+		tree, err := ParseForWrite(sizedPlanTask(row.Written), nil)
+		if err != nil {
+			t.Errorf("this build writing size=%q into no document: %v", row.Written, err)
+			continue
+		}
+		rendered, err := Render(tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spelled := fmt.Sprintf(" size=\"%.0f\" ", row.Minutes); !strings.Contains(rendered, spelled) {
+			t.Errorf("rendered %q, want it to spell the size as%s", rendered, spelled)
+		}
+		back, err := Parse(rendered)
+		if err != nil || !tree.Equal(back) || back.Children[0].ID() != "task" {
+			t.Errorf("the round trip of size=%q through markdown lost content, attributes or the task id: %v", row.Written, err)
+		}
+	}
+	for _, row := range slices.Concat(corpus.Stored, corpus.Held) {
+		if _, err := ParseForWrite(sizedPlanTask(row.Written), nil); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), sizeRefusal) {
 			t.Errorf("this build writing size=%q into no document = %v, want the refusal saying the size %s", row.Written, err, minutesAttributeRule)
 		}
 	}
 	for _, written := range corpus.Invalid {
-		markdown := ":::plan_task{#task size=\"" + escapeDirectiveAttribute(written) + "\"" + lists + "}\nBody.\n:::\n"
-		if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), sizeRefusal) {
+		if _, err := Parse(sizedPlanTask(written)); !errors.Is(err, ErrSchema) {
+			t.Errorf("reading size=%q = %v, want ErrSchema", written, err)
+		}
+		if _, err := ParseForWrite(sizedPlanTask(written), nil); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), sizeRefusal) {
 			t.Errorf("this build writing size=%q into no document = %v, want the refusal saying the size %s", written, err, minutesAttributeRule)
 		}
 	}
@@ -604,10 +582,7 @@ var releaseBeforeRefusedSizes = []string{
 
 func TestABlocksAttributesAreWalkedInOneOrder(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse(":::decision{#d1 uncertainty=\"low\" uncertainty_reason=\"Friday is free.\" shaped=\"dispatch://CORE-1/spec#b-r1\" replaced=\"false\"}\nWe chose Friday.\n:::\n")
-	if err != nil {
-		t.Fatalf("read a decision: %v", err)
-	}
+	doc := recorded(t, ":::decision{#d1 uncertainty=\"low\" uncertainty_reason=\"Friday is free.\" shaped=\"dispatch://CORE-1/spec#b-r1\" replaced=\"false\"}\nWe chose Friday.\n:::\n")
 	for range 20 {
 		var names []string
 		active.Load().eachElement([]*Node{doc}, func(element Element) bool {

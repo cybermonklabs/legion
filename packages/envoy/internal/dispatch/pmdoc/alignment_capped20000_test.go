@@ -31,11 +31,8 @@ func TestTwentyThousandShrunkCappedUploadsAgreeWithTheReadingOracle(t *testing.T
 	for seed := uint64(0); read < count && seed < uint64(1_000+100*count); seed++ {
 		total++
 		g := &alignGen{rng: rand.New(rand.NewPCG(seed, 7439)), capped: alignGenCapped{places: 2, rows: 2}}
-		drawn := g.cappedDocument()
-		live, err := Parse(drawn)
-		if err != nil {
-			t.Fatalf("seed %d: parse capped document: %v\n%s", seed, err, drawn)
-		}
+		live := g.cappedDocument()
+		EnsureBlockIDs(live)
 		g.decorate(live)
 		g.objects(live)
 		_, _, live = writeLiveDocument(t, live)
@@ -48,27 +45,16 @@ func TestTwentyThousandShrunkCappedUploadsAgreeWithTheReadingOracle(t *testing.T
 			exclusions[reason]++
 			continue
 		}
-		liveText, err := Render(live)
-		if err != nil {
-			t.Fatalf("seed %d: render live document: %v", seed, err)
-		}
-		upload, err := Render(edited)
-		if err != nil {
-			t.Fatalf("seed %d: render capped edits %v: %v", seed, edits, err)
-		}
-		next, err := parseUnstamped(upload, NewWriteBudget())
-		if err != nil {
-			t.Fatalf("seed %d: parse capped upload: %v\n%s", seed, err, upload)
-		}
-		ref := newAlignRef(StripAnchorMarks(live), next, writtenBlockIDs(next))
+		upload := uploadedBlocks(edited)
+		ref := newAlignRef(StripAnchorMarks(live), upload, writtenBlockIDs(upload))
 		if _, sameShape := alignGenSources(ref, live, edited, origins); !sameShape {
 			excluded++
-			exclusions["render changed the generated block shape"]++
+			exclusions["the upload changed the generated block shape"]++
 			continue
 		}
-		failure, fits, alignment := capped20000Judge(t, liveText, upload, live, alignBudget)
+		failure, fits, alignment := capped20000Judge(t, upload, live, alignBudget)
 		if fits && failure == "" {
-			failure, fits, _ = capped20000Judge(t, liveText, upload, live, 0)
+			failure, fits, _ = capped20000Judge(t, upload, live, 0)
 		}
 		if !fits {
 			refused++
@@ -82,7 +68,7 @@ func TestTwentyThousandShrunkCappedUploadsAgreeWithTheReadingOracle(t *testing.T
 			}
 		}
 		if failure != "" {
-			t.Fatalf("seed %d, edits %v: %s\nlive markdown:\n%s\nuploaded markdown:\n%s", seed, edits, failure, liveText, upload)
+			t.Fatalf("seed %d, edits %v: %s\nlive blocks:\n%s\nuploaded blocks:\n%s", seed, edits, failure, described(live), described(upload))
 		}
 		if read%1_000 == 0 {
 			t.Logf("capped uploads: total=%d read=%d refused=%d excluded=%d", total, read, refused, excluded)
@@ -147,12 +133,9 @@ func capped20000Domain(live, next *Node, origins map[*Node]*Node) string {
 	return "no repeated-count cap coupling remains"
 }
 
-func capped20000Judge(t *testing.T, liveText, upload string, live *Node, budget int) (string, bool, *alignedUpload) {
+func capped20000Judge(t *testing.T, next, live *Node, budget int) (string, bool, *alignedUpload) {
 	t.Helper()
-	next, err := parseUnstamped(upload, NewWriteBudget())
-	if err != nil {
-		t.Fatalf("parse upload at budget %d: %v", budget, err)
-	}
+	liveWritten := uploadedBlocks(live)
 	compared := StripAnchorMarks(live)
 	alignment := alignForTest(compared, next, writtenBlockIDs(next), budget)
 	livePaths, nextPaths := blockPaths(compared), blockPaths(next)
@@ -176,34 +159,21 @@ func capped20000Judge(t *testing.T, liveText, upload string, live *Node, budget 
 	}
 	asked := func(string, string) bool { return true }
 	exempt := func(path string) bool { return alignment.unread[liveAt[path]] }
-	failure, fits := oracleStands(liveText, upload, stands, asked, exempt)
+	failure, fits := oracleStands(liveWritten, next, stands, asked, exempt)
 	if !fits || failure != "" {
 		return fmt.Sprintf("budget %d stand-ins: %s", budget, failure), fits, alignment
 	}
-	var parsed *Node
-	var parsedStands map[*Node]*Node
+	uploaded := cloneNode(next)
+	aligned := matched(t, uploaded, live, budget)
+	EnsureBlockIDs(uploaded)
 	if budget == alignBudget {
-		result, aligned, _, parseErr := ParseWritten(upload, live)
-		err = parseErr
-		if err == nil {
-			parsed = asUploadedCopy(result)
-			parsedStands, err = aligned.In(live, parsed)
-		}
-	} else {
-		parsed, err = parseUnstamped(upload, NewWriteBudget())
-		if err == nil {
-			var aligned *StandIns
-			aligned, err = carryBlockIDsWithin(parsed, live, writtenBlockIDs(parsed), budget)
-			if err == nil {
-				EnsureBlockIDs(parsed)
-				parsedStands, err = aligned.In(live, parsed)
-			}
-		}
+		uploaded = asUploadedCopy(uploaded)
 	}
+	uploadedStands, err := aligned.In(live, uploaded)
 	if err != nil {
 		return fmt.Sprintf("budget %d upload: %v", budget, err), true, alignment
 	}
-	originalPaths, resultPaths := blockPaths(live), blockPaths(parsed)
+	originalPaths, resultPaths := blockPaths(live), blockPaths(uploaded)
 	actualStands, carried := map[string]string{}, map[string]string{}
 	byID := map[string]string{}
 	for block, path := range originalPaths {
@@ -222,11 +192,11 @@ func capped20000Judge(t *testing.T, liveText, upload string, live *Node, budget 
 			carried[held] = path
 		}
 	}
-	for held, stand := range parsedStands {
+	for held, stand := range uploadedStands {
 		actualStands[originalPaths[held]] = resultPaths[stand]
 	}
 	if !maps.Equal(stands, actualStands) {
-		return fmt.Sprintf("budget %d parse stand-ins %v differ from alignment %v", budget, actualStands, stands), true, alignment
+		return fmt.Sprintf("budget %d match's stand-ins %v differ from alignment %v", budget, actualStands, stands), true, alignment
 	}
 	ref := newAlignRef(compared, next, writtenBlockIDs(next))
 	for _, held := range ref.liveBlocks {
@@ -237,13 +207,13 @@ func capped20000Judge(t *testing.T, liveText, upload string, live *Node, budget 
 			}
 		}
 	}
-	failure, fits = capped20000OracleIDs(liveText, upload, carried, alignment)
+	failure, fits = capped20000OracleIDs(liveWritten, next, carried, alignment)
 	if failure != "" {
 		failure = fmt.Sprintf("budget %d ids: %s", budget, failure)
 	}
 	return failure, fits, alignment
 }
 
-func capped20000OracleIDs(liveText, upload string, carried map[string]string, alignment *alignedUpload) (string, bool) {
-	return oracleIDs(liveText, upload, carried, alignment)
+func capped20000OracleIDs(live, upload *Node, carried map[string]string, alignment *alignedUpload) (string, bool) {
+	return oracleIDs(live, upload, carried, alignment)
 }

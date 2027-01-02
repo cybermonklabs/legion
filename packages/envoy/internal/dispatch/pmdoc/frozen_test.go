@@ -386,18 +386,15 @@ func TestAnAmbiguousQuoteNamesItsPlacesLikeFrozenContext16(t *testing.T) {
 	random := rand.New(rand.NewPCG(7304, 15041))
 	places := 0
 	for range 300 {
-		var markdown strings.Builder
+		doc := synthDoc()
 		for range 1 + random.IntN(4) {
-			markdown.WriteString("x")
+			words := [][]*Node{runs("x")}
 			for range random.IntN(120) {
-				markdown.WriteString([]string{"a", "b", " a", "\u00e9", "\U0001f600", "**a**"}[random.IntN(6)])
+				words = append(words, [][]*Node{runs("a"), runs("b"), runs(" a"), runs("\u00e9"), runs("\U0001f600"), runs("a", strongMark())}[random.IntN(6)])
 			}
-			markdown.WriteString("\n\n")
+			doc.Children = append(doc.Children, synthParagraph(joinedRuns("", words...)...))
 		}
-		doc, err := Parse(markdown.String())
-		if err != nil {
-			t.Fatalf("Parse(%q): %v", markdown.String(), err)
-		}
+		EnsureBlockIDs(doc)
 		for _, quote := range []string{"a", "ab", "\U0001f600", "**a**", "a a"} {
 			finder := NewQuoteFinder(doc)
 			matches, err := finder.matches(quote)

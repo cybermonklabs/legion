@@ -7,7 +7,7 @@ import (
 
 func BenchmarkFindMarks(b *testing.B) {
 	for _, size := range realSizeDocuments {
-		doc := parseRealSize(b, size.bytes, size.seed)
+		doc := realSizeDocument(size.sections, size.seed)
 		refs := placeAnchorMarks(doc, 100, size.seed)
 		if len(refs) < 80 {
 			b.Fatalf("%s: %d distinct marks placed, want at least 80", size.name, len(refs))

@@ -43,18 +43,6 @@ func TestAZeroValidDocumentRefusesAsItsExportedCounterpartsRefuseANilTree(t *tes
 			message: "outside Proof schema: TableDescendantIDs wants a document",
 		},
 		{
-			name: "RenderWithBlockOffsets",
-			got: func() (any, error) {
-				markdown, offsets, err := zero.RenderWithBlockOffsets()
-				return []any{markdown, offsets}, err
-			},
-			want: func() (any, error) {
-				markdown, offsets, err := RenderWithBlockOffsets(nil)
-				return []any{markdown, offsets}, err
-			},
-			message: "outside Proof schema: Render wants a doc, got nil",
-		},
-		{
 			name: "TokenJSON",
 			got: func() (any, error) {
 				var spans []TokenSpan

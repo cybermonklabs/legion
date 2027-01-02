@@ -31,14 +31,6 @@ func editedTable(t *testing.T) (before, after *Node) {
 	return before, after
 }
 
-func paragraphsOf(texts ...string) *Node {
-	doc := &Node{Type: "doc"}
-	for _, text := range texts {
-		doc.Children = append(doc.Children, &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: text}}})
-	}
-	return doc
-}
-
 //nolint:paralleltest // it counts the block work of the whole process (CountBlockWorkForTest), which a test beside it would add to.
 func TestCountBlockWorkReportsARenderAndItsParse(t *testing.T) {
 	t.Run("a block read back alone", func(t *testing.T) {

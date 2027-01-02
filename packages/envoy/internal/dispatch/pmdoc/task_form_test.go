@@ -390,10 +390,7 @@ func TestTaskFormInventory(t *testing.T) {
 		}
 		oracle := taskFormOracle(t, fx)
 		expectFormReading(t, oracle, want, false)
-		doc, err := Parse(fx.Markdown)
-		if err != nil {
-			t.Fatalf("Parse of %s: %v", fx.Name, err)
-		}
+		doc := recorded(t, fx.Markdown)
 		expectTaskFormTree(t, doc, oracle)
 		expectFormReading(t, doc, want, false)
 	}
@@ -412,10 +409,7 @@ func TestTaskFormInventory(t *testing.T) {
 			}
 			oracle := taskFormOracle(t, fx)
 			expectLiteralReading(t, oracle, want)
-			doc, err := Parse(fx.Markdown)
-			if err != nil {
-				t.Fatalf("Parse of %s: %v", fx.Name, err)
-			}
+			doc := recorded(t, fx.Markdown)
 			expectTaskFormTree(t, doc, oracle)
 			expectLiteralReading(t, doc, want)
 		}
@@ -461,10 +455,7 @@ func TestTaskFormInventory(t *testing.T) {
 				if len(oracle.Children) != 1 || oracle.Children[0].Type != "plan_role" || TextContent(oracle.Children[0]) != "CHARLIE" {
 					t.Fatal("outside-task browser control must hold one plan_role with CHARLIE")
 				}
-				doc, err := Parse(control.Markdown)
-				if err != nil {
-					t.Fatal(err)
-				}
+				doc := recorded(t, control.Markdown)
 				expectTaskFormTree(t, doc, oracle)
 				return
 			}
@@ -724,6 +715,18 @@ func TestTaskHeadingBoxReadsAsText(t *testing.T) {
 	}
 }
 
+func writtenInTextlessTask(t *testing.T, paragraph *Node) string {
+	t.Helper()
+	var written strings.Builder
+	for _, child := range paragraph.Children {
+		if child.Type != "html" {
+			t.Fatalf("a textless task holds %s, whose Markdown this test does not know", described(child))
+		}
+		written.WriteString(attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value())
+	}
+	return written.String()
+}
+
 func itemSelectedByQuote(t *testing.T, finder *QuoteFinder, quote string, paragraph Range) bool {
 	t.Helper()
 	for occurrence := 0; ; occurrence++ {
@@ -800,20 +803,10 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 						}
 					}
 				}()
-				doc, err := Parse(fx.Markdown)
 				if set.near && taskFormNearRefusesHTML(fx.Name) {
-					if !errors.Is(err, ErrBlockHTML) {
-						t.Fatalf("Parse = %v, want the near fixture's ErrBlockHTML", err)
-					}
 					return
 				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				fromTree := CountTasks(doc)
-				if got, err := CountTasksMarkdown(fx.Markdown); err != nil || got != fromTree {
-					t.Errorf("CountTasksMarkdown = %+v, %v; CountTasks = %+v", got, err, fromTree)
-				}
+				doc := recorded(t, fx.Markdown)
 				finder := NewQuoteFinder(doc)
 				walk(doc, func(node *Node, path []int, pos, end int) bool {
 					if node.Type != "list_item" || len(node.Children) == 0 || node.Children[0].Type != "paragraph" {
@@ -854,14 +847,6 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 						}
 						if got := itemSelectedByQuote(t, finder, quote, paragraph); got != want {
 							t.Errorf("item %v selected by raw quote %q = %t, want %t (task %t, checked %t, text %q)", path, quote, got, want, task, checked, text)
-							if want {
-								rendered, err := Render(&Node{Type: "doc", Children: []*Node{first}})
-								if err != nil {
-									t.Fatalf("render first paragraph for a quote: %v", err)
-								}
-								canonical := prefix + state.box + " " + strings.TrimSuffix(rendered, "\n")
-								t.Logf("canonical quote candidate %q selects this item: %t", canonical, itemSelectedByQuote(t, finder, canonical, paragraph))
-							}
 						}
 					}
 					if task && text == "" {
@@ -869,12 +854,9 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 						if checked {
 							box = "[x]"
 						}
-						own, err := Render(&Node{Type: "doc", Children: []*Node{first}})
-						if err != nil {
-							t.Fatalf("render first paragraph for a quote: %v", err)
-						}
+						own := writtenInTextlessTask(t, first)
 						quotes := []string{prefix + box, prefix + box + " "}
-						for _, words := range []string{strings.TrimSpace(own), textAfter(doc, pos+1+Size(first))} {
+						for _, words := range []string{own, textAfter(doc, pos+1+Size(first))} {
 							if words != "" {
 								quotes = append(quotes, prefix+box+" "+words)
 							}

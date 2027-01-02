@@ -14,12 +14,9 @@ import (
 //nolint:paralleltest // it reads the process total of findWork, which a parallel test's quotes would add to.
 func TestAnAmbiguousQuoteReadsTheTextOnceForAllItsPlaces(t *testing.T) {
 	const runes = 4_096
-	doc, err := Parse(strings.Repeat("a", runes))
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
+	doc := recorded(t, strings.Repeat("a", runes))
 	before := findWork.Load()
-	_, err = NewQuoteFinder(doc).Find("a", nil)
+	_, err := NewQuoteFinder(doc).Find("a", nil)
 	var ambiguous *ErrTargetAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != runes {
 		t.Fatalf("a letter that the text holds %d times answers %v, want each place", runes, err)
@@ -59,7 +56,7 @@ func TestAMarkedQuoteInARepeatedTextIsNotCheckedRuneByRune(t *testing.T) {
 //nolint:paralleltest // it counts the nodes that the whole process visits (CountTreeWorkForTest).
 func TestAnEditQuoteThatTheFrontMatterRepeatsReadsTheFrontMatterOnce(t *testing.T) {
 	read := func(words int) (nodes int) {
-		doc := parseFixture(t, "---\nsays: "+strings.Repeat("x ", words)+"end\n---\n\nx y\n")
+		doc := recorded(t, "---\nsays: "+strings.Repeat("x ", words)+"end\n---\n\nx y\n")
 		if first := doc.Children[0].Type; first != "frontmatter" {
 			t.Fatalf("the document opens with a %s, want its front matter", first)
 		}
@@ -78,7 +75,12 @@ func TestAnEditQuoteThatTheFrontMatterRepeatsReadsTheFrontMatterOnce(t *testing.
 //nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
 func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
 	const paragraphs, spaces = 1_024, 16_384
-	finder := validOf(t, parseFixture(t, strings.Repeat("x y\n\n", paragraphs))).EditQuoteFinder()
+	doc := synthDoc()
+	for range paragraphs {
+		doc.Children = append(doc.Children, paragraph("x y"))
+	}
+	EnsureBlockIDs(doc)
+	finder := validOf(t, doc).EditQuoteFinder()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	_, err := finder.Find("x"+strings.Repeat(" ", spaces)+"y", nil)
@@ -93,13 +95,21 @@ func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
 }
 
 //nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
+func paragraphsOfMarkedText(count int) *Node {
+	doc := synthDoc()
+	for index := range count {
+		doc.Children = append(doc.Children, synthParagraph(joinedRuns("", runs(fmt.Sprintf("Paragraph %d says ", index)), runs("what", strongMark()),
+			runs(" it says, and it says it in "), runs("some", codeMark()), runs(" more words than it would have needed."))...))
+	}
+	EnsureBlockIDs(doc)
+	return doc
+}
+
 func TestAnEditFindsItsQuoteWithNoCopyOfTheText(t *testing.T) {
 	const paragraphs, most = 4_096, 128 << 10
-	var markdown strings.Builder
-	for index := range paragraphs {
-		fmt.Fprintf(&markdown, "Paragraph %d says **what** it says, and it says it in `some` more words than it would have needed.\n\n", index)
-	}
-	edited := validOf(t, parseFixture(t, markdown.String())).ForEdits()
+	doc := paragraphsOfMarkedText(paragraphs)
+	size := len(TextContent(doc))
+	edited := validOf(t, doc).ForEdits()
 	for _, quote := range []string{"Paragraph 4000 says", "Paragraph 4000 says what", "Paragraph  4000 says **what** it says"} {
 		finder := edited.EditQuoteFinder()
 		var before, after runtime.MemStats
@@ -110,7 +120,7 @@ func TestAnEditFindsItsQuoteWithNoCopyOfTheText(t *testing.T) {
 			t.Fatalf("the place of %q = %v, %v, want it in one paragraph", quote, r, err)
 		}
 		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > most {
-			t.Errorf("the search for %q allocated %d bytes beside a text of %d, want at most %d", quote, allocated, markdown.Len(), most)
+			t.Errorf("the search for %q allocated %d bytes beside a text of %d, want at most %d", quote, allocated, size, most)
 		}
 		edited.parts.texts = [2]searched[blockText]{}
 	}
@@ -134,10 +144,7 @@ func TestTheFinderOfManyCommentsPassesOverTheDocumentOnce(t *testing.T) {
 		{"in one typed block", ":::requirement{#r1}\n" + inBlocks("Words") + ":::\n", 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			doc, err := Parse(row.text)
-			if err != nil {
-				t.Fatalf("Parse: %v", err)
-			}
+			doc := recorded(t, row.text)
 			var rows []PlaceRow
 			Walk(doc, func(node *Node) bool {
 				if node.Type == "paragraph" && len(rows) < comments {

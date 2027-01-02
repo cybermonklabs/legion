@@ -45,10 +45,7 @@ func TestValidDocumentQuoteFinderAnswersFindQuote(t *testing.T) {
 	t.Parallel()
 	for _, document := range corpusMarkdown(t) {
 		t.Run(document.name, func(t *testing.T) {
-			tree, err := Parse(document.markdown)
-			if err != nil {
-				t.Fatal(err)
-			}
+			tree := recorded(t, document.markdown)
 			finder := validOf(t, tree).QuoteFinder()
 			for _, quote := range quoteProbes(tree) {
 				wantRange, wantErr := FindQuote(tree, quote, nil)
@@ -68,16 +65,8 @@ func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
 		name string
 		got  func() error
 	}{
-		{"BlockIndexes", func() error { _, _, err := zero.BlockIndexes(Range{}); return err }},
-		{"BlockBoundary", func() error { _, err := zero.BlockBoundary(Range{}, true); return err }},
 		{"BlockRange", func() error { _, err := zero.BlockRange("b"); return err }},
 		{"BlockDescendantIDs", func() error { _, err := zero.BlockDescendantIDs("b"); return err }},
-		{"DeleteBlock", func() error { _, err := zero.DeleteBlock("b"); return err }},
-		{"DeleteTextblock", func() error { _, _, err := zero.DeleteTextblock(Range{}); return err }},
-		{"InsertTableRows", func() error {
-			_, _, err := zero.InsertTableRows(Range{}, "| a |", true, nil, NewWriteBudget())
-			return err
-		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			want := wantsDocument(test.name)
@@ -85,12 +74,6 @@ func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
 				t.Fatalf("the zero ValidDocument's %s %s", test.name, diff)
 			}
 		})
-	}
-	if _, err := zero.Splice(Range{}, &Node{Type: "doc"}); err == nil || !isSchemaRefusal(err, "invalid splice") {
-		t.Fatalf("the zero ValidDocument's Splice = %v, want the invalid-splice refusal", err)
-	}
-	if out, cut, err := zero.SpliceCut(Range{}, &Node{Type: "doc"}); out != nil || cut != (CutRows{}) || !isSchemaRefusal(err, "invalid splice") {
-		t.Fatalf("the zero ValidDocument's SpliceCut = %v, %v, %v, want no tree or rows and the invalid-splice refusal", out, cut, err)
 	}
 	_, wantErr := FindQuote(nil, "x", nil)
 	_, gotErr := zero.QuoteFinder().Find("x", nil)

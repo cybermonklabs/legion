@@ -509,6 +509,14 @@ func assertMostTextEditsSplice(t *testing.T, tally *spliceTally) {
 
 func generatedDocument(t *testing.T, minBytes int) *Node {
 	t.Helper()
+	doc, err := Parse(sectionedMarkdown(minBytes))
+	if err != nil {
+		t.Fatalf("parse the generated document: %v", err)
+	}
+	return withSpannedCells(doc)
+}
+
+func sectionedMarkdown(minBytes int) string {
 	var source strings.Builder
 	words := strings.Fields("the observer renders one block per keystroke and splices it into the markdown it keeps " +
 		"whenever the guards hold which they do for most edits people make while typing in a document")
@@ -551,10 +559,10 @@ func generatedDocument(t *testing.T, minBytes int) *Node {
 		fmt.Fprintf(&source, "## Details %d\n\n%s.\n\n", section, sentence(section+5, 200))
 		fmt.Fprintf(&source, "[^fn-%d]: %s.\n\n", section, sentence(section+6, 30))
 	}
-	doc, err := Parse(source.String())
-	if err != nil {
-		t.Fatalf("parse the generated document: %v", err)
-	}
+	return source.String()
+}
+
+func withSpannedCells(doc *Node) *Node {
 	tables := 0
 	for _, block := range doc.Children {
 		if block.Type != "table" {

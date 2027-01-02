@@ -77,9 +77,22 @@ func (e *blockEditor) breakIDs(doc *Node) {
 	} else {
 		block.Attrs.BlockID = doc.Children[0].Attrs.BlockID
 	}
-	if _, _, _, err := RenderWithLayout(doc); err != nil {
+	if !eachTypedBlockHasItsOwnID(doc) {
 		block.Attrs.BlockID = id
 	}
+}
+
+func eachTypedBlockHasItsOwnID(doc *Node) bool {
+	named := map[string]bool{"": true}
+	own := true
+	Walk(doc, func(node *Node) bool {
+		if IsTypedBlock(node.Type) {
+			own = own && !named[node.ID()]
+			named[node.ID()] = true
+		}
+		return own
+	})
+	return own
 }
 
 func TestRunsSpliceToTheWholeRender(t *testing.T) {

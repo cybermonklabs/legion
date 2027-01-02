@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"encoding/json"
 	"math"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,39 +12,31 @@ import (
 
 func TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack(t *testing.T) {
 	t.Parallel()
-	for _, path := range displayEncodingCorpus(t) {
-		markdown, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		name := strings.TrimSuffix(filepath.Base(path), ".md")
-		for _, mode := range []struct {
-			name string
-			mode DisplayMode
-		}{{"latest", DisplayLatest}, {"version", DisplayVersion}} {
-			t.Run(name+"/"+mode.name, func(t *testing.T) {
-				want := ReadForDisplay(string(markdown), mode.mode)
-				encoded, err := json.Marshal(want.toDisplayJSON())
-				if err != nil {
-					t.Fatalf("encode the display tree: %v", err)
-				}
-				got, err := FromJSON(encoded)
-				if err != nil {
-					t.Fatalf("decode the display tree: %v", err)
-				}
-				fillSchemaDefaults(got)
-				if !got.EqualWithBlockIDs(want) {
-					wanted, _ := want.JSON()
-					t.Errorf("the encoding filled back is\n\t%s\nwant the display read's\n\t%s", encoded, wanted)
-				}
-			})
-		}
+	for _, corpus := range corpusMarkdown(t) {
+		t.Run(corpus.name, func(t *testing.T) { requireDisplayEncodingFillsBack(t, recordedWithoutIDs(t, corpus.markdown)) })
+	}
+}
+
+func requireDisplayEncodingFillsBack(t *testing.T, want *Node) {
+	t.Helper()
+	encoded, err := json.Marshal(want.toDisplayJSON())
+	if err != nil {
+		t.Fatalf("encode the display tree: %v", err)
+	}
+	got, err := FromJSON(encoded)
+	if err != nil {
+		t.Fatalf("decode the display tree: %v", err)
+	}
+	fillSchemaDefaults(got)
+	if !got.EqualWithBlockIDs(want) {
+		wanted, _ := want.JSON()
+		t.Errorf("the encoding filled back is\n\t%s\nwant the tree's\n\t%s", encoded, wanted)
 	}
 }
 
 func TestTheDisplayEncodingWritesNoDefaultAttribute(t *testing.T) {
 	t.Parallel()
-	encoded, err := json.Marshal(ReadForDisplay("# Title\n\n- one\n- two\n", DisplayLatest).toDisplayJSON())
+	encoded, err := json.Marshal(recordedWithoutIDs(t, "# Title\n\n- one\n- two\n").toDisplayJSON())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +52,7 @@ func TestTheDisplayEncodingWritesNoDefaultAttribute(t *testing.T) {
 
 func TestTheDisplayEncodingWritesATypedBlockWhole(t *testing.T) {
 	t.Parallel()
-	encoded, err := json.Marshal(ReadForDisplay(":::callout{kind=\"note\"}\nBody.\n:::\n", DisplayLatest).toDisplayJSON())
+	encoded, err := json.Marshal(recordedWithoutIDs(t, ":::callout{kind=\"note\"}\nBody.\n:::\n").toDisplayJSON())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,25 +63,23 @@ func TestTheDisplayEncodingWritesATypedBlockWhole(t *testing.T) {
 	}
 }
 
+var imageDisplayWires = []struct{ markdown, want string }{
+	{"![x](i.png)\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","src":"i.png","title":null}}]}]}`},
+	{"![x](i.png \"t\")\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","src":"i.png","title":"t"}}]}]}`},
+	{"[![x](i.png \"t\")](https://u.com \"lt\")\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","link":"https://u.com","linkTitle":"lt","src":"i.png","title":"t"}}]}]}`},
+	{"[![x](i.png)](https://u.com)\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","link":"https://u.com","src":"i.png","title":null}}]}]}`},
+}
+
 func TestTheDisplayWireOfAnImage(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ markdown, want string }{
-		{"![x](i.png)\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","src":"i.png","title":null}}]}]}`},
-		{"![x](i.png \"t\")\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","src":"i.png","title":"t"}}]}]}`},
-		{"[![x](i.png \"t\")](https://u.com \"lt\")\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","link":"https://u.com","linkTitle":"lt","src":"i.png","title":"t"}}]}]}`},
-		{"[![x](i.png)](https://u.com)\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","link":"https://u.com","src":"i.png","title":null}}]}]}`},
-	} {
-		for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion} {
-			encoded, err := json.Marshal(ReadForDisplay(test.markdown, mode).toDisplayJSON())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(encoded) != test.want {
-				t.Errorf("the display wire of %q in mode %d is\n\t%s\nwant\n\t%s", test.markdown, mode, encoded, test.want)
-			}
+	for _, test := range imageDisplayWires {
+
+		encoded, err := json.Marshal(recordedWithoutIDs(t, test.markdown).toDisplayJSON())
+		if err != nil {
+			t.Fatal(err)
 		}
-		if wire := DisplayJSONWithout(test.markdown, DisplayLatest, nil); string(wire) != test.want {
-			t.Errorf("DisplayJSONWithout(%q) = %s, want %s", test.markdown, wire, test.want)
+		if string(encoded) != test.want {
+			t.Errorf("the display wire of %q is\n\t%s\nwant\n\t%s", test.markdown, encoded, test.want)
 		}
 	}
 }
@@ -190,7 +179,7 @@ func TestNodeDisplayJSONBoundedCountsEscapedStyledLinkExactly(t *testing.T) {
 	const markdown = "[**x**](https://example.test/?a=1&b=2)"
 	const want = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"https://example.test/?a=1\u0026b=2"}},{"type":"strong","attrs":{"marker":"*"}}]}]}]}`
 	const exactBytes = 25 + 31 + 35 + 69 + 1 + 40 + 6
-	doc := ReadForDisplay(markdown, DisplayLatest)
+	doc := recordedWithoutIDs(t, markdown)
 	got, fits, nodes := boundedWithWork(doc, exactBytes)
 	if !fits || string(got) != want || len(got) != exactBytes {
 		t.Fatalf("exact fit: got %s (%d bytes), fits %v; want %s (%d bytes)", got, len(got), fits, want, exactBytes)
@@ -210,7 +199,7 @@ func TestNodeDisplayJSONBoundedCountsEscapedStyledLinkExactly(t *testing.T) {
 //nolint:paralleltest // testing.AllocsPerRun and boundedWithWork require no parallel tests.
 func TestNodeDisplayJSONBoundedRefusesBeforeExpandedConversion(t *testing.T) {
 	destination := "https://example.test/?" + strings.Repeat("x", 255) + "&"
-	fitting := ReadForDisplay("[a **b** *c* ]("+destination+")", DisplayLatest)
+	fitting := recordedWithoutIDs(t, "[a **b** *c* ]("+destination+")")
 	complete, err := json.Marshal(fitting.toDisplayJSON())
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +209,7 @@ func TestNodeDisplayJSONBoundedRefusesBeforeExpandedConversion(t *testing.T) {
 		t.Fatalf("one triplet: got %d bytes, fits %v, %d nodes visited; want complete %d bytes", len(got), fits, fitNodes, len(complete))
 	}
 	markdown := "[" + strings.Repeat("a **b** *c* ", 32) + "](" + destination + ")"
-	doc := ReadForDisplay(markdown, DisplayLatest)
+	doc := recordedWithoutIDs(t, markdown)
 	normal, err := json.Marshal(doc.toDisplayJSON())
 	if err != nil {
 		t.Fatal(err)

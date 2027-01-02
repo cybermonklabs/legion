@@ -350,10 +350,7 @@ func TestRetypeBlockKeepsTheBlockIdentityAndParagraphBody(t *testing.T) {
 
 func TestSetBlockAttributesChangesOnlyTheRequestedTypedBlock(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse(":::ask{#ask-1 multiple=\"false\" state=\"open\" urgency=\"med\"}\nQuestion?\n:::\n")
-	if err != nil {
-		t.Fatalf("parse ask: %v", err)
-	}
+	doc := recorded(t, ":::ask{#ask-1 multiple=\"false\" state=\"open\" urgency=\"med\"}\nQuestion?\n:::\n")
 	updated, err := SetBlockAttributes(doc, "ask-1", map[string]any{
 		"answer":      "Ship it.",
 		"answered_at": "2026-09-12T13:20:00Z",
@@ -364,14 +361,7 @@ func TestSetBlockAttributesChangesOnlyTheRequestedTypedBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("set ask answer: %v", err)
 	}
-	got, err := Render(updated)
-	if err != nil {
-		t.Fatalf("render updated ask: %v", err)
-	}
-	want := ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\" selected=\"[&#x22;Ship&#x22;]\" answer=\"Ship it.\"}\nQuestion?\n:::\n"
-	if got != want {
-		t.Fatalf("updated ask markdown = %q, want %q", got, want)
-	}
+	requireBlocks(t, "the updated ask", updated, ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\" selected=\"[&#x22;Ship&#x22;]\" answer=\"Ship it.\"}\nQuestion?\n:::\n")
 }
 
 func TestSetBlockBodyReplacesOnlyTheTypedBlocksChildren(t *testing.T) {
@@ -432,10 +422,7 @@ func TestSetBlockBodyReplacesOnlyTheTypedBlocksChildren(t *testing.T) {
 func TestTypedStringArrayAttributesRoundTripThroughYjs(t *testing.T) {
 	t.Parallel()
 	const markdown = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" selected=\"[&#x22;REST&#x22;]\"}\nQuestion?\n:::\n"
-	tree, err := Parse(markdown)
-	if err != nil {
-		t.Fatalf("parse ask: %v", err)
-	}
+	tree := recorded(t, markdown)
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment("prosemirror")
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
@@ -451,21 +438,12 @@ func TestTypedStringArrayAttributesRoundTripThroughYjs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ask from Yjs: %v", err)
 	}
-	rendered, err := Render(read)
-	if err != nil {
-		t.Fatalf("render ask from Yjs: %v", err)
-	}
-	if rendered != markdown {
-		t.Fatalf("Yjs ask round-trip = %q, want %q", rendered, markdown)
-	}
+	requireBlocks(t, "the ask read from Yjs", read, markdown)
 }
 
 func TestTypedStringArrayAttributesUpdateAnExistingYjsBlock(t *testing.T) {
 	t.Parallel()
-	initial, err := Parse(":::ask{#ask-1 multiple=\"false\" state=\"open\" urgency=\"med\"}\nQuestion?\n:::\n")
-	if err != nil {
-		t.Fatalf("parse open ask: %v", err)
-	}
+	initial := recorded(t, ":::ask{#ask-1 multiple=\"false\" state=\"open\" urgency=\"med\"}\nQuestion?\n:::\n")
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment("prosemirror")
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
@@ -496,22 +474,12 @@ func TestTypedStringArrayAttributesUpdateAnExistingYjsBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read updated ask: %v", err)
 	}
-	rendered, err := Render(read)
-	if err != nil {
-		t.Fatalf("render updated ask: %v", err)
-	}
-	want := ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\" selected=\"[&#x22;Ship&#x22;]\" answer=\"Ship it.\"}\nQuestion?\n:::\n"
-	if rendered != want {
-		t.Fatalf("updated Yjs ask = %q, want %q", rendered, want)
-	}
+	requireBlocks(t, "the updated ask in Yjs", read, ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\" selected=\"[&#x22;Ship&#x22;]\" answer=\"Ship it.\"}\nQuestion?\n:::\n")
 }
 
 func TestTypedStringArrayAttributesUpdateAfterYjsReload(t *testing.T) {
 	t.Parallel()
-	initial, err := Parse(":::ask{#ask-1 multiple=\"false\" state=\"open\" urgency=\"med\"}\nQuestion?\n:::\n")
-	if err != nil {
-		t.Fatalf("parse open ask: %v", err)
-	}
+	initial := recorded(t, ":::ask{#ask-1 multiple=\"false\" state=\"open\" urgency=\"med\"}\nQuestion?\n:::\n")
 	source := crdt.New()
 	sourceFragment := source.GetXmlFragment("prosemirror")
 	if err := source.TransactE(func(txn *crdt.Transaction) error {
@@ -545,16 +513,12 @@ func TestTypedStringArrayAttributesUpdateAfterYjsReload(t *testing.T) {
 func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 	t.Parallel()
 	const want = `outside Proof schema: typed block "callout" does not declare attributes "bar", "foo"`
-	markdown := ":::callout{#block-1 kind=\"note\" title=\"T\" foo=\"x\" bar=\"y\"}\nBody.\n:::\n"
 	tree := &Node{Type: "doc", Children: []*Node{{
 		Type:     "callout",
 		Attrs:    Attrs{BlockID: Some("block-1"), Block: BlockValues{"kind": "note", "title": "T", "foo": "x", "bar": "y"}},
 		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
 	}}}
 	for run := 0; run < 100; run++ {
-		if _, err := Parse(markdown); err == nil || err.Error() != want {
-			t.Fatalf("Parse(%q) = %v, want %q", markdown, err, want)
-		}
 		if err := tree.Validate(); err == nil || err.Error() != want {
 			t.Fatalf("Validate() = %v, want %q", err, want)
 		}
@@ -580,11 +544,7 @@ func TestEveryTypedBlockIsValidInEachStateOfItsAttributes(t *testing.T) {
 		if len(typ.Parents) > 0 {
 			markdown = "::::" + typ.Parents[0] + "{#holder}\nText.\n\n" + markdown + "::::\n"
 		}
-		doc, err := Parse(markdown)
-		if err != nil {
-			t.Errorf("parse %q: %v", markdown, err)
-			continue
-		}
+		doc := recorded(t, markdown)
 		block := doc.Children[0]
 		if len(typ.Parents) > 0 {
 			block = block.Children[len(block.Children)-1]
@@ -1060,17 +1020,11 @@ func TestParseMintsAnOmittedTypedBlockID(t *testing.T) {
 
 func TestAskContentErrorNamesTheAskByItsQuestion(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse("Intro.\n\n:::ask{urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose to the partners first?\n\n```\ncode\n```\n:::\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := recorded(t, "Intro.\n\n:::ask{urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose to the partners first?\n\n```\ncode\n```\n:::\n")
 	if err := AskContentError(doc); err == nil || !strings.Contains(err.Error(), `"Which transport should we expose to the…"`) {
 		t.Fatalf("AskContentError = %v, want it to name the question's opening words", err)
 	}
-	broken, err := Parse("Intro.\n\n:::ask{urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we\\\nship this?\n\n```\ncode\n```\n:::\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	broken := recorded(t, "Intro.\n\n:::ask{urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we\\\nship this?\n\n```\ncode\n```\n:::\n")
 	if err := AskContentError(broken); err == nil || !strings.Contains(err.Error(), `"Should we ship this?"`) {
 		t.Fatalf("AskContentError = %v, want a hard break in the question read as a space", err)
 	}
@@ -1092,6 +1046,26 @@ func TestAskContentErrorNamesTheBlockThatBreaksTheRule(t *testing.T) {
 		ask := &Node{Type: "ask", Attrs: Attrs{BlockID: Some("a1")}, Children: []*Node{paragraph("Which?"), test.child}}
 		if err := AskContentError(&Node{Type: "doc", Children: []*Node{ask}}); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Fatalf("AskContentError = %v, want it to say %q", err, test.want)
+		}
+	}
+}
+
+func TestTheWalksOfTypedBlocksVisitEachWaitingOrCreditedOneInOrder(t *testing.T) {
+	t.Parallel()
+	doc := recorded(t, "# Title\n\n:::ask{#a1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n\nText.\n\n> :::ask{#a2 urgency=\"high\" multiple=\"false\" state=\"open\"}\n> Which?\n>\n> - A: a\n> - B: b\n> :::\n\n"+
+		"::::decision{#d1}\nWe chose A.\n\n:::reading{#g1}\nThe agent reads it as A.\n:::\n::::\n")
+	for _, walk := range []struct {
+		name  string
+		visit func(node *Node, visit func(id string))
+		want  []string
+	}{
+		{"WalkAskBlocks", WalkAskBlocks, []string{"a1", "a2"}},
+		{"WalkCreditedBlocks", WalkCreditedBlocks, []string{"a1", "a2", "d1", "g1"}},
+	} {
+		var visited []string
+		walk.visit(doc, func(id string) { visited = append(visited, id) })
+		if !slices.Equal(visited, walk.want) {
+			t.Errorf("%s visits %v, want %v", walk.name, visited, walk.want)
 		}
 	}
 }

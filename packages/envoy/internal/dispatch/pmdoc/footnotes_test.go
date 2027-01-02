@@ -207,17 +207,23 @@ func TestABlocksCallsCostNothingForEachLabelItsDocumentDefines(t *testing.T) {
 const blockTextAllocsChildEnv = "ENVOY_TEST_BLOCK_TEXT_ALLOCS_CHILD"
 
 //nolint:paralleltest // its run alone counts allocations with testing.AllocsPerRun, which panics during a parallel test.
+func paragraphInPieces(pieces int) *Node {
+	var text [][]*Node
+	for range pieces / 2 {
+		text = append(text, runs("a", codeMark()), runs(" b "))
+	}
+	doc := synthDoc(synthParagraph(joinedRuns("", append(text, runs("end", codeMark()))...)...))
+	EnsureBlockIDs(doc)
+	return doc
+}
+
 func TestABlocksTextIsNotCopiedForEachPieceOfIt(t *testing.T) {
 	if !alonetest.Child(blockTextAllocsChildEnv) {
 		alonetest.Run(t, blockTextAllocsChildEnv, 1)
 		return
 	}
 	inPieces := func(pieces int) *Node {
-		tree, err := Parse(strings.Repeat("`a` b ", pieces/2) + "`end`")
-		if err != nil {
-			t.Fatal(err)
-		}
-		EnsureBlockIDs(tree)
+		tree := paragraphInPieces(pieces)
 		if len(tree.Children) != 1 || len(tree.Children[0].Children) != pieces+1 {
 			t.Fatalf("the fixture is no single block of %d pieces", pieces+1)
 		}

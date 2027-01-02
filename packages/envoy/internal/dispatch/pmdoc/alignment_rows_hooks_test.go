@@ -29,10 +29,7 @@ func TestAMoveAcrossRulesKeepsTheIDsAndStandInsOfTheUnchangedTail(t *testing.T) 
 		}
 	}
 	compared := StripAnchorMarks(live)
-	next, err := parseUnstamped(alignRowsAcrossRulesUpload, NewWriteBudget())
-	if err != nil {
-		t.Fatal(err)
-	}
+	next := recordedWithoutIDs(t, alignRowsAcrossRulesUpload)
 	got := alignProbedForTest(compared, next, written, alignBudget, alignOptions{owners: true})
 	if len(got.owners) > 0 {
 		t.Errorf("a part wrote outside its own free blocks: %s", strings.Join(got.owners, "; "))
@@ -53,10 +50,7 @@ func TestACutPrefixBudgetExhaustionGrantsNoCutSuffixStandIns(t *testing.T) {
 	)
 	_, _, live, _ := liveMarkdown(t, liveText)
 	compared := StripAnchorMarks(live)
-	next, err := parseUnstamped(uploadText, NewWriteBudget())
-	if err != nil {
-		t.Fatal(err)
-	}
+	next := recordedWithoutIDs(t, uploadText)
 	written := writtenBlockIDs(next)
 	full := alignProbedForTest(compared, next, written, alignBudget, alignOptions{owners: true})
 	if full.fellBack || full.degraded > 0 {
