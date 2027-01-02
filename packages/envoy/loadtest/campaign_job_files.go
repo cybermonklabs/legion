@@ -59,6 +59,12 @@ func (c *campaign) refuseUncarriedRunFiles() error {
 		if err != nil {
 			continue
 		}
+		if args[i-1] == campaignItemsFlag {
+			if size > campaignJobFilesLimit {
+				return fmt.Errorf("a run's Job cannot carry %s %s: compressed it is %d bytes, over the %d of the Secret that holds it alone", campaignItemsFlag, path, size, campaignJobFilesLimit)
+			}
+			continue
+		}
 		total += size
 		sizes = append(sizes, fmt.Sprintf("%s %s %d bytes", args[i-1], path, size))
 	}

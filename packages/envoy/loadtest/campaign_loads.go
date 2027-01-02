@@ -19,6 +19,7 @@ import (
 const (
 	headroomMixFlag   = "--headroom-mix"
 	headroomEditsFlag = "--headroom-edit-documents"
+	campaignItemsFlag = "--mix-items"
 )
 
 // campaignStepFlags each give one headroom step a file, as F=FILE.
@@ -32,6 +33,7 @@ var campaignLoadFlags = []string{"--mix", "--phase-mix", headroomMixFlag, "--" +
 type campaignLoads struct {
 	MixSHA256           string            `json:"mix_sha256"`
 	PhaseMixSHA256      string            `json:"phase_mix_sha256,omitempty"`
+	ItemsSHA256         string            `json:"mix_items_sha256,omitempty"`
 	HeadroomMixSHA256   map[string]string `json:"headroom_mix_sha256,omitempty"`
 	HeadroomEditsSHA256 map[string]string `json:"headroom_edit_documents_sha256,omitempty"`
 	Agents              int               `json:"agents,omitempty"`
@@ -73,6 +75,13 @@ func (cfg *campaignConfig) readLoads() error {
 			return fmt.Errorf("--phase-mix: %w", err)
 		}
 		loads.PhaseMixSHA256 = sha256Hex(b)
+	}
+	if items := argAfterFlag(cfg.ReplayArgs, campaignItemsFlag); items != "" {
+		b, err := os.ReadFile(items)
+		if err != nil {
+			return fmt.Errorf("%s: %w", campaignItemsFlag, err)
+		}
+		loads.ItemsSHA256 = sha256Hex(b)
 	}
 	if share := argAfterFlag(cfg.ReplayArgs, "--share"); share != "" {
 		if loads.Share, err = strconv.ParseFloat(share, 64); err != nil {

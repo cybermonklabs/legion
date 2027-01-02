@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"math/rand/v2"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -18,12 +19,14 @@ import (
 func TestCampaignRefusesARunWhoseFilesOneSecretCannotHold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		mix     int
-		refused bool
+		name       string
+		mix, items int
+		refused    []string
 	}{
 		{name: "files that fit", mix: 700 << 10},
-		{name: "files that do not fit", mix: 1000 << 10, refused: true},
+		{name: "files that do not fit", mix: 1000 << 10, refused: []string{"mix.json 1024000 bytes", "one Secret"}},
+		{name: "files that fit beside a list of items that fits alone", mix: 700 << 10, items: 600 << 10},
+		{name: "a list of items that does not fit alone", mix: 700 << 10, items: 1100 << 10, refused: []string{campaignItemsFlag + " ", "items.json", "holds it alone"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -33,7 +36,17 @@ func TestCampaignRefusesARunWhoseFilesOneSecretCannotHold(t *testing.T) {
 			if err := os.WriteFile(mix, []byte(head+strings.Repeat(" ", tc.mix-len(head))), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			args, err := json.Marshal([]string{"--mix", mix, "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak"})
+			given := []string{"--mix", mix, "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak"}
+			if tc.items > 0 {
+				list := make([]byte, tc.items)
+				_, _ = rand.NewChaCha8([32]byte{}).Read(list)
+				items := filepath.Join(t.TempDir(), "items.json")
+				if err := os.WriteFile(items, list, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				given = append(given, campaignItemsFlag, items)
+			}
+			args, err := json.Marshal(given)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -42,14 +55,19 @@ func TestCampaignRefusesARunWhoseFilesOneSecretCannotHold(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = c.run(append(dropFlags(c.start, "-replay-args"), "-replay-args", replay, "-floors", "none")...)
-			if !tc.refused {
+			if tc.refused == nil {
 				if err != nil || len(c.cluster.creates) == 0 {
 					t.Fatalf("a campaign whose runs' files fit ended with %v and made %v", err, c.cluster.creates)
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "mix.json 1024000 bytes") || !strings.Contains(err.Error(), "one Secret") || len(c.cluster.creates) != 0 {
-				t.Errorf("a campaign whose run's files do not fit ended with %v and made %v, want it refused naming the mix before any create", err, c.cluster.creates)
+			if err == nil || len(c.cluster.creates) != 0 {
+				t.Fatalf("a campaign whose run's files do not fit ended with %v and made %v, want it refused before any create", err, c.cluster.creates)
+			}
+			for _, words := range tc.refused {
+				if !strings.Contains(err.Error(), words) {
+					t.Errorf("the refusal %q does not name %q", err, words)
+				}
 			}
 		})
 	}
@@ -71,14 +89,18 @@ func TestCampaignGivesEachRunTheLoadsOfItsSteps(t *testing.T) {
 	if err := os.WriteFile(phase, []byte(`{"schema":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{argAfter(replay, "--mix"), phase, strings.TrimPrefix(argAfter(replay, headroomMixFlag), "1.2="), strings.TrimPrefix(replay[len(replay)-1], "1.5=")} {
+	items := filepath.Join(t.TempDir(), "items.json")
+	if err := os.WriteFile(items, []byte(`{"items":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{argAfter(replay, "--mix"), phase, items, strings.TrimPrefix(argAfter(replay, headroomMixFlag), "1.2="), strings.TrimPrefix(replay[len(replay)-1], "1.5=")} {
 		b, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		given[filepath.Base(path)] = sha256Hex(b)
 	}
-	if err := c.run(append(withCampaignArgs(t, c.start, "-replay-args", "--phase-mix", phase, "--share", "0.1"), "-floors", "none")...); err != nil {
+	if err := c.run(append(withCampaignArgs(t, c.start, "-replay-args", "--phase-mix", phase, campaignItemsFlag, items, "--share", "0.1"), "-floors", "none")...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &c.out)
 	}
 	kept := func(name, path string) {
@@ -100,6 +122,9 @@ func TestCampaignGivesEachRunTheLoadsOfItsSteps(t *testing.T) {
 		runs++
 		kept("mix.json", argAfter(j.args, "--mix"))
 		kept("phase.json", argAfter(j.args, "--phase-mix"))
+		if b, err := os.ReadFile(argAfter(j.args, campaignItemsFlag)); err != nil || sha256Hex(b) != given["items.json"] {
+			t.Errorf("the run %s does not take the list of the load's items: %v", name, err)
+		}
 		if got := argAfter(j.args, "--share"); got != "0.1" {
 			t.Errorf("the run %s takes the share %q, want 0.1", name, got)
 		}
@@ -130,7 +155,7 @@ func TestCampaignGivesEachRunTheLoadsOfItsSteps(t *testing.T) {
 	if headroom == 0 || headroom == runs {
 		t.Errorf("%d of the %d runs have headroom steps, want some and not all", headroom, runs)
 	}
-	want := campaignLoads{MixSHA256: given["mix.json"], PhaseMixSHA256: given["phase.json"], Agents: tenfoldLiveSessions, Share: 0.1,
+	want := campaignLoads{MixSHA256: given["mix.json"], PhaseMixSHA256: given["phase.json"], ItemsSHA256: given["items.json"], Agents: tenfoldLiveSessions, Share: 0.1,
 		HeadroomMixSHA256: map[string]string{"1.2": given["mix-1.2.json"], "1.5": given["mix-1.5.json"]}}
 	if st := c.stateNow(); st.Config.Loads == nil || !reflect.DeepEqual(*st.Config.Loads, want) {
 		t.Errorf("the campaign's record names the loads %+v, want %+v", st.Config.Loads, want)

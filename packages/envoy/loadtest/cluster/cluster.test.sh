@@ -14453,6 +14453,19 @@ rm "$tmp/step-plans"
 ) || fail "the plans of the steps with edited documents of their own were not checked"
 [ "$(grep -c -- '-edit-documents edits.json' "$tmp/step-plans")" = 2 ] && grep -F -- "-mix $hour_mix " "$tmp/step-plans" | grep -qF -- "-edit-documents $hour_edits" &&
   ! grep -q -- '-edit-documents-any-hour' "$tmp/step-plans" || fail "the step of another hour does not take its own edited documents, or another step takes them: $(cat "$tmp/step-plans")"
+got=$(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  CMD=shape OPT[mix]=$agents_mix_file OPT[schedule]=$replay_schedule_file OPT[mix-items]=items.json OPT[mix-hour]=peak OPT[duration]=1h OPT[rate-multiple]=12.5 OPT[session-multiple]=12.5
+  HEADROOM_LIST=(1-21 1.2) HEADROOM_MIX=([1-21]=$hour_mix [1.2]=$step_mix) SHAPE_HEADROOM_DURATION=1m PREWARM_LIST=() REPLAY_VOID="" REPLAY_LATE=""
+  dispatch_start() { :; }
+  replay_mix_run() { printf '%s %s, ' "$1" "${OPT[mix-items]:-none}"; }
+  replay_mix_schedule_check() { printf '%s %s\n' "${OPT[mix]##*/}" "${OPT[mix-items]:-none}"; }
+  shape_later_plans_check loadgen copy.json | sort | tr '\n' ' '
+  shape_headroom 1-21 1.2 && printf 'then %s' "${OPT[mix-items]}"
+) || fail "the steps after the hour did not run: $got"
+[ "$got" = "$(printf '%s items.json\n%s items.json\n%s none\n' "${agents_mix_file##*/}" "${step_mix##*/}" "${hour_mix##*/}" | sort | tr '\n' ' ')headroom-1-21 none, headroom-1.2 items.json, then items.json" ] ||
+  fail "the list of the items that production read in the measured hour goes to a step of another hour, or not to each step of that hour: $got"
 for bad in "|headroom 1.2 warm=stall restart headroom 1-07 1-21 warm=stall" "the run yields|headroom 1.2 warm=stall restart"; do
   got=$(
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -14471,11 +14484,13 @@ got=$(
   source "$cluster"
   OPT[mix]=$agents_mix_file OPT[phase-mix]=$replay_mix_file OPT[share]=0.1 factor=1.2
   HEADROOM_MIX=([$factor]=$step_mix)
-  shape_load_json
+  shape_load_json && OPT[mix-items]=$hour_edits && shape_load_json
 ) || fail "the run's loads could not be recorded: $got"
 jq -e --arg m "$(sha256sum <"$agents_mix_file" | cut -d' ' -f1)" --arg p "$(sha256sum <"$replay_mix_file" | cut -d' ' -f1)" --arg h "$(sha256sum <"$step_mix" | cut -d' ' -f1)" \
   '.mix.sha256 == $m and .phase_mix.sha256 == $p and .phase_mix.schema == 1 and .headroom["1.2"].sha256 == $h and .share == 0.1' <<<"$got" >/dev/null ||
   fail "the run's record does not name the load, that of the phase before its window and that of the step at 1.2 by their SHA-256: $got"
+jq -se --arg n "${hour_edits##*/}" --arg i "$(sha256sum <"$hour_edits" | cut -d' ' -f1)" '(.[0] | has("mix_items") | not) and .[1] == .[0] + {mix_items: {file: $n, sha256: $i}}' <<<"$got" >/dev/null ||
+  fail "the run's record does not name the list of the load's items by its SHA-256, or names one that the run does not take: $got"
 
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 for bad in "$agents_mix_file|.gz" "$replay_mix_file|"; do
