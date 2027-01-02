@@ -317,8 +317,7 @@ function ReadersTree({
   const { here, marks } = useTreePoint(tree, itemOf, lines.live, reader);
   const turned = useTurnLanding(issueKey, turn, tree);
   const turnWaits = turned?.kind === "waits";
-  const turnRow =
-    turned?.kind === "row" ? (turned.row ?? landingOf(tree, reader)) : undefined;
+  const turnRow = turned?.kind === "row" ? (turned.row ?? landingOf(tree, reader)) : undefined;
 
   const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
