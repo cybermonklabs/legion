@@ -27,6 +27,12 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`live-child-unseen`|The control of `live-child`: the run also starts such a process beside the agents, where the launcher does not see it, and that one writes on after the kill|The judge of `live-child` must say that the launch came while a process still ran|
 |`idle`|The plan has a task for the implementer `one`, then one for the implementer `two`, and then a second one for `one`|The message about each task of `one` starts a turn of `one` within a minute, before its first turn and after at least 30 seconds without one; that turn gets the task, which has one launch and a report|
 |`idle-dropped`|The control of `idle`: Envoy confirms the message about each of the two tasks of `one`, and nobody gets it for five minutes, in which `one` runs|The judge of `idle` must say both times that `one` stays idle|
+|`wait`|The plan has two tasks for one implementer; it declares a wait of two minutes and ends its turn, and then a second one of eight minutes, at whose end the daemon is stopped for about half a minute|In each wait the agent does nothing and gets no message, also not about its second task; one message comes within a minute after the end of the first wait, and one within two minutes after the daemon serves again|
+|`wait-dropped`|The control of `wait`: Envoy confirms the message about the end of the second wait, and nobody gets it for five minutes|The judge of `wait` must find nothing wrong with the first wait, and say that the agent stays idle after the second one|
+|`wait-killed`|The agent program is killed in a wait of five minutes, and killed again after its next start, in a wait for a background job of its own|The next launch comes within three minutes after the end of the first wait and not before it; the one after that comes within three minutes after the kill, and the first prompt then names the job|
+|`wait-answers`|The implementer waits; a person writes to it two times, and it answers each time and declares no wait|After each answer it is asked once, within 5 seconds, and declares its wait again; its architect gets no message|
+|`no-start`|The implementer reports its first task, reads the message about its second one and does not start it, and does not start it when it is asked either|It is asked once, within 5 seconds, to run `dispatch task start`, and its architect gets one message about that task|
+|`quiet`|The implementer leaves a background job running and declares no wait; then it waits for the job, a person stops its next turn, and at last it sends its report|It is asked once, within 5 seconds after its first turn; nobody asks it in five minutes of its wait, in five minutes after the stop and in ten minutes after its report, and nobody asks the architect|
 
 `busy` prints for each of the two messages whether it stood in the turn.
 When the daemon sent the message of the second task only after the turn, the result names the cause: the daemon gives an agent no new launch while it is in a turn.
@@ -39,12 +45,16 @@ A passed run of a group that staging cannot show whole ends with `in part`, and 
 In `one-message`, two sends with one idempotency key are one message.
 The daemon may repeat a send whose answer it did not get.
 
-`task-start` stops the daemon of the project, and `pause` and `pause-kept` pause the project, so each of them must be the only run there.
+`task-start`, `wait` and `wait-dropped` stop the daemon of the project, and `pause` and `pause-kept` pause the project, so each of them must be the only run there.
 The other cases hold for one issue each and can run side by side.
 The run starts the daemon, ends its pause and ends its fault also when it breaks off.
 When somebody else has paused the project, the run exits 2 and leaves that pause as it is.
 
-The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 5 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes and `idle-dropped` 6 hours 40 minutes.
+The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 5 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes, `idle-dropped` 6 hours 40 minutes, `wait` 2 hours 34 minutes, `wait-dropped` 2 hours 41 minutes, `wait-killed` 2 hours 25 minutes, `wait-answers` 2 hours 20 minutes, `no-start` 2 hours 50 minutes and `quiet` 3 hours 6 minutes.
+
+`quiet` stops a turn as a person does in the live view of the agent.
+It uses `scripts/e2e/agent-view-person.ts` for that, with `AGENT_VIEW_DISPATCH_URL`, the address of Dispatch, and `AGENT_VIEW_TOKEN_FILE`, a file with the personal token of a person who may see the issue.
+Without them it exits 2 before it makes an issue.
 
 ## What a run does not show
 
@@ -59,7 +69,30 @@ Repeat such a run.
   That holds for the agents of the ten ended pods and for the architect.
 
 - In `no-report`, the implementer starts its task.
-  No case shows an agent that reads the message about its task and never starts the task, or one whose background job still runs.
+  `no-start` has an agent that reads the message about its task and never starts the task, and `quiet` has one whose background job still runs.
+
+- No run shows a new launch in a wait, whose message goes out only at the end of that wait.
+  The daemon opens the next task of an agent only after the report of the one before, and an agent that waits has not reported.
+  So `wait` shows only that a second task, which is ready, brings no message in the wait.
+  Only `TestTheMessageAboutATaskGoesOutWhenTheWaitOfItsAgentEnds` in `packages/daemon/internal/daemon/task_wait_holds_message_test.go` shows such a launch.
+
+- In `wait`, a door before the model counts the requests that have the ID of the first wait in them, from the end of the turn to the end of the wait.
+  Without that door, the run sees only the lines of the conversation, and it prints that a request without a line is not seen.
+  For the second wait it always sees only these lines.
+
+- `wait-dropped` shows that the judge sees an agent that nobody woke, and not that a daemon without its own reading of the waits would leave it idle.
+
+- In `wait-killed`, the time of a launch is the time of the message about it, or of its first sight where that is earlier.
+  The job itself ends with the agent program.
+
+- No run shows a turn that ends with `max_tokens`, because no fault changes an answer of the model.
+  Only `TestAWorkerIsAskedOnceAboutATaskThatItLeavesOpen` in `packages/daemon/internal/agentrun/open_task_test.go` shows it.
+
+- `quiet` has no control on staging, which would need a launcher that asks at each end of a turn.
+  The same judge finds the one question that has to come after the first turn of the run, and the self-test gives it a question after the report.
+
+- The issue and a message of a person tell the implementer of `no-start` not to start its second task.
+  So the run shows what Legion does then, and not that an agent would do it by itself.
 
 - In `busy`, the second launch comes after the report of the first task, because the daemon opens it only then.
   No run shows a second launch before the first report.

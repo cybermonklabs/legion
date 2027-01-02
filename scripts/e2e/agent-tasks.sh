@@ -5,10 +5,10 @@
 #   agent-tasks.sh --self-test
 #
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
-# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle or idle-dropped; the guide
-# scripts/e2e/docs/agent-tasks.md says what each does. task-start stops the daemon of the project, and pause and
-# pause-kept pause the project, so each of them must be the only run there. Only the conversations of Claude Code can be
-# read.
+# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle, idle-dropped, wait,
+# wait-dropped, wait-killed, wait-answers, no-start or quiet; the guide scripts/e2e/docs/agent-tasks.md says what each
+# does. task-start, wait and wait-dropped stop the daemon of the project, and pause and pause-kept pause the project, so
+# each of them must be the only run there. Only the conversations of Claude Code can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -22,6 +22,10 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/agent-tasks-child.sh"
 # shellcheck source=scripts/e2e/lib/agent-tasks-idle.sh
 . "$root/scripts/e2e/lib/agent-tasks-idle.sh"
+# shellcheck source=scripts/e2e/lib/agent-tasks-wait.sh
+. "$root/scripts/e2e/lib/agent-tasks-wait.sh"
+# shellcheck source=scripts/e2e/lib/agent-tasks-silence.sh
+. "$root/scripts/e2e/lib/agent-tasks-silence.sh"
 
 judge_message() {
   local file files=()
@@ -305,6 +309,8 @@ not_shown() {
       printf '   NOT SHOWN: a launch that waits while a child of the agent lives on. The launcher ends that child itself within seconds.\n'
       printf '   UNKNOWN control: it needs a launcher that takes the end of the program as the end of all its processes. live-child-unseen has a process that the launcher cannot see in its place.\n'
       ;;
+    wait*) wait_not_shown ;;
+    no-start | quiet) silence_not_shown ;;
   esac
 }
 end_case() {
@@ -320,7 +326,7 @@ self_test() {
   work=$(mktemp -d)
   # expect JUDGE WANT [FILE JSON]...: with the files of the good run but for these, the judge says WANT.
   expect() {
-    local judge=$1 want=$2 said
+    local judge=$1 want=$2 said own
     shift 2
     rm -rf "$work/run"
     cp -r "$work/$one" "$work/run"
@@ -337,6 +343,7 @@ self_test() {
       child) said=$(judge_child "$work/run") ;;
       idle-first) said=$(judge_idle "$work/run" 0) ;;
       idle-second) said=$(judge_idle "$work/run" 1) ;;
+      *' '*) read -ra own <<<"$judge" && said=$("${own[0]}" "$work/run" "${own[@]:1}") ;;
       *) said=$(judge_message "$judge" "$work/run" mark-1) ;;
     esac
     [ "$said" = "$want" ] || { printf 'FAIL self-test %s: want "%s", got "%s"\n' "$judge" "$want" "$said" >&2; faults=1; }
@@ -580,6 +587,8 @@ self_test() {
   done
   test_child
   test_idle
+  test_wait
+  test_silence
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -600,11 +609,13 @@ case $case in
   killed-before | killed-after | launcher-killed | one-message | ten-pods | no-report | task-start) ;;
   busy | busy-held | next-task | told-by-others | cancelled | pause | pause-kept) ;;
   live-child | live-child-unseen | idle | idle-dropped) ;;
+  wait | wait-dropped | wait-killed | wait-answers | no-start | quiet) ;;
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
 [ "$program" = claude-code ] || unknown "only the conversations of claude-code can be read, not those of $program"
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
+[ "$case" != quiet ] || can_stop_turn || unknown "quiet needs scripts/e2e/agent-view-person.ts, AGENT_VIEW_DISPATCH_URL and AGENT_VIEW_TOKEN_FILE"
 self_test >/dev/null || unknown "the judges do not see their own faults"
 
 keep() {
@@ -679,6 +690,11 @@ begin_run "agent-tasks-$program-$case"
 case $case in
   live-child*) run_child ;;
   idle*) run_idle ;;
+  wait | wait-dropped) run_wait ;;
+  wait-killed) run_killed ;;
+  wait-answers) run_answers ;;
+  no-start) run_no_start ;;
+  quiet) run_quiet ;;
 esac
 if [ "$case" = one-message ]; then
   faulty=yes began_at=$(date +%s)
