@@ -1,5 +1,5 @@
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/BUILD.bazel b/packages/envoy/internal/dispatch/api/issues/issuekit/BUILD.bazel
-index 8c247621fce5553c4cf70f38d1ff4c3d3939c376..c18a90c641effa9c2c3d5522d12ea1d75a5b2f4f 100644
+index 63f4ecf9256a8765ae25fa0ea117e4a614a11539..2925f3463ab6e304d507fe1de1c23b7832c3bfe6 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/issues/issuekit/BUILD.bazel
 @@ -42,6 +42,8 @@ go_library(

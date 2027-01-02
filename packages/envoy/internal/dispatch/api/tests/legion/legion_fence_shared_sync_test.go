@@ -20,9 +20,10 @@ import (
 // daemon of FENCEB, a private project, and holds it before the run reads the branch's head, so that
 // each caller who asks meanwhile would take the run's answer. FENCEB's fence rises above that
 // daemon's epoch. The callers wait for the held run, or ask while it runs and look for it once it
-// has ended. The refused run leaves nothing stored: the next run is held before it reads GitHub, and
-// the database is as it was before the first. Each caller gets the answer of its own epoch, and no
-// caller but FENCEB's daemons reads of FENCEB.
+// has ended. The refused run stores nothing of what it read: the next run is held before it reads
+// GitHub, and the database is as it was before the first, but for the mark and the claim that each
+// run writes on the source before it reads GitHub. Each caller gets the answer of its own epoch, and
+// no caller but FENCEB's daemons reads of FENCEB.
 func TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller(t *testing.T) {
 	t.Parallel()
 	const repo, stranger = "legion/arch", "bob"
@@ -61,7 +62,7 @@ func TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller(t *testing.T) {
 						<-lookAgain
 					}
 				})
-				before := storedApartFromFences(t, rig)
+				before := storedApartFromReadClaims(t, rig)
 				reached, release := installation.arm(t)
 				starter := rig.sent(rig.daemonWriteOf(t, fenceOtherProject, http.MethodPost, route.path, 2, route.body))
 				testwait.UntilBeforeAnswer(t, "the starter's run looks up its installation", "the starter", starter, func() (bool, bool) {
@@ -113,7 +114,7 @@ func TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller(t *testing.T) {
 					return false, true
 				})
 				if followed {
-					apitest.AssertUnchanged(t, "the refused run", before, storedApartFromFences(t, rig))
+					apitest.AssertUnchanged(t, "the refused run", before, storedApartFromReadClaims(t, rig))
 				} else {
 					t.Error("no run of a later caller followed the refused one")
 				}
@@ -148,6 +149,15 @@ func storedApartFromFences(t *testing.T, rig *fenceRig) map[string]string {
 	stored := apitest.DatabaseFingerprint(t, rig.Database)
 	delete(stored, "dpop_proofs")
 	delete(stored, "legion_fences")
+	return stored
+}
+
+func storedApartFromReadClaims(t *testing.T, rig *fenceRig) map[string]string {
+	t.Helper()
+	stored := storedApartFromFences(t, rig)
+	stored["architecture_sources"] = apitest.StoredText(t, rig.Database, "the architecture sources apart from their marks and claims", `
+		select jsonb_agg(to_jsonb(s) - array['read_owed_at', 'read_marks', 'read_claim', 'read_claim_until'] order by project_key, id)::text
+		from architecture_sources s`)
 	return stored
 }
 

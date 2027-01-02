@@ -53,7 +53,6 @@ issue_write_apply.go issueWrite.commitAndPublish
 issue_write_apply.go writeReopenedAbove
 issue_write_apply.go Server.settleReopenedTaskCI
 issue_patch_labels.go githubIssueLink
-issue_patch_labels.go RepoLabelPrefix
 issue_patch_labels.go ownRepoLabel
 issue_patch_labels.go labelsQuery
 issue_patch_labels.go heldOwnRepoLabel

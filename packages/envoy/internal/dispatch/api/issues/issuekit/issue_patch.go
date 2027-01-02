@@ -199,13 +199,13 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if input.Labels != nil {
 		own := ""
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
-			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), RepoLabelPrefix)
+			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), core.RepoLabelPrefix)
 		}) {
 			if own, err = heldOwnRepoLabel(ctx, q, call.Key); err != nil {
 				return core.IssueWriteRead{}, err
 			}
 		}
-		if read.Labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+		if read.Labels, err = core.NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return core.IssueWriteRead{}, err
 		}
 	}

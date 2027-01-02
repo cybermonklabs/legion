@@ -41,5 +41,5 @@
     "packages/envoy/internal/dispatch/api/issues/issuekit/BUILD.bazel"
   ],
   "patches": ["diffs/build.diff"],
-  "patches_base": "5e27fa196c89234f8fae8aa27b3c641f145e52d9"
+  "patches_base": "ab11fbe2fc568882ff6cec7229630ac9fbf973eb"
 }

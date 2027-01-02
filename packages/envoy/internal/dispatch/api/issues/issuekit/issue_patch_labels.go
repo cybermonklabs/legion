@@ -13,16 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 )
 
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)
 
-const RepoLabelPrefix = "repo:"
-
 func ownRepoLabel(labels []string, links []model.ExternalLink) string {
 	for _, label := range labels {
 		key := strings.ToLower(label)
-		repo, isRepoLabel := strings.CutPrefix(key, RepoLabelPrefix)
+		repo, isRepoLabel := strings.CutPrefix(key, core.RepoLabelPrefix)
 		if !isRepoLabel {
 			continue
 		}
@@ -56,7 +55,7 @@ func heldOwnRepoLabel(ctx context.Context, q core.Queryer, key string) (string, 
 	return ownRepoLabel(labels, links), nil
 }
 
-func replacementLabelLimit(own string) labelLimit {
+func replacementLabelLimit(own string) core.LabelLimit {
 	return func(key string) (int, bool) {
 		if own != "" && key == own {
 			return 0, false
@@ -73,7 +72,7 @@ func PatchLabelsOf(call core.IssueWriteCall, read core.IssueWriteRead, before mo
 		labels, merged = mergeIssueLabels(before.Labels, read.LabelsAdd, own)
 	}
 	if input.Labels != nil {
-		if labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+		if labels, err = core.NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -94,10 +93,10 @@ func mergeIssueLabels(existing, added []string, own string) ([]string, error) {
 	labels := append(make([]string, 0, len(existing)+len(added)), existing...)
 	seen := make(map[string]struct{}, len(existing)+len(added))
 	for _, label := range existing {
-		seen[LabelKey(label)] = struct{}{}
+		seen[labelfold.Key(label)] = struct{}{}
 	}
 	for _, label := range added {
-		key := LabelKey(label)
+		key := labelfold.Key(label)
 		if _, held := seen[key]; held {
 			continue
 		}
