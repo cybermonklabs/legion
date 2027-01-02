@@ -14,7 +14,6 @@ import { PICK_WAYS, pickBy, signedInHolding } from "../../__tests__/issue-picks"
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import {
   answerArtifactReviews,
@@ -30,15 +29,10 @@ import { trackQueryFetches } from "../../api/query-refresh";
 import type {
   ArchitectureComponentRead,
   ArchitectureSource,
-  ArtifactBlock,
   Ask,
   Comment,
   CommentRead,
-  DispatchEvent,
-  HandoffSummary,
   IssueDetails,
-  MessageRead,
-  PriorityRow,
   UserState,
 } from "../../api/types";
 import { pressOfSave, pressSaveStarts } from "../../components/focus-place";
@@ -46,30 +40,28 @@ import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import planning from "../dashboard/fixtures/legion-issue/planning.json";
 import { decision } from "../decision-card/decision-fixture";
-import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
 import { Margin } from "../margin/Margin";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import {
-  artifact,
-  decisionsRead,
-  issueDetails,
-  SPEC_DOCUMENT,
-  shaped,
-  specRef,
-} from "./decisions-filter/decisions-fixtures";
+import { artifact, issueDetails, SPEC_DOCUMENT } from "./decisions-filter/decisions-fixtures";
 import { blockedByControlName } from "./details-names";
 import { IssueOutlinePage } from "./IssueOutlinePage";
 import { MarginSlotProvider, useMarginDrawerState } from "./margin-slot";
 import { TWO_THREADS } from "./outline-fixtures";
 import { ANSWER_LINES, DASHBOARD_WORDS, NODE_STATE_WORDS, STATE_LINES } from "./page-words";
 import { AppProviders, stubReads, stubViewRowReads } from "./slots/stage-fixtures";
-import { coverageRead } from "./spec-filter/spec-fixtures";
 import { askThreadsQuery, commentThreadsQuery, messageThreadsQuery } from "./threads/thread-reads";
 import { stubWindow } from "./threads/threads-view-fixture";
-import { check, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
+import {
+  ASKS_APPROVAL,
+  EVALS,
+  PINNED,
+  PLAN,
+  ROW_ANSWERS,
+  VERIFICATION,
+  WITH_DOCUMENTS,
+} from "./whole-issue-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -510,23 +502,6 @@ test.each([
   }
 );
 
-const EVALS: PriorityRow = {
-  description: "",
-  id: "evals-now",
-  made_at: "2026-11-01T00:00:00Z",
-  made_by: { id: "alice", kind: "user" },
-  owner: "INFRA controller",
-  rank: "a",
-  state: "live",
-  title: "Evals collecting data now",
-  work: {
-    by_status: {},
-    claimed: 0,
-    closed_last_7_days: 0,
-    newest_event_at: null,
-    open_asks: 0,
-  },
-};
 const LIBRARY: ArchitectureSource = {
   branch: "main",
   components: 1,
@@ -946,154 +921,6 @@ for (const network of [true, false]) {
   );
 }
 
-const PLAN = artifact("artifact-plan", "plan-md");
-const VERIFICATION = artifact("artifact-verification", VERIFICATION_SLUG);
-const WITH_DOCUMENTS: IssueDetails = {
-  ...issue,
-  artifacts: [SPEC_DOCUMENT, PLAN, VERIFICATION],
-  plan_artifact_id: PLAN.id,
-  verification_artifact_id: VERIFICATION.id,
-};
-
-const ofIssue = <Row extends object>(rows: readonly Row[]) =>
-  rows.map((row) => ({ ...row, issue_key: "CORE-1" }));
-
-const planTask: ArtifactBlock = {
-  attributes: [],
-  from: 0,
-  id: "t-lanterns",
-  references: { asks: 0, comments: 0 },
-  to: 1,
-  token: "t-lanterns",
-  type: "plan_task",
-};
-
-const noThreads = { before: null, remaining: 0, threads: [] };
-
-const REQUESTED_CHANGE: Comment = {
-  ...(TWO_THREADS[0] as Comment),
-  anchor: {
-    artifact_id: SPEC_DOCUMENT.id,
-    block_id: null,
-    mark_id: "mark-tile",
-    orphaned: false,
-    quote: "The decision tile.",
-    version: 1,
-  },
-  author: { id: "alice", kind: "user" },
-  body: "Name the glaze.",
-  created_at: "2026-12-01T09:00:00Z",
-  id: "change-tile",
-};
-
-const RENAMED = {
-  actor: { id: "alice", kind: "user" },
-  created_at: "2026-12-02T09:00:00Z",
-  id: 7,
-  issue_key: "CORE-1",
-  notify: false,
-  payload: { changed: ["title"], title: "Lanterns on the quay" },
-  seq: 7,
-  type: "issue.updated",
-} as unknown as DispatchEvent;
-
-const ROW_ANSWERS: Partial<Record<keyof typeof api, (id: string) => unknown>> = {
-  getArtifactBlocks: (id) => (id === PLAN.id ? [planTask] : []),
-  getAsk: (id) => ofIssue(asksOpenBody).find((ask) => ask.id === id),
-  getIssueCoverage: () => coverageRead(["lanterns"]),
-  getIssueEvents: () => [RENAMED],
-  getIssueDecisions: () =>
-    decisionsRead([decision("tile", { links: [shaped(specRef("lanterns"))] })]),
-  getIssueResults: () => ({
-    checks: [check({ block_id: "c-hung" })],
-    issue: "CORE-1",
-    verification_artifact_id: VERIFICATION.id,
-  }),
-  listAskThreads: () => noThreads,
-  listCommentThreads: () => ({
-    ...noThreads,
-    threads: TWO_THREADS.slice(0, 1).map((comment) => ({
-      comment,
-      last_activity_at: comment.created_at,
-      replies: [],
-    })),
-  }),
-  listComments: () => ofIssue([...TWO_THREADS, REQUESTED_CHANGE]),
-  listHandoffs: () => [
-    {
-      author: { id: "planner", kind: "session" },
-      created_at: "2026-11-25T10:00:00Z",
-      id: "handoff-plan",
-      issue_key: "CORE-1",
-      phase: "plan",
-      version: 1,
-    } satisfies HandoffSummary,
-  ],
-  listIssueAsks: () => ofIssue(asksOpenBody),
-  listIssueMessages: () => [
-    {
-      message: {
-        author: { id: "alice", kind: "user" },
-        body: "The words of message-a.",
-        broadcast_id: null,
-        created_at: "2026-11-25T10:00:00Z",
-        deliveries: [],
-        ...messageCorrectionFields(),
-        id: "message-a",
-        in_reply_to: null,
-        issue_key: "CORE-1",
-        reply_block: null,
-        target: null,
-      },
-      replies: [],
-    } satisfies MessageRead,
-  ],
-  listMessageThreads: () => noThreads,
-  listPriorities: () => prioritiesAnswer([EVALS]),
-  listSteps: () => ({
-    issue: "CORE-1",
-    tasks: [
-      {
-        document: null,
-        needs: null,
-        steps: [stepRecord({ id: "run-1" })],
-        task: "default",
-      },
-    ],
-  }),
-};
-
-const PINNED: UserState = {
-  "CORE-1": {
-    dismissed: [
-      conversationItemId("comment", "head-a"),
-      conversationItemId("message", "message-a"),
-      conversationItemId("ask", asksOpenBody[1]?.id ?? ""),
-      eventItemId(RENAMED),
-    ].map(pinnedItemMarker),
-    last_read_seq: 0,
-    pinned: false,
-    seq: 0,
-  },
-};
-
-const ASKS_APPROVAL: IssueDetails = {
-  ...WITH_DOCUMENTS,
-  advances: [{ id: EVALS.id, inherited: false }],
-  artifacts: [
-    {
-      ...SPEC_DOCUMENT,
-      approval: {
-        carries_version: null,
-        latest_version: 2,
-        state: "awaiting",
-      },
-    },
-    PLAN,
-    VERIFICATION,
-  ],
-};
-
 const PAGE_LINE = "Could not refresh this issue. Showing what was last loaded.";
 const DECISIONS_LINE = "Could not refresh the decisions. Showing what was last loaded.";
 
@@ -1345,20 +1172,6 @@ const ROWS_OF: Record<"activity" | OwnView, readonly (readonly unknown[])[]> = {
 
 const OWN_VIEWS = Object.keys(ROWS_OF).filter((part) => part !== "activity") as OwnView[];
 
-const PAGE_READS: ReadonlySet<unknown> = new Set([
-  "artifact",
-  "asks",
-  "comments",
-  "decisions",
-  "events",
-  "handoffs",
-  "issue",
-  "issue-messages",
-  "me",
-  "priorities",
-  "projects",
-]);
-
 const readAlone = (query: Query, queryFn: Query["options"]["queryFn"]) =>
   act(async () => {
     await query.fetch({ ...query.options, queryFn }).catch(() => undefined);
@@ -1389,11 +1202,16 @@ test.each(OWN_VIEWS)(
       ];
       for (const words of ["Approve", "Request changes", "Waiting on you"])
         expect(before).toContain(words);
+      const apart = new Set(
+        [issueQuery("CORE-1", true), legionIssueQuery("CORE-1")].map(({ queryKey }) =>
+          hashKey(queryKey)
+        )
+      );
       const reads = page.queryClient.getQueryCache().findAll({
-        predicate: ({ observers, queryKey: [list, , part], state }) =>
-          PAGE_READS.has(list) &&
-          part !== "full" &&
+        predicate: ({ observers, options, queryHash, state }) =>
+          !apart.has(queryHash) &&
           observers.length > 0 &&
+          options.queryFn !== undefined &&
           state.data !== undefined,
       });
       const lost: Record<"activity" | "view", string[]> = { activity: [], view: [] };
