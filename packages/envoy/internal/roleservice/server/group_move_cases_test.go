@@ -76,6 +76,9 @@ type agent struct {
 	kept  []relayed
 	waits bool
 	owed  []*nats.Msg
+
+	leaving   bool
+	takesUpTo uint64
 }
 
 func (p *programs) newAgent(t *testing.T, sessionID string) *agent {
@@ -112,6 +115,9 @@ func (a *agent) servesAgain() {
 
 func (a *agent) listens(t *testing.T) {
 	t.Helper()
+	a.mu.Lock()
+	a.leaving = false
+	a.mu.Unlock()
 	var err error
 	a.heard, err = a.conn.Subscribe(bus.DeliverSubject(a.identity), func(message *nats.Msg) {
 		if message.Header.Get(bus.ConnectionProbeHeader) == "" {
@@ -119,7 +125,7 @@ func (a *agent) listens(t *testing.T) {
 			if err := json.Unmarshal(message.Data, &frame.item); err != nil {
 				t.Errorf("%s was sent %s: %v", a.identity, message.Data, err)
 			}
-			if a.keeps(frame, message) {
+			if a.keeps(t, frame, message) {
 				return
 			}
 		}
@@ -129,9 +135,12 @@ func (a *agent) listens(t *testing.T) {
 	require.NoError(t, a.conn.FlushWithContext(testnats.Context(t)))
 }
 
-func (a *agent) keeps(frame relayed, message *nats.Msg) (answersLater bool) {
+func (a *agent) keeps(t *testing.T, frame relayed, message *nats.Msg) (withoutAnswer bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.leaving && frame.place(t) > a.takesUpTo {
+		return true
+	}
 	a.kept = append(a.kept, frame)
 	if a.waits {
 		a.owed = append(a.owed, message)
@@ -163,6 +172,10 @@ func (a *agent) answers() {
 
 func (a *agent) leaves(t *testing.T) {
 	t.Helper()
+	a.mu.Lock()
+	a.leaving, a.takesUpTo = true, newestPlace(t, a.kept)
+	a.mu.Unlock()
+	a.awaitConfirmed(t)
 	require.NoError(t, a.heard.Drain())
 	testwait.Eventually(t, a.identity+" to have left", func() bool { return !a.heard.IsValid() })
 	require.NoError(t, a.conn.FlushWithContext(testnats.Context(t)))
@@ -211,15 +224,28 @@ func (a *agent) confirmed() (uint64, error) {
 	return info.AckFloor.Stream, nil
 }
 
+func (f relayed) place(t *testing.T) uint64 {
+	t.Helper()
+	place, err := strconv.ParseUint(f.sequence, 10, 64)
+	if err != nil {
+		t.Errorf("the relay named no place in the log for %q: %v", f.item.PayloadSummary, err)
+	}
+	return place
+}
+
+func newestPlace(t *testing.T, mail []relayed) uint64 {
+	t.Helper()
+	newest := uint64(0)
+	for _, frame := range mail {
+		newest = max(newest, frame.place(t))
+	}
+	return newest
+}
+
 func (a *agent) awaitConfirmed(t *testing.T) uint64 {
 	t.Helper()
 	return testwait.Until(t, "the log to count what "+a.identity+" got as read", func() (uint64, bool) {
-		last := uint64(0)
-		for _, frame := range a.mail() {
-			sequence, err := strconv.ParseUint(frame.sequence, 10, 64)
-			require.NoError(t, err)
-			last = max(last, sequence)
-		}
+		last := newestPlace(t, a.mail())
 		floor, err := a.confirmed()
 		require.NoError(t, err)
 		return floor, floor >= last
