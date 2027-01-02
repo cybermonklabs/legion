@@ -3,6 +3,7 @@ import type {
   GivenUpSend,
   SendAnswer,
   SendRequest,
+  SendTarget,
   SessionSends,
 } from "../../src/host/session-mail";
 import type {
@@ -28,8 +29,24 @@ export class StandInSends implements SessionSends {
   isAllowed = false;
   readonly asked: SendRequest[] = [];
   readonly closedWithin: (number | undefined)[] = [];
-  left: readonly GivenUpSend[] = [];
-  answer: (request: SendRequest) => SendAnswer = () => ({ id: "send-1", outcome: "stored" });
+  readonly #closed = Promise.withResolvers<void>();
+  answer: (request: SendRequest) => SendAnswer | Promise<SendAnswer> = () => ({
+    id: "send-1",
+    outcome: "stored",
+  });
+  repeats: (key: string) => boolean = () => false;
+
+  keepUntilClosed(id: string): void {
+    this.answer = ({ to }) => {
+      const lost = { id, outcome: "given-up", to, reason: "unavailable" } as const;
+      const later = this.#closed.promise.then(() => lost);
+      return { id, outcome: "kept", reason: "unavailable", later };
+    };
+  }
+
+  isRepeat(_to: SendTarget, key: string): boolean {
+    return this.repeats(key);
+  }
 
   async send(request: SendRequest): Promise<SendAnswer> {
     this.asked.push(request);
@@ -38,7 +55,8 @@ export class StandInSends implements SessionSends {
 
   async close(withinMs?: number): Promise<readonly GivenUpSend[]> {
     this.closedWithin.push(withinMs);
-    return this.left;
+    if (withinMs !== undefined) this.#closed.resolve();
+    return [];
   }
 }
 

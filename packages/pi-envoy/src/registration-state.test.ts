@@ -221,7 +221,7 @@ function createHarness(
     },
     getRole: async (role) => control.getRole(role),
     listSessions: notUsed("listSessions"),
-    findSession: notUsed("findSession"),
+    findRecipient: notUsed("findRecipient"),
   };
 
   const state = createRegistrationState({

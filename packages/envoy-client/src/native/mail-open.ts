@@ -26,6 +26,7 @@ export interface SessionMailOpening {
   readonly signIn: SignIn;
   readonly presence: () => EnvoyPresence;
   readonly log: (level: "info" | "warn" | "error", text: string) => void;
+  readonly sendLog?: SessionMailOpening["log"];
   readonly host: SessionMailHost;
   readonly start: SessionMailOptions;
   readonly clock?: NativeMailOptions["clock"];

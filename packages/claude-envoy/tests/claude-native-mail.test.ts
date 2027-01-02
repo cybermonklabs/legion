@@ -19,6 +19,7 @@ import { systemClock } from "@legion/envoy-client/native/clock"
 import { wssServers } from "@legion/envoy-client/test/path-token"
 import { CaseService } from "@legion/envoy-client/test/role-service"
 import { Timeline } from "@legion/envoy-client/test/timeline"
+import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { CLAUDE_STOP_NOT_KNOWN, STOP_NOT_SAVED, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -437,7 +438,10 @@ test("a session that may send by itself stores its messages at Envoy, and names 
   await until("the session to stand", () => run.process.session.registry?.() !== undefined)
   const { sends } = run.envoy.library
   sends.isAllowed = true
-  const client = { ...recordingClient([]), findSession: async () => ({ state: "live" }) as const }
+  const client = {
+    ...recordingClient([]),
+    findRecipient: async () => ({ state: "live", isHandedOn: false }) as const,
+  }
   const to = { session_id: ELSEWHERE, message: "hello" }
   expect(await tool(run, "envoy_send", to, client)).toMatchObject({
     event_id: "send-1",
@@ -452,23 +456,39 @@ test("a session that may send by itself stores its messages at Envoy, and names 
     { to: { kind: "agent", session: ELSEWHERE } },
     { to: { kind: "team", topic } },
   ])
-  sends.left = [
-    {
-      id: "send-2",
-      outcome: "given-up",
-      to: { kind: "agent", session: ELSEWHERE },
-      reason: "unavailable",
-    },
-  ]
+  sends.keepUntilClosed("send-2")
+  await tool(run, "envoy_send", to, client)
   const written = spyOn(process.stderr, "write").mockImplementation(() => true)
   try {
     await run.process.session.shutdown()
     expect(written.mock.calls.map(([line]) => String(line)).join("")).toContain(
-      `the message send-2 from session ${SESSION} to ${ELSEWHERE} was not sent`,
+      `session ${SESSION}: Your message send-2 to ${ELSEWHERE} was not sent`,
     )
   } finally {
     written.mockRestore()
   }
+})
+
+test("a message that Legion takes on names the session that sent it, also where the session changed meanwhile", async () => {
+  const run = await startNative()
+  await until("the session to stand", () => run.process.session.registry?.() !== undefined)
+  run.envoy.library.sends.isAllowed = true
+  const sentBy: (string | undefined)[] = []
+  const client = {
+    ...recordingClient([]),
+    async findRecipient() {
+      run.process.identity.id = ELSEWHERE
+      return { state: "stopped", isHandedOn: true } as const
+    },
+    async send({ sourceSessionID }: Parameters<EnvoyClient["send"]>[0]) {
+      sentBy.push(sourceSessionID)
+      throw new Error("the listener has it")
+    },
+  }
+  const sent = tool(run, "envoy_send", { session_id: ELSEWHERE, message: "hello" }, client)
+  await expect(sent).rejects.toThrow("the listener has it")
+  expect(sentBy).toEqual([SESSION])
+  expect(run.envoy.library.sends.asked).toEqual([])
 })
 
 test("envoy_inbox answers one list of the mail of both paths, the newest first, with a repeat named once", async () => {

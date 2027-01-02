@@ -59,6 +59,7 @@ const channelFor = (envoy: StandInEnvoy, parts: Partial<NativeChannelHost> = {})
     tell: async () => undefined,
     tellUntold: () => undefined,
     log: () => undefined,
+    sendLog: () => undefined,
     ...parts,
   })
 

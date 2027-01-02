@@ -62,17 +62,19 @@ export type SendEnd =
       Exclude<SessionSendOutcome, { readonly outcome: "again" }>)
   | GivenUpSend;
 
-export type SendAnswer =
+export type SendAnswer = { readonly repeat?: true } & (
   | SendEnd
   | {
       readonly id: string;
       readonly outcome: "kept";
       readonly reason: string;
       readonly later: Promise<SendEnd>;
-    };
+    }
+);
 
 export interface SessionSends {
   readonly isAllowed: boolean;
+  isRepeat(to: SendTarget, key: string): boolean;
   send(request: SendRequest): Promise<SendAnswer>;
   close(withinMs?: number): Promise<readonly GivenUpSend[]>;
 }
@@ -177,17 +179,22 @@ export class OwnSends implements SessionSends {
     return this.#open.size === 0;
   }
 
+  isRepeat = (to: SendTarget, key: string): boolean => {
+    const name = nameOf(to, key);
+    return this.#open.has(name) || this.#ends.has(name);
+  };
+
   send = async (asked: SendRequest): Promise<SendAnswer> => {
     const request = structuredClone(asked);
     const { to, key } = request;
     const id = randomToken();
     const name = key === undefined ? id : nameOf(to, key);
     const standing = this.#open.get(name);
-    if (standing !== undefined) return standing.first;
+    if (standing !== undefined) return { ...(await standing.first), repeat: true };
     const end = this.#ends.get(name);
     if (end !== undefined) {
       this.#remember(name, end);
-      return end.outcome === "stored" ? { ...end, repeat: true } : end;
+      return { ...end, repeat: true };
     }
     const refused = (reason: SessionSendRefusal, detail?: string): SendAnswer => ({
       id,

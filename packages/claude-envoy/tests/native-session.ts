@@ -56,7 +56,7 @@ export function tool(
   { process }: NativeRun,
   name: string,
   input: object,
-  client: FakeClient & Partial<Pick<EnvoyClient, "findSession">> = recordingClient([]),
+  client: FakeClient & Partial<Pick<EnvoyClient, "findRecipient" | "send">> = recordingClient([]),
 ): Promise<unknown> {
   const unused = createEnvoyClient({ baseUrl: "http://127.0.0.1:9", fetch })
   return executeEnvoyTool(

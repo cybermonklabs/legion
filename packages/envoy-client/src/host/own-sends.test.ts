@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { StandInSends } from "../../test/native/stand-in-library";
 import { taskSubagentAddress } from "../task-subagent-address";
-import type { FoundSession } from "../transport";
-import { lostSendText, publishFromSession, SendingSessions, sendFromSession } from "./own-sends";
-import type { GivenUpSend, SendAnswer } from "./session-mail";
+import type { MessageRecipient } from "../transport";
+import { lostSendText } from "./own-send-words";
+import { publishFromSession, SendingSessions, sendFromSession } from "./own-sends";
+import type { GivenUpSend, SendAnswer, SendEnd } from "./session-mail";
 
 const RECIPIENT = "ses_recipient";
 const HELPER = taskSubagentAddress("ses_parent", "Helper");
@@ -15,8 +16,20 @@ const sending = (answer?: SendAnswer) => {
   if (answer !== undefined) sends.answer = () => answer;
   return sends;
 };
-const knows = (found: FoundSession) => ({ findSession: async () => found });
-const live = knows({ state: "live" });
+const knows = (found: Partial<MessageRecipient>) => ({
+  findRecipient: async (): Promise<MessageRecipient> => ({
+    state: "live",
+    isHandedOn: false,
+    ...found,
+  }),
+});
+const live = knows({});
+const unasked = {
+  findRecipient: async (): Promise<MessageRecipient> => {
+    throw new Error("the recipient was asked for");
+  },
+};
+const neverSent = { later: new Promise<SendEnd>(() => undefined) };
 
 describe("a message to one session", () => {
   test("is stored by the session itself, and the agent reads what the listener knows of the recipient", async () => {
@@ -51,17 +64,18 @@ describe("a message to one session", () => {
 
   test("to nobody is not stored, and one that Legion takes on goes through the listener", async () => {
     const sends = sending();
-    const to = (isHandedOn: boolean) =>
-      sendFromSession({ sends }, knows({ state: "unknown", isHandedOn }), WORDS);
-    await expect(to(false)).rejects.toThrow(`Envoy knows no session ${RECIPIENT}`);
-    expect(await to(true)).toBeUndefined();
+    const to = (found: Partial<MessageRecipient>) =>
+      sendFromSession({ sends }, knows(found), WORDS);
+    await expect(to({ state: "unknown" })).rejects.toThrow(`Envoy knows no session ${RECIPIENT}`);
+    for (const state of ["unknown", "stopped"] as const)
+      expect(await to({ state, isHandedOn: true })).toBeUndefined();
     expect(sends.asked).toEqual([]);
   });
 
   test("is stored although the listener does not answer, and the agent reads that nobody looked", async () => {
     const sends = sending();
     const silent = {
-      findSession: async () => {
+      findRecipient: async () => {
         throw new Error("the listener did not answer");
       },
     };
@@ -75,9 +89,9 @@ describe("a message to one session", () => {
     const sends = sending();
     const looked: string[] = [];
     const client = {
-      findSession: async (session: string): Promise<FoundSession> => {
+      findRecipient: async (session: string): Promise<MessageRecipient> => {
         looked.push(session);
-        return { state: "live" };
+        return { state: "live", isHandedOn: false };
       },
     };
     const to = taskSubagentAddress(RECIPIENT, "Scout") ?? "";
@@ -94,11 +108,16 @@ describe("a message to one session", () => {
       id: "send-2",
       outcome: "kept",
       reason: "unavailable",
-      later: new Promise(() => undefined),
+      ...neverSent,
     });
     const sent = await sendFromSession({ sends: waits }, live, WORDS);
+    expect(sent?.text).toContain("not confirmed yet: Envoy cannot be reached");
     expect(sent?.text).toContain("so do not send it again");
-    expect(sent?.details).toMatchObject({ event_id: "send-2", stored: false });
+    expect(sent?.details).toEqual({
+      event_id: "send-2",
+      kept_by_session: true,
+      reason: "unavailable",
+    });
     const refuses = sending({ id: "send-3", outcome: "refused", reason: "outside_grant" });
     await expect(sendFromSession({ sends: refuses }, live, WORDS)).rejects.toThrow(
       "Envoy stored nothing"
@@ -106,9 +125,37 @@ describe("a message to one session", () => {
   });
 });
 
+describe("a message under a key that this session used before", () => {
+  const again = (answer: SendAnswer) => {
+    const sends = sending({ ...answer, repeat: true });
+    sends.repeats = (key) => key === "once";
+    return sendFromSession({ sends }, unasked, { ...WORDS, idempotency_key: "once" });
+  };
+
+  test("is told as the one message that it is, whatever became of its recipient", async () => {
+    const stored = await again({ id: "send-6", outcome: "stored" });
+    expect(stored?.text).toStartWith(`sent to ${RECIPIENT} once: `);
+    expect(stored?.details).toEqual({ recipient: RECIPIENT, duplicate: true });
+    const kept = await again({
+      id: "send-6",
+      outcome: "kept",
+      reason: "stream_full",
+      ...neverSent,
+    });
+    expect(kept?.text).toContain("This call sent nothing");
+    expect(kept?.details).toMatchObject({ event_id: "send-6", kept_by_session: true });
+  });
+
+  test("is told the same way where only Envoy knows the earlier one", async () => {
+    const sends = sending({ id: "send-6", outcome: "stored", repeat: true });
+    const sent = await sendFromSession({ sends }, live, { ...WORDS, idempotency_key: "once" });
+    expect(sent?.details).toEqual({ recipient: RECIPIENT, duplicate: true });
+  });
+});
+
 describe("a message to a topic", () => {
   const publish = (topic: string, sends = sending()) =>
-    publishFromSession({ sends, subagent: HELPER }, { topic, message: "hello" });
+    publishFromSession({ sends }, { topic, message: "hello" });
 
   test("of a role goes to that role as the session itself, and the agent reads who holds it", async () => {
     const held = sending({
@@ -122,7 +169,11 @@ describe("a message to a topic", () => {
     ]);
     expect(sent.details).toMatchObject({ holder: RECIPIENT, holder_state: "live" });
     const unheld = await publish("notifications.role.TEAM.reviewer");
-    expect(unheld.details).toMatchObject({ kept: true });
+    expect(unheld.text).toContain("did not say which session holds the role");
+    expect(unheld.details).toEqual({
+      event_id: "send-1",
+      topic: "notifications.role.TEAM.reviewer",
+    });
   });
 
   test("of a team goes to its followers, and any other topic is refused before it is sent", async () => {
@@ -161,25 +212,65 @@ describe("a message that the session keeps", () => {
     }
   });
 
-  test("of a session that the program left is named at the program's end, until it is stored", async () => {
-    const sessions = new SendingSessions();
-    const settled = Promise.withResolvers<readonly GivenUpSend[]>();
-    const asked: (number | undefined)[] = [];
-    const left = {
-      sessionId: "ses_left",
-      finishSends: (withinMs?: number) => {
-        asked.push(withinMs);
-        return withinMs === undefined ? settled.promise : Promise.resolve([lost]);
-      },
-    };
-    sessions.add(left);
-    sessions.left(left);
-    const [line] = await sessions.finish(1_000);
-    expect(line).toContain("the message send-5 from session ses_left");
-    expect(asked).toEqual([undefined, 1_000]);
-    settled.resolve([]);
-    await settled.promise;
-    await Promise.resolve();
+  const kept = (later: Promise<SendEnd>): SendAnswer => ({
+    id: "send-5",
+    outcome: "kept",
+    reason: "unavailable",
+    later,
+  });
+  const program = (answer: SendAnswer | Promise<SendAnswer>, isNoted = true) => {
+    const logged: string[] = [];
+    const noted: string[] = [];
+    const sends = new StandInSends();
+    sends.answer = () => answer;
+    const sessions = new SendingSessions((_level, text) => logged.push(text));
+    const open = sessions.open("ses_left", sends, async (text) => {
+      noted.push(text);
+      return isNoted;
+    });
+    return { sessions, sends, open, logged, noted };
+  };
+  const request = { to, said: { text: "hello" } };
+
+  test("is told to its agent once, and no repeat tells it again", async () => {
+    const later = Promise.withResolvers<SendEnd>();
+    const { sessions, sends, open, logged, noted } = program(kept(later.promise));
+    await open.send(request);
+    sends.answer = () => ({ ...kept(later.promise), repeat: true });
+    await open.send(request);
+    later.resolve(lost);
     expect(await sessions.finish(1_000)).toEqual([]);
+    expect(noted).toEqual([expect.stringContaining("Your message send-5")]);
+    expect(logged).toEqual([]);
+  });
+
+  test("is named in the log where its agent could not read of it", async () => {
+    const { sessions, open, logged } = program(kept(Promise.resolve(lost)), false);
+    await open.send(request);
+    const lines = await sessions.finish(1_000);
+    expect(lines).toEqual([expect.stringMatching(/^session ses_left: Your message send-5 /)]);
+    expect(logged).toEqual([...lines]);
+  });
+
+  test("of a session that the program left is named at the program's end, until it is stored", async () => {
+    const later = Promise.withResolvers<SendEnd>();
+    const { sessions, sends, open, noted } = program(kept(later.promise));
+    await open.send(request);
+    open.left();
+    const end = sessions.finish(1_000);
+    later.resolve(lost);
+    expect(await end).toEqual([expect.stringContaining("session ses_left: Your message send-5")]);
+    expect(sends.closedWithin).toEqual([undefined, 1_000]);
+    expect(noted).toEqual([]);
+  });
+
+  test("is named too where its call had no answer yet at the program's end", async () => {
+    const answer = Promise.withResolvers<SendAnswer>();
+    const { sessions, open } = program(answer.promise);
+    const call = open.send(request);
+    const end = sessions.finish(1_000);
+    answer.resolve(lost);
+    await call;
+    expect(await end).toHaveLength(1);
   });
 });

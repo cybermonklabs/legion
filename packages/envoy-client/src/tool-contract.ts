@@ -397,7 +397,7 @@ function lastSeenText(lastSeen: number): string {
   return `${new Date(lastSeen).toISOString().slice(0, 19)}Z`;
 }
 
-const STORED_ONCE =
+export const STORED_ONCE =
   "an earlier attempt under the same idempotency_key was already stored, so this one stored no " +
   "second copy";
 

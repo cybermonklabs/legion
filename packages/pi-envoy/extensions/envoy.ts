@@ -9890,6 +9890,7 @@ function installSessionWays(
     };
   };
 
+  const sending = new SendingSessions((level, text) => scrubbedHostLogger[level](`envoy: ${text}`));
   const openWay = (
     context: SessionContext,
     sessionID: string,
@@ -9934,6 +9935,7 @@ function installSessionWays(
       clock: systemClock,
       clockOffset: () => serverClock.offset(),
       log: (level, text) => logger[level](`envoy: ${text}`),
+      sending,
       startsFirst,
       recordOf: (other) => recordBeside(manager.getSessionFile(), other),
       replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID),
@@ -10001,11 +10003,8 @@ function installSessionWays(
       }),
     ]).then(() => undefined);
   };
-  const sending = new SendingSessions();
-  const closeTransport = (transport: SessionTransport): void => {
-    sending.left(transport);
+  const closeTransport = (transport: SessionTransport): void =>
     endInTurn("the way of a session that was left was not closed", () => transport.close());
-  };
 
   const forgetWay = (host: string): void => {
     const { way, nativeMail } = vars;
@@ -10037,7 +10036,6 @@ function installSessionWays(
         });
       });
       way.records.close();
-      sending.left(way.transport);
       await way.transport.close();
     });
   };
@@ -10077,7 +10075,6 @@ function installSessionWays(
       handle.check();
       await openRecords(context, host, handle, (opened) => {
         vars.way = openWay(context, host, opened, nativePath, brokerServers);
-        sending.add(vars.way.transport);
         return startOf(vars.way);
       });
     } else await startOf(way);
@@ -12632,10 +12629,7 @@ function installSessionLifecycle(
     closeRelay();
     scope.admission.open();
     vars.stopInboundKeeper();
-    const unsent = finishSends(SHUTDOWN_DEADLINE_MS).then((lines) => {
-      for (const line of lines) scrubbedHostLogger.warn(`envoy: ${line}`);
-      showAtExit(lines);
-    });
+    const unsent = finishSends(SHUTDOWN_DEADLINE_MS).then(showAtExit);
     const deadline = Promise.withResolvers<void>();
     const endsAt = Date.now() + SHUTDOWN_DEADLINE_MS;
     const timer = setTimeout(deadline.resolve, SHUTDOWN_DEADLINE_MS);

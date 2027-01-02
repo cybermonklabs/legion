@@ -655,33 +655,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				}
 			}
 		}
-		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
-		var away nativeRecipient
-		if !aliasTarget {
-			away = d.recipientOf(ctx, recipientSession, found, err)
-		}
-		hidden, confErr := edgeScopeOf(r, nil).hidesRecipient(ctx, d.sessions, recipientSession, found, err, away)
-		if hidden && !aliasTarget {
-			confErr = d.recipientAsUnknown(ctx, recipientSession, away).err
-		}
-		if confErr != nil {
-			record.refuseBusUnavailable(w, confErr)
+		hold := d.privateProjects.holdOf(r)
+		sought, hasEntry, hidden, err := d.readRecipient(ctx, r, hold, recipientSession, aliasTarget)
+		if err != nil {
+			record.refuseBusUnavailable(w, err)
 			return
 		}
 		if hidden {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
-		hold, registered := d.privateProjects.holdOf(r), err == nil
-		sought, err := d.soughtAway(ctx, hold, recipientSession, found, foundState, err, away)
-		if untold := sought.unseen != nil || !sought.recorded && (sought.away.path == onNewPath || registered && err != nil); untold && !aliasTarget {
-			sought.away = d.recipientAsUnknown(ctx, recipientSession, sought.away)
-		}
-		if unread := cmp.Or(sought.recordErr, err); unread != nil && !errors.Is(unread, nats.ErrKeyNotFound) {
-			record.refuseBusUnavailable(w, unread)
-			return
-		}
-		if aliasTarget && err != nil {
+		if aliasTarget && !hasEntry {
 			if _, needsList := sought.withAgent(legionEntryRead{}, hold); needsList {
 				refuseWithoutList(w, record)
 				return
@@ -700,7 +684,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		target := sendTarget{soughtSession: sought, sessionID: recipientSession, hasEntry: err == nil, alias: aliasTarget, repeat: repeat}
+		target := sendTarget{soughtSession: sought, sessionID: recipientSession, hasEntry: hasEntry, alias: aliasTarget, repeat: repeat}
 		wakeKey := bus.MsgIDKey(item)
 		if keep.For > 0 && target.repeat == nil && !sessionIsLive(target.state) {
 			result, stored, live := resolveMarkedKeepSend(ctx, r, w, d, record, charge, &item, sender, request, targetSession, keyed, bus.ForwardKeep(placed.subject, keep))
@@ -1819,10 +1803,15 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			defer cancel()
 			writeStoppedMoveRegistration(ctx, w, r, d, sessionID)
 			return
+		case listenerwire.RecipientView:
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+			defer cancel()
+			writeRecipient(ctx, w, r, d, sessionID)
+			return
 		case "":
 		default:
 			writeJSONError(w, http.StatusBadRequest, "view must be "+sessionRegistrationView+
-				", "+listenerwire.LiveMoveRegistrationView+", "+listenerwire.StoppedMoveOwnerView+" or "+listenerwire.StoppedMoveRegistrationView, "view")
+				", "+listenerwire.LiveMoveRegistrationView+", "+listenerwire.StoppedMoveOwnerView+", "+listenerwire.StoppedMoveRegistrationView+" or "+listenerwire.RecipientView, "view")
 			return
 		}
 		include := query.Get("include")

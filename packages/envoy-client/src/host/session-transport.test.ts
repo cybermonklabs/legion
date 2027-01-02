@@ -10,6 +10,7 @@ import type { HostWord, RoleName } from "../native/host";
 import type { RoleHolder } from "../native/mail-options";
 import type { NatsToken } from "../nats-credential";
 import { createNativeRegistry, type NativeRegistry } from "./native-registry";
+import { SendingSessions } from "./own-sends";
 import type { RecordRuntime } from "./record-runtime";
 import type { Binding } from "./records";
 import type { NativeSessionPayload } from "./records-native";
@@ -138,6 +139,7 @@ class Desk {
   });
   beforeStopped: (library: DeskLibrary) => Promise<void> = async () => undefined;
   end = async () => ({ handled: ["m-9"] });
+  readonly sending = new SendingSessions((_level, text) => this.world.logged.push(text));
   #held: NatsToken | undefined;
   #tokens = 0;
 
@@ -159,6 +161,7 @@ class Desk {
       clock: world.timeline,
       clockOffset: () => undefined,
       log: (_level, text) => world.logged.push(text),
+      sending: this.sending,
       view: () => this.runtime.view(),
       save: async (payload) => world.seed(named(payload)),
       mail: async () => this.process.setup(),
@@ -380,23 +383,20 @@ describe("one owner of a session's transport", () => {
     await desk.transport.close();
   });
 
-  test("a session that has closed still answers for the messages that it keeps", async () => {
+  test("a session that has closed is asked at the program's end for the messages that it keeps", async () => {
     const desk = new Desk(new World());
     await desk.start();
     const { sends } = desk.library;
-    const kept = Promise.withResolvers<readonly []>();
-    const lost = {
-      id: "send-1",
-      outcome: "given-up",
-      to: { kind: "agent", session: HOLDER },
-      reason: "unavailable",
-    } as const;
-    sends.close = (withinMs) => (withinMs === undefined ? kept.promise : Promise.resolve([lost]));
+    sends.keepUntilClosed("send-1");
+    const to = { kind: "agent", session: HOLDER } as const;
+    await desk.transport.native()?.sends.send({ to, said: { text: "hello" } });
     await desk.transport.close();
-    expect(await desk.transport.finishSends(1_000)).toEqual([lost]);
-    kept.resolve([]);
-    await desk.world.settle();
-    expect(await desk.transport.finishSends(1_000)).toEqual([]);
+    expect(await desk.sending.finish(1_000)).toEqual([
+      expect.stringContaining(
+        `session ${desk.world.binding.sessionId}: Your message send-1 to ${HOLDER}`
+      ),
+    ]);
+    expect(sends.closedWithin).toEqual([undefined, 1_000]);
   });
 
   test("an order of the live view comes with its way to answer, also after a new sign-in", async () => {

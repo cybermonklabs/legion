@@ -12,7 +12,7 @@ import type { NatsServers } from "../nats-connection";
 import type { NatsTokenFunctions } from "../nats-credential";
 import type { HandledIdentity } from "./identity";
 import type { NativeRemovalHost } from "./native-removals";
-import { lostSendText, type OwnSends } from "./own-sends";
+import type { OwnSends, SendingSessions } from "./own-sends";
 import type { RecordView } from "./records";
 import {
   type NativeSessionPayload,
@@ -23,11 +23,9 @@ import {
 import { openSavedCards, type SavedCards } from "./saved-cards";
 import type {
   Ended,
-  GivenUpSend,
   OpenSessionMail,
   SessionMail,
   SessionMailOpening,
-  SessionSends,
   TakeOrder,
 } from "./session-mail";
 import {
@@ -99,6 +97,7 @@ export interface SessionTransportSetup extends NativePath {
   readonly clock: NativeClock;
   readonly clockOffset: () => number | undefined;
   readonly log: SessionMailOpening["log"];
+  readonly sending: SendingSessions;
   readonly view: () => Promise<RecordView>;
   readonly save: (payload: NativeSessionPayload) => Promise<void>;
   readonly mail: () => Promise<
@@ -147,7 +146,6 @@ export interface SessionTransport
   passOn(): SessionTransport;
   chain(): Promise<readonly ReplacedSession[]>;
   end(): Promise<HandledBefore>;
-  finishSends(withinMs?: number): Promise<readonly GivenUpSend[]>;
 }
 
 const epochOf = (holder: RoleHolder): bigint | undefined =>
@@ -263,31 +261,16 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     };
   };
 
-  const openSends = new Set<SessionSends>();
-  const sendsOver = (sends: SessionSends): OwnSends => ({
-    get isAllowed() {
-      return sends.isAllowed;
-    },
-    async send(request) {
-      const answer = await sends.send(request);
-      if (answer.outcome === "kept")
-        void answer.later.then((end) => {
-          const text = lostSendText(end, request.to, request.subagent);
-          return text === undefined ? undefined : note(text, { id: `own-send-${end.id}` });
-        });
-      return answer;
-    },
-  });
-
   const nativeOver = (
     mail: MailHost,
     session: SessionMail,
+    sends: OwnSends,
     ready: Promise<void>,
     hasRights: () => boolean
   ): NativeSession => ({
     ready,
     hasRights,
-    sends: sendsOver(session.sends),
+    sends,
     change: (wanted) => mail.change(wanted, (changes) => session.change(changes)),
     saveAsked: (asked) => mail.saveAsked(asked),
     stop: () => mail.stop(),
@@ -445,6 +428,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         signIn: reporting(signInForRights, reportOf("native", given)),
         presence: () => setup.presence(given.takes()),
         log,
+        sendLog: setup.sending.log,
         host: mail.host,
         start: mail.options,
       });
@@ -461,10 +445,10 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     const stopped = Promise.withResolvers<never>();
     const ready = Promise.race([session.ready, stopped.promise]);
     ready.catch(() => undefined);
-    const native = nativeOver(mail, session, ready, () => hasRights);
+    const sends = setup.sending.open(sessionId, session.sends, note);
+    const native = nativeOver(mail, session, sends, ready, () => hasRights);
     const opened = { session, mail, native };
     open = opened;
-    openSends.add(session.sends);
     for (const role of unclaimed) opened.native.wantRole(role, claimsFrom);
     markOpen();
     setup.opened(opened.native);
@@ -476,7 +460,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         try {
           await (ending ?? opened.session.close());
         } finally {
-          void opened.session.sends.close().then(() => openSends.delete(opened.session.sends));
+          sends.left();
           if (isClosed) await mail.close();
           else unfinished = await mail.handBack();
         }
@@ -613,10 +597,6 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       const ended = await ending;
       await close();
       return ended?.handled ?? "not-known";
-    },
-    async finishSends(withinMs) {
-      const left = await Promise.all([...openSends].map((sends) => sends.close(withinMs)));
-      return left.flat();
     },
     close,
   };

@@ -1112,14 +1112,8 @@ describe("a session that may send by itself", () => {
     "names at its end each message that Envoy did not confirm",
     inRow(async () => {
       const { host, sends } = await startSending("own-sends-end", () => new Response());
-      sends.left = [
-        {
-          id: "send-2",
-          outcome: "given-up",
-          to: { kind: "agent", session: OTHER },
-          reason: "unavailable",
-        },
-      ];
+      sends.keepUntilClosed("send-2");
+      await host.publish("notifications.team.alpha.all");
       const before = new Set(process.listeners("exit"));
       await host.shutDown();
       const [atExit, ...others] = process.listeners("exit").filter((heard) => !before.has(heard));
@@ -1128,7 +1122,7 @@ describe("a session that may send by itself", () => {
       try {
         atExit?.(0);
         expect(String(written.mock.calls[0]?.[0])).toContain(
-          `the message send-2 from session ${RECORDED_SESSION} to ${OTHER} was not sent`
+          `session ${RECORDED_SESSION}: Your message send-2 to notifications.team.alpha.all was not sent`
         );
       } finally {
         written.mockRestore();

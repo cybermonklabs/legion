@@ -29,6 +29,7 @@ export interface MailLinksOptions {
   readonly need?: PathNeed;
   readonly presence: () => EnvoyPresence;
   readonly log: NativeMailOptions["log"];
+  readonly sendLog?: NativeMailOptions["log"] | undefined;
   readonly clock?: NativeClock | undefined;
   readonly random?: (() => number) | undefined;
 }
@@ -49,6 +50,16 @@ type Mail = Pick<
   "up" | "heartbeatUp" | "down" | "rightsEnd" | "rights" | "noRights" | "push"
 > &
   Partial<Pick<NativeMail, "live" | "written" | "signInRefused" | "pathUnknown" | "oldPath">>;
+
+const unfailing =
+  (log: MailLinksOptions["log"]): MailLinksOptions["log"] =>
+  (level, text) => {
+    try {
+      log(level, text);
+    } catch {
+      return;
+    }
+  };
 
 export class MailLinks implements SessionMailWire {
   readonly #options: MailLinksOptions;
@@ -85,7 +96,7 @@ export class MailLinks implements SessionMailWire {
       session: options.session,
       presence: this.#presence,
       clock,
-      log: this.#log,
+      log: options.sendLog === undefined ? this.#log : unfailing(options.sendLog),
       isAllowed: () => this.#current?.ownSends?.() === true,
     });
     this.#signIns = new SignInRequests(
@@ -161,13 +172,7 @@ export class MailLinks implements SessionMailWire {
     open.close().catch((error: unknown) => this.#warn("a connection did not close", error));
   }
 
-  readonly #log: MailLinksOptions["log"] = (level, text) => {
-    try {
-      this.#options.log(level, text);
-    } catch {
-      return;
-    }
-  };
+  readonly #log = unfailing((level, text) => this.#options.log(level, text));
 
   #warn(what: string, error: unknown): void {
     this.#log("warn", `${what}: ${failureText(error)}`);

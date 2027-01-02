@@ -303,6 +303,7 @@ go_library(
         "receive_rotate.go",
         "receive_stop.go",
         "receive_term.go",
+        "recipient_view.go",
         "recipients.go",
         "refusal_code.go",
         "registration_memory.go",

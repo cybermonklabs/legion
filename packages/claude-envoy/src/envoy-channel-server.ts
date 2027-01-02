@@ -5725,6 +5725,7 @@ function nativeChannelHost(
       },
       log,
     }),
+    sendLog: (line) => void process.stderr.write(`envoy-channel: ${line}\n`),
     recordOf: native.recordOf ?? scope.recordOf,
     left: async (sessionID) =>
       vars.resumed === sessionID ? [] : await readLeftSessions(options.stateDirectory, sessionID),
@@ -6326,11 +6327,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       const savedBy = Date.now() + (options.savesAtStopMs ?? shutdownSettleMs)
       const closing = Array.from(closingRelays.values(), ({ closed }) => closed)
       const { native } = vars
-      const sendsEnded = native
-        ?.finishSends(Math.min(STOP_SENDS_WAIT_MS, options.savesAtStopMs ?? STOP_SENDS_WAIT_MS))
-        .then((lines) => {
-          for (const line of lines) process.stderr.write(`envoy-channel: ${line}\n`)
-        })
+      const sendsEnded = native?.finishSends(
+        Math.min(STOP_SENDS_WAIT_MS, options.savesAtStopMs ?? STOP_SENDS_WAIT_MS),
+      )
       const waysClosed =
         native === undefined ? undefined : settledWithin(native.close(), shutdownSettleMs)
       const saveFollows = () =>
@@ -6411,12 +6410,13 @@ export async function executeEnvoyTool(
   switch (spec.operation) {
     case EnvoyToolOperation.send: {
       const args = parseArguments(spec, input)
+      const sourceSessionID = identity.id
       const own = runtime.session.ownSends?.()
       const sent = own === undefined ? undefined : await sendFromSession(own, runtime.client, args)
       if (sent !== undefined) return { message: sent.text, ...sent.details }
       const result = await runtime.client.send({
         source: "agent",
-        sourceSessionID: identity.id,
+        sourceSessionID,
         targetSessionID: args.session_id,
         message: args.message,
         ...(args.idempotency_key === undefined ? {} : { idempotencyKey: args.idempotency_key }),

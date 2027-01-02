@@ -5665,7 +5665,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The record of a move counts before that entry, because a move that runs or has just ended can be newer than the last list.
   Where the listener remembers that a session came back, it reads the record again first: the session can have moved once more through another listener, and a hand-off would then bring the message twice.
   The send route, the endpoint `sends_resolve`, which Dispatch asks before a send, and the shared consumer all ask this one reader.
-  The routes that look a session up or list sessions (`/v1/registry/{session_id}`, `/v1/sessions`) do not ask it, and know a session that began on the native path as little as one that does not exist.
+  The view `recipient` of `/v1/registry/{session_id}` asks it too: a session that stores its own messages asks that view first who takes them.
+  The other answers about a session (`/v1/registry/{session_id}` without that view, `/v1/sessions`) do not ask it, and know a session that began on the native path as little as one that does not exist.
   So a Dispatch that still asks those routes (`DISPATCH_SESSION_DELIVERY=listener`) takes such a session for gone.
   A message to such a session is stored on the session's own subject and never handed to its Legion daemon: fan-out delivers what is stored, and a hand-off would bring the message a second time.
   The projects that decide who may reach the session come from the entry, and a session that the sender may not see is answered as one that does not exist.

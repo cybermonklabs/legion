@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -71,6 +73,25 @@ func (p *sessionConsumerRig) losesTheLog(t *testing.T) {
 	}
 	client.Close()
 	p.deps.delivery.recipients.client = client
+}
+
+func recipientRoute(sessionID string) string {
+	return "/v1/registry/" + sessionID + "?view=" + listenerwire.RecipientView
+}
+
+func recipientThrough(t *testing.T, mux http.Handler, sessionID string) string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, recipientRoute(sessionID), nil))
+	var recipient listenerwire.Recipient
+	if err := json.Unmarshal(recorder.Body.Bytes(), &recipient); err != nil {
+		t.Fatalf("decode the recipient %s: %v", sessionID, err)
+	}
+	read := fmt.Sprintf("%d %s", recorder.Code, recipient.State)
+	if recipient.Handoff {
+		read += ", handed on"
+	}
+	return read
 }
 
 func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
@@ -173,22 +194,23 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		status         int
 		stored, handed uint64
 		connectedOnly  int
+		recipient      string
 	}{
-		{began, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
-		{marked, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
-		{markedRuns, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
-		{staysRuns, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
-		{running, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
-		{replaced, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
-		{agent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
-		{cleared, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
-		{returned, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
-		{moved, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
-		{back, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
-		{movedAgain, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
-		{unreadable, "", "", http.StatusServiceUnavailable, 0, 0, http.StatusServiceUnavailable},
-		{unreadableAgent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
-		{noTarget, string(session.Gone), "", http.StatusNotFound, 0, 0, http.StatusNotFound},
+		{began, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable, "200 stopped"},
+		{marked, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable, "200 stopped"},
+		{markedRuns, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK, "200 live"},
+		{staysRuns, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK, "200 live"},
+		{running, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK, "200 live"},
+		{replaced, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK, "200 live"},
+		{agent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable, "200 stopped"},
+		{cleared, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable, "200 stopped"},
+		{returned, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict, "200 stopped, handed on"},
+		{moved, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable, "200 stopped"},
+		{back, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict, "200 stopped, handed on"},
+		{movedAgain, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable, "200 stopped"},
+		{unreadable, "", "", http.StatusServiceUnavailable, 0, 0, http.StatusServiceUnavailable, "503 "},
+		{unreadableAgent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable, "200 stopped"},
+		{noTarget, string(session.Gone), "", http.StatusNotFound, 0, 0, http.StatusNotFound, "200 unknown"},
 	} {
 		subject, woken, named := contracts.LegacyAgentSubject(to.session), 0, to.session
 		if to.session == cleared {
@@ -218,6 +240,9 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 			if old := storedWakeCopies(t, rig.harness.client, wakeKindAgent, cleared); len(old) != 0 || len(wakes[contracts.LegionWakeSubject("infra")]) != 1 {
 				t.Errorf("%s the stream holds the wakes %v of %s and %v of %s, want one in the project of the second alone", when, old, cleared, wakes, continued)
 			}
+		}
+		if got := recipientThrough(t, rig.mux, to.session); got != to.recipient {
+			t.Errorf("before the send the recipient %s reads %q, want %q", to.session, got, to.recipient)
 		}
 		answer := sendThroughRoutes(t, rig.mux, to.session, nil)
 		if answer.status != to.status || answer.State != to.state || answer.RecipientState != string(to.recipientState) {
@@ -306,6 +331,19 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		answer := rig.call(t, http.MethodPost, token, sendRoute, fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for the target"}`, target, privIntruder))
 		return answer.Code, strings.ReplaceAll(answer.Body.String(), target, "<id>")
 	}
+	reads := func(token, target string) string {
+		answer := rig.call(t, http.MethodGet, token, recipientRoute(target), "")
+		return fmt.Sprintf("%d %s", answer.Code, strings.ReplaceAll(answer.Body.String(), target, "<id>"))
+	}
+	unknown := reads(outsider, noTarget)
+	if got := reads(outsider, hidden); got != unknown {
+		t.Errorf("a recipient that the sender may not see reads %s, want what an unknown one reads, %s", got, unknown)
+	}
+	for token, want := range map[string]string{outsider: privIntruder, insider: hidden} {
+		if got := reads(token, want); got == unknown || !strings.HasPrefix(got, "200 ") {
+			t.Errorf("the recipient %s, which the sender may see, reads %s", want, got)
+		}
+	}
 	missingStatus, missing := send(outsider, noTarget)
 	for _, target := range []string{hidden, movedAlone} {
 		if status, answer := send(outsider, target); status != missingStatus || answer != missing {
@@ -333,7 +371,9 @@ func TestAnEdgeListenerAnswersForAHiddenSessionAsForNone(t *testing.T) {
 		answers := map[string]string{}
 		for _, target := range []string{hidden, noTarget} {
 			got := rig.call(t, http.MethodPost, token, sendRoute, fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for the target"}`, target, sender))
-			answers[target] = fmt.Sprintf("%d %s", got.Code, strings.ReplaceAll(got.Body.String(), target, "<id>"))
+			view := rig.call(t, http.MethodGet, token, recipientRoute(target), "")
+			answers[target] = fmt.Sprintf("%d %s, and its view %d %s", got.Code, strings.ReplaceAll(got.Body.String(), target, "<id>"),
+				view.Code, strings.ReplaceAll(view.Body.String(), target, "<id>"))
 		}
 		if answers[hidden] != answers[noTarget] || !strings.HasPrefix(answers[hidden], fmt.Sprint(want)) {
 			t.Errorf("%s, a send to a hidden session is answered %s and one to an unknown session %s, want %d for both", when, answers[hidden], answers[noTarget], want)
