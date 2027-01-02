@@ -12,7 +12,8 @@ INFRA-9351. The reviews of #23032, #22548, #23205 and #23319 approved those chan
 - **An end is unconfirmed where one of its halves failed,** and no longer where fewer than two are named. The answers stay the same.
 - **CI runs the three tests that read the broker's list of refusal texts** when that list alone changes. They stand outside its package, so until now nothing selected them.
 - **Tests without a change of behaviour:** the log line of an end where no connection is cut, and ClickHouse's login, which gets no drawn length. In the test of the drawn lengths each row now has its own way to sign in.
-- **The test of a hung read holds the read of the service that it means.** The broker's own login, which ends connections, reads the ends too and signs in at the start. Where the test held that read, both services waited for it, and a planted fault got past.
+- **The test of a hung read counts a round only where both services get in.** It let one read hang and asked whether another service gets in meanwhile. It also counted a service that got in after the first one had given its read up, where the refusal of the first came later still. So two planted faults got past, one read at a time of the ends and of the stop. Now the first one's read is let go last, and has to end with a yes too.
+- **The same test names the pod whose read it holds.** The broker's own login, which ends connections, reads the ends too and signs in every few seconds there. Where the test held its read, both services waited for it.
 - **Comments and the architecture guide** say what the code does: which answers of the ends' routes have which fields, who uses the shared checks of a caller's token, and which end the log has after a restore.
 
 No right at the hub changes, and no route takes or answers anything else.

@@ -47,3 +47,15 @@ sub("sign_ins_together_live_test.go", [
 				token := s.podToken(t, pod)
 """),
 ])
+sub("sign_ins_together_live_test.go", [
+    ("""				err := s.connectAccount(t, cutReader)
+				inTime := len(hangs) == 0
+				close(held.goOn)
+				testwait.Receive(t, "the end of the service whose read hung", hangs)
+				return fmt.Sprintf("the other service got %v, before the first one's end: %t", err, inTime), err == nil && inTime
+""", """				err := s.connectAccount(t, cutReader)
+				close(held.goOn)
+				hung := testwait.Receive(t, "the end of the service whose read hung", hangs)
+				return fmt.Sprintf("the other service got %v, and then the one whose read hung got %v", err, hung), err == nil && hung == nil
+"""),
+])

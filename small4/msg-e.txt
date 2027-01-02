@@ -1,0 +1,7 @@
+test(envoy): a service gets in only while the read of another one still hangs (INFRA-9351)
+
+The test counted a service that got in after the other one had given its read up, where the other's
+refusal came later still. Now both have to get in, and the one whose read hangs is let go last.
+
+The broker's own login, which ends connections, reads the ends too, and signs in every few seconds
+here. Where the test held its read, both services waited for it. So the test names the pod.

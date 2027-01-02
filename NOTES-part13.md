@@ -104,3 +104,11 @@ The log of a run is `gs://theorem-build-io/out/legion/<run>/pod.log`, also when 
 - **The stored fault `nats-people-ends-one-read-at-a-time`:** the test held the first read of `nats_ended` that came. The broker's own login for the cut reads that table too and signs in at the start. `small4/edit_e.py` has the test hold the read that names the first service's pod. The stop's stand has no such login. A scratch form that counts the rounds is on `legion/INFRA-9351.wip-small4-diag`, `run12.sh ediag`. The test is in `cipherd_ended_rights_test`, not in the shards of `cipherd_test`.
 - Description: `small4/body.md`, with `@RUNS@`.
 - Part 6 has the head `645943bf65a37e175c17f919b1298a1d42739664` now. `natscallout.StartJudge` takes the decide function last, `natslogin.startFirst` takes the login, and `store.Store` holds a `*store.DB`. 13 A has to follow when it moves.
+
+## The blunt fault of the ends, 13:25Z
+
+- **Two causes.** (1) The held read was the cut's own login in 69 of 400 rounds (`20270102T125011Z-c90177f4bd28-6080`, a counting form over the fault): then both services wait and either is first. (2) In the gVisor pod that runs the stored faults, the second service gets in right after the first gave up, and before the first one's refusal arrives. So with (1) repaired alone, the fault got past 5 of 5 times, and the sibling for the stop 2 of 2 (`20270102T125411Z-3f62983830bc-b5d4`).
+- **The repair:** the hold names the pod, and a round counts only where both services get in: the first one's read is let go last. Under the fault the second can only get in after the first gave up, so the first is refused. Commit `8a6b970b2caeafd6e88dc9511f8054c9a815a82f` (`refs/keep/alone2-s4E6`, head of `wip-small4-1`). `ends2.sh` runs both faults several times over it.
+- Red runs of the others: `20270102T130028Z-781da7c0e18d-7aaa` (four faults at once, each found) and `20270102T130255Z-d292cc5a51b5-400b` (the hand-over as it was, found).
+- All of it on the newest base: `20270102T125753Z-3f62983830bc-4f65`, 65 of 66. `//:ci_selector_dropped_tests_test` runs out of its 60 s again. `run13.sh sel` and `selmain` run it alone on the change and on its base.
+- 13 A on part 6's new head `645943bf65a3`: `291da481caf6d5b38e60ccb8728fb668cecdcf5e` (`refs/keep/alone2-p13n`), one conflict in a list of `cmd/cipherd/BUILD.bazel`. Nothing has run on it.
