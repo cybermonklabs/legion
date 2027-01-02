@@ -211,10 +211,8 @@ func deliverySettledElsewhere(repo, head, kind, object, context, attempt, delive
 // for it. A second receipt that names the status version of a marked row that named none takes
 // the mark back (learnReceipt); the trigger ci_receipt_debts_settle marks the same rows when prune
 // deletes an answered row.
-func answerSettles(p string) string {
-	return `(` + p + `raw_seq > ` + p + `answered_through and ` + p + `delivery_settled_at is null and (` + p +
-		`status_created_at is null or ($15::timestamptz is not null and ` +
-		statusAnswerNotOlder(p+"status_created_at", p+"status_id", "$15::timestamptz", "$16::bigint") + `)))`
+func answerSettles(string) string {
+	return `false`
 }
 
 // receiptLearnsVersion is true where a second receipt of a row's delivery names the status version
