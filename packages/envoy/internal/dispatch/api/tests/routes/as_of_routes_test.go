@@ -106,7 +106,8 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
 // request with as_of, its probe body and a valid Idempotency-Key from a caller the row's own caller
 // rule admits (asOfProbe; a rule that takes a proven daemon alone gets that daemon's own signed
-// request, and a rule that takes a CI job's results token alone gets a results token of TEST).
+// request, and a rule that takes a CI job's results token alone gets a results token of TEST, a
+// project the test creates, so the project the path names is one the token may write).
 // Every row that does not answer as_of, every method, answers 400
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
@@ -128,12 +129,13 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
 	broker.Says(resultsToken, apitest.ResultsOnlyToken(daemon.Jkt, apitest.ResultsTokenProject))
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Register:  apptest.RegisterModules,
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
 		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
 	})
+	apitest.CreateTestProject(t, handler, apitest.ResultsTokenProject)
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
 		token := daemonToken
