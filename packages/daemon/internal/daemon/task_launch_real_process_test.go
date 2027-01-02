@@ -63,9 +63,15 @@ type realTaskPanes struct {
 	socket     string
 	stateDir   string
 	rolePrompt string
+	roleText   string
 }
 
 func newRealTaskPanes(t *testing.T, project string) *realTaskPanes {
+	t.Helper()
+	return newRealTaskPanesRunning(t, project, realTaskAgent, realTaskRolePrompt)
+}
+
+func newRealTaskPanesRunning(t *testing.T, project, agentScript, roleText string) *realTaskPanes {
 	t.Helper()
 	tmuxPath, err := hosttool.Path("tmux")
 	if err != nil {
@@ -73,7 +79,7 @@ func newRealTaskPanes(t *testing.T, project string) *realTaskPanes {
 	}
 	dir := t.TempDir()
 	p := &realTaskPanes{tmuxPath: tmuxPath, socket: "legion-" + project, stateDir: filepath.Join(dir, "state"),
-		rolePrompt: filepath.Join(dir, "tester.md")}
+		rolePrompt: filepath.Join(dir, "tester.md"), roleText: roleText}
 	home, standIns := filepath.Join(dir, "home"), filepath.Join(dir, "stand-ins")
 	for _, made := range []string{p.stateDir, home, standIns} {
 		if err := os.MkdirAll(made, 0o700); err != nil {
@@ -81,12 +87,12 @@ func newRealTaskPanes(t *testing.T, project string) *realTaskPanes {
 		}
 	}
 	shim, agent := filepath.Join(standIns, "legion"), filepath.Join(standIns, "omp")
-	for path, text := range map[string]string{shim: realTaskShim, agent: realTaskAgent} {
+	for path, text := range map[string]string{shim: realTaskShim, agent: agentScript} {
 		if err := execfile.Write(path, []byte(text), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(p.rolePrompt, []byte(realTaskRolePrompt+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(p.rolePrompt, []byte(roleText+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tmuxDir := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), p.socket))
@@ -161,7 +167,7 @@ func (p *realTaskPanes) workTaken(issue string, loc *runtime.Locator) string {
 		return fmt.Sprintf("the incarnation %s is no agent that took its work: the agent of %s wrote the pid %q (%v)", loc.Incarnation, issue, agent, err)
 	}
 	prompt, err := os.ReadFile(filepath.Join(p.taken(issue), "prompt"))
-	if err != nil || !strings.Contains(string(prompt), realTaskRolePrompt) {
+	if err != nil || !strings.Contains(string(prompt), p.roleText) {
 		return fmt.Sprintf("the agent %s did not read the system prompt of its launch: %q (%v)", pidText, prompt, err)
 	}
 	return ""
