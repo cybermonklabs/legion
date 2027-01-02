@@ -8,6 +8,8 @@
 -- server of the release before names neither column and goes on writing its rows.
 set local lock_timeout = '500ms';
 alter table public.artifact_version_forms
+  -- squawk-ignore prefer-bigint-over-smallint
   add column word_pieces smallint[],
+  -- squawk-ignore prefer-bigint-over-smallint
   add column word_starts smallint[];
 grant select (word_pieces, word_starts) on public.artifact_version_forms to dispatch_reader;

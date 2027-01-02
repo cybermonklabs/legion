@@ -471,11 +471,16 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 	t.Run("a source with folded versions copies their sections in batches of the stored bytes", func(t *testing.T) {
 		t.Parallel()
 		sectioned := storetest.Open(t)
-		document := seedOldVersions(t, sectioned, "sections", 100)
+		document := seedDocument(t, sectioned, "FLD", "FLD-1", 1, "sections")
+		writeVersions(t, sectioned, document, distinctTexts("sections", 101))
+		storetest.MakeVersionWords(t, sectioned)
 		facts := map[string]map[int]versionFacts{document: readFacts(t, sectioned.Pool, document)}
-		foldToTheEnd(t, sectioned)
-		if folded := foldedNumbers(t, sectioned, document); !slices.Equal(folded, upTo(100)) {
-			t.Fatalf("the source's versions %v are folded, want 1 to 100", folded)
+		noSpecs := func(context.Context, pgx.Tx, string, []int) (func(context.Context) error, error) {
+			return func(context.Context) error { return nil }, nil
+		}
+		folded, err := versions.Fold(ctx, sectioned.Pool, docs.TryLockDocumentRoom, noSpecs, versions.DefaultFoldLimits, passLogger(t))
+		if err != nil || folded.Versions != 100 {
+			t.Fatalf("the fold of the source's 100 old versions reports %+v, %v", folded, err)
 		}
 		storetest.PastTheTriggers(t, sectioned, "write whose row each section is", `update artifact_version_sections set owner = 'owner', parties = array['person:party']`)
 		const sectionRows = `
