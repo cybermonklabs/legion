@@ -91,6 +91,22 @@ func askFlowTourSteps() []TourStep {
 			AwaitSettled(t, tour.Database, issue.Document)
 		}),
 		{
+			Method: http.MethodPost, Pattern: "/answers", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{
+					"outcome": "answered", "ask": tour.Ask(t, tour.Issue(t)), "expected_edited_at": nil, "text": "Left.",
+				}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/answers", Name: "a review that nobody asked for", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{
+					"outcome": "changes_requested", "reason": "The tour wants more.", "artifacts": []map[string]any{{"id": tour.Issue(t).Document, "version": 1}},
+				}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Name: "the answer of an open request", Status: http.StatusCreated, Missing: artifactMissing,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)

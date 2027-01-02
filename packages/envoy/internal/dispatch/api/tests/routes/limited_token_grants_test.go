@@ -29,6 +29,7 @@ var limitedTokenGrantsV2 = map[string]limitedTokenGrant{
 	"DELETE /api/v2/me/signins/{id}":                      {approveOnly: true},
 	"DELETE /api/v2/tokens/{id}":                          {approveOnly: true},
 	"GET /api/v2/_test/read-check/{kind}/{id}":            {approveOnly: true},
+	"POST /api/v2/answers":                                {approveOnly: true},
 	"POST /api/v2/artifacts/{id}/reviews":                 {approveOnly: true},
 	"POST /api/v2/machine-login-lookups":                  {approveOnly: true},
 	"PUT /api/v2/asks/{id}/state":                         {approveOnly: true, approveStates: "answered", approvalAsks: true},

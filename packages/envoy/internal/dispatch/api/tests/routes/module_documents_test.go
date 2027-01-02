@@ -42,6 +42,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	},
 	"POST /api/v2/artifacts/{id}/restores":     {postCall: noObject},
 	"POST /api/v2/artifacts/{id}/plan-reviews": {postCall: noObject},
+	"POST /api/v2/answers":                     {postCall: noObject},
 	"POST /api/v2/artifacts/{id}/reviews":      {postCall: noObject},
 	"POST /api/v2/definitions":                 {postCall: noObject},
 	"POST /api/v2/markdown-file-round-trips":   {postCall: noObject},
