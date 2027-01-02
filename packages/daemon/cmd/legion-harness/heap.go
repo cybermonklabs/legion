@@ -10,7 +10,7 @@ import (
 )
 
 func releaseIdleHeap(ctx context.Context, logger *slog.Logger) (activity func(int), stop func()) {
-	return heapRelease{quiet: 250 * time.Millisecond, interval: 10 * time.Second, release: debug.FreeOSMemory}.start(ctx, logger)
+	return heapRelease{quiet: 250 * time.Millisecond, interval: 5 * time.Second, release: debug.FreeOSMemory}.start(ctx, logger)
 }
 
 type heapRelease struct {
