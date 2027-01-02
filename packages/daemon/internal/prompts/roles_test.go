@@ -2,11 +2,13 @@ package prompts
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 func rolePart(t *testing.T, name string) string {
@@ -45,73 +47,96 @@ func TestTheControllerPromptListsNoIssueWait(t *testing.T) {
 	}
 }
 
-// v-rerun-checks-candidate, the role instructions: at a pull request head that is a merge of its
-// base, each applicable manual before_merge check needs its own result, and the composed text of
-// every role, and the text a repository role in mode replace keeps, says which one role decides:
-// the merger after a merge it made, else the tester, else the reviewer where the issue has no
-// tester, else the architect. The implementer decides none. The role that sees the new head tells
-// the decider, or the architect when no one holds that role, and the merger tells the architect
-// which check is missing. The decider runs the check or records why the earlier pass still holds
-// with dispatch result --carried-from. No role is told that a merge of main keeps a check's pass.
+// TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge checks the manual result rules in R27 (dispatch://INFRA-3570/spec#b-w-checks).
 func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 	t.Parallel()
 	composer, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	pod := []string{
+	facts := []struct{ want, pattern string }{
+		{"choose the decider for the submitted work", `(?i)assign[^.\n]*manual[^.\n]*check[^.\n]*for (?:the|their) submitted work`},
+		{"only the tester decides when both roles cover the work", `(?i)\bboth\b[^.\n]*tester[^.\n]*reviewer[^.\n]*cover[^.\n]*work[^.\n]*only[^.\n]*tester[^.\n]*decides`},
+		{"the assigned reviewer decides when no tester covers this work, even with a tester elsewhere", `(?i)no tester covers[^.\n]*work[^.\n]*assigned reviewer[^.\n]*decides[^.\n]*tester[^.\n]*other work`},
+		{"the same assignment applies to joined work", `(?i)(?:same|this)[^.\n]*assignment[^.\n]*\bjoin(?:ed|ing)?\b`},
+		{"use the checking assignment for custom roles", `(?i)(?:same|this)[^.\n]*assignment[^.\n]*custom[^.\n]*roles?`},
+		{"use the same assignment for replacement workers", `(?i)(?:same|this)[^.\n]*assignment[^.\n]*replacement[^.\n]*(?:worker|checker)`},
+		{"run every applicable manual check and its negative control on each ordinary commit Dispatch selects, even if inputs are unchanged", `(?i)ordinary commit[^.\n]*Dispatch selects[^.\n]*(?:each|every) applicable manual check[^.\n]*negative control[^.\n]*(?:unchanged|inputs change)`},
+		{"reuse requires confirmation of two-parent merges of the destination into the work branch", `(?i)(?:carry|reuse)[^.\n]*only[^.\n]*confirm[^.\n]*two-parent merge[^.\n]*destination[^.\n]*into[^.\n]*work(?:ing)? branch`},
+		{"classify the source-to-head range separately for each earlier result", `(?i)(?:each|every) earlier (?:pass|result)[^.\n]*(?:source|from)[^.\n]*(?:current|new) head`},
+		{"run the check and its control on changed or uncertain inputs", `(?i)inputs?[^.\n]*chang[^.\n]*uncertain[^.\n]*run[^.\n]*check[^.\n]*negative control`},
+	}
+	baseMerge := []string{
 		"A base merge alone does not restart a task, so the role that sees the new head tells the role that decides, or the architect when no one holds that role.",
 		"At a head that is a base merge, each applicable non-CI `before_merge` check needs its own result, and one role decides it.",
 		"If the merger made the merge, the merger decides.",
-		"If anyone else made it, such as an implementer, another agent, a merge train or bot, or a person, the tester decides.",
-		"In that case, if the issue has no tester, the reviewer decides, and if the plan names neither, the architect decides.",
-		"Then it runs the check and records the result, or it records why the pass still holds with `dispatch result --issue <issue> --check <id> --commit <merge head> --carried-from <commit of that pass> --reason \"<one line>\"`.",
+		`--carried-from <commit of that pass> --reason "<one line>"`,
 		"No other role records a result for the check at that head, and an implementer records none for its own base merge.",
 	}
-	own := map[claim.Role][]string{
-		claim.RoleMerger: {
-			"If evidence is missing, tell the architect which task or check is missing and wait for it.",
-			"After a base merge that you made, you decide each applicable non-CI `before_merge` check at the merge head, as “Base merge” in “In an issue's pod” says.",
-		},
-		claim.RoleImplementer: {
-			"except at a head that is a base merge: there you record none, whoever made the merge, and “Base merge” in “In an issue's pod” says who decides.",
-		},
-		claim.RoleTester: {
-			"At a head that is a base merge, “Base merge” in “In an issue's pod” says who decides each such check and how.",
-		},
-		claim.RoleReviewer: {
-			"At a head that is a base merge, “Base merge” in “In an issue's pod”, not the two points above, says who decides each such check and how. Record a result for it only when that part names you.",
-		},
-		claim.RoleArchitect: {
-			"says who decides each such check: you, where the plan names neither a tester nor a reviewer and the merger did not make the merge. Otherwise get the role that it names to record the missing result.",
-		},
+	check := func(t *testing.T, text string) {
+		t.Helper()
+		for _, fact := range facts {
+			if !regexp.MustCompile(fact.pattern).MatchString(text) {
+				t.Errorf("R27 requires the prompt to say: %s", fact.want)
+			}
+		}
+		for _, sentence := range baseMerge {
+			if !strings.Contains(text, sentence) {
+				t.Errorf("missing base-merge instruction %q", sentence)
+			}
+		}
 	}
+	mergerInstructions := []string{
+		"If evidence is missing, tell the architect which task or check is missing and wait for it.",
+		"After a base merge that you made, you decide each applicable non-CI `before_merge` check",
+	}
+	roleFacts := map[claim.Role]struct{ want, pattern string }{
+		claim.RoleImplementer: {"leave manual check results to the assigned checker", `(?i)(?:assigned checker|role assigned)[^.\n]*decides?[^.\n]*(?:records?|result)`},
+		claim.RoleTester:      {"run assigned checks with their controls at the first ordinary selected commit too", `(?i)(?:first|each|every)[^.\n]*ordinary[^.\n]*selected[^.\n]*manual check[^.\n]*negative control`},
+		claim.RoleReviewer:    {"run the manual check and its control when assigned as fallback", `(?i)assigned[^.\n]*fallback[^.\n]*run[^.\n]*check[^.\n]*negative control`},
+		claim.RoleArchitect:   {"assign manual checks for the submitted work", `(?i)assign[^.\n]*manual[^.\n]*check[^.\n]*submitted work`},
+	}
+	noOrdinaryCarry := regexp.MustCompile(`(?i)ordinary commit[^.\n]*(?:record a reused result|--carried-from)`)
 	preserved := []string{"Dispatch preserves a pass across a forward merge", "forward merge of `main` can preserve a standing pass"}
 	read := func(t *testing.T, paths []string, err error) string {
 		t.Helper()
-		if err != nil || len(paths) != 1 {
-			t.Fatalf("compose = %q, %v; want one text", paths, err)
+		if err != nil || len(paths) == 0 {
+			t.Fatalf("compose = %q, %v; want prompt text", paths, err)
 		}
-		body, err := os.ReadFile(paths[0])
-		if err != nil {
-			t.Fatal(err)
+		var text strings.Builder
+		for _, path := range paths {
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text.Write(body)
+			text.WriteByte('\n')
 		}
-		return string(body)
+		return text.String()
 	}
 	for _, row := range composeRows {
 		t.Run(row.name, func(t *testing.T) {
 			composed, err := composer.Compose(row.role, row.isRoot)
 			text := read(t, composed.RolePromptPaths, err)
-			replaced, err := composer.ComposeReplaced(row.role)
-			kept := read(t, replaced.RolePromptPaths, err)
-			for _, sentence := range pod {
-				if !strings.Contains(text, sentence) || !strings.Contains(kept, sentence) {
-					t.Errorf("the %s's text, or the text its replaced role keeps, lacks %q", row.name, sentence)
+			check(t, text)
+			t.Run("repository replacement", func(t *testing.T) {
+				replaced, err := composer.ComposeReplaced(row.role)
+				check(t, read(t, replaced.RolePromptPaths, err))
+			})
+			if fact, ok := roleFacts[row.role]; ok {
+				body := rolePart(t, string(row.role)+".md")
+				if !regexp.MustCompile(fact.pattern).MatchString(body) {
+					t.Errorf("R27 requires the %s prompt to say: %s", row.role, fact.want)
+				}
+				if row.role == claim.RoleImplementer && noOrdinaryCarry.MatchString(body) {
+					t.Error("the implementer prompt permits carrying a result onto an ordinary commit")
 				}
 			}
-			for _, sentence := range own[row.role] {
-				if !strings.Contains(text, sentence) {
-					t.Errorf("the %s's text lacks %q", row.name, sentence)
+			if row.role == claim.RoleMerger {
+				for _, sentence := range mergerInstructions {
+					if !strings.Contains(text, sentence) {
+						t.Errorf("the merger's text lacks %q", sentence)
+					}
 				}
 			}
 			for _, words := range preserved {
@@ -121,6 +146,14 @@ func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 			}
 		})
 	}
+	t.Run("custom checker", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "checker.md")
+		if err := os.WriteFile(path, []byte("Check the work assigned in your task.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		custom, err := composer.ComposeStep(plan.TypeReview, path)
+		check(t, read(t, custom.RolePromptPaths, err))
+	})
 }
 
 // v-fix: during a CI fix only the fix agent pushes to the implementation's branch. Each checker role
