@@ -10,7 +10,7 @@ import { DispatchQueryClient } from "../../../api/query-client";
 import { issue } from "../../margin/margin-fixture";
 import { writesOf } from "../../writes/useWrites";
 import { HeadMenuSectionContext } from "../head-acts";
-import { AskMoreMenu } from "../head-more";
+import { HeadWithMore } from "../head-more-fixture";
 import { CheckInMoreSection } from "./CheckInMoreSection";
 
 const checkIn = {
@@ -45,7 +45,7 @@ function drawMore() {
           />
         )}
       >
-        <AskMoreMenu
+        <HeadWithMore
           label={issue.key}
           namesQuestion={false}
           openPage={undefined}

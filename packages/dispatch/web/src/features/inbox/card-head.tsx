@@ -1,20 +1,213 @@
-import { type ReactNode, useContext, useRef, useState } from "react";
-
-import { dsCardHead } from "../../theme/classes";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { useHeadNote } from "./head-note";
+import type { InboxThreadType } from "@legion/contracts";
 import {
-  type DrawnHead,
-  HeadControlsPlace,
-  HeadIssuePlace,
-  HeadKindPlace,
-  type HeadPlaces,
-  HeadRefusalPlace,
-  type MovedPart,
-} from "./head-parts";
-import { useCompactKind } from "./kind-fit";
-import { PaneItemHead, usePaneItemHead } from "./pane-item-nav";
+  CardHeader,
+  type CardHeaderIssue,
+  type CardHeaderLink,
+  type CardHeaderMarks,
+  type CardHeaderNote,
+  type CardHeaderPriority,
+  type CardHeaderProps,
+} from "@legion/design/compositions";
+import { type ReactNode, useContext } from "react";
+import { useHref, useLinkClickHandler } from "react-router-dom";
+
+import { usePriorityPick } from "../../components/list/priority";
+import { statusIconTestId } from "../../components/list/status-glyph";
+import { useListControl } from "../../components/MultiSelect";
+import { usePageWords } from "../../components/tooltips";
+import { statusText } from "../../lib/issue-status";
+import { useIssuePriority } from "../issue/useIssuePriority";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import { useFollowWorkspaceLink } from "../refs/WorkspaceLink";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { ASSIGN_MARK, useHeadAssign } from "./AssignToMe";
+import { useHeadDismiss } from "./DismissControl";
+import { useHeadPin } from "./head-acts";
+import { useHeadMore } from "./head-more";
+import type { HeadIssue, HeadMark, HeadPlaces, HeadPriority } from "./head-places";
+import { useHeadSnooze } from "./head-snooze";
+import { rowId } from "./list-row";
+import { MARK_MARK, markBox } from "./MarkCheckbox";
+import { usePaneItemHead } from "./pane-item-nav";
+import { threadSign } from "./RowMarks";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { useRefusalNote } from "./refusal-note";
+import { useThreadLine } from "./ThreadTitle";
+
+const KIND_WORDS: Record<InboxThreadType, string> = {
+  agent: "Agent message",
+  approval: "Approval request",
+  "check-in": "Check-in",
+  comment: "Comment",
+  decision: "Decision",
+  message: "Message",
+  question: "Question",
+};
+
+const SIGN_ONLY_UNDER = { ask: "22rem", thread: "30rem" } as const;
+
+const CARD = "[data-ask-card], [data-inbox-thread-card], [data-inbox-row]";
+
+const MARKS: CardHeaderMarks = {
+  assign: { "data-head-assign": "" },
+  assignButton: ASSIGN_MARK,
+  controls: { "data-ask-head-controls": "" },
+  copied: { "data-ask-copy-status": "" },
+  dismiss: { "data-head-dismiss": "" },
+  glyph: { "data-ask-glyph": "" },
+  issue: { "data-ask-head-issue": "" },
+  issueKey: { "data-ask-issue-key": "" },
+  kindWord: { "data-ask-kind-word": "" },
+  line: { "data-pane-head-line": "" },
+  mark: MARK_MARK,
+  more: { "data-ask-more": "" },
+  note: { "data-ask-head-refusal": "" },
+  pin: { "data-head-pin": "" },
+  pinButton: { "data-card-pin": "" },
+  priority: { "data-ask-head-priority": "", "data-ask-priority": "" },
+  replied: { "data-inbox-reply-chip": "" },
+  second: { "data-pane-head-second": "" },
+  snoozed: { "data-ask-snoozed": "" },
+  snoozeRoom: { "data-head-snooze-room": "" },
+  status: { "data-ask-head-status": "" },
+  time: { "data-list-form": "relative", "data-list-part": "age" },
+  unsnooze: { "data-inbox-unsnooze": "" },
+};
+
+const NO_PRIORITY = { from: null, level: null, own: null } as const;
+
+function useHeadLink(to: string, workspace = false): Required<CardHeaderLink> {
+  const follow = useLinkClickHandler<HTMLAnchorElement>(to);
+  const openInWorkspace = useFollowWorkspaceLink();
+  return {
+    href: useHref(to),
+    onFollow: (event) => {
+      if (!event.defaultPrevented) follow(event);
+      if (workspace) openInWorkspace(event);
+    },
+  };
+}
+
+function useHeadPriority(facts: HeadPriority | undefined): {
+  readonly level: number | null;
+  readonly note: CardHeaderNote | undefined;
+  readonly panel: ReactNode;
+  readonly priority: CardHeaderPriority | undefined;
+  readonly source: string | undefined;
+} {
+  const page = usePageWords();
+  const issueKey = facts?.issueKey ?? "";
+  const write = useIssuePriority(issueKey, facts?.priority ?? NO_PRIORITY);
+  const { description, dimmed, list, refusal } = usePriorityPick(
+    issueKey,
+    write,
+    facts?.disabled ?? true
+  );
+  const { from, level } = write.shown;
+  const { button, name, nameId, panel, shownId } = useListControl({
+    ...list,
+    children: level === null ? "No priority" : `P${level}`,
+  });
+  const note = useRefusalNote("priority", {
+    discard: write.discard,
+    failed: refusal !== undefined,
+    pending: write.pending,
+    retry: write.retry,
+    words: refusal ?? "",
+  });
+  const source = from === null ? undefined : ({ key: from, kind: "issue" } as const);
+  const link = useHeadLink(source === undefined ? "" : buildIssuePath(source), true);
+  if (facts === undefined) {
+    return { level: null, note: undefined, panel: null, priority: undefined, source: undefined };
+  }
+  return {
+    level,
+    note,
+    panel,
+    priority: {
+      chevron: facts.chevron,
+      description,
+      level,
+      list: { button, name, nameId, shownId },
+      source:
+        source === undefined
+          ? undefined
+          : { ...link, issueKey: source.key, word: page?.CONTROL_LABELS.priority_from ?? "from" },
+      waits: dimmed,
+    },
+    source: from ?? undefined,
+  };
+}
+
+function useHeadIssue({ document, issue, session }: HeadIssue = {}): {
+  readonly issue: CardHeaderIssue | undefined;
+  readonly mark: Readonly<Record<`data-${string}`, string>> | undefined;
+} {
+  const route =
+    issue !== undefined
+      ? ({ key: issue.issueKey, kind: "issue" } as const)
+      : document !== undefined
+        ? ({ kind: "document", project: document.project, slug: document.slug } as const)
+        : undefined;
+  const to =
+    session?.to ??
+    issue?.to ??
+    document?.to ??
+    (route === undefined
+      ? ""
+      : route.kind === "issue"
+        ? buildIssuePath(route)
+        : buildProjectPath(route));
+  const link = useHeadLink(to, session !== undefined);
+  const mark = route === undefined ? undefined : referenceTriggerProps(route);
+  if (issue !== undefined) {
+    const { elementTiming, issueKey, title } = issue;
+    return {
+      issue: { ...link, elementTiming, issueKey, kind: "issue", title },
+      mark: { "data-issue-unit": issueKey, ...mark },
+    };
+  }
+  if (document !== undefined) {
+    const { elementTiming, look, name, project } = document;
+    return {
+      issue: {
+        ...link,
+        elementTiming,
+        kind: "document",
+        name,
+        note: "Project document",
+        project,
+        tall: look === "control",
+      },
+      mark,
+    };
+  }
+  return {
+    issue:
+      session === undefined
+        ? undefined
+        : { ...link, elementTiming: session.elementTiming, kind: "session", name: session.name },
+    mark: undefined,
+  };
+}
+
+function useHeadMark(mark: HeadMark | undefined): {
+  readonly mark: CardHeaderProps["mark"];
+  readonly reads: ReactNode;
+} {
+  const thread = mark?.kind === "thread" ? mark : undefined;
+  const { line, reads } = useThreadLine(thread?.thread);
+  if (mark === undefined) return { mark: undefined, reads: null };
+  const [id, name] = mark.kind === "ask" ? [mark.id, mark.name] : [rowId(mark.row), line ?? ""];
+  return { mark: markBox(id, mark.marked, name, mark.onMark), reads };
+}
+
+function setPaneLine(line: HTMLElement): void {
+  line
+    .closest<HTMLElement>("[data-inbox-pane-content]")
+    ?.style.setProperty("--pane-head-line", `${line.getBoundingClientRect().height}px`);
+}
 
 export function CardHead({
   copy,
@@ -23,43 +216,124 @@ export function CardHead({
   copy: string | undefined;
   head: HeadPlaces;
 }): ReactNode {
-  const inReadingView = useContext(ReadingViewSlotsContext) !== null;
-  const inPaneHead = usePaneItemHead();
-  const band = useRef<HTMLDivElement>(null);
-  const [controls, setControls] = useState<HTMLSpanElement | null>(null);
-  const [refusalHost, setRefusalHost] = useState<HTMLSpanElement | null>(null);
-  const moved = useRef<MovedPart | null>(null);
-  useHeadNote(band, refusalHost);
+  const page = usePageWords();
+  const reading = useContext(ReadingViewSlotsContext) !== null;
+  const inPane = usePaneItemHead();
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
-  const stacked = phone && head.issue !== undefined;
-  const drawn: DrawnHead = {
-    compactKind: useCompactKind(band, phone ? controls : null, head),
-    controlsRef: setControls,
-    head,
-    moved,
-    onRefusalHost: setRefusalHost,
-    phone,
-    refusalHost,
-    stacked,
-  };
-  if (inPaneHead) return <PaneItemHead copy={copy} drawn={drawn} frame={band} />;
-  const wrap = head.flow === "wrap";
-  const lines = stacked ? `gap-y-1 ${wrap ? "pointer-coarse:pt-1 pointer-coarse:pb-0" : ""}` : "";
-  const reading = inReadingView ? "min-h-9 max-md:py-0" : "";
+  const { actions, kind, status, urgency } = head;
+  const threadId = actions.dismiss?.thread_id;
+  const priority = useHeadPriority(urgency.priority);
+  const { issue, mark: issueMark } = useHeadIssue(head.issue);
+  const mark = useHeadMark(head.mark);
+  const assign = useHeadAssign(actions.assign);
+  const snooze = useHeadSnooze(actions.snooze);
+  const dismiss = useHeadDismiss(actions.dismiss);
+  const pin = useHeadPin(phone ? undefined : threadId);
+  const more = useHeadMore({ ...actions.more, acts: threadId, assign: actions.assign });
+  const notes = [priority.note, assign.note, ...snooze.notes, more.note].filter(
+    (note) => note !== undefined
+  );
+  const copied = copy === undefined ? undefined : { "data-ask-copy": copy };
+  const until = actions.snooze?.until ?? undefined;
+  const word = urgency.word;
   return (
-    <div className="relative @container/askhead">
-      <div
-        className={`relative grid grid-cols-[minmax(0,1fr)_auto] ${wrap || inReadingView ? "items-start" : "items-center"} gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${lines} ${reading} ${dsCardHead}`}
-        data-ask-card-actions=""
-        data-ask-card-head=""
-        data-ask-copy={copy}
-        ref={band}
-      >
-        {stacked ? <HeadIssuePlace drawn={drawn} /> : null}
-        <HeadControlsPlace drawn={drawn} />
-        <HeadKindPlace drawn={drawn} />
-        <HeadRefusalPlace drawn={drawn} />
-      </div>
-    </div>
+    <>
+      <CardHeader
+        actions={{
+          assign: assign.press,
+          dismiss: dismiss.press,
+          more: more.more,
+          pin:
+            pin === null
+              ? undefined
+              : {
+                  label: pin.pinned ? "Unpin" : "Pin",
+                  onPress: pin.toggle,
+                  pressed: pin.pinned,
+                },
+          snooze: snooze.snooze,
+        }}
+        flow={head.flow}
+        issue={issue}
+        issueWaits={head.issueHeld}
+        kind={
+          kind === undefined
+            ? undefined
+            : {
+                sign: threadSign(kind.kind),
+                signOnlyUnder:
+                  kind.compactInTightHead === undefined
+                    ? undefined
+                    : SIGN_ONLY_UNDER[kind.compactInTightHead],
+                word: KIND_WORDS[kind.kind],
+              }
+        }
+        mark={mark.mark}
+        marks={{
+          ...MARKS,
+          dismissButton: dismiss.id === undefined ? undefined : { "data-inbox-dismiss": dismiss.id },
+          head: { "data-ask-card-actions": "", "data-ask-card-head": "", ...copied },
+          issueLink: issueMark,
+          issueStatus:
+            status?.issue === undefined
+              ? undefined
+              : {
+                  "data-list-form": "glyph",
+                  "data-list-part": "status",
+                  "data-status-glyph": status.issue,
+                  "data-testid": statusIconTestId(status.issue),
+                },
+          kind: kind === undefined ? undefined : { ...page?.pageChrome, "data-ask-kind": kind.kind },
+          level: page?.authorText,
+          list: {
+            "data-list-form": "design",
+            "data-list-part": "priority",
+            "data-priority-control": String(priority.level ?? "none"),
+          },
+          record:
+            status?.record === undefined ? undefined : { "data-ask-state": status.record.state },
+          source: { ...page?.pageChrome, "data-priority-source": "" },
+          sourceLink:
+            priority.source === undefined
+              ? undefined
+              : referenceTriggerProps({ key: priority.source, kind: "issue" }),
+          until: until === undefined ? undefined : { "data-inbox-snoozed-until": until },
+          urgency:
+            word === undefined
+              ? undefined
+              : {
+                  ...page?.pageChrome,
+                  "data-ask-head-urgency": "",
+                  "data-ask-urgency": word,
+                  "data-list-form": "head",
+                  "data-list-part": "urgency",
+                },
+        }}
+        noteOver={CARD}
+        notes={notes}
+        onLineResize={inPane ? setPaneLine : undefined}
+        palette={page === null ? undefined : "page"}
+        place={reading ? "reading" : inPane ? "pane" : "card"}
+        priority={priority.priority}
+        replied={head.replied}
+        status={
+          status === undefined
+            ? undefined
+            : {
+                issue:
+                  status.issue === undefined
+                    ? undefined
+                    : { state: status.issue, word: statusText(status.issue) },
+                record: status.record?.word,
+              }
+        }
+        urgency={word === "med" ? "medium" : word}
+      />
+      {priority.panel}
+      {snooze.panel}
+      {more.hung}
+      {mark.reads}
+      {dismiss.reads}
+    </>
   );
 }

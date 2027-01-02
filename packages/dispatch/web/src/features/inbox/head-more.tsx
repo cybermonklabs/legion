@@ -47,9 +47,7 @@ function answerControlNear(
 }
 
 export interface HeadMoreFacts {
-  readonly acts?: string | undefined;
   readonly askId?: string;
-  readonly assign?: AssignFacts | undefined;
   readonly label: string;
   readonly namesQuestion: boolean;
   readonly onNextChange?: (() => void) | undefined;
@@ -78,7 +76,10 @@ export function useHeadMore({
   reviews,
   sectionOf,
   sessionAuthor,
-}: HeadMoreFacts): {
+}: HeadMoreFacts & {
+  readonly acts: string | undefined;
+  readonly assign: AssignFacts | undefined;
+}): {
   readonly hung: ReactNode;
   readonly more: CardHeaderMore | undefined;
   readonly note: CardHeaderNote | undefined;

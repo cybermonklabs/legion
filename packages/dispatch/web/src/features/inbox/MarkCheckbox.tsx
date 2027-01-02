@@ -1,8 +1,24 @@
 import type { MyReplyRow } from "@legion/contracts";
 import { Checkbox } from "@legion/design/ui";
-import { type ReactNode, useId } from "react";
+import { type PointerEvent, type ReactNode, useId } from "react";
 import { type InboxListRow, rowId } from "./list-row";
 import { ThreadLine } from "./ThreadTitle";
+
+type MarkPress = (id: string, range: boolean) => void;
+
+export function markBox(id: string, marked: boolean, name: string, onMark: MarkPress) {
+  return {
+    checked: marked,
+    label: `Select ${name}`,
+    onCheckedChange: (_: boolean, { event }: { readonly event: Event }) =>
+      onMark(id, event instanceof MouseEvent && event.shiftKey),
+    onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      if (event.shiftKey) event.currentTarget.focus({ preventScroll: true });
+    },
+  };
+}
+
+export const MARK_MARK = { "data-inbox-mark": "" } as const;
 
 export function MarkCheckbox({
   id,
@@ -14,21 +30,16 @@ export function MarkCheckbox({
   id: string;
   marked: boolean;
   name: string;
-  onMark: (id: string, range: boolean) => void;
+  onMark: MarkPress;
   pressLabel?: boolean;
 }): ReactNode {
   const inputId = useId();
   const box = (
     <Checkbox
-      checked={marked}
-      data-inbox-mark=""
+      {...markBox(id, marked, name, onMark)}
+      {...MARK_MARK}
       id={inputId}
-      label={`Select ${name}`}
       labelHidden
-      onCheckedChange={(_, { event }) => onMark(id, event instanceof MouseEvent && event.shiftKey)}
-      onPointerDown={(event) => {
-        if (event.shiftKey) event.currentTarget.focus({ preventScroll: true });
-      }}
     />
   );
   if (!pressLabel) return box;
@@ -51,7 +62,7 @@ export function ThreadMarkCheckbox({
   thread,
 }: {
   marked: boolean;
-  onMark: (id: string, range: boolean) => void;
+  onMark: MarkPress;
   pressLabel?: boolean;
   row: InboxListRow;
   thread: MyReplyRow;

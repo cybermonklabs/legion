@@ -11,6 +11,7 @@ import {
   createContext,
   type ReactNode,
   useCallback,
+  useContext,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -25,7 +26,7 @@ import { endedWithoutVerdict, refusedByDispatch, writeFailure } from "../writes/
 import { keptNote } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/useWrites";
 import { plainWrite } from "../writes/write-kind";
-import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
+import { type AskRetryRefusals, NO_INBOX, useAskWrites, useInboxSubject } from "./ask-writes";
 
 export type AskSnoozeState =
   | { readonly state: "loading" }
@@ -191,15 +192,28 @@ export function AskSnoozeWritesProvider({ children }: { children: ReactNode }): 
   return <AskSnoozeContext value={useAskSnoozeWrites()}>{children}</AskSnoozeContext>;
 }
 
-export function useAskSnooze(askId: string): AskSnoozeWrite {
-  const writes = useInboxWrites(AskSnoozeContext);
+const NO_SNOOZE: AskSnoozeShown = {
+  discard: () => {},
+  error: undefined,
+  failed: false,
+  pending: false,
+  pendingUntil: undefined,
+  retry: undefined,
+  submit: () => {},
+};
+
+export function useAskSnooze(askId: string | undefined): AskSnoozeWrite {
+  const writes = useContext(AskSnoozeContext);
+  if (askId !== undefined && writes === undefined) {
+    throw new Error("An ask's snooze is drawn outside an Inbox");
+  }
   const { kept, keptPending, keptPendingRequest } = useInboxSubject(
-    writes,
-    askId,
-    { drawnFor: snoozeSubject(askId) },
+    writes ?? NO_INBOX,
+    askId ?? "",
+    { drawnFor: snoozeSubject(askId ?? "") },
     false
   );
-  const write = writes.of(askId);
+  const write = askId === undefined ? NO_SNOOZE : (writes?.of(askId) ?? NO_SNOOZE);
   return {
     ...write,
     kept:

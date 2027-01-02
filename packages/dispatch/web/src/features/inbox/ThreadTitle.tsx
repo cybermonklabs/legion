@@ -6,7 +6,8 @@ import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
-import { PlainText } from "../refs/plain-text";
+import { plainHeadlineText } from "../refs/markdown-engine";
+import { PlainText, usePlainHeadline } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
@@ -20,6 +21,27 @@ export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined 
     thread.question_document,
     thread.root_author?.kind
   );
+}
+
+const NO_WORDS = { deleted_at: undefined, deleted_by: undefined } as const;
+
+export function useThreadLine(thread: MyReplyRow | undefined): {
+  readonly line: string | undefined;
+  readonly reads: ReactNode;
+} {
+  const { deleted_at, deleted_by } = thread ?? NO_WORDS;
+  const agentText = useAgentText(deleted_at, deleted_by);
+  const deleted = thread === undefined ? null : postDeletion(thread);
+  const named = deleted === null ? thread : undefined;
+  const { reads, text } = usePlainHeadline(named?.subject_tree, named?.subject, {
+    source: named === undefined ? undefined : threadSubjectSource(named),
+    surface: "inbox-thread-title",
+    taskComments: EMPTY_CUT,
+  });
+  return {
+    line: deleted === null ? plainHeadlineText(text) : deletedLineText(deleted, agentText),
+    reads,
+  };
 }
 
 export function ThreadLine({

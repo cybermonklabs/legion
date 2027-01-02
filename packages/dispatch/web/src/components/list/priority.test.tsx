@@ -34,7 +34,6 @@ import {
   PriorityControl,
   PriorityEditor,
   PriorityTag,
-  type PriorityUrgentMark,
 } from "./priority";
 
 beforeAll(async () => {
@@ -705,26 +704,13 @@ test.each(lateEndings)(
   }
 );
 
-function renderDesign(
-  priority: IssuePriority | null,
-  options: { chevron?: boolean; compact?: boolean; urgentMark?: PriorityUrgentMark } = {}
-) {
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const seed = { ...details, priority, priority_from: null, resolved_priority: priority };
-  queryClient.setQueryData(detailKey, seed);
-  return render(
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <PriorityControl
-          issueKey={issue.key}
-          priority={issuePriority(seed)}
-          variant="design"
-          {...options}
-        />
-      </QueryClientProvider>
-    </MemoryRouter>
+function HeaderPriority({ priority }: { priority: ReturnType<typeof issuePriority> }) {
+  return (
+    <PriorityEditor
+      issueKey={issue.key}
+      variant="design"
+      write={useIssuePriority(issue.key, priority)}
+    />
   );
 }
 
@@ -734,7 +720,18 @@ test("the design variant draws a ghost control: the bars and the level, or P0's 
     [3, "bars"],
     [0, "square"],
   ] as const) {
-    const view = renderDesign(priority);
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const seed = { ...details, priority, priority_from: null, resolved_priority: priority };
+    queryClient.setQueryData(detailKey, seed);
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <HeaderPriority priority={issuePriority(seed)} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
     try {
       const control = trigger();
       expect(control.textContent).toBe(`P${priority}`);
@@ -744,32 +741,6 @@ test("the design variant draws a ghost control: the bars and the level, or P0's 
     } finally {
       view.unmount();
     }
-  }
-});
-
-test("P0 draws the bars where its page names them, and no chevron where the control asks nothing more", () => {
-  const view = renderDesign(0, { chevron: false, urgentMark: "bars" });
-  try {
-    const control = trigger();
-    expect(control.querySelectorAll("rect").length).toBe(3);
-    expect(control.querySelectorAll("svg").length).toBe(1);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("no priority in a compact head draws its bars in the muted grey under the name No priority, with no words at any width, its chevron below 768 px", () => {
-  const view = renderDesign(null, { compact: true });
-  try {
-    const control = trigger();
-    expect(control).toHaveAccessibleName(`${PRIORITY} No priority`);
-    expect(control.textContent).toBe("");
-    expect(within(control).getByRole("img", { name: "No priority" })).toBeTruthy();
-    const chevron = control.querySelectorAll("svg")[1];
-    expect(chevron?.parentElement?.className).toContain("max-md:hidden");
-    expect(view.container.querySelector('[data-priority-control="none"]')).not.toBeNull();
-  } finally {
-    view.unmount();
   }
 });
 

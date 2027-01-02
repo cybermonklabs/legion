@@ -75,7 +75,7 @@ import {
   thread,
 } from "./ask-card-fixture";
 import { type HeadActs, HeadActsContext } from "./head-acts";
-import { AskMoreMenu } from "./head-more";
+import { HeadWithMore } from "./head-more-fixture";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { reloadReplyDrafts, replyDraft, replyDraftsSignedIn, setReplyDraft } from "./reply-drafts";
@@ -2965,7 +2965,7 @@ test("Next change in the head's More closes the menu and hands the focus back to
   const user = userEvent.setup();
   let jumped = 0;
   const { view } = renderCard(
-    <AskMoreMenu
+    <HeadWithMore
       label="Approve spec.md"
       namesQuestion={false}
       onNextChange={() => {
@@ -2994,7 +2994,7 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
   const user = userEvent.setup();
   const { view } = renderCard(
     <HeadActsContext value={() => ({ pinned: false, toggle: () => {} })}>
-      <AskMoreMenu
+      <HeadWithMore
         acts="ask-1"
         label="Ship it?"
         namesQuestion={false}
@@ -3019,7 +3019,7 @@ test("Pin in the head's More pins nothing while the card still reads its questio
   const { view } = renderCard(
     <ReadHoldContext value={{ press, pressed: false }}>
       <HeadActsContext value={() => ({ pinned: false, toggle })}>
-        <AskMoreMenu
+        <HeadWithMore
           acts="ask-1"
           label="Ship it?"
           namesQuestion={false}
@@ -3047,7 +3047,7 @@ test("More shuts when its last entry goes while it is open, so the next Escape r
   const pin: HeadActs = () => ({ pinned: false, toggle: () => {} });
   const drawn = (acts: HeadActs) => (
     <HeadActsContext value={acts}>
-      <AskMoreMenu
+      <HeadWithMore
         acts="ask-1"
         label="Ship it?"
         namesQuestion={false}
@@ -3077,7 +3077,7 @@ test("More shuts when its last entry goes while it is open, so the next Escape r
 
 test("the head draws no More while it holds the thread's own acts alone and nothing gives an act", () => {
   const { view } = renderCard(
-    <AskMoreMenu
+    <HeadWithMore
       acts="ask-1"
       label="Ship it?"
       namesQuestion={false}
@@ -3100,7 +3100,7 @@ test("a copy in the head's More is said under the row pressed last, and only onc
     () => new Promise<void>((resolve) => answers.push(resolve))
   );
   const { view } = renderCard(
-    <AskMoreMenu
+    <HeadWithMore
       label="Ship it?"
       namesQuestion={false}
       openPage={undefined}
@@ -3141,7 +3141,7 @@ test("Open page in the head's More opens an agent in the workspace from inside t
   const open = jest.fn((_session: string, _source: HTMLElement) => true);
   const { view } = renderCard(
     <AgentWorkspaceNavigation value={{ activeSession: null, open, shown: true }}>
-      <AskMoreMenu
+      <HeadWithMore
         label="Ship it?"
         namesQuestion={false}
         openPage="/agents/planner/live"
@@ -3189,7 +3189,7 @@ for (const { outcome, tone, words, works } of [
       if (!works) throw new Error("Clipboard denied");
     });
     const { view } = renderCard(
-      <AskMoreMenu
+      <HeadWithMore
         label="Ship it?"
         namesQuestion={false}
         openPage={undefined}

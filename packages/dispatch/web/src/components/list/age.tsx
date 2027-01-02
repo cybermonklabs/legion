@@ -65,6 +65,20 @@ export function timeTitle(at: Date): string {
   return at.toLocaleString();
 }
 
+export function useTimestampWords(at: string | undefined): {
+  readonly title: string | undefined;
+  readonly words: string;
+} {
+  const tooltips = useTooltips();
+  const date = new Date(at ?? "");
+  const readWords = () => relativeTimeLabel(date, Date.now()) ?? at ?? "";
+  const words = useSyncExternalStore(at === undefined ? noTick : subscribe, readWords, readWords);
+  return {
+    title: tooltips && !Number.isNaN(date.getTime()) ? timeTitle(date) : undefined,
+    words,
+  };
+}
+
 const SHORT_FORM_UNDER = {
   "ask-body": {
     long: "@max-[32rem]/ask-body:hidden",

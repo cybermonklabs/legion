@@ -153,7 +153,7 @@ export type CardHeaderNote =
       readonly alert: boolean;
       readonly id: string;
       readonly kind: "refused";
-      readonly discard: CardHeaderPress;
+      readonly discard?: CardHeaderPress | undefined;
       readonly retry?: CardHeaderPress | undefined;
       readonly words: string;
     }
@@ -956,15 +956,17 @@ function NoteWords({
             {retry.label}
           </button>
         )}
-        <button
-          className={`${NOTE_ACTION} text-text-muted hover:text-danger`}
-          data-design-focus=""
-          onClick={discard.onPress}
-          onKeyDown={pressOnce()}
-          type="button"
-        >
-          {discard.label}
-        </button>
+        {discard === undefined ? null : (
+          <button
+            className={`${NOTE_ACTION} text-text-muted hover:text-danger`}
+            data-design-focus=""
+            onClick={discard.onPress}
+            onKeyDown={pressOnce()}
+            type="button"
+          >
+            {discard.label}
+          </button>
+        )}
       </span>
     </div>
   );
