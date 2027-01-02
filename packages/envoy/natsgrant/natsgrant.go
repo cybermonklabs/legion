@@ -392,7 +392,6 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	removed = append(removed, migrationNames, RolesTogether)
-	removed = append(removed, successorsRead(machineID)...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")

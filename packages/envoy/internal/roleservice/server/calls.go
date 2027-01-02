@@ -130,7 +130,7 @@ func chainCall() call {
 		verb: chainVerb, scopeless: true,
 		from: func(subject, reply string) (native.RoleServiceCaller, bool) {
 			kind, identity, ok := native.ParseRoleChainSubject(subject)
-			if ok && kind == native.RoleChainCallerListener {
+			if ok && kind == native.RoleChainCallerListener && reply == "" {
 				return listenerOfEveryProject(identity, reply)
 			}
 			inbox, err := native.RoleChainReplyPrefix(kind, identity)

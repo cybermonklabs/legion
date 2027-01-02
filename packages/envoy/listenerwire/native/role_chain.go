@@ -22,7 +22,7 @@ type RoleChainRow struct {
 // RoleChainKindReplacedBy the one that came after, else the one that was replaced.
 func (row RoleChainRow) Ends(kind string) (from, named string) {
 	if kind == RoleChainKindReplacedBy {
-		return row.Predecessor, row.Successor
+		return row.Successor, row.Predecessor
 	}
 	return row.Successor, row.Predecessor
 }

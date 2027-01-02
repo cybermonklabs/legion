@@ -48,7 +48,7 @@ func Chain(session string, now time.Time, links func(session string) ([]Link, er
 // through another, by the rules of Chain. Two sessions can each have taken a role of one session, so the
 // walk can part. links reads the links to one session.
 func ReplacedBy(session string, now time.Time, links func(replaced string) ([]Link, error)) ([]Link, error) {
-	return walk(session, now, links, func(l Link) string { return l.Session })
+	return walk(session, now, links, func(l Link) string { return l.Replaced })
 }
 
 func walk(session string, now time.Time, links func(session string) ([]Link, error), next func(Link) string) ([]Link, error) {
