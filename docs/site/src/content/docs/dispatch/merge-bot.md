@@ -367,14 +367,18 @@ the repair in the same transaction, so a read that its sweep cuts short does not
 lose that wake, and the repair's own read sets the time of its next run. The
 repair reads only pull requests whose head Dispatch holds as open. Where a read
 that leaves the repair another read to make (an `UNKNOWN` is one) comes before that
-head, the head write that records the pull request as open wakes the repair, and
-so does the move of an open head that Dispatch held under a fork's name to its
-parent repository. A read's write holds the pull request's head lock shared, beside
-a task launch, and a head write holds it alone, so either the head write sees what
-the read owes or the repair sees the open head. Facts that an event or the sweep
-made unread before the head was open wake nobody when it opens: the repair reads
-them when it next runs for another reason, or the next sweep does. An
-observation on another head or target branch cannot authorize work. A complete
+head, or an event, the sweep or a ruleset change made the pull request's facts unread
+before that head, the head write that records the pull request as open wakes the
+repair, and so does the move of an open head that Dispatch held under a fork's name
+to its parent repository. The head write wakes the repair also before the window's
+first read of the repository. A read's write holds the pull request's head lock shared,
+beside a task launch, and a head write holds it alone, so either the head write sees
+what the read owes or the repair sees the open head. An event, the sweep or a ruleset
+change does not take that lock: where one of them makes the facts unread while the head
+write runs, neither the head write nor the repair that the change wakes may see both,
+and the pull request waits for the repair's next run or the sweep's next read of the
+repository, due five minutes after its last read began, or later where that read takes
+longer. An observation on another head or target branch cannot authorize work. A complete
 read can be of any age. Events keep each pull request’s facts current.
 The readiness sweep reads each repository of the merge window on its own, at
 the same time as the others: at a process's start, and then once five minutes
