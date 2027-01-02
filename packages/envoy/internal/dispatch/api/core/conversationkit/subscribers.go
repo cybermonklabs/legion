@@ -92,33 +92,36 @@ func topicUnder(topic string, subjects []EventSubject) bool {
 	})
 }
 
-func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own core.Owner, visibleSessions func(context.Context, []string) (map[string]bool, error), subjects ...EventSubject) (subscribers []Subscriber, incomplete, ok bool) {
+// OwnerSubscribersForAPI lists the subscribers of own, and incomplete is that of SubscribersOf. The context that it
+// returns is another one than that of r where it waited for the pod bindings.
+func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) (after context.Context, subscribers []Subscriber, incomplete, ok bool) {
+	ctx := r.Context()
 	listed, incomplete, ok := s.SubscribersOf(w, r, subjects...)
 	if !ok {
-		return nil, false, false
+		return ctx, nil, false, false
 	}
-	subscribers, err := s.withUnsubscribeRequests(r.Context(), own, listed)
+	subscribers, err := s.withUnsubscribeRequests(ctx, own, listed)
 	if err == nil {
-		subscribers, err = seenSubscribers(r.Context(), subscribers, visibleSessions)
+		ctx, subscribers, err = s.seenSubscribers(ctx, w, subscribers)
 	}
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
-		return nil, false, false
+		return ctx, nil, false, false
 	}
 	sortSubscribers(subscribers)
-	return subscribers, incomplete, true
+	return ctx, subscribers, incomplete, true
 }
 
-func seenSubscribers(ctx context.Context, subscribers []Subscriber, visibleSessions func(context.Context, []string) (map[string]bool, error)) ([]Subscriber, error) {
+func (s *Server) seenSubscribers(ctx context.Context, w http.ResponseWriter, subscribers []Subscriber) (context.Context, []Subscriber, error) {
 	ids := make([]string, len(subscribers))
 	for index, row := range subscribers {
 		ids[index] = row.SessionID
 	}
-	visible, err := visibleSessions(ctx, ids)
+	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
-	return slices.DeleteFunc(subscribers, func(row Subscriber) bool { return !visible[row.SessionID] }), nil
+	return ctx, slices.DeleteFunc(subscribers, func(row Subscriber) bool { return !visibility.Seen[row.SessionID] }), nil
 }
 
 func sortSubscribers(subscribers []Subscriber) {
@@ -252,9 +255,11 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 
 func (s *Server) refuseSeenSessionOfAnotherPerson(ctx context.Context, w http.ResponseWriter, acting model.Actor, sessionID string) error {
 	if !core.NamesDaemonSession(sessionID) {
-		if seen, err := s.SeesAgent(ctx, w, sessionID); err != nil || !seen {
+		after, seen, err := s.SeesAgent(ctx, w, sessionID)
+		if err != nil || !seen {
 			return err
 		}
+		ctx = after
 	}
 	return core.PathSessionPersonRefusal(ctx, s.Database(), acting, sessionID)
 }
@@ -328,7 +333,7 @@ func namesNoTopicToRemove(err error) bool {
 // refuseUnseenSubscriber answers a session that the caller may not see as one that nobody names, whatever
 // Envoy says of it, so that no answer tells that it follows.
 func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWriter, sessionID string, unnamed error) error {
-	if seen, err := s.SeesAgent(ctx, w, sessionID); err != nil || seen {
+	if _, seen, err := s.SeesAgent(ctx, w, sessionID); err != nil || seen {
 		return err
 	}
 	return unnamed
@@ -454,20 +459,11 @@ func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, req
 	}), nil
 }
 
-func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) (subscribers []Subscriber, incomplete, ok bool) {
-	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
-		visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
-		return visibility.Seen, err
-	}, subjects...)
-}
-
-// WholeSubscribersForAPI is OwnerSubscribersForAPI for an answer that cannot say that it is incomplete, and
-// refuses such a list.
-func (s *Server) WholeSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) ([]Subscriber, bool) {
-	subscribers, incomplete, ok := s.OwnerSubscribersForAPI(w, r, own, subjects...)
-	if ok && incomplete {
+// WriteWholeSubscribers answers a bare list, which cannot say that it is incomplete, and refuses one that is.
+func (s *Server) WriteWholeSubscribers(w http.ResponseWriter, r *http.Request, subscribers []Subscriber, incomplete bool) {
+	if incomplete {
 		s.WriteHandlerError(w, r, core.ErrFollowersIncomplete())
-		return nil, false
+		return
 	}
-	return subscribers, ok
+	routing.WriteJSON(w, http.StatusOK, subscribers)
 }

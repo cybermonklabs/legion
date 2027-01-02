@@ -3,12 +3,14 @@ package agentrun_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
@@ -68,14 +70,69 @@ func TestCompactionIsATurnThatTheProgramConfirms(t *testing.T) {
 		wantReasons(t, r, launcherwire.EndReasonCompleted)
 		synctest.Wait()
 		states := r.daemon.all()[before:]
-		if len(states) != 3 || states[0].Turn == "" || states[1].Turn != "" || r.daemon.ends()[0].Turn != states[0].Turn ||
-			!states[1].EndsUnsent || states[2].Turn != "" || states[2].EndsUnsent {
-			t.Fatalf("the daemon got the states %+v, want the start and the end of the compaction's turn, and then that its end went out", states)
+		if len(states) != 4 || states[0].Turn == "" || states[1].Turn != states[0].Turn || states[2].Turn != "" || r.daemon.ends()[0].Turn != states[0].Turn ||
+			!states[2].EndsUnsent || states[3].Turn != "" || states[3].EndsUnsent {
+			t.Fatalf("the daemon got the states %+v, want the start of the compaction's turn, its request to the model, its end, and then that the end went out", states)
 		}
-		if !states[0].Compacting || states[1].Compacting || !r.daemon.ends()[0].Compaction {
+		if !states[0].Compacting || !states[1].Compacting || states[2].Compacting || !r.daemon.ends()[0].Compaction {
 			t.Errorf("the daemon got the states %+v and the end %+v, want that both say it is a compaction while it is one", states, r.daemon.ends()[0])
 		}
 	})
+}
+
+// A turn that asked the model nothing does not end a wait that the agent declared, and each other turn does. So the daemon
+// hears it while the turn runs, and again at the first request to the model. The end keeps it, beside the stop of a person.
+func TestTheDaemonHearsWhetherATurnAskedTheModel(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		text, steered string
+		stops, silent bool
+		unasked, ends []bool
+	}{
+		"a command that Claude Code answers itself": {text: "/context", unasked: []bool{true}, ends: []bool{true}},
+		"such a command that a person stops":        {text: "/context", stops: true, unasked: []bool{true}, ends: []bool{true}},
+		"a message that comes into such a command":  {text: "/context", steered: "Say GULL.", unasked: []bool{true, false}, ends: []bool{true, false}},
+		"a message": {text: "Do it.", unasked: []bool{true, false}, ends: []bool{false}},
+		"a message to a program that cannot say when it asks": {text: "Do it.", silent: true, unasked: []bool{false}, ends: []bool{false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, script := scripted(t)
+				script.silent = tc.silent
+				r.agent.Steering, r.agent.Commands, r.agent.Local = true, []string{"context"}, []string{"context"}
+				r.launch()
+				before, v := len(r.daemon.all()), r.view("write")
+				v.prompt("m-1", tc.text)
+				pass(15 * time.Millisecond)
+				if tc.steered != "" {
+					v.steer("m-2", tc.steered, legionacp.OutcomeInjected)
+				}
+				if tc.stops {
+					wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+				}
+				pass(time.Minute)
+				var told []bool
+				for _, state := range r.daemon.all()[before:] {
+					if state.Turn != "" {
+						told = append(told, state.Unasked)
+					} else if state.Unasked {
+						t.Errorf("the daemon got the state %+v, which names no turn and says that it asked the model nothing", state)
+					}
+				}
+				if told = slices.Compact(told); !slices.Equal(told, tc.unasked) {
+					t.Errorf("while the turn ran, the daemon heard that it had asked the model nothing: %t, want %t", told, tc.unasked)
+				}
+				var ends []bool
+				for _, end := range r.daemon.ends() {
+					ends = append(ends, end.Unasked)
+				}
+				if !slices.Equal(ends, tc.ends) {
+					t.Errorf("the ends of the turns say that they asked the model nothing: %t, want %t", ends, tc.ends)
+				}
+			})
+		})
+	}
 }
 
 func TestCompactionThatDidNothingSaysWhyAndIsNotTriedAgain(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
@@ -16,15 +17,21 @@ func documentSubject(project, slug string) conversationkit.EventSubject {
 }
 
 func (s *Server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {
+	if subscribers, incomplete, ok := s.documentSubscribers(w, r); ok {
+		conversationkit.Of(s.Server).WriteWholeSubscribers(w, r, subscribers, incomplete)
+	}
+}
+
+func (s *Server) documentSubscribers(w http.ResponseWriter, r *http.Request) (subscribers []conversationkit.Subscriber, incomplete, ok bool) {
 	artifact, ok := s.PathDocument(w, r)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
-		return
+		return nil, false, false
 	}
-	subscribers, ok := conversationkit.Of(s.Server).WholeSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
-	if !ok {
-		return
+	after, subscribers, incomplete, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
+	if ok && after != r.Context() {
+		ok = (&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathArtifact)
 	}
-	routing.WriteJSON(w, http.StatusOK, subscribers)
+	return subscribers, incomplete, ok
 }
 
 func (s *Server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {
