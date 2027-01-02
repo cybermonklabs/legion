@@ -49,17 +49,23 @@ func (p *privateProjects) mailAccessOf(entry session.SessionEntry) mailAccess {
 	return mailScope(entry, now())
 }
 
-const noLoginForPost = "not sent: the login that this session registered with names no project that gives it this post"
-
-func (p *privateProjects) withholdsPost(target sendTarget, subject string, item contracts.Envelope) (bool, error) {
-	if !target.namesProjects() || item.Source != "dispatch" || item.Role != "" {
-		return false, nil
-	}
+func frameToStore(sessionID, subject string, item contracts.Envelope) (copyrules.StoredFrame, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
-		return false, fmt.Errorf("encode the message to %s: %w", target.sessionID, err)
+		return copyrules.StoredFrame{}, fmt.Errorf("encode the message to %s: %w", sessionID, err)
 	}
 	frame, _ := copyrules.ReadStoredFrame(subject, data)
+	return frame, nil
+}
+
+func (p *privateProjects) withholdsPost(target sendTarget, subject string, item contracts.Envelope) (bool, error) {
+	if !target.namesProjects() || target.mayHaveAnotherReader() || item.Source != "dispatch" || item.Role != "" {
+		return false, nil
+	}
+	frame, err := frameToStore(target.sessionID, subject, item)
+	if err != nil {
+		return false, err
+	}
 	verdict := p.frameVerdict(target.sessionID, subject, frame, func() mailAccess { return p.mailAccessOf(target.entry) })
 	return verdict.reason == withheldPrivateProject, nil
 }

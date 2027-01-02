@@ -23,9 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -59,8 +61,15 @@ func newMovedAgentRig(t *testing.T) *movedAgentRig {
 	t.Cleanup(bucket.Close)
 	rig.private = &privateprojects.Writer{Bucket: bucket, DB: sends.database.Pool, Events: rig.deps.Events, Logger: slog.New(slog.DiscardHandler), Interval: 100 * time.Millisecond}
 	ctx, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	go rig.private.Run(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		rig.private.Run(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		testwait.Receive(t, "the writer of the private projects to stop", stopped)
+	})
 	return rig
 }
 
@@ -127,7 +136,6 @@ func (rig *movedAgentRig) requireAttempt(t *testing.T, message string, number in
 // names MOVED gets each of these posts, and while MOVED is public the agent that left gets a full member's post.
 func TestAPostThatTheAgentsPresentLoginDoesNotGetFails(t *testing.T) {
 	t.Parallel()
-	const noLogin = "not sent: the login that this session registered with names no project that gives it this post"
 	rig := newMovedAgentRig(t)
 	rig.issueKey(t, "An issue of the project that the agent works in now")
 	apitest.RequireTaken(t, "create MOVED", rig.asHuman(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "MOVED", "name": "Moved"}), http.StatusCreated)
@@ -143,14 +151,14 @@ func TestAPostThatTheAgentsPresentLoginDoesNotGetFails(t *testing.T) {
 		agents[id] = rig.server.RegisterAs(t, rig.present(t, rig.tokenFor(id, now)), id, id, "btw")
 	}
 	const fromLimited, fromFull = "A limited member to the agent that left", "A full member to the agent that left, once MOVED is private"
-	limited := rig.requirePost(t, apitest.SightRestricted, issue, agents["ses_left"], fromLimited, noLogin)
+	limited := rig.requirePost(t, apitest.SightRestricted, issue, agents["ses_left"], fromLimited, listenerwire.NoLoginForPost)
 	rig.requirePost(t, apitest.SightRestricted, issue, agents["ses_stayed"], "A limited member to the agent that stayed", "")
 	rig.requirePost(t, rigHuman, issue, agents["ses_left"], "A full member to the agent that left, while MOVED is public", "")
 	testserver.MakeProjectPrivateFor(t, rig.database, rig.deps, "MOVED", rigHuman)
 	if listed, err := rig.private.AwaitListed(testwait.Context(t), "MOVED"); err != nil {
 		t.Fatalf("the listener's list of private projects holds MOVED as %s: %v", listed, err)
 	}
-	full := rig.requirePost(t, rigHuman, issue, agents["ses_left"], fromFull, noLogin)
+	full := rig.requirePost(t, rigHuman, issue, agents["ses_left"], fromFull, listenerwire.NoLoginForPost)
 	rig.requirePost(t, rigHuman, issue, agents["ses_stayed"], "A full member to the agent that stayed, once MOVED is private", "")
 	agents["ses_left"].Close()
 	returned := rig.server.RegisterAs(t, rig.present(t, rig.tokenFor("ses_left", "MOVED")), "ses_left", "ses_left", "btw")

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -358,7 +359,8 @@ func (rig *endpointsRig) sendAsDispatch(t *testing.T, sessionID string, fields m
 
 // TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath sends a post of a private project as Dispatch does, through the route and
 // through the resolve. An agent whose present login names another project gets it on neither path: the answer is a refusal that says
-// why, the stream stores nothing, and nobody is woken. An agent whose login names the project gets the same post.
+// why, the stream stores nothing, and nobody is woken. An agent whose login names the project gets the same post, and so does one whose
+// posts a later session reads, since that session's login decides then.
 func TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath(t *testing.T) {
 	t.Parallel()
 	rig := newEndpointsRig(t)
@@ -375,6 +377,12 @@ func TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath(t *testing.T) {
 		})
 	}
 	listed := func(t *testing.T, sessionID, project string) { rig.putListEntry(t, sessionID, project, nil) }
+	handedOn := func(t *testing.T, sessionID, project string) {
+		rig.putListEntry(t, sessionID+"_next", "PRIV", nil)
+		rig.putListEntry(t, sessionID, project, func(list *listentry.List) {
+			list.Topics, list.Handover = nil, &listentry.HandoverTo{To: sessionID + "_next", Since: 1, OfList: 1}
+		})
+	}
 	for _, row := range []struct {
 		name, sessionID, project string
 		joins                    func(t *testing.T, sessionID, project string)
@@ -384,6 +392,7 @@ func TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath(t *testing.T) {
 		{"registered, for this project", "ses_stayed", "PRIV", registered, sessionStateConnected},
 		{"on the new path, for another project", "ses_left_there", "INFRA", listed, listenerwire.DispatchOutcomeRefused},
 		{"on the new path, for this project", "ses_stayed_there", "PRIV", listed, sessionStateStopped},
+		{"on the new path, for another project, and a session for this one reads its posts", "ses_replaced", "INFRA", handedOn, sessionStateStopped},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			row.joins(t, row.sessionID, row.project)
@@ -394,7 +403,7 @@ func TestAPostThatTheAgentsLoginDoesNotGetIsRefusedOnEachPath(t *testing.T) {
 			item.Payload = payload
 			status, stored, refusal := http.StatusOK, uint64(1), ""
 			if row.outcome == listenerwire.DispatchOutcomeRefused {
-				status, stored, refusal = http.StatusForbidden, 0, noLoginForPost
+				status, stored, refusal = http.StatusForbidden, 0, listenerwire.NoLoginForPost
 			}
 			resolved := rig.resolve(t, resolveRequest(item, row.sessionID))
 			if said, _ := resolved["error"].(string); resolved["outcome"] != row.outcome || said != refusal {

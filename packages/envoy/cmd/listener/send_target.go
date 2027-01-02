@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -137,6 +135,10 @@ func (t sendTarget) namesProjects() bool {
 	return t.hasEntry || t.onNewPath() && t.away.entry.SessionID != ""
 }
 
+func (t sendTarget) mayHaveAnotherReader() bool {
+	return t.away.end != t.sessionID && (t.away.end != "" || t.away.err != nil)
+}
+
 func (t sendTarget) verdict(address, payload string) forwardVerdict {
 	if t.hasEntry {
 		return deliveryModeVerdict(address, t.entry, payload)
@@ -225,7 +227,7 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 			return sendDecision{}, err
 		}
 		if withheld {
-			return sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: noLoginForPost}, nil
+			return sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: listenerwire.NoLoginForPost}, nil
 		}
 	}
 	var decision sendDecision
@@ -318,11 +320,10 @@ func receivesFirstHandling(entry session.SessionEntry) bool {
 
 func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.Envelope, read *legionEntryRead) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
-		data, err := json.Marshal(item)
+		frame, err := frameToStore(sessionID, subject, item)
 		if err != nil {
-			return false, fmt.Errorf("encode the message to %s: %w", sessionID, err)
+			return false, err
 		}
-		frame, _ := copyrules.ReadStoredFrame(subject, data)
 		switch d.privateProjects.handOffVerdict(checkedCopyScope(sessionID, subject, frame)).action {
 		case framePass:
 		case frameGiveBack:
