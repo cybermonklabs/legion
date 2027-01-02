@@ -1,0 +1,12 @@
+Fault: task readiness no longer takes a merging task's unchanged pass (no commit, no pull request) as its delivery, so the dependent of that result waits for a protected write that never comes
+Expect: readiness/evidence = \{.*Ready:false.*DependencyInputs:\[\].*\}, want revisions \[.+\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f4676..d31814bac43 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -471,5 +471,4 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
+ 				}
+ 				if stands {
+-					continue
+ 				}
+ 			}
