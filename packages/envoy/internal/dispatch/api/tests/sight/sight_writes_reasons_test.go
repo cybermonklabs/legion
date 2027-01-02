@@ -243,7 +243,6 @@ var sightWriteParts = map[string]int{
 	"POST /api/v1/comments/{id}/resolve":                                     2,
 	"PUT /api/v2/comments/{id}/state":                                        2,
 	"POST /api/v2/definitions":                                               2,
-	"POST /api/v1/delivery-rank":                                             12,
 	"POST /api/v2/delivery-rank":                                             12,
 	"POST /api/v2/deploys":                                                   3,
 	"POST /api/v2/going-requests":                                            12,

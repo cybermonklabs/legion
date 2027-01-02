@@ -92,9 +92,9 @@ function renderField(
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
-    issueCollaborators({
-      people: [{ kind: "user", last_at: null, login: "alice@example.com", reasons: ["assignee"] }],
-    })
+    issueCollaborators([
+      { kind: "user", last_at: null, login: "alice@example.com", reasons: ["assignee"] },
+    ])
   );
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   const search = spyOn(api, "search").mockResolvedValue(searchResponse(hits));

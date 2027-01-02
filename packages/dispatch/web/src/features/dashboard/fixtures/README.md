@@ -82,7 +82,7 @@ get() { curl -sS -b "$COOKIE" -H 'Dispatch-Trees: 1' "$BASE$1"; }
 get /api/v1/issues/ACME-1 > issue.json
 get '/api/v1/issues/ACME-1/asks?state=open' > asks-open.json
 get /api/v1/issues/ACME-1/decisions > decisions.json
-get /api/v1/issues/ACME-1/coverage > coverage.json
+get /api/v2/issues/ACME-1/coverage > coverage.json
 get /api/v1/issues/ACME-1/results > results.json
 get '/api/v1/me/replies?issue=ACME-1&state=unread' > my-replies.json
 ```

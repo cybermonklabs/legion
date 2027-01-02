@@ -494,13 +494,8 @@ test.each<[string, HeldRead]>([
       address: "dispatch://role/releaser",
       kind: NODE_REFERENCES_WORDS.kinds.role,
       read: (asked) =>
-        spyOn(api, "getIssueCollaborators").mockImplementation((key) =>
-          asked.then(() => ({
-            agents: [],
-            issue_key: key,
-            legion_registry: "unavailable",
-            people: [],
-          }))
+        spyOn(api, "getIssueCollaborators").mockImplementation(() =>
+          asked.then(() => ({ legion_registry: "unavailable", rows: [] }))
         ),
     },
   ],

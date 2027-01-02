@@ -1,6 +1,7 @@
-import type { AgentStateRow, IssueCollaboratorAgent } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts";
+import type { CollaboratorV2 } from "@legion/contracts/dispatch-api-v2";
 import { createContext } from "react";
-import type { IssueCollaboratorLegionAgent } from "../../api/read-shapes";
+import type { CollaboratorLegionAgent } from "../../api/read-shapes";
 
 type HoldsRoles = Pick<AgentStateRow, "roles">;
 
@@ -20,24 +21,24 @@ export function roleHolders<Row extends HoldsRoles>(
 }
 
 const recordedOf = new WeakMap<
-  readonly IssueCollaboratorAgent[],
-  ReadonlyMap<string, IssueCollaboratorLegionAgent>
+  readonly CollaboratorV2[],
+  ReadonlyMap<string, CollaboratorLegionAgent>
 >();
 
-const NO_ROLES: ReadonlyMap<string, IssueCollaboratorLegionAgent> = new Map();
+const NO_ROLES: ReadonlyMap<string, CollaboratorLegionAgent> = new Map();
 
-function isLegionAgent(agent: IssueCollaboratorAgent): agent is IssueCollaboratorLegionAgent {
-  return agent.legion !== null;
+export function isLegionAgent(row: CollaboratorV2): row is CollaboratorLegionAgent {
+  return row.legion !== undefined;
 }
 
 export function recordedRoles(
-  agents: readonly IssueCollaboratorAgent[] | null | undefined
-): ReadonlyMap<string, IssueCollaboratorLegionAgent> {
-  if (agents === null || agents === undefined) return NO_ROLES;
-  const known = recordedOf.get(agents);
+  collaborators: readonly CollaboratorV2[] | undefined
+): ReadonlyMap<string, CollaboratorLegionAgent> {
+  if (collaborators === undefined) return NO_ROLES;
+  const known = recordedOf.get(collaborators);
   if (known !== undefined) return known;
-  const roles = new Map<string, IssueCollaboratorLegionAgent>();
-  for (const agent of agents) {
+  const roles = new Map<string, CollaboratorLegionAgent>();
+  for (const agent of collaborators) {
     if (!isLegionAgent(agent)) continue;
     const shown = roles.get(agent.legion.role_token);
     if (
@@ -47,7 +48,7 @@ export function recordedRoles(
       roles.set(agent.legion.role_token, agent);
     }
   }
-  recordedOf.set(agents, roles);
+  recordedOf.set(collaborators, roles);
   return roles;
 }
 

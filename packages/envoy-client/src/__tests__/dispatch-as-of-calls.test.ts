@@ -303,7 +303,6 @@ const TABLE: readonly TableRow[] = [
     ],
     calledAtACutBy: ["read: a block of an issue document"],
   },
-  { routes: ["GET /api/v1/issues"], kind: "answers" },
   {
     routes: ["GET /api/v2/issues"],
     kind: "answers",
@@ -526,7 +525,7 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["doc-read: --version"],
   },
   { routes: ["GET /api/v2/issues/{key}/reference-summary"], kind: "no history" },
-  { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
+  { routes: ["GET /api/v2/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v2/agents/states"], kind: "no history" },
   {
     routes: ["GET /api/v2/credential-requests"],
@@ -884,7 +883,7 @@ function answerFor(
         items: [],
         total: 0,
       });
-    case "GET /api/v1/issues/{key}/coverage":
+    case "GET /api/v2/issues/{key}/coverage":
       return Response.json(coverageBody());
     case "GET /api/v2/agents/states":
       return Response.json({ items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 });

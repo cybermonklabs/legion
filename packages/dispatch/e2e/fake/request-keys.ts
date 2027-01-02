@@ -23,7 +23,6 @@ const UNSTORED_CONFLICTS: ReadonlySet<string> = new Set([
 ]);
 
 export const V1_UNKEYED_WRITES: Readonly<Record<string, true>> = {
-  "POST /api/v1/delivery-rank": true,
   "POST /api/v1/projects/{key}/delivery-rank": true,
 };
 

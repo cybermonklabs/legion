@@ -234,7 +234,7 @@ func TestEachReadNamesAnIssuesVerificationAndPlan(t *testing.T) {
 
 	for index, kind := range kinds {
 		key := fmt.Sprintf("NAMED-%d", index+1)
-		covered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/coverage", nil, "alice")
+		covered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/coverage", nil, "alice")
 		if covered.Code != http.StatusOK {
 			t.Fatalf("%s: read the coverage: status=%d body=%s", kind.name, covered.Code, covered.Body.String())
 		}

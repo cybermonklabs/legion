@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The script `scripts/forward-count/forward-count.ts` reads the requirements of an issue at `GET /api/v2/issues/{key}/coverage`. Its counts are the same.
+time: 2027-01-02T04:25:00Z
+custom:
+  Issue: INFRA-10573

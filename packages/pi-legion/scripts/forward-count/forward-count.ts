@@ -1376,7 +1376,7 @@ async function lineOf(input: {
   let requirementIds: string[] | null = null;
   if (kind === "retro") {
     try {
-      const read = await dispatch.get<IssueCoverage>(`/api/v1/issues/${row.issue}/coverage`);
+      const read = await dispatch.get<IssueCoverage>(`/api/v2/issues/${row.issue}/coverage`);
       if (read.requirements === null)
         throw new ReadFailed("the response holds no requirements array");
       requirementIds = read.requirements.map((requirement) => requirement.block_id);

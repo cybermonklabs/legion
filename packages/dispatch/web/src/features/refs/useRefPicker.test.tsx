@@ -1,11 +1,5 @@
 import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
-import type {
-  Agent,
-  ArtifactWithTrees,
-  DisplayTree,
-  GraphReferences,
-  IssueCollaborators,
-} from "@legion/contracts";
+import type { Agent, ArtifactWithTrees, DisplayTree, GraphReferences } from "@legion/contracts";
 import type {
   ArchitectureTree,
   SearchResult,
@@ -22,6 +16,7 @@ import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/searc
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import type { CollaboratorList } from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import * as readersPlace from "../../lib/readers-place";
 import * as readersScroll from "../../lib/readers-scroll";
@@ -71,8 +66,10 @@ const worker: Agent = {
   title: "Worker",
 };
 
-const collaborators: IssueCollaborators = {
-  agents: [
+const collaborators: CollaboratorList = {
+  legion_registry: "ok",
+  rows: [
+    { kind: "user", last_at: null, login: "alice@example.com", reasons: ["assignee"] },
     {
       kind: "session",
       last_at: "2026-11-01T00:00:00Z",
@@ -88,9 +85,6 @@ const collaborators: IssueCollaborators = {
       title: "Reviewer",
     },
   ],
-  issue_key: "CORE-1",
-  legion_registry: "ok",
-  people: [{ kind: "user", last_at: null, login: "alice@example.com", reasons: ["assignee"] }],
 };
 
 const architecture = {
@@ -1353,7 +1347,7 @@ test("the list says it is loading, that nothing matches, and that Dispatch is un
   const user = userOnFakeClock();
   const slow = Promise.withResolvers<SearchResultsV2>();
   const page = renderHost({ agents: [], searchAnswer: () => slow.promise });
-  page.getIssueCollaborators.mockResolvedValue({ ...collaborators, agents: [], people: [] });
+  page.getIssueCollaborators.mockResolvedValue({ ...collaborators, rows: [] });
   page.getArchitecture.mockRejectedValue(new ApiError(404, { code: "SOURCE_NOT_FOUND" }));
 
   const comment = await field();
@@ -1381,7 +1375,10 @@ test("the list says it is loading, that nothing matches, and that Dispatch is un
 test("a picker holding only stopped roles does not say no agent matches", async () => {
   const user = userOnFakeClock();
   const page = renderHost({ agents: [] });
-  page.getIssueCollaborators.mockResolvedValue({ ...collaborators, people: [] });
+  page.getIssueCollaborators.mockResolvedValue({
+    ...collaborators,
+    rows: collaborators.rows.filter(({ kind }) => kind === "session"),
+  });
   page.listUsers.mockResolvedValue([]);
   page.getArchitecture.mockRejectedValue(new ApiError(404, { code: "SOURCE_NOT_FOUND" }));
 

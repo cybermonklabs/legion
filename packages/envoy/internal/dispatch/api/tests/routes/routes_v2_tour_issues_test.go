@@ -125,11 +125,9 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 	if checks := apitest.DecodeAnswer[apitest.IssueResults](t, get("/api/v1/issues/"+issue.Key+"/results")).Checks; len(checks) != 1 || checks[0].Text != check {
 		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
 	}
-	for _, version := range []string{"v1", "v2"} {
-		coverage := apitest.DecodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
-		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
-			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
-		}
+	coverage := apitest.DecodeAnswer[displaymodel.IssueCoverage](t, get("/api/v2/issues/"+issue.Key+"/coverage"))
+	if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
+		t.Errorf("the coverage report answers %+v, want the one requirement reading %q", coverage.Requirements, requirement)
 	}
 }
 
@@ -175,11 +173,9 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	if checks := apitest.DecodeAnswer[apitest.IssueResults](t, get("/api/v1/issues/"+issue.Key+"/results")).Checks; len(checks) != 1 || checks[0].Text != check {
 		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
 	}
-	for _, version := range []string{"v1", "v2"} {
-		coverage := apitest.DecodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
-		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
-			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
-		}
+	coverage := apitest.DecodeAnswer[displaymodel.IssueCoverage](t, get("/api/v2/issues/"+issue.Key+"/coverage"))
+	if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
+		t.Errorf("the coverage report answers %+v, want the one requirement reading %q", coverage.Requirements, requirement)
 	}
 }
 

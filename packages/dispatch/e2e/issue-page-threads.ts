@@ -6,9 +6,9 @@ import type {
   CommentThreadPage,
   CommentWithTrees,
   DispatchEvent,
-  IssueCollaborators,
   MyReplyRow,
 } from "@legion/contracts";
+import type { IssueCollaboratorsV2 } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
@@ -1153,13 +1153,13 @@ export async function chooserParties(key: string): Promise<
   }[]
 > {
   const agents: Agent[] = await listAgents();
-  const collaborators = await readAs<IssueCollaborators>(
-    routeUrl("/api/v1/issues/{key}/collaborators", { key })
+  const collaborators = await readAs<IssueCollaboratorsV2>(
+    routeUrl("/api/v2/issues/{key}/collaborators", { key }, { limit: 200 })
   );
   const text = { sessionText: (id: string, title: string | undefined) => title ?? id };
   return [
     ...mentionOptions(agents, text),
-    ...stoppedRoleOptions(agents, collaborators.agents ?? [], text),
+    ...stoppedRoleOptions(agents, collaborators.items ?? [], text),
   ].map((option) => ({
     capabilities: option.capabilities,
     target: option.target,

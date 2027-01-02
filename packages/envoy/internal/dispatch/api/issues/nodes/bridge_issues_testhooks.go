@@ -7,7 +7,7 @@ package nodes
 
 type DecisionReadingForTest = decisionReading
 
-type IssueCollaboratorsForTest = issueCollaborators
+type CollaboratorForTest = collaboratorV2
 
 type IssueMapArrowForTest = issueMapArrow
 

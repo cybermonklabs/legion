@@ -43,10 +43,9 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 		return send(writer, step, method, pattern, path, body, true, named...)
 	}
 
-	for _, v := range []string{"/api/v1", "/api/v2"} {
-		ask("the rank of visible issues beside hidden ones", post, v+"/delivery-rank", v+"/delivery-rank", map[string]any{"issues": []string{visible, w.f.Seen.Issue, w.f.SeenWaiting}})
-		pair("the rank of visible and hidden issues", post, v+"/delivery-rank", v+"/delivery-rank", map[string]any{"issues": []string{visible, above, w.routed.waiting.Key}})
-	}
+	const rank = "/api/v2/delivery-rank"
+	ask("the rank of visible issues beside hidden ones", post, rank, rank, map[string]any{"issues": []string{visible, w.f.Seen.Issue, w.f.SeenWaiting}})
+	pair("the rank of visible and hidden issues", post, rank, rank, map[string]any{"issues": []string{visible, above, w.routed.waiting.Key}})
 	const opened = "/api/v2/search-records/{id}/opened-hits"
 	if past.search != "" && past.hit.ID != "" {
 		pair("a hidden hit of an earlier own search opened", post, opened, strings.Replace(opened, "{id}", past.search, 1),

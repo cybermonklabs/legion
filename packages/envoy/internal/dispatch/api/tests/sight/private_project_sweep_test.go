@@ -115,7 +115,7 @@ var sweepLeftOut = []struct {
 		sweeps: []string{publicSweep, privateSweep},
 		reason: "its body names the issues and its path no object; " +
 			"TestDeliveryRankOrderAnswersAnUnreadableIssueAsAMissingOne sends it a private project's issue",
-		routes: []string{"POST /api/v1/delivery-rank", "POST /api/v2/delivery-rank"},
+		routes: []string{"POST /api/v2/delivery-rank"},
 	},
 	{
 		sweeps: []string{publicSweep, privateSweep},

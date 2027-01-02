@@ -1214,7 +1214,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/delivery-rank",
+          "path": "/api/v2/delivery-rank",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2177,7 +2177,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues?limit=250&offset=250&project=PROJ",
+          "path": "/api/v2/issues?limit=250&offset=250&project=PROJ",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2406,7 +2406,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/projects/CORE/issues?limit=200&offset=0&status=todo",
+          "path": "/api/v2/issues?limit=200&offset=0&project=CORE&status=todo",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2426,7 +2426,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/delivery-rank",
+          "path": "/api/v2/delivery-rank",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2897,7 +2897,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/coverage",
+          "path": "/api/v2/issues/DSP-1/coverage",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

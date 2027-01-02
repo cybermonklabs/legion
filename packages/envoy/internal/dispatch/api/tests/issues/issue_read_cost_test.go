@@ -523,8 +523,8 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 			maxVersionStats: zeroVersionBound,
 		},
 		{
-			name: "v1 coverage",
-			path: func(in seededCostIssue) string { return "/api/v1/issues/" + in.key + "/coverage" },
+			name: "v2 coverage",
+			path: func(in seededCostIssue) string { return "/api/v2/issues/" + in.key + "/coverage" },
 			checkResponse: func(t *testing.T, issue seededCostIssue, _ http.Header, body []byte) {
 				t.Helper()
 				var cov displaymodel.IssueCoverage

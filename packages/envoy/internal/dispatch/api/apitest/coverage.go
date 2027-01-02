@@ -24,7 +24,7 @@ func PlanTaskServing(id, serves string) string {
 
 func ReadCoverage(t *testing.T, handler http.Handler, issueKey string) displaymodel.IssueCoverage {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/coverage", nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/coverage", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the coverage of %s: status=%d body=%s", issueKey, response.Code, response.Body.String())
 	}

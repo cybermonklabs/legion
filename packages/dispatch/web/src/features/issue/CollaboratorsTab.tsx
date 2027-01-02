@@ -1,15 +1,15 @@
-import type {
-  IssueCollaboratorAgent,
-  IssueCollaboratorPerson,
-  IssueCollaborators,
-  LegionStepRole,
-} from "@legion/contracts";
+import type { LegionStepRole } from "@legion/contracts";
+import type { CollaboratorV2 } from "@legion/contracts/dispatch-api-v2";
 import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
-import type { IssueCollaboratorLegionAgent } from "../../api/read-shapes";
+import type {
+  CollaboratorAgent,
+  CollaboratorLegionAgent,
+  CollaboratorPerson,
+} from "../../api/read-shapes";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
@@ -21,21 +21,21 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
+import { isLegionAgent } from "../refs/role-holders";
 
 export interface CollaboratorSections {
   readonly legion: readonly {
     readonly role: LegionStepRole;
-    readonly agents: readonly IssueCollaboratorLegionAgent[];
+    readonly agents: readonly CollaboratorLegionAgent[];
   }[];
-  readonly others: readonly IssueCollaboratorAgent[];
-  readonly people: readonly IssueCollaboratorPerson[];
+  readonly others: readonly CollaboratorAgent[];
+  readonly people: readonly CollaboratorPerson[];
 }
 
-export function collaboratorSections(collaborators: IssueCollaborators): CollaboratorSections {
-  const known = (agent: IssueCollaboratorAgent): agent is IssueCollaboratorLegionAgent =>
-    agent.legion !== null && isStepRole(agent.legion.role);
-  const agents = collaborators.agents ?? [];
-  const legion = agents.filter(known);
+export function collaboratorSections(rows: readonly CollaboratorV2[]): CollaboratorSections {
+  const known = (row: CollaboratorV2): row is CollaboratorLegionAgent =>
+    isLegionAgent(row) && isStepRole(row.legion.role);
+  const legion = rows.filter(known);
   const definedRoles = [
     ...new Set(legion.map((agent) => agent.legion.role).filter((role) => !isLegionRole(role))),
   ].sort();
@@ -44,8 +44,10 @@ export function collaboratorSections(collaborators: IssueCollaborators): Collabo
       const roleAgents = legion.filter((agent) => agent.legion.role === role);
       return roleAgents.length === 0 ? [] : [{ agents: roleAgents, role }];
     }),
-    others: agents.filter((agent) => !known(agent)),
-    people: collaborators.people ?? [],
+    others: rows.filter(
+      (row): row is CollaboratorAgent => row.session_id !== undefined && !known(row)
+    ),
+    people: rows.filter((row): row is CollaboratorPerson => row.login !== undefined),
   };
 }
 
@@ -91,7 +93,7 @@ function Worked({
   reasons,
 }: {
   lastAt: string | null;
-  reasons: IssueCollaboratorPerson["reasons"];
+  reasons: CollaboratorV2["reasons"];
 }): ReactNode {
   const worked = reasons ?? [];
   return (
@@ -117,12 +119,11 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
       />
     );
   }
-  const collaborators = query.data;
-  const sections = collaboratorSections(collaborators);
-  const agents = collaborators.agents ?? [];
-  const titles = new Map(agents.map((agent) => [agent.session_id, agent.title ?? undefined]));
-  const unavailable = collaborators.legion_registry === "unavailable";
-  const empty = agents.length === 0 && sections.people.length === 0;
+  const { legion_registry, rows } = query.data;
+  const sections = collaboratorSections(rows);
+  const titles = new Map(rows.map((row) => [row.session_id, row.title]));
+  const unavailable = legion_registry === "unavailable";
+  const empty = rows.length === 0;
   return (
     <div className="min-w-0 space-y-6">
       {unavailable ? (
@@ -151,10 +152,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
                 {agents.map((agent) => (
                   <Row key={agent.session_id}>
                     <RowName>
-                      <AgentName
-                        sessionId={agent.session_id}
-                        storedTitle={agent.title ?? undefined}
-                      />
+                      <AgentName sessionId={agent.session_id} storedTitle={agent.title} />
                     </RowName>
                     <RowDetail>
                       <span>
@@ -185,7 +183,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
             {sections.others.map((agent) => (
               <Row key={agent.session_id}>
                 <RowName>
-                  <AgentName sessionId={agent.session_id} storedTitle={agent.title ?? undefined} />
+                  <AgentName sessionId={agent.session_id} storedTitle={agent.title} />
                 </RowName>
                 <Worked lastAt={agent.last_at} reasons={agent.reasons} />
               </Row>

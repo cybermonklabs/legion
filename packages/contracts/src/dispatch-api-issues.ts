@@ -1,7 +1,7 @@
 import { z } from "zod";
-import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
+import type { CollaboratorV2 } from "./dispatch-api-v2.generated";
 import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
 import { COMMIT_ID_PATTERN, ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
 import { IssueClosedDispositionSchema } from "./dispatch-verified-close";
@@ -109,7 +109,7 @@ export type CheckWhen = z.output<typeof CheckWhenSchema>;
 
 export type ArchitectureTreeAttachment = "direct" | "inherited" | "contained";
 
-export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>[number];
+export type CollaboratorReason = NonNullable<CollaboratorV2["reasons"]>[number];
 
 export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
   "issueEventChangesFields",

@@ -1926,7 +1926,7 @@ test("the Spec view opened at its address with its statements' reads refused put
     await page.route(
       (url) =>
         readsBlocks(url, seeded.specArtifactId) ||
-        url.pathname === `/api/v1/issues/${seeded.key}/coverage`,
+        url.pathname === `/api/v2/issues/${seeded.key}/coverage`,
       (route) =>
         route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 })
     );
@@ -2031,7 +2031,7 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
     const heldRead = (url: URL): boolean =>
       readsBlocks(url, seeded.specArtifactId) ||
-      url.pathname === `/api/v1/issues/${seeded.key}/coverage`;
+      url.pathname === `/api/v2/issues/${seeded.key}/coverage`;
     const held = Promise.withResolvers<void>();
     await page.route(heldRead, async (route) => {
       await held.promise;
@@ -2116,7 +2116,7 @@ test("at 390 px the row a key left the reader on during the Spec view's load sta
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
     const heldRead = (url: URL): boolean =>
       readsBlocks(url, seeded.specArtifactId) ||
-      url.pathname === `/api/v1/issues/${seeded.key}/coverage`;
+      url.pathname === `/api/v2/issues/${seeded.key}/coverage`;
     for (const key of ["End", "ArrowDown"] as const) {
       const keyHeld = Promise.withResolvers<void>();
       await page.route(heldRead, async (route) => {
@@ -2339,9 +2339,11 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
-    const countPaths = new Set(
-      ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
-    );
+    const countPaths = new Set([
+      `/api/v2/issues/${seeded.key}/coverage`,
+      `/api/v1/issues/${seeded.key}/decisions`,
+      `/api/v1/issues/${seeded.key}/results`,
+    ]);
     const countRead = (url: URL): boolean => countPaths.has(url.pathname);
     const holdCounts = async (): Promise<() => void> => {
       const held = Promise.withResolvers<void>();
@@ -2480,9 +2482,11 @@ test("by touch at 1280 px a tap under the words of How it gets done opens Plan, 
   try {
     await withIssuePage(context, "alice");
     const page = await context.newPage();
-    const countPaths = new Set(
-      ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
-    );
+    const countPaths = new Set([
+      `/api/v2/issues/${seeded.key}/coverage`,
+      `/api/v1/issues/${seeded.key}/decisions`,
+      `/api/v1/issues/${seeded.key}/results`,
+    ]);
     for (const preset of ["spec", "conversation"] as const) {
       for (const arrived of [false, true]) {
         const where = `on ${PRESET_NAMES[preset]} ${arrived ? "after the counts arrive" : "before the counts arrive"}`;

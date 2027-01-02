@@ -9,7 +9,7 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
-import { issueCollaborators } from "../../../__tests__/search-fixture";
+import { issueCollaboratorsPage } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import { useKeymapScope } from "../../../hooks/keymap";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -102,9 +102,7 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       if (body === undefined) return new Response(null, { status: 404 });
       return Response.json({ blocks: [], body, id, indexed: false }, { headers: { ETag: '"0"' } });
     }),
-    http.get("/api/v1/issues/:key/collaborators", () =>
-      Response.json(issueCollaborators({ issue_key: KEY }))
-    )
+    http.get("/api/v2/issues/:key/collaborators", () => Response.json(issueCollaboratorsPage(KEY)))
   );
   return sent;
 }

@@ -260,7 +260,7 @@ describe("collect and resolve with local readers", () => {
             body: `Legion moved this issue from ${from} back to implementing at the ${record.role}'s request: ${reason}`,
           }))
         );
-      case `/api/v1/issues/${ISSUE}/coverage`:
+      case `/api/v2/issues/${ISSUE}/coverage`:
         return Response.json({ requirements: [] });
       case `/api/v1/issues/${ISSUE}/results`:
         return Response.json({

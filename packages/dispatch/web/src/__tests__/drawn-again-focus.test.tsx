@@ -115,12 +115,7 @@ function shellAt(
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
-    spyOn(api, "getIssueCollaborators").mockResolvedValue({
-      agents: [],
-      issue_key: issue.key,
-      legion_registry: "ok",
-      people: [],
-    }),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({ legion_registry: "ok", rows: [] }),
     ...(reads === "asks"
       ? [
           spyOn(api, "listIssueAsks").mockResolvedValue([

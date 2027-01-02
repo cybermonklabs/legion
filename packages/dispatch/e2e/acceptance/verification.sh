@@ -393,7 +393,7 @@ expect pointer "?to=r2 lists the serves edge from the saved check" \
   '[.edges[] | select(.kind == "serves") | [.kind, .node.id]]'
 
 
-get "/api/v1/issues/$root/coverage"
+get "/api/v2/issues/$root/coverage"
 want_status 200 coverage-plan "the coverage route answers"
 expect coverage-plan "$root has no plan document yet" false '.has_plan'
 gaps coverage-plan "a requirement with a check and no plan task carries no flag" "$root" \
@@ -481,7 +481,7 @@ gaps coverage-child "deleting the child's check brings the root's flag back" "$r
 
 edit move "move the third requirement above the first" "$root" spec \
   '[{"op":"move","block":"r3","before":"block:r1"}]'
-get "/api/v1/issues/$root/coverage"
+get "/api/v2/issues/$root/coverage"
 want_status 200 move "the coverage route answers after the move"
 expect move "the requirements keep their ids in the new order" '["r3","r1","r2"]' \
   '[.requirements[].block_id]'

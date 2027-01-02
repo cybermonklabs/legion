@@ -70,7 +70,7 @@ func TestTreeBranchPage(t *testing.T) {
 		wantChecks = append(wantChecks, id)
 	}
 	testserver.CreateIssueDocument(t, handler, issue, "verification.md", verification.String())
-	coverage, _ := issuestest.ReadAsAlice[displaymodel.IssueCoverage](t, handler, "/api/v1/issues/"+issue+"/coverage")
+	coverage, _ := issuestest.ReadAsAlice[displaymodel.IssueCoverage](t, handler, "/api/v2/issues/"+issue+"/coverage")
 	if got := apitest.RequirementOf(t, coverage, "parent").Checks; got != len(wantChecks) {
 		t.Fatalf("fixture links %d checks to the requirement, want %d", got, len(wantChecks))
 	}

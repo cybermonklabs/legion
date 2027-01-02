@@ -1,17 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
-import type {
-  Agent,
-  IssueCollaboratorAgent,
-  IssueCollaborators,
-  LegionRole,
-  LegionStepRole,
-} from "@legion/contracts";
+import type { Agent, LegionRole, LegionStepRole } from "@legion/contracts";
+import type { CollaboratorV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
+import type { CollaboratorList } from "../../api/types";
 import { CollaboratorsTab, collaboratorSections } from "./CollaboratorsTab";
 
 function legionAgent(
@@ -19,7 +15,7 @@ function legionAgent(
   role: LegionStepRole,
   startedAt: string,
   replacedBy: string | null = null
-): IssueCollaboratorAgent {
+): CollaboratorV2 {
   return {
     kind: "session",
     last_at: null,
@@ -36,11 +32,10 @@ function legionAgent(
   };
 }
 
-function otherAgent(sessionId: string, lastAt: string | null): IssueCollaboratorAgent {
+function otherAgent(sessionId: string, lastAt: string | null): CollaboratorV2 {
   return {
     kind: "session",
     last_at: lastAt,
-    legion: null,
     reasons: ["posted"],
     session_id: sessionId,
     title: sessionId,
@@ -64,7 +59,7 @@ function live(sessionId: string): Agent {
 }
 
 function renderTab(
-  collaborators: IssueCollaborators,
+  collaborators: CollaboratorList,
   agents: readonly Agent[] = [],
   { inMain = false }: { inMain?: boolean } = {}
 ) {
@@ -98,7 +93,10 @@ function sessionsIn(container: HTMLElement): string[] {
 test("the Collaborators tab splits Legion agents into role sections and keeps the server's order", async () => {
   const tab = renderTab(
     {
-      agents: [
+      legion_registry: "ok",
+      rows: [
+        { kind: "user", last_at: "2026-10-26T02:00:00Z", login: "bob", reasons: ["posted"] },
+        { kind: "user", last_at: null, login: "alice", reasons: ["assignee", "claimed"] },
         legionAgent("planner", "planner", "2026-10-26T00:00:00Z"),
         legionAgent("tester", "tester", "2026-10-26T03:00:00Z"),
         legionAgent("new-reviewer", "reviewer", "2026-10-26T05:00:00Z"),
@@ -106,12 +104,6 @@ test("the Collaborators tab splits Legion agents into role sections and keeps th
         otherAgent("newer", "2026-10-26T02:00:00Z"),
         otherAgent("older", "2026-10-26T01:00:00Z"),
         otherAgent("quiet", null),
-      ],
-      issue_key: "CORE-1",
-      legion_registry: "ok",
-      people: [
-        { kind: "user", last_at: "2026-10-26T02:00:00Z", login: "bob", reasons: ["posted"] },
-        { kind: "user", last_at: null, login: "alice", reasons: ["assignee", "claimed"] },
       ],
     },
     [live("tester")]
@@ -162,10 +154,8 @@ test("the Collaborators tab splits Legion agents into role sections and keeps th
 
 test("the Collaborators tab says when Legion's record could not be read, and when nobody worked the issue", async () => {
   const unavailable = renderTab({
-    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
-    issue_key: "CORE-1",
     legion_registry: "unavailable",
-    people: [],
+    rows: [otherAgent("writer", "2026-10-26T01:00:00Z")],
   });
   try {
     await screen.findByText("Legion's record of this issue's agents could not be read.");
@@ -175,7 +165,7 @@ test("the Collaborators tab says when Legion's record could not be read, and whe
     unavailable.restore();
   }
 
-  const empty = renderTab({ agents: [], issue_key: "CORE-1", legion_registry: "ok", people: [] });
+  const empty = renderTab({ legion_registry: "ok", rows: [] });
   try {
     await screen.findByText("No one has worked this issue yet.");
     expect(
@@ -193,12 +183,7 @@ test("a collaborator's row a refetch takes away from under the focus hands it to
     otherAgent("older", "2026-10-26T01:00:00Z"),
     otherAgent("quiet", null),
   ];
-  const collaborators: IssueCollaborators = {
-    agents,
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  };
+  const collaborators: CollaboratorList = { legion_registry: "ok", rows: agents };
   const scrolls = spyOn(Element.prototype, "scrollIntoView");
   const tab = renderTab(collaborators, [], { inMain: true });
   try {
@@ -208,7 +193,7 @@ test("a collaborator's row a refetch takes away from under the focus hands it to
 
     tab.read.mockResolvedValue({
       ...collaborators,
-      agents: agents.filter((agent) => agent.session_id !== "older"),
+      rows: agents.filter((agent) => agent.session_id !== "older"),
     });
     await act(async () => {
       await tab.client.refetchQueries();
@@ -229,18 +214,14 @@ test("a collaborator's row a refetch takes away from under the focus hands it to
 });
 
 test("collaboratorSections groups the server's list into the three sections the tab draws", () => {
-  const sections = collaboratorSections({
-    agents: [
-      legionAgent("new-planner", "planner", "2026-10-26T02:00:00Z"),
-      legionAgent("old-planner", "planner", "2026-10-26T00:00:00Z", "new-planner"),
-      legionAgent("tester", "tester", "2026-10-26T03:00:00Z"),
-      otherAgent("loud", "2026-10-26T04:00:00Z"),
-      otherAgent("quiet", null),
-    ],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [{ kind: "user", last_at: null, login: "alice", reasons: ["assignee"] }],
-  });
+  const sections = collaboratorSections([
+    { kind: "user", last_at: null, login: "alice", reasons: ["assignee"] },
+    legionAgent("new-planner", "planner", "2026-10-26T02:00:00Z"),
+    legionAgent("old-planner", "planner", "2026-10-26T00:00:00Z", "new-planner"),
+    legionAgent("tester", "tester", "2026-10-26T03:00:00Z"),
+    otherAgent("loud", "2026-10-26T04:00:00Z"),
+    otherAgent("quiet", null),
+  ]);
 
   expect(
     sections.legion.map(({ agents, role }) => [role, agents.map((agent) => agent.session_id)])
@@ -253,17 +234,15 @@ test("collaboratorSections groups the server's list into the three sections the 
 });
 
 test("collaboratorSections puts a plan role's agents in a Legion section after the six", async () => {
-  const collaborators: IssueCollaborators = {
-    agents: [
+  const collaborators: CollaboratorList = {
+    legion_registry: "ok",
+    rows: [
       legionAgent("checker", "checker", "2026-10-26T03:00:00Z"),
       legionAgent("merger", "merger", "2026-10-26T02:00:00Z"),
       legionAgent("archivist", "archivist", "2026-10-26T01:00:00Z"),
     ],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
   };
-  const sections = collaboratorSections(collaborators);
+  const sections = collaboratorSections(collaborators.rows);
   expect(
     sections.legion.map(({ agents, role }) => [role, agents.map((agent) => agent.session_id)])
   ).toEqual([
@@ -296,16 +275,11 @@ test("collaboratorSections keeps an agent whose role or timestamps it cannot rea
       started_at: "2026-10-26T00:00:00Z",
     },
   };
-  const sections = collaboratorSections({
-    agents: [
-      skewed,
-      legionAgent("early", "tester", "2026-10-26T01:00:00Z"),
-      { ...legionAgent("unreadable", "tester", "yesterday"), last_at: null },
-    ],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  });
+  const sections = collaboratorSections([
+    skewed,
+    legionAgent("early", "tester", "2026-10-26T01:00:00Z"),
+    { ...legionAgent("unreadable", "tester", "yesterday"), last_at: null },
+  ]);
 
   expect(sections.others.map((agent) => agent.session_id)).toEqual(["future-role"]);
   expect(
