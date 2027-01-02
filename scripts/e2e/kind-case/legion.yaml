@@ -27,6 +27,9 @@ github_apps:
   review:
     app_id: "1002"
     private_key_command: cat /etc/legion/review-app.pem
+leak_check:
+  repository: ${LEAK_CHECK_REPOSITORY}
+  manifest_sha256: ${LEAK_CHECK_SHA256}
 runtime:
   kubernetes:
     namespace: legion
