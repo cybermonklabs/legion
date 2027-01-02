@@ -1,7 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { keptLinesSignedOut } from "../conversation-tree/kept-lines";
-import { goingDraftsSignedIn, goingDraftsSignedOut } from "../going/going-drafts";
 import {
   answerDraftsSignedIn,
   answerDraftsSignedOut,
@@ -13,6 +12,7 @@ import {
   replyDraftsSignedOut,
 } from "../inbox/reply-drafts";
 import { createDraftStore } from "../writes/draft-store";
+import { goingDraftsSignedIn, goingDraftsSignedOut } from "../writes/going-drafts";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
   type ComposerAnchor,

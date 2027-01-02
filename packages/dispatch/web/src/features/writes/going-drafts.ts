@@ -1,5 +1,5 @@
-import { createDraftStore } from "../writes/draft-store";
-import { type Shape, shape } from "../writes/tab-storage";
+import { createDraftStore } from "./draft-store";
+import { type Shape, shape } from "./tab-storage";
 
 const store = createDraftStore("going");
 

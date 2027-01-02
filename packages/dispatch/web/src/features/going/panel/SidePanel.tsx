@@ -17,7 +17,7 @@ import { borderDefault, card, textMutedOnSurface } from "../../../theme/shell-cl
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { BarBox, BoxFoot } from "../../search/BarBox";
 import { usePanelScope, useWatchPageSelection } from "../../search/usePanelScope";
-import { keepPanelBox, keptPanelBox } from "../going-drafts";
+import { keepPanelBox, keptPanelBox } from "../../writes/going-drafts";
 import { HISTORY_PATH, HISTORY_TITLE } from "../history/history-route";
 import { askOpenRun, panelHandsBack } from "../open-ask";
 import { NewReply } from "../plan-card/NewReply";
