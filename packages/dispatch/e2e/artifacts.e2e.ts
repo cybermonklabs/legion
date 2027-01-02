@@ -1076,7 +1076,7 @@ test("by touch, a swipe shuts a More that the page has scrolled away, gives it t
 });
 
 // SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
-test("Upload pressed with Enter hands the focus to New document when a message queued in the press's frame takes Upload away @webkit @firefox", async ({
+test("Upload pressed with Enter hands the focus to New folder when a message queued in the press's frame takes Upload away @webkit @firefox", async ({
   page,
 }) => {
   await createProject({ key: "QUEUE", name: "Queued removal" });
@@ -1109,7 +1109,7 @@ test("Upload pressed with Enter hands the focus to New document when a message q
     await page.keyboard.press("Enter");
     await expect(upload).toHaveCount(0, { timeout: 1000 });
   }).toPass();
-  await expect(page.getByRole("button", { exact: true, name: "New document" })).toBeFocused();
+  await expect(page.getByRole("button", { exact: true, name: "New folder" })).toBeFocused();
 });
 
 test("the Artifacts badge counts the rows the tab lists, and a row's details are not truncated @phone", async ({
