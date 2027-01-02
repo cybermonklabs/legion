@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestANewLinkBesideAsManyAsABodyHolds(t *testing.T) {
@@ -218,12 +219,10 @@ func TestAnAnswerOfAnApproveOnlyTokenIsRefusedByItsGate(t *testing.T) {
 	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	const open, resolved, hidden, missing = "ca5e0000-0000-4000-8000-000000000001", "ca5e0000-0000-4000-8000-000000000002",
 		"ca5e0000-0000-4000-8000-000000000003", "ca5e0000-0000-4000-8000-000000000004"
-	apitest.SeedExec(t, rig.Database, "the asks", `insert into asks (id, issue_key, author, question, state, resolution)
-		select id::uuid, issue_key, $1::jsonb, 'Which way?', state, resolution::jsonb from (values
-			($2, $5, 'open', null),
-			($3, $5, 'resolved', '{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-12-28T00:00:00Z"}'),
-			($4, $6, 'open', null)) as ask(id, issue_key, state, resolution)`,
+	apitest.SeedExec(t, rig.Database, "the asks", `insert into asks (id, issue_key, author, question)
+		select id::uuid, issue_key, $1::jsonb, 'Which way?' from (values ($2, $5), ($3, $5), ($4, $6)) as ask(id, issue_key)`,
 		apitest.IdPrefixAuthor, open, resolved, hidden, apitest.WriteIssueTitled, apitest.WriteIssuePrivate)
+	facts.Settle(t, rig.Database.Pool, resolved, "resolved", nil, `{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-12-28T00:00:00Z"}`)
 	class := rig.Class(t, "approve-only")
 	for ask, want := range map[string]string{open: "APPROVE_ONLY_TOKEN", resolved: "APPROVE_ONLY_TOKEN", hidden: "ASK_NOT_FOUND", missing: "ASK_NOT_FOUND"} {
 		request := class.Request(t, http.MethodPut, "/api/v2/asks/"+ask+"/state", map[string]any{"state": "answered", "text": "West."})
