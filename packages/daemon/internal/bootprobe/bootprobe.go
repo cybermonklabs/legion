@@ -192,9 +192,7 @@ func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities,
 }
 
 type ImageReport struct {
-	ModelFallback  string
-	CapacityWaits  int
-	CapacityReason string
+	ModelFallback string
 }
 
 // Result is the sole success record and its optional preceding NATS user record.

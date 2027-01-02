@@ -773,7 +773,7 @@ type ProviderKey struct {
 
 const providerKeyFilePrefix = "file:"
 
-const providerKeysShape = "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}"
+const providerKeysShape = "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path; only runtime tmux reads provider_keys), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}"
 
 var PaneGitHubNames = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
 

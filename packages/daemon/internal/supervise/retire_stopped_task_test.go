@@ -3,7 +3,6 @@ package supervise
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
@@ -59,44 +57,6 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 		Phase: phase.Implementing, Generation: restored.Generation, Entry: 4})
 	if sent := h.wantPrompts(1)[0]; !strings.Contains(sent.Message, "carry the implementation on after the wait") {
 		t.Fatalf("prompt after the return = %+v, want the return's own task", sent)
-	}
-}
-
-func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
-	restored := fixture(StateReady)
-	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
-	h := newHarnessOf(t, restored)
-	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
-		t.Fatalf("seed the restored delivery: %v", err)
-	}
-	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
-	var held, ended []string
-	h.deps.DeliveryWaits = func(_ Claim, _ bool, source string) error {
-		held = append(held, source)
-		return wait.Errorf("the pod lacks the recorded review commits")
-	}
-	h.deps.DeliveryHoldEnds = func(_ Claim, source string) { ended = append(ended, source) }
-	h.start(restored)
-	h.conns.Register(testToken, h.conn)
-	h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
-	h.wantPrompts(0)
-	if len(held) == 0 {
-		t.Fatal("the ready claim's task was never asked whether it waits for its pod")
-	}
-
-	before := h.m.Claim().Pending.ID
-	h.m.mu.Lock()
-	err := h.m.takeBackPending(h.ctx, taskRead)
-	h.m.mu.Unlock()
-	if after := h.m.Claim().Pending.ID; err != nil || after != before {
-		t.Fatalf("the take-back = %v and left the task as %s, want it under its own id %s", err, after, before)
-	}
-	retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, restored.Generation, 3)
-	if err != nil || !retired {
-		t.Fatalf("the retirement of the held task = %t, %v; want it retired", retired, err)
-	}
-	if len(ended) != 1 || !slices.Contains(held, ended[0]) {
-		t.Fatalf("the retirement ended the holds %q, want one, of a source the task was held under (%q)", ended, held)
 	}
 }
 

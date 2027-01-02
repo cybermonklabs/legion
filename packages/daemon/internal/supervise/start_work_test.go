@@ -670,7 +670,7 @@ func TestNormalizeClaimClearsTheStartOfAClaimThatRecordsItsProcess(t *testing.T)
 	} {
 		c := queuedClaim()
 		c.State, c.Generation, c.Locator, c.Start = tc.state, 1, tc.locator, startOfPhase
-		if _, changed := NormalizeClaim(&c); c.Start != tc.want || changed != tc.changed {
+		if changed := NormalizeClaim(&c); c.Start != tc.want || changed != tc.changed {
 			t.Errorf("NormalizeClaim of %s left the start %+v and reported a change %v, want %+v and %v", tc.name, c.Start, changed, tc.want, tc.changed)
 		}
 	}

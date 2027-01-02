@@ -69,13 +69,6 @@ func TestANativeReviewProcessKeepsItsPlacedHead(t *testing.T) {
 			}
 
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			h.m.mu.Lock()
-			reviews, err := h.m.reviewsRecordedHead(h.ctx)
-			h.m.mu.Unlock()
-			if err != nil || reviews == tc.native {
-				t.Fatalf("the process reviews the recorded head = %t, error %v, want %t: a bound native review keeps the head it was placed at",
-					reviews, err, !tc.native)
-			}
 			if got := h.claim().ReviewLaunchHead; got != "assigned-task-head" {
 				t.Fatalf("the launch recorded head %q, want the placed assigned-task-head", got)
 			}

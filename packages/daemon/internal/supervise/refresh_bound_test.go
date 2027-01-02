@@ -1304,7 +1304,6 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 			retry time.Duration
 		}{
 			{"ErrSessionStore", runtime.ErrSessionStore, sessionStoreRetry},
-			{"ErrAwaitingPodRound", runtime.ErrAwaitingPodRound, podRoundRetry},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := newBoundRig(t, 1, boundRigOptions{})

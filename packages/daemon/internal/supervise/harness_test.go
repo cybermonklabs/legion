@@ -419,10 +419,6 @@ func (s *memStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	} else {
 		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = PhaseCompletion{}, 0, ""
 	}
-	c.PodReplacement = PodReplacementHold{}
-	if stored && held.PodReplacement.Matches(c.Locator) {
-		c.PodReplacement = held.PodReplacement
-	}
 	if len(c.WorkAdvance.IDs) > 0 {
 		next, operation, changed, err := c.WorkAdvance.Apply(c.WorkRevision, c.WorkRevisionOp, proposedRevision)
 		if err != nil {
@@ -508,37 +504,6 @@ func (s *memStore) moveIssue(issue string, left bool) {
 }
 
 func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
-
-func (s *memStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.failures["HoldPodReplacement"]; err != nil {
-		return false, err
-	}
-	c, found := s.claims[token]
-	if !found || !hold.Matches(c.Locator) ||
-		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
-		(c.PodReplacement != (PodReplacementHold{}) && c.PodReplacement != hold) {
-		return false, nil
-	}
-	c.PodReplacement = hold
-	s.claims[token] = c
-	return true, nil
-}
-
-func (s *memStore) ReleasePodReplacement(_ context.Context, token claim.Token, hold PodReplacementHold) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.failures["ReleasePodReplacement"]; err != nil {
-		return err
-	}
-	c := s.claims[token]
-	if c.PodReplacement == hold && hold.Matches(c.Locator) {
-		c.PodReplacement = PodReplacementHold{}
-		s.claims[token] = c
-	}
-	return nil
-}
 
 func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery) error {
 	s.mu.Lock()
@@ -1539,112 +1504,6 @@ func readyPhaseHarness(t *testing.T) *harness {
 	return h
 }
 
-type fakeEnroller struct {
-	mu          sync.Mutex
-	enrollments []PodEnrollment
-	revoked     []string
-	enrollErr   error
-	revokeErr   error
-	revokeFails int
-	calls       int
-	next        int
-	now         func() time.Time
-	carried     map[string][]CarriedEnrollment
-	carriedErr  error
-	asked       [][]string
-}
-
-func (f *fakeEnroller) Carried(_ context.Context, sessionIDs []string) ([]CarriedEnrollment, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.asked = append(f.asked, slices.Clone(sessionIDs))
-	if f.carriedErr != nil {
-		return nil, f.carriedErr
-	}
-	answer := []CarriedEnrollment{}
-	for _, id := range sessionIDs {
-		answer = append(answer, f.carried[id]...)
-	}
-	return answer, nil
-}
-
-func (f *fakeEnroller) carry(c CarriedEnrollment) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.carried == nil {
-		f.carried = map[string][]CarriedEnrollment{}
-	}
-	f.carried[c.SessionID] = append(f.carried[c.SessionID], c)
-}
-
-func (f *fakeEnroller) endCarry(sessionID string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.carried, sessionID)
-}
-
-func (f *fakeEnroller) askedCarried() [][]string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.asked)
-}
-
-func (f *fakeEnroller) Enroll(_ context.Context, e PodEnrollment) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.enrollErr != nil {
-		return "", f.enrollErr
-	}
-	expires, ok := tokenExpiry(e.PodToken)
-	switch {
-	case !ok:
-		return "", permanentErr{"broker answered 403 POD_IDENTITY_MISMATCH: the projected token does not identify this pod"}
-	case !expires.After(f.now()):
-		return "", expiredTokenErr{"broker answered 403 POD_TOKEN_EXPIRED: the projected token has expired (oidc: token expired at " + expires.UTC().Format(time.RFC3339) + ")"}
-	}
-	f.enrollments = append(f.enrollments, e)
-	f.next++
-	return fmt.Sprintf("enr-%d", f.next), nil
-}
-
-func (f *fakeEnroller) Revoke(_ context.Context, id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls++
-	if f.revokeFails > 0 {
-		f.revokeFails--
-		return errors.New("broker unreachable")
-	}
-	if f.revokeErr != nil {
-		return f.revokeErr
-	}
-	f.revoked = append(f.revoked, id)
-	return nil
-}
-
-func (f *fakeEnroller) enrolled() []PodEnrollment {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.enrollments)
-}
-
-func (f *fakeEnroller) revocations() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.revoked)
-}
-
-func (f *fakeEnroller) revokeCalls() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.calls
-}
-
-type permanentErr struct{ msg string }
-
-func (e permanentErr) Error() string   { return e.msg }
-func (e permanentErr) Permanent() bool { return true }
-
 func podToken(expires time.Time) string {
 	payload, err := json.Marshal(struct {
 		Exp int64 `json:"exp"`
@@ -1674,14 +1533,6 @@ func tokenExpiry(token string) (time.Time, bool) {
 }
 
 var testIdentity = &AgentSecretsIdentity{Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", PodToken: podToken(epoch.Add(time.Hour))}
-
-func (h *harness) withSecrets() *fakeEnroller {
-	h.t.Helper()
-	f := &fakeEnroller{now: h.clock.Now}
-	h.deps.Secrets = f
-	h.start(h.store.load(h.token))
-	return f
-}
 
 func (h *harness) helloWithIdentity() {
 	h.t.Helper()

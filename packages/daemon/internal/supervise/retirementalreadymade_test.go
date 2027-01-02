@@ -149,7 +149,6 @@ func TestAnOwedRetirementWithItsOwnCompletionDoesNotEraseTheCommittedOne(t *test
 func TestACommittedRetirementKeepsOwedActionsAndTheNextEvent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	broker := h.withSecrets()
 	h.reach(StateWorking)
 	pending := h.pending()
 	loc := h.locator()
@@ -161,16 +160,12 @@ func TestACommittedRetirementKeepsOwedActionsAndTheNextEvent(t *testing.T) {
 	h.m.owedWrite = &owedClaimWrite{
 		retire: pending.ID,
 		after: afterRecord{
-			stops:  []processStop{{loc: &loc}},
-			revoke: []Enrollment{{ID: "owed-enrollment"}},
+			stops: []processStop{{loc: &loc}},
 		},
 	}
 	h.m.mu.Unlock()
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantCalls("Stop", 1)
-	if got := broker.revocations(); !slices.Equal(got, []string{"owed-enrollment"}) {
-		t.Fatalf("revocations = %v, want the owed enrollment revoked", got)
-	}
 	h.wantState(StateIdle)
 }
 

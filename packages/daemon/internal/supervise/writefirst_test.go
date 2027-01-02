@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -13,30 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
-
-type stopCounter struct {
-	mu               sync.Mutex
-	started, stopped int
-}
-
-func (r *stopCounter) KeepPodSession(context.Context, PodSession) (func(), error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.started++
-	return func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.stopped++
-	}, nil
-}
-
-func (*stopCounter) ReleasePodSessions(context.Context, []string) error { return nil }
-
-func (r *stopCounter) counts() (started, stopped int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.started, r.stopped
-}
 
 type cleanStopCounter struct {
 	mu    sync.Mutex
@@ -64,24 +39,21 @@ func (s *refusingStore) failWith(err error) {
 type recordFirst struct {
 	*harness
 	s          *refusingStore
-	broker     *fakeEnroller
-	registrar  *stopCounter
 	cleanStops *cleanStopCounter
 	pause      *pauseFlag
 }
 
 func recordFirstHarness(t *testing.T, c Claim) *recordFirst {
 	t.Helper()
-	r := &recordFirst{registrar: &stopCounter{}, cleanStops: &cleanStopCounter{}, pause: &pauseFlag{}}
+	r := &recordFirst{cleanStops: &cleanStopCounter{}, pause: &pauseFlag{}}
 	r.harness, r.s = refusingHarness(t, c, func(h *harness) {
-		r.broker = &fakeEnroller{now: h.clock.Now}
-		h.deps.Secrets, h.deps.Registrar, h.deps.Paused = r.broker, r.registrar, r.pause.Paused
+		h.deps.Paused = r.pause.Paused
 		h.deps.SessionGone = r.cleanStops.gone
 	})
 	return r
 }
 
-func (r *recordFirst) reachEnrolled(state ClaimState) {
+func (r *recordFirst) reachLive(state ClaimState) {
 	h := r.harness
 	h.t.Helper()
 	h.rt.ScriptSpawn(inIssuePod(h.token, h.generation()+1))
@@ -106,24 +78,16 @@ func (r *recordFirst) reachEnrolled(state ClaimState) {
 			break
 		}
 	}
-	if c := h.claim(); c.Enrollment == nil {
-		h.t.Fatalf("control: the claim reached %s holding no enrollment", h.state())
-	}
-	if started, _ := r.registrar.counts(); started != 1 {
-		h.t.Fatalf("control: %d registrations of the pod's session were started, want 1", started)
-	}
 }
 
-type acted struct{ suspends, releases, revocations, registrationStops, cleanStops int }
+type acted struct{ suspends, releases, cleanStops int }
 
 func (r *recordFirst) wantMemoryIsTheRow() {
 	r.t.Helper()
 	fresh, quiet := r.rowMachine()
 	defer quiet()
 	want := fresh.Claim()
-	want.RegisteredPods = RegisteredPods{}
 	for what, got := range map[string]Claim{"Claim": r.claim(), "View": r.m.View().Claim} {
-		got.RegisteredPods = RegisteredPods{}
 		if !reflect.DeepEqual(got, want) {
 			r.t.Fatalf("%s answers\n%+v\nwant the claim of the row\n%+v", what, got, want)
 		}
@@ -131,15 +95,11 @@ func (r *recordFirst) wantMemoryIsTheRow() {
 }
 
 func (r *recordFirst) acted() acted {
-	_, stopped := r.registrar.counts()
-	return acted{suspends: len(r.rt.CallsOf("Stop")), releases: len(r.rt.CallsOf("Release")),
-		revocations: len(r.broker.revocations()), registrationStops: stopped, cleanStops: r.cleanStops.told()}
+	return acted{suspends: len(r.rt.CallsOf("Stop")), releases: len(r.rt.CallsOf("Release")), cleanStops: r.cleanStops.told()}
 }
 
 func (a acted) since(before acted) acted {
-	return acted{a.suspends - before.suspends, a.releases - before.releases,
-		a.revocations - before.revocations, a.registrationStops - before.registrationStops,
-		a.cleanStops - before.cleanStops}
+	return acted{a.suspends - before.suspends, a.releases - before.releases, a.cleanStops - before.cleanStops}
 }
 
 func (h *harness) staleTimer() error {
@@ -177,17 +137,17 @@ func daemonDecisions() []daemonDecision {
 		return c
 	}
 	died := acted{cleanStops: 1}
-	stoppedAfter := acted{suspends: 1, revocations: 1, registrationStops: 1}
-	stoppedAndToldAfter := acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
-	releasedAndToldAfter := acted{releases: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
+	stoppedAfter := acted{suspends: 1}
+	stoppedAndToldAfter := acted{suspends: 1, cleanStops: 1}
+	releasedAndToldAfter := acted{releases: 1, cleanStops: 1}
 	suspendedFirst, releasedFirst := acted{suspends: 1}, acted{releases: 1}
-	relaunchOwed := acted{suspends: 2, revocations: 1, registrationStops: 1}
+	relaunchOwed := acted{suspends: 2}
 	refuseSuspend := func(h *harness, err error) { h.rt.FailStop(err) }
 	refuseRelease := func(h *harness, err error) { h.rt.FailRelease(err) }
 	return []daemonDecision{
 		{
 			name: "an exhaustion: the death that spends the deaths", claim: withBudgets(Budgets{Deaths: 2}),
-			before: func(r *recordFirst) { r.reachEnrolled(StateWorking) },
+			before: func(r *recordFirst) { r.reachLive(StateWorking) },
 			record: writesState(StateExhausted),
 			decide: func(r *recordFirst) error {
 				return r.handle(RuntimeObservation{Observation: runtime.Observation{Locator: r.locator(), Kind: runtime.Gone, At: r.clock.Now()}})
@@ -197,7 +157,7 @@ func daemonDecisions() []daemonDecision {
 		{
 			name: "an exhaustion at the last prompt retirement", claim: withBudgets(Budgets{PromptFailures: 2, PromptRetires: 1}),
 			before: func(r *recordFirst) {
-				r.reachEnrolled(StateReady)
+				r.reachLive(StateReady)
 				r.must(RequestDeliver{Claim: r.token, Task: "implement the plan"})
 			},
 			record: writesState(StateExhausted),
@@ -210,14 +170,14 @@ func daemonDecisions() []daemonDecision {
 				c.Budgets.LaunchFailures = 2
 				return c
 			},
-			before: func(r *recordFirst) { r.reachEnrolled(StateShimConnected) },
+			before: func(r *recordFirst) { r.reachLive(StateShimConnected) },
 			record: writesState(StateExhausted),
 			decide: func(r *recordFirst) error { return r.fireNow(TimerRegistration) },
 			to:     StateExhausted, acts: stoppedAfter,
 		},
 		{
 			name: "a tree root's exit", claim: rootClaim,
-			before: func(r *recordFirst) { r.reachEnrolled(StateReady) },
+			before: func(r *recordFirst) { r.reachLive(StateReady) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
@@ -226,7 +186,7 @@ func daemonDecisions() []daemonDecision {
 		},
 		{
 			name: "a worker's exit", claim: queuedClaim,
-			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
+			before: func(r *recordFirst) { r.reachLive(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
@@ -236,7 +196,7 @@ func daemonDecisions() []daemonDecision {
 		{
 			name: "the suspension over a process found gone: a suspension over a process the read found gone", claim: queuedClaim,
 			before: func(r *recordFirst) {
-				r.reachEnrolled(StateWorking)
+				r.reachLive(StateWorking)
 				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 				if got := r.m.ReadProcess(r.ctx); got != ProcessGone {
 					r.t.Fatalf("control: the read of the claim's process answered %q, want %q", got, ProcessGone)
@@ -250,7 +210,7 @@ func daemonDecisions() []daemonDecision {
 		},
 		{
 			name: "the end of a live process: the daemon's end of an idle claim", claim: queuedClaim,
-			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
+			before: func(r *recordFirst) { r.reachLive(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestEnd{Claim: r.token})
@@ -260,7 +220,7 @@ func daemonDecisions() []daemonDecision {
 		{
 			name: "the end of a live process: a project pause's end of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) {
-				r.reachEnrolled(StateIdle)
+				r.reachLive(StateIdle)
 				r.pause.set(7)
 			},
 			record: writesState(StateQueued),
@@ -269,35 +229,35 @@ func daemonDecisions() []daemonDecision {
 		},
 		{
 			name: "a stop: the operator's stop of an idle claim", claim: queuedClaim,
-			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
+			before: func(r *recordFirst) { r.reachLive(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByOperator}) },
 			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a stop: the controller's stop of a tree root's idle architect", claim: rootClaim,
-			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
+			before: func(r *recordFirst) { r.reachLive(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByController}) },
 			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the workflow's close of the tree", claim: queuedClaim,
-			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
+			before: func(r *recordFirst) { r.reachLive(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestTreeClose{Claim: r.token}) },
 			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the workflow's close of an issue as done", claim: queuedClaim,
-			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
+			before: func(r *recordFirst) { r.reachLive(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestIssueClose{Claim: r.token}) },
 			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the operator's close of a tree no workflow issue backs", claim: rootClaim,
-			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
+			before: func(r *recordFirst) { r.reachLive(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestOperatorClose{Claim: r.token}) },
 			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
@@ -305,7 +265,7 @@ func daemonDecisions() []daemonDecision {
 		{
 			name: "a relaunch: a prompt retirement that is not the last", claim: withBudgets(Budgets{PromptFailures: 2}),
 			before: func(r *recordFirst) {
-				r.reachEnrolled(StateReady)
+				r.reachLive(StateReady)
 				r.must(RequestDeliver{Claim: r.token, Task: "implement the plan"})
 			},
 			record: writesState(StateLaunching),
@@ -316,7 +276,7 @@ func daemonDecisions() []daemonDecision {
 		},
 		{
 			name: "a relaunch: a registration deadline whose count does not spend the launch budget", claim: recordsSession,
-			before: func(r *recordFirst) { r.reachEnrolled(StateShimConnected) },
+			before: func(r *recordFirst) { r.reachLive(StateShimConnected) },
 			record: writesState(StateLaunching),
 			decide: func(r *recordFirst) error { return r.fireNow(TimerRegistration) },
 			to:     StateLaunching, first: suspendedFirst, acts: relaunchOwed, landed: stoppedAfter,
@@ -484,7 +444,6 @@ func TestARelaunchingDecisionActsOnlyOnceItsLaunchingWriteLands(t *testing.T) {
 func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	broker := h.withSecrets()
 	h.launch()
 	h.helloWithIdentity()
 	h.register()
@@ -494,9 +453,6 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 	h.reportActivity()
-	if h.claim().Enrollment == nil {
-		t.Fatal("control: the idle claim holds no enrollment")
-	}
 	process := h.locator()
 
 	refusal := &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
@@ -508,9 +464,6 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	}
 	if got, stored := h.state(), h.store.load(h.token).State; got != StateIdle || stored != StateIdle {
 		t.Fatalf("after the refused suspension memory reads %s and the row %s, want both idle", got, stored)
-	}
-	if revoked := broker.revocations(); len(revoked) != 0 {
-		t.Fatalf("the broker revoked %v, want the agent's capability standing", revoked)
 	}
 	if loc := h.claim().Locator; loc == nil || *loc != process {
 		t.Fatalf("the claim records the process %+v, want %+v as the row does", loc, process)
@@ -533,90 +486,12 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	}
 }
 
-func TestAStopWhoseWriteFailsLeavesTheClaimAsStored(t *testing.T) {
-	t.Parallel()
-	stopped := func(t *testing.T, fail error) (*harness, *fakeEnroller, Delivery, error) {
-		t.Helper()
-		h := updateHarness(t, podUpdateContract)
-		broker := h.withSecrets()
-		h.launch()
-		h.helloWithIdentity()
-		h.reach(StateIdle)
-		if h.claim().Enrollment == nil {
-			t.Fatal("control: the idle claim holds no enrollment")
-		}
-		h.openUpdate(testRound, testReasons)
-		ask := h.unsentAsk(testRound)
-		h.reportActivity()
-		h.store.fail("PutClaim", fail)
-		err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator})
-		return h, broker, ask, err
-	}
-	t.Run("owed", func(t *testing.T) {
-		owed := brokenConnection()
-		h, _, ask, err := stopped(t, owed)
-		if !errors.Is(err, owed) {
-			t.Fatalf("the stop answered %v, want the store's failure", err)
-		}
-		h.wantState(StateQueued)
-		if releases := h.rt.CallsOf("Release"); len(releases) != 1 {
-			t.Fatalf("the runtime released %+v, want the process released once", releases)
-		}
-		h.m.mu.Lock()
-		owing := h.m.owedWrite != nil
-		h.m.mu.Unlock()
-		if !owing {
-			t.Fatal("the stop's write is not owed")
-		}
-		if row := h.store.load(h.token); row.State != StateIdle {
-			t.Fatalf("control: the failed write left the row %s, want idle", row.State)
-		}
-
-		h.store.fail("PutClaim", nil)
-		if err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator}); err != nil {
-			t.Fatalf("the claim's next decision answered %v", err)
-		}
-		row := h.store.load(h.token)
-		if row.State != StateQueued || row.UpdateRound != testRound || row.Pending == nil || row.Pending.ID != ask.ID {
-			t.Fatalf("after the claim's next decision the row reads %s in round %q holding %+v, want queued in round %q holding its ask %s",
-				row.State, row.UpdateRound, row.Pending, testRound, ask.ID)
-		}
-		if releases := h.rt.CallsOf("Release"); len(releases) != 2 {
-			t.Fatalf("the runtime released %+v, want the first stop's release and the second's", releases)
-		}
-	})
-	t.Run("refused", func(t *testing.T) {
-		refused := checkRefusal()
-		h, broker, ask, err := stopped(t, refused)
-		if !errors.Is(err, refused) {
-			t.Fatalf("the stop answered %v, want the server's refusal", err)
-		}
-		for _, c := range []struct {
-			what  string
-			claim Claim
-		}{{"memory", h.claim()}, {"the row", h.store.load(h.token)}} {
-			if c.claim.State != StateIdle || c.claim.Pending == nil || c.claim.Pending.ID != ask.ID {
-				t.Fatalf("%s reads %s holding %+v, want idle holding the round's task %s", c.what, c.claim.State, c.claim.Pending, ask.ID)
-			}
-		}
-		if revoked := broker.revocations(); len(revoked) != 0 {
-			t.Fatalf("the broker revoked %v, want the agent's capability standing", revoked)
-		}
-		fresh, quiet := h.rowMachine()
-		defer quiet()
-		if got := fresh.Claim(); got.State != StateIdle || got.Pending == nil || got.Pending.ID != ask.ID {
-			t.Fatalf("a machine built from the store reads %s holding %+v, want idle with the task", got.State, got.Pending)
-		}
-		h.wantMemoryIsTheRow()
-	})
-}
-
 func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *testing.T) {
 	t.Parallel()
 	inTheWindow := func(t *testing.T) *recordFirst {
 		t.Helper()
 		r := recordFirstHarness(t, queuedClaim())
-		r.reachEnrolled(StateIdle)
+		r.reachLive(StateIdle)
 		r.s.refuseCalls("PutClaimAndDelivery")
 		if err := r.handle(RequestDeliver{Claim: r.token, ID: "row-7", Task: "read the plan", Row: 7}); !errors.Is(err, r.s.err) {
 			t.Fatalf("control: the refused queue answered %v, want the store's refusal", err)
@@ -634,14 +509,14 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 		{
 			name:   "a daemon suspension of the live process",
 			decide: func(r *recordFirst) error { return r.handle(RequestEnd{Claim: r.token}) },
-			to:     StateQueued, first: acted{suspends: 1}, acts: acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
+			to:     StateQueued, first: acted{suspends: 1}, acts: acted{suspends: 1, cleanStops: 1},
 		},
 		{
 			name: "a worker's exit",
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateQueued, acts: acted{releases: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
+			to: StateQueued, acts: acted{releases: 1, cleanStops: 1},
 		},
 		{
 			name: "a failure from a provider error that cannot clear",
@@ -649,7 +524,7 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 				return r.handle(RequestTurnOutcome{Claim: r.token, Generation: r.generation(), Sequence: 1, Refused: true,
 					HTTPStatus: 400, Unprompted: true, Message: "400 the provider refused the reminder's turn"})
 			},
-			to: StateFailed, acts: acted{suspends: 1, revocations: 1, registrationStops: 1}, reports: []ClaimState{StateFailed},
+			to: StateFailed, acts: acted{suspends: 1}, reports: []ClaimState{StateFailed},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -701,7 +576,7 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 			}
 		})
 	}
-	t.Run("the write after the window is refused, and nothing is ever revoked", func(t *testing.T) {
+	t.Run("the write after the window is refused", func(t *testing.T) {
 		r := inTheWindow(t)
 		before := r.acted()
 		if err := r.handle(RequestEnd{Claim: r.token}); !errors.Is(err, errWritesWait) {

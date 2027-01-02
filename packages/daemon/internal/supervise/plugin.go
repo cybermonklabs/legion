@@ -319,4 +319,4 @@ func (m *Machine) lockWithin(ctx context.Context) error {
 	}
 }
 
-const NoPluginSourceMessage = "supervise: the process speaks another plugin contract, and this daemon knows no plugin versions to relaunch it onto; set runtime.kubernetes.plugins"
+const NoPluginSourceMessage = "supervise: the process speaks another plugin contract, and this daemon knows no plugin versions to relaunch it onto; set runtime.actors.plugins"
