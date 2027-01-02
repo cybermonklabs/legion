@@ -1204,7 +1204,7 @@ function sayExcused(where: string, excused: readonly ExcusedVisit[]): void {
   console.log(said);
 }
 
-const rumForwardPath = "/api/v2/rum/forward";
+const rumForwardPath = "/api/internal/rum/forward";
 
 const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
 

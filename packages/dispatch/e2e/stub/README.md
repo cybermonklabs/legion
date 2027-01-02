@@ -24,10 +24,10 @@ a clock. A stubbed row skips only inside its own body: a `describe`-level skip w
 reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools/row-map.ts`).
 
 The replay answers a bounded set of URLs, `REPLAYED_ROUTES` (`e2e/stub/recording.ts`): every
-`/api/v1`, `/api/v2`, `/api/github` and `/auth/whoami` request. Within that set `capturable()`
-keeps every request but the writes that carry a secret, in the body or in the answer, because a
-recording is committed to a public repository. A row that sends such a write stays on the real
-stack. A request the replay takes and the recording does not answer is aborted, and the row fails
+`/api/v1`, `/api/v2`, `/api/internal`, `/api/github` and `/auth/whoami` request. Within that set
+`capturable()` keeps every request but the writes that carry a secret, in the body or in the
+answer, because a recording is committed to a public repository. A row that sends such a write
+stays on the real stack. A request the replay takes and the recording does not answer is aborted, and the row fails
 at teardown in every stub project, naming each such request in `requestKey`'s form
 (`e2e/stub/known-misses.ts`): the method, the path, the query with
 its names sorted and each repeated name in the order the page sent it, and, for a write, `body:`

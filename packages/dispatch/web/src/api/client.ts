@@ -1822,10 +1822,10 @@ export class DispatchApiClient {
 
   reportOpenedHit(
     searchId: string,
-    input: Body<"/api/v2/search-records/{id}/opened-hits", "post">,
+    input: Body<"/api/internal/search-records/{id}", "patch">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v2/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
+    return this.patch("/api/internal/search-records/{id}", { id: searchId }, input, bounds);
   }
 
   getGoingCapability() {
@@ -1864,7 +1864,7 @@ export class DispatchApiClient {
   }
 
   getIssueMap(key: string) {
-    return this.read("/api/v1/issues/{key}/map", { key });
+    return this.read("/api/internal/issues/{key}/map", { key });
   }
 
   getIssueSummary(key: string) {

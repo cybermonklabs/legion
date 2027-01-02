@@ -189,6 +189,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
 const TREE_PAIRS = {
   dispatch: [...SHARED_TREE_PAIRS, ...V1_ONLY_TREE_PAIRS].sort(),
   "dispatch-v2": [...SHARED_TREE_PAIRS, ...V2_ONLY_TREE_PAIRS].sort(),
+  "dispatch-internal": undefined,
 };
 
 const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
@@ -236,7 +237,12 @@ function contractOf(id: Contract["id"], prefix: string, document: OpenApiDocumen
 
 const v1 = contractOf("dispatch", "/api/v1/", readDocument("dispatch-openapi.json"));
 const v2 = contractOf("dispatch-v2", "/api/v2/", readDocument("dispatch-openapi-v2.json"));
-const contracts: readonly Contract[] = [v1, v2];
+const internal = contractOf(
+  "dispatch-internal",
+  "/api/internal/",
+  readDocument("dispatch-openapi-internal.json")
+);
+const contracts: readonly Contract[] = [v1, v2, internal];
 
 function contractFor(path: string): Contract | undefined {
   return contracts.find(({ prefix }) => path.startsWith(prefix));
@@ -688,9 +694,14 @@ function routesWhere(holds: (route: ContractRoute) => boolean): string[] {
 
 const onePath = (route: string) => route.replaceAll(/\{[^}]+\}/g, "one");
 
-const RUN_REPORT = "PUT /api/v2/issues/{key}/runs/{run}/reports";
+const RUN_REPORTS = [
+  "POST /api/internal/issues/{key}/runs/{run}/reports",
+  "PUT /api/v2/issues/{key}/runs/{run}/reports",
+];
 
-const RUM_FORWARD = "POST /api/v2/rum/forward";
+const RUM_FORWARD = "POST /api/internal/rum/forward";
+
+const UNDOCUMENTED_RUM_FORWARD = "POST /api/v2/rum/forward";
 
 function secretRoutes(): string[] {
   const named = routesWhere(
@@ -700,11 +711,11 @@ function secretRoutes(): string[] {
         SECRET_BODY_FIELDS.includes(field)
       )
   );
-  return [...named, RUN_REPORT].sort();
+  return [...named, ...RUN_REPORTS, RUM_FORWARD].sort();
 }
 
 function secretWrites(): { readonly method: string; readonly path: string }[] {
-  return [...secretRoutes(), RUM_FORWARD].map((route) => {
+  return [...secretRoutes(), UNDOCUMENTED_RUM_FORWARD].map((route) => {
     const [method = "", path = ""] = route.split(" ");
     return { method, path: onePath(path) };
   });
@@ -995,11 +1006,12 @@ describe("every committed recording answers what the generated contract declares
     expect(unread, "answers whose body the recording never read").toEqual([]);
   });
 
-  test("each recorded /api/v1 and /api/v2 read is held to its own version's document", () => {
+  test("each recorded read is held to the document of its own root", () => {
     const board = "/api/v2/projects/INFRA/issues";
     expect(contractFor(board)).toBe(v2);
     expect(routeOf(v2, board)).toBe("/api/v2/projects/{key}/issues");
     expect(contractFor("/api/v1/projects/INFRA/issues")).toBe(v1);
+    expect(contractFor("/api/internal/issues/INFRA-1/map")).toBe(internal);
     expect(contractFor("/api/v3/projects/INFRA/issues")).toBeUndefined();
     expect(contractFor("/auth/whoami")).toBeUndefined();
     const pointer = schemaPointer(v2.id, "/api/v2/projects/{key}/issues", "get", "200");
@@ -1033,16 +1045,16 @@ describe("every committed recording answers what the generated contract declares
     expect(() => checkContract(undeclared.har, boardRow)).toThrow("declares no such method");
   });
 
-  test("a recorded /api/v2 write is held to its contract as an /api/v1 one is", () => {
-    const cancelled = answered(
-      "PUT",
-      `${recordedOrigin}/api/v2/going-requests/one/cancellation`,
-      200,
-      {}
-    );
-    expect(() => checkContract({ log: { entries: [cancelled] } }, "planted.har")).toThrow(
-      "fails the schema"
-    );
+  test("a recorded write under /api/v2 or /api/internal is held to its contract as an /api/v1 one is", () => {
+    for (const [method, path, status] of [
+      ["PUT", "/api/v2/going-requests/one/cancellation", 200],
+      ["PATCH", "/api/internal/search-records/one", 201],
+    ] as const) {
+      const planted = answered(method, `${recordedOrigin}${path}`, status, {});
+      expect(() => checkContract({ log: { entries: [planted] } }, "planted.har"), path).toThrow(
+        "fails the schema"
+      );
+    }
     const removed = answered(
       "DELETE",
       `${recordedOrigin}/api/v2/me/push-subscriptions/one`,
@@ -1473,8 +1485,10 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
 
 describe("every committed recording answers the display tree of every stored text", () => {
   for (const { contract, pairs } of treeChecks.demandsByContract) {
+    const pinned = TREE_PAIRS[contract.id];
+    if (pinned === undefined) continue;
     test(`${contract.prefix} declares which stored texts carry a tree`, () => {
-      expect([...pairs].sort()).toEqual(TREE_PAIRS[contract.id]);
+      expect([...pairs].sort()).toEqual(pinned);
     });
   }
 
