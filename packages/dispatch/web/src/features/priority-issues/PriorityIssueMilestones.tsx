@@ -27,6 +27,7 @@ import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import {
   type DayWords,
+  forecastPiece,
   lineDay,
   type MilestoneLine,
   PRIORITY_ISSUE_WORDS,
@@ -161,11 +162,21 @@ function StateWords({ line }: { line: MilestoneLine }): ReactNode {
   );
 }
 
+function Forecast({ line }: { line: MilestoneLine }): ReactNode {
+  const piece = forecastPiece(line);
+  if (piece === undefined) return null;
+  return (
+    <span className="block" data-priority-issue-forecast="">
+      <Piece piece={piece} />
+    </span>
+  );
+}
+
 function Days({ days, line }: { days: DayWords; line: MilestoneLine }): ReactNode {
   return (
     <span className={`block text-xs ${textSecondaryOnCanvas}`}>
       <Piece piece={lineDay(line, days)} />
-      {line.forecast === undefined ? null : <span data-priority-issue-forecast="" />}
+      <Forecast line={line} />
     </span>
   );
 }

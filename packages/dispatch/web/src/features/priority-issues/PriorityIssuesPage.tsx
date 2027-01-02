@@ -4,7 +4,7 @@ import type {
   MilestoneRead,
 } from "@legion/contracts/dispatch-api-v2";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 
 import { isNotOfferedYet, issuePatchRequest } from "../../api/client";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../api/queries";
@@ -25,7 +25,13 @@ import { useKeymapScope } from "../../hooks/keymap";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useTableAddress } from "../../lib/page-address";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { useMinute, useReader, wallClock } from "../issue-page/timeline/milestone-entry";
+import {
+  type MilestoneForecast,
+  useMilestoneForecasts,
+  useMinute,
+  useReader,
+  wallClock,
+} from "../issue-page/timeline/milestone-entry";
 import { rankMove } from "../priorities/priorities-model";
 import { TableToolbar } from "../priorities/priority-table-controls";
 import { compareHeadings, facetCounts, headingOf } from "../priorities/priority-table-model";
@@ -42,6 +48,7 @@ import {
   namesTasks,
   PRIORITY_ISSUE_WORDS,
   READING,
+  sameForecasts,
 } from "./priority-issue-lines";
 import {
   PRIORITY_ISSUE_COLUMN_DEFS,
@@ -105,7 +112,8 @@ function milestonesOf(
   timeline: { data?: IssueTimeline; isError: boolean; isPending: boolean } | undefined,
   now: number,
   clock: ReturnType<typeof wallClock>,
-  reader: string | undefined
+  reader: string | undefined,
+  forecasts: ReadonlyMap<string, MilestoneForecast> | undefined
 ): IssueMilestones {
   if (milestones === undefined) return READING;
   if (milestones.isError) {
@@ -114,7 +122,29 @@ function milestonesOf(
   const read = milestones.data;
   if (read === undefined) return READING;
   if (timeline?.isPending === true) return READING;
-  return { kind: "read", lines: milestoneLines(read, timeline?.data, now, clock, reader) };
+  return {
+    kind: "read",
+    lines: milestoneLines(read, timeline?.data, now, clock, reader, forecasts),
+  };
+}
+
+type Forecasts = ReadonlyMap<string, MilestoneForecast>;
+
+/** Reads the forecast of one issue's milestones and gives it to the page, which counts by it. */
+function ForecastReader({
+  issue,
+  milestones,
+  now,
+  onForecast,
+}: {
+  issue: string;
+  milestones: readonly MilestoneRead[];
+  now: number;
+  onForecast: (issue: string, forecasts: Forecasts) => void;
+}): ReactNode {
+  const forecasts = useMilestoneForecasts(issue, milestones, now);
+  useEffect(() => onForecast(issue, forecasts), [forecasts, issue, onForecast]);
+  return null;
 }
 
 function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] }): ReactNode {
@@ -146,6 +176,14 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
     (key: string) => setSeen((was) => (was.includes(key) ? was : [...was, key])),
     []
   );
+  const [forecasts, setForecasts] = useState<ReadonlyMap<string, Forecasts>>(new Map());
+  const onForecast = useCallback(
+    (key: string, next: Forecasts) =>
+      setForecasts((was) =>
+        sameForecasts(was.get(key), next) ? was : new Map(was).set(key, next)
+      ),
+    []
+  );
   const milestoneReads = useQueries({ queries: seen.map((key) => issueMilestonesQuery(key)) });
   const timelineKeys = seen.filter((_key, at) => {
     const read = milestoneReads[at]?.data;
@@ -159,10 +197,17 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
     return new Map(
       seen.map((key, at) => [
         key,
-        milestonesOf(milestoneReads[at], timelines.get(key), now, clock, reader),
+        milestonesOf(
+          milestoneReads[at],
+          timelines.get(key),
+          now,
+          clock,
+          reader,
+          forecasts.get(key)
+        ),
       ])
     );
-  }, [clock, milestoneReads, now, reader, seen, timelineKeys, timelineReads]);
+  }, [clock, forecasts, milestoneReads, now, reader, seen, timelineKeys, timelineReads]);
   const ordered = useMemo(() => {
     if (placed === undefined || placed.from !== issues) return issues;
     const byKey = new Map(issues.map((issue) => [issue.key, issue]));
@@ -341,6 +386,18 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
           }}
         </DataTable>
       </PriorityIssueRowActionsContext.Provider>
+      {seen.map((key, at) => {
+        const read = milestoneReads[at]?.data;
+        return read === undefined ? null : (
+          <ForecastReader
+            issue={key}
+            key={key}
+            milestones={read}
+            now={now}
+            onForecast={onForecast}
+          />
+        );
+      })}
     </section>
   );
 }

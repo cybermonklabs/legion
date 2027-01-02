@@ -2,11 +2,14 @@ import { expect, test } from "bun:test";
 import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 
 import { wallClock } from "../issue-page/plan-filter/gantt-time";
+import { timelineRead } from "../issue-page/timeline/timeline-fixture";
 import {
   dayWords,
+  forecastPiece,
   lineDay,
   milestoneLines,
   namesTasks,
+  sameForecasts,
   stateFacets,
   statePieces,
   stateRisk,
@@ -329,4 +332,61 @@ test("a milestone names what it needs: issues outside it by key, open milestones
     "ann"
   );
   expect(afterDone[1]?.waitsMilestones).toEqual([]);
+});
+
+test("a forecast that says late counts the milestone as likely late, in red; one on time, sooner or missing does not", () => {
+  const due = "2027-01-10";
+  const lines = milestoneLines(
+    [
+      milestone("m1", { due_date: due }),
+      milestone("m2", { due_date: due }),
+      milestone("m3", { due_date: due }),
+      milestone("m4", { done_at: "2027-01-02T00:00:00Z", due_date: due }),
+    ],
+    undefined,
+    at("2027-01-05T00:00:00Z"),
+    TOKYO,
+    "ann",
+    new Map([
+      ["m1", { at: at("2027-01-12T00:00:00Z"), late: true }],
+      ["m2", { at: at("2027-01-08T00:00:00Z"), late: false, sooner: true }],
+      ["m3", { missing: "CORE-9 has unfinished tasks without a forecast" }],
+      ["m4", { at: at("2027-01-12T00:00:00Z"), late: true }],
+    ])
+  );
+  expect(lines.map((line) => line.likelyLate)).toEqual([true, false, false, false]);
+  expect(summaryOf(lines).likelyLate).toBe(1);
+  const pieces = lines.map((line) => forecastPiece(line));
+  expect(pieces[0]?.tone).toBe("late");
+  expect(pieces[0]?.text).toStartWith("At the speed so far: ");
+  expect(pieces[1]?.tone).toBeUndefined();
+  expect(pieces[1]?.text).toEndWith(" or sooner");
+  expect(lines[2]?.forecast).toEqual({ missing: "CORE-9 has unfinished tasks without a forecast" });
+  expect(pieces[2]).toBeUndefined();
+  expect(lines[3]?.forecast).toBeUndefined();
+  expect(pieces[3]).toBeUndefined();
+});
+
+test("two reads of the forecasts are the same only when every milestone's forecast is", () => {
+  const one = new Map([
+    ["m1", { at: 1, late: false }],
+    ["m2", { missing: "no tasks" }],
+  ]);
+  expect(sameForecasts(one, new Map(one))).toBe(true);
+  expect(sameForecasts(undefined, one)).toBe(false);
+  expect(sameForecasts(one, new Map([...one, ["m1", { at: 1, late: true }]]))).toBe(false);
+  expect(sameForecasts(one, new Map([...one, ["m2", { missing: "other" }]]))).toBe(false);
+  expect(sameForecasts(one, new Map([["m1", { at: 1, late: false }]]))).toBe(false);
+});
+
+test("a forecast reaches the line also when the issue's timeline is read", () => {
+  const lines = milestoneLines(
+    [milestone("m1", { due_date: "2027-01-10" })],
+    timelineRead([]),
+    at("2027-01-05T00:00:00Z"),
+    TOKYO,
+    "ann",
+    new Map([["m1", { at: at("2027-01-12T00:00:00Z"), late: true }]])
+  );
+  expect(lines[0]).toMatchObject({ forecast: { late: true }, likelyLate: true });
 });

@@ -7,9 +7,11 @@ import {
   forecasts,
   isChild,
   type MilestoneAsk,
+  type MilestoneForecast,
   type MilestoneItem,
   type MilestoneMember,
   type MilestoneSign,
+  milestoneForecastWords,
   milestoneItems,
   type Span,
   timelineTasks,
@@ -34,7 +36,10 @@ export interface MilestoneLine {
   readonly expected: number | undefined;
   /** Not done, and its due day is over; without a due day, its expected day has passed. */
   readonly late: boolean;
-  /** Not done and not late yet, but the day its owner expects lies after its due day. */
+  /**
+   * Not done and not late yet, but the day its owner expects lies after its due day, or its
+   * forecast says late.
+   */
   readonly likelyLate: boolean;
   readonly daysLate: number;
   readonly forYou: readonly MilestoneAsk[];
@@ -48,8 +53,8 @@ export interface MilestoneLine {
   readonly waitsMore: number;
   readonly members: readonly MilestoneMember[];
   readonly membersMore: number;
-  /** The place for the forecast "At the speed so far"; it comes in its own change. */
-  readonly forecast: undefined;
+  /** When its recorded work says it ends, "At the speed so far"; none for a done milestone. */
+  readonly forecast: MilestoneForecast | undefined;
 }
 
 export interface LinesSummary {
@@ -93,8 +98,12 @@ function lineOf(
   const overDue = !done && due !== undefined && now >= due;
   const expectedPassed = !done && due === undefined && expected !== undefined && now >= expected;
   const late = overDue || expectedPassed;
+  const forecast = done ? undefined : item.forecast;
+  const forecastLate = forecast !== undefined && "late" in forecast && forecast.late;
   const likelyLate =
-    !done && !late && due !== undefined && expected !== undefined && expected > due;
+    !done &&
+    !late &&
+    ((due !== undefined && expected !== undefined && expected > due) || forecastLate);
   const doneAt = state.kind === "done" ? state.at : undefined;
   const inside = new Set([
     ...(milestone.issues ?? []),
@@ -119,7 +128,7 @@ function lineOf(
     dueDate,
     expected,
     forYou: done ? [] : asksForReader(milestone, standing, reader),
-    forecast: undefined,
+    forecast,
     id: milestone.id,
     late,
     likelyLate,
@@ -150,11 +159,22 @@ export function milestoneLines(
   timeline: IssueTimeline | undefined,
   now: number,
   clock: WallClock,
-  reader: string | undefined
+  reader: string | undefined,
+  milestoneForecasts: ReadonlyMap<string, MilestoneForecast> = new Map()
 ): readonly MilestoneLine[] {
   const items = (() => {
     if (timeline === undefined) {
-      return milestoneItems(milestones, [], [], new Map<string, Span>(), now, clock, null);
+      return milestoneItems(
+        milestones,
+        [],
+        [],
+        new Map<string, Span>(),
+        now,
+        clock,
+        null,
+        false,
+        milestoneForecasts
+      );
     }
     const ratio = timeline.estimate_ratio ?? null;
     const all = timelineTasks(timeline);
@@ -169,7 +189,8 @@ export function milestoneLines(
       now,
       clock,
       ratio,
-      counted.leftOut
+      counted.leftOut,
+      milestoneForecasts
     );
   })();
   const open = new Set(
@@ -420,6 +441,41 @@ export function lineDay(line: MilestoneLine, days: DayWords): StatePiece {
   return line.late
     ? { text: PRIORITY_ISSUE_WORDS.late_expected(expected, line.daysLate), tone: "late" }
     : { text: PRIORITY_ISSUE_WORDS.expected(expected) };
+}
+
+/** Whether two reads of one issue's forecasts say the same, so the page keeps the one it has. */
+export function sameForecasts(
+  one: ReadonlyMap<string, MilestoneForecast> | undefined,
+  other: ReadonlyMap<string, MilestoneForecast>
+): boolean {
+  if (one === undefined || one.size !== other.size) return false;
+  for (const [id, forecast] of other) {
+    const was = one.get(id);
+    if (was === undefined) return false;
+    if ("missing" in forecast || "missing" in was) {
+      if (!("missing" in forecast && "missing" in was && forecast.missing === was.missing))
+        return false;
+    } else if (
+      forecast.at !== was.at ||
+      forecast.late !== was.late ||
+      forecast.sooner !== was.sooner
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The forecast words of a line, red when the forecast says late. None for a done line, nor for a
+ * milestone that has no forecast: the table shows no reason, the issue page does.
+ */
+export function forecastPiece(line: MilestoneLine): StatePiece | undefined {
+  const forecast = line.forecast;
+  if (forecast === undefined || "missing" in forecast) return undefined;
+  const text = milestoneForecastWords(forecast);
+  if (text === undefined) return undefined;
+  return forecast.late ? { text, tone: "late" } : { text };
 }
 
 /** The moment that sorts an issue by its next milestone: its due day, else its expected day. */
