@@ -1,0 +1,11 @@
+Fault: Faults 8 and 9: a plan that cancels every task counts as a pass and removes the approved pending check from the close rule
+Expect: the close answered 200 .*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae3..8eba6500a4c8 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -251,3 +251,3 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	}
+-	if len(pending.keys) > 0 {
++	if len(pending.keys) > 0 && !(workflow.Plan.TaskForm() && len(workflow.Plan.Tasks) == 0) {
+ 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys, checks: pending.deliveries,
