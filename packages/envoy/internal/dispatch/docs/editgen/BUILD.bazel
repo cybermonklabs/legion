@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "editgen",
+    srcs = ["editgen.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/docs/editgen",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
+)
+
+go_test(
+    name = "editgen_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["editgen_test.go"],
+    deps = [
+        ":editgen",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
+)

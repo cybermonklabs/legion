@@ -149,6 +149,10 @@ func writtenField(op model.EditOp) string {
 const editReadBackBound = 2000
 
 func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdoc.BlockOffset) string {
+	return boundedReadBack(b.readBackEntries(written, markdown, offsets))
+}
+
+func (b editBatch) readBackEntries(written *pmdoc.Node, markdown string, offsets []pmdoc.BlockOffset) []readBackEntry {
 	was, now, previous := b.changedStretch(written)
 	before, after := documentBlockNodes(was), documentBlockNodes(now)
 	held := make(map[string]*pmdoc.Node, len(before))
@@ -201,7 +205,7 @@ func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdo
 		case changed:
 			text := strings.TrimRight(markdown[spans[block.id].From:spans[block.id].To], "\n")
 			if strings.TrimSpace(text) != "" {
-				entries = append(entries, readBackEntry{text: text})
+				entries = append(entries, readBackEntry{text: text, of: block.id})
 				break
 			}
 			if kept || nested {
@@ -214,7 +218,7 @@ func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdo
 		entries = append(entries, within[block.id]...)
 		previous = block.id
 	}
-	return boundedReadBack(entries)
+	return entries
 }
 
 func (b editBatch) changedStretch(written *pmdoc.Node) (before, after []*pmdoc.Node, previous string) {
@@ -303,13 +307,15 @@ type documentBlock struct {
 }
 
 func (b documentBlock) named(did string) readBackEntry {
-	return readBackEntry{text: b.id + " " + b.node.Type + ": " + did, named: true}
+	return readBackEntry{text: b.id + " " + b.node.Type + ": " + did}
 }
 
 type readBackEntry struct {
-	text  string
-	named bool
+	text string
+	of   string
 }
+
+func (e readBackEntry) named() bool { return e.of == "" }
 
 func documentBlockNodes(blocks []*pmdoc.Node) []documentBlock {
 	named := make([]documentBlock, 0, len(blocks))
@@ -422,7 +428,7 @@ func boundedReadBack(entries []readBackEntry) string {
 		count := utf8.RuneCountInString(entry.text)
 		size += len(entry.text)
 		length += count
-		if !entry.named {
+		if !entry.named() {
 			blocks++
 			characters += count
 		}
@@ -450,7 +456,7 @@ func boundedReadBack(entries []readBackEntry) string {
 		if used+separator+count <= budget {
 			kept = append(kept, entry.text)
 			used += separator + count
-			if entry.named {
+			if entry.named() {
 				lines--
 			} else {
 				blocks--
@@ -458,7 +464,7 @@ func boundedReadBack(entries []readBackEntry) string {
 			}
 			continue
 		}
-		if room := budget - used - separator; room > 0 && !entry.named {
+		if room := budget - used - separator; room > 0 && !entry.named() {
 			kept = append(kept, text.HeadRunes(entry.text, room))
 			characters -= room
 		}

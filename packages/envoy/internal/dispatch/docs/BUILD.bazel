@@ -67,6 +67,7 @@ go_library(
         "deleted_socket.go",
         "document_reads.go",
         "dropped_asks.go",
+        "edit_answer_testhooks.go",
         "edit_batches.go",
         "edit_notices.go",
         "edit_preconditions.go",

@@ -126,6 +126,7 @@ go_library(
         "multiblock.go",
         "nesting.go",
         "node.go",
+        "node_json_testhooks.go",
         "nohooks.go",
         "other_list_marker.go",
         "own_place.go",

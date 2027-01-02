@@ -102,10 +102,16 @@ func (p *prevalidatedBatch) serves(start *pmdoc.Node) bool {
 }
 
 func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (*prevalidatedBatch, error) {
+	return prevalidateBatch(start, ops, precondition, func(current *batchTree, op model.EditOp) (tableAnchorSnapshot, bool, error) {
+		return s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
+	}, working)
+}
+
+func prevalidateBatch(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, tableAnchor func(*batchTree, model.EditOp) (tableAnchorSnapshot, bool, error), working stillWorking) (*prevalidatedBatch, error) {
 	run := &prevalidatedBatch{schema: pmdoc.ServedSchema(), coverage: watchedGuardCoverage(precondition)}
 	var err error
 	run.batch, err = applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
-		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
+		snapshot, table, err := tableAnchor(current, op)
 		if err != nil {
 			return err
 		}
@@ -216,10 +222,7 @@ func checkTableSnapshots(readings ...[]tableAnchorSnapshot) operationValidator {
 	}
 }
 
-func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp, removal model.RemovalRule, working stillWorking) (editBatch, error) {
-	validate := func(tree *batchTree, op model.EditOp) error {
-		return s.validateTableEditAnchors(ctx, artifactID, tree, op)
-	}
+func applyUnguardedBatch(tree *batchTree, ops []model.EditOp, removal model.RemovalRule, validate operationValidator, working stillWorking) (editBatch, error) {
 	if removal == model.RemovalNeedsNoToken {
 		return applyBatch(tree, ops, validate, working)
 	}
