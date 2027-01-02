@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"runtime/pprof"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -373,7 +375,19 @@ func TestAnActThatIsHeldBetweenItsLookAndItsWriteWritesNothingOnceTheListenerHas
 			}
 			claimed := rig.claimAtListener(t, sidesRole)
 			rig.afterGuards(t, row.looks, func() { rig.readsTheMove(t) })
+			looks := time.AfterFunc(80*time.Second, func() {
+				rig.deps.sides.mu.Lock()
+				var since []time.Time
+				for call := range rig.deps.sides.kept {
+					since = append(since, *call)
+				}
+				rig.deps.sides.mu.Unlock()
+				fmt.Fprintf(os.Stderr, "SWEEP-STANDS now %s waiting since %v armed %v\n", rig.harness.sessionClock.Now(), since, rig.harness.sessionClock.Armed())
+				_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 1)
+				fmt.Fprintln(os.Stderr, "SWEEP-END")
+			})
 			row.act(t, rig, token, sender)
+			looks.Stop()
 			if after := rig.claimAtListener(t, sidesRole); after.Revision != claimed.Revision {
 				t.Errorf("%s that was held during the move wrote the claim %+v", row.name, after)
 			}
