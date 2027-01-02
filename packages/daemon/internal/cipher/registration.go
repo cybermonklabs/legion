@@ -35,7 +35,8 @@ type PodSessionRenewal struct {
 	Binding    bool
 	Taken      func()
 	Verified   func(time.Time)
-	// Refused hears that the broker refused a write for good, so no later one follows.
+	// Refused hears each final refusal of a write. A refusal that the broker itself answers is asked again at the
+	// slowest pace of a retry, since a person can repair it while the process lives.
 	Refused func(error)
 	Latest  func() int64
 	Token   func(ctx context.Context) (string, error)
@@ -139,6 +140,12 @@ func (k *podSessionKeeper) write() error {
 		if errors.As(err, &superseded) && k.r.Latest != nil {
 			superseded.Latest = k.r.Latest()
 			superseded.Foreign = superseded.Answered > superseded.Latest
+		}
+		var answer *APIError
+		if reason == "" && errors.As(err, &answer) {
+			wait, waiting = registrationRetryMax, "retry"
+			log.Error("agent-secrets: the broker refused the pod's session registration; asking again", "retry_in", wait.String(), "error", err)
+			break
 		}
 		log.Error("agent-secrets: the pod's session registration cannot be written for this pod; not writing it again", "error", err)
 		if reason != "" {
