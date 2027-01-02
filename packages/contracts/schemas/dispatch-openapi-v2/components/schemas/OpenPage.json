@@ -11,6 +11,9 @@
     "counts": {
       "$ref": "#/components/schemas/OpenCounts"
     },
+    "digest": {
+      "type": "string"
+    },
     "not_started": {
       "items": {
         "$ref": "#/components/schemas/OpenStatusCount"
@@ -40,7 +43,8 @@
     "below",
     "counts",
     "not_started",
-    "notes"
+    "notes",
+    "digest"
   ],
   "type": "object"
 }

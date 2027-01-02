@@ -1,12 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { api } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import { listFieldLabel } from "../../components/list-field-look";
 import { MultiSelect } from "../../components/MultiSelect";
 import { ProjectSelect } from "../../components/ProjectSelect";
 import type { ActivityScope, SetActivityScope } from "./activity-address";
+import { scopeIssuesQuery } from "./scope-issues";
 
 export const EVERY_ISSUE = "Every issue of the project";
 
@@ -20,9 +20,8 @@ export function ActivityScopePicker({
   const [open, setOpen] = useState(false);
   const projects = useQuery(projectsQuery());
   const issues = useQuery({
+    ...scopeIssuesQuery(scope.project, scope.window),
     enabled: open && scope.project !== "",
-    queryFn: () => api.listIssues({ open: true, project: scope.project }),
-    queryKey: ["activity", "scope-issues", scope.project],
   });
   const titles = new Map((issues.data ?? []).map((issue) => [issue.key, issue.title]));
   const chosen = scope.root !== "" && !titles.has(scope.root) ? [scope.root] : [];

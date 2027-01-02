@@ -4,15 +4,19 @@
 //
 // The groups, in order: late (its due date passed), waits for a person (an open ask whose turn is
 // a person's), blocked by other work (a blocker that is not done, also outside the scope), moving
-// now (the agent session that holds its claim wrote a record within activity.MovingWithin of the
-// cut, or, unless it is close to done, a record on it or on a pull request credited to it did),
-// close to done (every child issue done, or in testing or review), standing still (in progress or
-// claimed), and not started (every other open issue). The cut is the earlier of the window's end
-// and the request's clock. Every figure comes from Dispatch's own PostgreSQL.
+// now (an agent session that holds its claim or one of its roles wrote a record within
+// activity.MovingWithin of the cut, or, unless it is close to done, a record on it or on a pull
+// request credited to it did), close to done (every child issue done, or in testing or review),
+// standing still (in progress or claimed), and not started (every other open issue). The cut is the
+// earlier of the window's end and the request's clock. Every figure comes from Dispatch's own
+// PostgreSQL.
 package activityopen
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -54,6 +58,17 @@ func Read(ctx context.Context, read activity.Read) (activity.Page[activity.Issue
 	found = found.within(rechecked)
 	board := build(found, read.Scope.Selector.Root, cut, facts)
 	total, unknown := facts.total(len(board.rows))
+	open := &activity.OpenPage{
+		AsOf:       cut,
+		Root:       board.root,
+		Below:      board.below,
+		Counts:     board.counts,
+		NotStarted: board.notStarted,
+		Notes:      facts.notes(),
+	}
+	if open.Digest, err = digest(board.rows, total, unknown, open); err != nil {
+		return activity.Page[activity.IssueRow]{}, err
+	}
 	return activity.Page[activity.IssueRow]{
 		Items:        page(board.rows, read.Request.Limit, read.Request.Offset),
 		Total:        total,
@@ -62,15 +77,22 @@ func Read(ctx context.Context, read activity.Read) (activity.Page[activity.Issue
 		Offset:       read.Request.Offset,
 		Window:       read.Request.Window,
 		Telemetry:    activity.Telemetry{State: activity.TelemetryConfigured},
-		Open: &activity.OpenPage{
-			AsOf:       cut,
-			Root:       board.root,
-			Below:      board.below,
-			Counts:     board.counts,
-			NotStarted: board.notStarted,
-			Notes:      facts.notes(),
-		},
+		Open:         open,
 	}, nil
+}
+
+func digest(rows []activity.IssueRow, total *int, unknown *activity.Unknown, open *activity.OpenPage) (string, error) {
+	whole, err := json.Marshal(struct {
+		Rows    []activity.IssueRow
+		Total   *int
+		Unknown *activity.Unknown
+		Open    *activity.OpenPage
+	}{rows, total, unknown, open})
+	if err != nil {
+		return "", fmt.Errorf("digest the open-issues page: %w", err)
+	}
+	sum := sha256.Sum256(whole)
+	return hex.EncodeToString(sum[:16]), nil
 }
 
 type reads struct {
@@ -80,7 +102,6 @@ type reads struct {
 	projects map[string]string
 	asks     map[string][]askRow
 	finished map[string]time.Time
-	agents   int
 }
 
 func readAll(ctx context.Context, read activity.Read, cut time.Time, facts *pageFacts) (reads, error) {
@@ -101,9 +122,6 @@ func readAll(ctx context.Context, read activity.Read, cut time.Time, facts *page
 	if found.finished, err = readFinished(ctx, read, cut); err != nil {
 		return reads{}, err
 	}
-	if found.agents, err = readAgentsAtWork(ctx, read, cut); err != nil {
-		return reads{}, err
-	}
 	return found, nil
 }
 
@@ -112,7 +130,13 @@ func (found reads) within(scope activity.Scope) reads {
 	for _, key := range scope.Issues {
 		named[key] = true
 	}
-	found.issues = slices.DeleteFunc(slices.Clone(found.issues), func(row issueRow) bool { return !named[row.key] })
+	kept := make([]issueRow, 0, len(found.issues))
+	for _, row := range found.issues {
+		if named[row.key] {
+			kept = append(kept, row.readBy(scope.Viewer))
+		}
+	}
+	found.issues = kept
 	readable := make(map[string][]activity.OpenBlocker, len(found.blockers))
 	for issue, blockers := range found.blockers {
 		kept := slices.DeleteFunc(slices.Clone(blockers), func(blocker activity.OpenBlocker) bool {
@@ -176,6 +200,7 @@ func build(found reads, root string, cut time.Time, facts *pageFacts) board {
 		facts.mayMiss(activity.ReasonNotRecorded, count(unrecorded, "issue", "issues")+" with no Dispatch record")
 	}
 	statuses := map[string]int{}
+	atWork := map[string]bool{}
 	var rows []placed
 	for _, row := range found.issues {
 		if !row.recorded {
@@ -195,6 +220,12 @@ func build(found reads, root string, cut time.Time, facts *pageFacts) board {
 		held := place.place()
 		rows = append(rows, held)
 		built.counts.Open++
+		if row.agentNow(cut) && row.holderID != nil {
+			atWork[*row.holderID] = true
+		}
+		for _, session := range row.workers {
+			atWork[session] = true
+		}
 		if row.due != nil {
 			built.counts.Dated++
 		}
@@ -218,7 +249,7 @@ func build(found reads, root string, cut time.Time, facts *pageFacts) board {
 		}
 	}
 	built.counts.Earlier = built.below.Done - built.counts.Finished
-	built.counts.AgentsAtWork = found.agents
+	built.counts.AgentsAtWork = len(atWork)
 	for _, status := range model.IssueStatuses {
 		if statuses[status] > 0 {
 			built.notStarted = append(built.notStarted, activity.OpenStatusCount{Status: status, Count: statuses[status]})
@@ -276,8 +307,9 @@ func (p placer) place() placed {
 	allKids := p.kids.total > 0 && p.kids.done == p.kids.total
 	closeClass, isClose := p.closeClass(allKids)
 	agentAt := p.row.holderAt
-	agentNow := agentAt != nil && p.cut.Sub(*agentAt) < activity.MovingWithin
-	moving := agentNow || !isClose && dated && p.cut.Sub(move.At) < activity.MovingWithin
+	agentNow := p.row.agentNow(p.cut)
+	working := agentNow || len(p.row.roles) > 0
+	moving := working || !isClose && dated && p.cut.Sub(move.At) < activity.MovingWithin
 	switch {
 	case dueKnown && !p.cut.Before(due):
 		open.Group, open.Tone = activity.GroupLate, activity.ToneBad
@@ -307,10 +339,16 @@ func (p placer) place() placed {
 		}
 		open.Group, open.Tone = activity.GroupMoving, activity.ToneWork
 		open.Words = what + " " + duration(p.cut.Sub(at)) + " ago"
+		if len(p.row.roles) > 0 {
+			open.Words = strings.Join(p.row.roles[:min(2, len(p.row.roles))], ", ")
+			if p.row.workedAt.After(at) {
+				at = p.row.workedAt
+			}
+		}
 		switch {
 		case pull != "":
 			open.Words += " · " + pull
-		case !agentNow:
+		case !working:
 			open.Words += " · no agent"
 		}
 		held.value = -at.UnixNano()

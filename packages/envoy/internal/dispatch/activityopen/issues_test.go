@@ -83,6 +83,12 @@ func (w issueWorld) released(key, status, kind, id string, at time.Time) {
 	w.event(key, "issue.released", kind, id, w.body(key, status, map[string]any{"claim": nil}), at)
 }
 
+func (w issueWorld) holdsRole(key, role, session string, at time.Time) {
+	w.t.Helper()
+	w.exec("the role "+role+" of "+session+" on "+key, `insert into issue_role_session_holders (issue_key, role, session, project_key, recorded_at)
+		select $1, $2, $3, i.project_key, $4 from issues i where i.key = $1`, key, role, session, at)
+}
+
 func (w issueWorld) blocks(issue, target string, at time.Time) {
 	w.t.Helper()
 	w.exec("the link "+issue+" blocked_by "+target,
@@ -277,6 +283,30 @@ func TestAnAskWhoseTurnIsTheAgentsWaitsForNoPerson(t *testing.T) {
 	w.answered(personTurn, "00000000-0000-4000-8000-000000000012", w.now.Add(-4*anHour))
 	page = w.board([]string{agentTurn, personTurn})
 	requireRow(t, page, personTurn, activity.GroupNotStarted, "todo")
+}
+
+// TestAnAskHandedToAPersonAfterTheCutIsTheAgentsTurnAtTheCut reads an ask at the turn it had at
+// the cut: a person's question in a conversation, asked of nobody, is the agent's turn until it is
+// handed to a person, so a hand-on after the cut leaves the issue out of the person group, and a
+// read after the hand-on is the control.
+func TestAnAskHandedToAPersonAfterTheCutIsTheAgentsTurnAtTheCut(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	key := w.open("STK-1", "todo", old, nil)
+	const id = "00000000-0000-4000-8000-000000000031"
+	opened := w.now.Add(-5 * anHour)
+	w.exec("the ask handed on after the cut", `insert into asks (id, issue_key, author, question, state, created_at, asked_of, turn)
+		values ($1::uuid, $2, '{"kind":"user","id":"writer@example.test"}'::jsonb, 'Which way?', 'open', $3, 'lee@example.test', null)`,
+		id, key, opened)
+	w.askEvent(key, "ask.opened", id, map[string]any{"id": id, "issue_key": key, "state": "open", "asked_of": nil,
+		"question": "Which way?", "under": "dispatch://comment/00000000-0000-4000-8000-000000000032"}, opened)
+	handed := w.now.Add(time.Hour)
+	w.askEvent(key, "ask.asked_of", id, map[string]any{"id": id, "issue_key": key, "state": "open",
+		"asked_of": "lee@example.test", "question": "Which way?"}, handed)
+	requireRow(t, w.board([]string{key}), key, activity.GroupNotStarted, "todo")
+	w.now = handed.Add(time.Minute)
+	requireRow(t, w.board([]string{key}), key, activity.GroupPerson, "1 question for lee · 6 h")
 }
 
 // TestABlockerCountsWhileItIsNotDoneAndTheViewerReadsItsProject holds the blocked group to
@@ -502,6 +532,112 @@ func TestTheRecheckedScopeDecidesTheRows(t *testing.T) {
 	if row := requireRow(t, page, blocked, activity.GroupNotStarted, "todo · quiet 5 d"); len(row.Blockers) != 0 {
 		t.Errorf("the blockers are %v, want none the viewer cannot read", row.Blockers)
 	}
+}
+
+// TestTheRecheckedViewerDecidesTheAgentsRecords holds the agent half to the access rechecked after
+// the reads: a record of the claim holder or of a role holder in a project the viewer lost neither
+// moves the issue, names a role nor counts an agent at work. The read with the access as it was is
+// the control.
+func TestTheRecheckedViewerDecidesTheAgentsRecords(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	other := w.seeded.project("OTH")
+	w.viewer.Sees = []string{w.project, other}
+	w.issue(other, "OTH-1", "in_progress")
+	w.event("OTH-1", "issue.created", "user", "seed@example.test", w.body("OTH-1", "in_progress", nil), old)
+	claimed := w.open("STK-1", "in_progress", old, nil)
+	w.claimed(claimed, "in_progress", "session", "agent-one", old)
+	roled := w.open("STK-2", "in_progress", old, nil)
+	w.holdsRole(roled, "architect", "arch-one", old)
+	w.event("OTH-1", "comment.created", "session", "agent-one", `{"id":"c-1"}`, w.now.Add(-20*time.Minute))
+	w.event("OTH-1", "comment.created", "session", "arch-one", `{"id":"c-2"}`, w.now.Add(-30*time.Minute))
+	keys := []string{claimed, roled}
+	page := w.board(keys)
+	requireRow(t, page, claimed, activity.GroupMoving, "agent active 20 min ago")
+	requireRow(t, page, roled, activity.GroupMoving, "architect")
+	if page.Open.Counts.AgentsAtWork != 2 {
+		t.Errorf("the control counts %d agents at work, want 2", page.Open.Counts.AgentsAtWork)
+	}
+
+	read := w.read(keys)
+	read.Request.Limit = 200
+	rechecked := read.Scope
+	rechecked.Viewer.Sees = []string{w.project}
+	read.Recheck = func(context.Context) (activity.Scope, error) { return rechecked, nil }
+	page, err := Read(context.Background(), read)
+	if err != nil {
+		t.Fatalf("read the page with the rechecked access: %v", err)
+	}
+	requireRow(t, page, claimed, activity.GroupStill, "agent stopped · 5 d")
+	requireRow(t, page, roled, activity.GroupStill, "still 5 d · no one on it")
+	if page.Open.Counts.AgentsAtWork != 0 {
+		t.Errorf("the page counts %d agents at work from a project the viewer lost, want 0", page.Open.Counts.AgentsAtWork)
+	}
+}
+
+// TestAParentTheViewerCannotReadIsNoParent holds the parent key to the viewer's access: a parent
+// in a project the viewer does not read is no parent of the row, and a viewer who reads that
+// project is the control.
+func TestAParentTheViewerCannotReadIsNoParent(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	hidden := w.seeded.project("HID")
+	w.issue(hidden, "HID-1", "in_progress")
+	w.event("HID-1", "issue.created", "user", "seed@example.test", w.body("HID-1", "in_progress", nil), old)
+	parent := map[string]any{"parent": "HID-1"}
+	open := w.open("STK-1", "todo", old, parent)
+	finished := w.open("STK-2", "in_progress", old, parent)
+	w.closedWith(finished, w.now.Add(-time.Hour), parent)
+	keys := []string{open, finished}
+	parents := func() []string {
+		page := w.board(keys)
+		if got := keysOf(page); !slices.Equal(got, []string{open, finished}) {
+			t.Fatalf("the rows are %v, want the open and the finished issue", got)
+		}
+		named := []string{}
+		for _, row := range page.Items {
+			if row.Parent != nil {
+				named = append(named, row.Key+" under "+*row.Parent)
+			}
+		}
+		return named
+	}
+	if got := parents(); len(got) != 0 {
+		t.Errorf("the rows name parents the viewer cannot read: %v", got)
+	}
+	w.viewer.Sees = []string{w.project, hidden}
+	if got, want := parents(), []string{open + " under HID-1", finished + " under HID-1"}; !slices.Equal(got, want) {
+		t.Errorf("for a viewer who reads the parent's project the rows name %v, want %v", got, want)
+	}
+}
+
+// TestTheRolesAtWorkNameAMovingIssue names the roles of the sessions that hold a role on the issue
+// and wrote a record within three hours, newest first and two at most, and counts each session once
+// as an agent at work. A role holder silent for four hours moves nothing.
+func TestTheRolesAtWorkNameAMovingIssue(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	busy := w.open("STK-1", "needs_review", old, nil)
+	w.claimed(busy, "needs_review", "session", "impl-one", old)
+	w.holdsRole(busy, "architect", "arch-one", old)
+	w.holdsRole(busy, "implementer", "impl-one", old)
+	w.holdsRole(busy, "reviewer", "rev-one", old)
+	w.event(busy, "comment.created", "session", "arch-one", `{"id":"c-1"}`, w.now.Add(-2*anHour))
+	w.event(busy, "comment.created", "session", "impl-one", `{"id":"c-2"}`, w.now.Add(-10*time.Minute))
+	w.event(busy, "comment.created", "session", "rev-one", `{"id":"c-3"}`, w.now.Add(-time.Hour))
+	quiet := w.open("STK-2", "in_progress", old, nil)
+	w.holdsRole(quiet, "architect", "arch-two", old)
+	w.event(quiet, "comment.created", "session", "arch-two", `{"id":"c-4"}`, w.now.Add(-4*anHour))
+	page := w.board([]string{busy, quiet})
+	requireRow(t, page, busy, activity.GroupMoving, "implementer, reviewer")
+	requireRow(t, page, quiet, activity.GroupStill, "still 4 h · no one on it")
+	if page.Open.Counts.AgentsAtWork != 3 {
+		t.Errorf("the page counts %d agents at work, want the three sessions of the busy issue", page.Open.Counts.AgentsAtWork)
+	}
+	requirePlainWords(t, page)
 }
 
 // TestAQuestionThatReachesNoPersonSaysHowManyAndHowOld gives an ask with no recipient, on an issue

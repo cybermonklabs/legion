@@ -3,6 +3,9 @@ package activityopen
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const issueStepTypes = `('issue.created', 'issue.claimed', 'issue.released', 'comment.created',
@@ -41,11 +45,14 @@ const agentWords = "agent active"
 
 var issuesStatement = `
 with asked as (select distinct key from unnest($1::text[]) as asked(key))
-select asked.key, present.created_at, i.key, i.title, i.status, i.parent_key, i.due_date::text, i.claimed_by->>'kind', step.created_at, step.type, change.created_at,
-	holder.at
+select asked.key, present.created_at, i.key, i.title, i.status, i.parent_key, parent.project_key, i.due_date::text,
+	i.claimed_by->>'kind', i.claimed_by->>'id', step.created_at, step.type, change.created_at,
+	coalesce(holder.projects, '{}'), coalesce(holder.ats, '{}'),
+	coalesce(workers.sessions, '{}'), coalesce(workers.roles, '{}'), coalesce(workers.projects, '{}'), coalesce(workers.ats, '{}')
 from asked
 left join public.issues present on present.key = asked.key
 left join issues i on i.key = asked.key
+left join issues parent on parent.key = i.parent_key
 left join lateral (
 	select e.created_at, e.type from events e
 	where e.issue_key = i.key and e.type in ` + issueStepTypes + `
@@ -57,11 +64,26 @@ left join lateral (
 	order by e.created_at desc, e.id desc limit 1
 ) change on true
 left join lateral (
-	select max(e.created_at) as at from events e
-	join issues seen on seen.key = e.issue_key
-	where i.claimed_by->>'kind' = 'session' and e.actor->>'kind' = 'session'
-		and e.actor->>'id' = i.claimed_by->>'id' and ` + access.ProjectClause("seen.project_key", "$2") + `
+	select array_agg(seen.project_key) as projects, array_agg(seen.at) as ats from (
+		select s.project_key, max(e.created_at) as at from events e
+		join issues s on s.key = e.issue_key
+		where i.claimed_by->>'kind' = 'session' and e.actor->>'kind' = 'session'
+			and e.actor->>'id' = i.claimed_by->>'id' and ` + access.ProjectClause("s.project_key", "$2") + `
+		group by s.project_key
+	) seen
 ) holder on true
+left join lateral (
+	select array_agg(w.session) as sessions, array_agg(w.role) as roles, array_agg(w.project_key) as projects,
+		array_agg(w.at) as ats
+	from (
+		select h.session, h.role, s.project_key, max(e.created_at) as at
+		from issue_role_session_holders h
+		join events e on e.actor->>'kind' = 'session' and e.actor->>'id' = h.session and e.created_at > $3
+		join issues s on s.key = e.issue_key
+		where h.issue_key = i.key and h.recorded_at <= $4 and ` + access.ProjectClause("s.project_key", "$2") + `
+		group by h.session, h.role, s.project_key
+	) w
+) workers on true
 order by asked.key`
 
 var blockersStatement = `
@@ -83,18 +105,36 @@ where a.state = 'open'
 order by a.issue_key, a.created_at, a.id`
 
 type issueRow struct {
-	key        string
-	presentAt  *time.Time
-	recorded   bool
-	title      string
-	status     string
-	parent     *string
-	due        *string
-	holderKind *string
-	stepAt     *time.Time
-	stepType   *string
-	statusAt   *time.Time
-	holderAt   *time.Time
+	key           string
+	presentAt     *time.Time
+	recorded      bool
+	title         string
+	status        string
+	parent        *string
+	parentProject *string
+	due           *string
+	holderKind    *string
+	holderID      *string
+	stepAt        *time.Time
+	stepType      *string
+	statusAt      *time.Time
+	holderSeen    []seenIn
+	workersSeen   []workerSeen
+	holderAt      *time.Time
+	workers       []string
+	roles         []string
+	workedAt      time.Time
+}
+
+type seenIn struct {
+	project string
+	at      time.Time
+}
+
+type workerSeen struct {
+	seenIn
+	session string
+	role    string
 }
 
 type askRow struct {
@@ -121,15 +161,19 @@ func utc(at *time.Time) *time.Time {
 }
 
 func readIssueRows(ctx context.Context, read activity.Read, cut time.Time) ([]issueRow, error) {
-	rows, err := queryAtCut(ctx, read, cut, issuesStatement, read.Scope.Issues, access.VisibilityArgument(read.Scope.Viewer))
+	rows, err := queryAtCut(ctx, read, cut, issuesStatement, read.Scope.Issues, access.VisibilityArgument(read.Scope.Viewer),
+		cut.Add(-activity.MovingWithin), cut)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of the open-issues page: %w", err)
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (issueRow, error) {
 		var read issueRow
 		var key, title, status *string
-		if err := row.Scan(&read.key, &read.presentAt, &key, &title, &status, &read.parent,
-			&read.due, &read.holderKind, &read.stepAt, &read.stepType, &read.statusAt, &read.holderAt); err != nil {
+		var holderProjects, sessions, roles, workerProjects []string
+		var holderAts, workerAts []time.Time
+		if err := row.Scan(&read.key, &read.presentAt, &key, &title, &status, &read.parent, &read.parentProject,
+			&read.due, &read.holderKind, &read.holderID, &read.stepAt, &read.stepType, &read.statusAt,
+			&holderProjects, &holderAts, &sessions, &roles, &workerProjects, &workerAts); err != nil {
 			return issueRow{}, err
 		}
 		read.recorded = key != nil
@@ -139,14 +183,58 @@ func readIssueRows(ctx context.Context, read activity.Read, cut time.Time) ([]is
 		if status != nil {
 			read.status = *status
 		}
-		read.presentAt, read.stepAt = utc(read.presentAt), utc(read.stepAt)
-		read.statusAt, read.holderAt = utc(read.statusAt), utc(read.holderAt)
+		read.presentAt, read.stepAt, read.statusAt = utc(read.presentAt), utc(read.stepAt), utc(read.statusAt)
+		for index, project := range holderProjects {
+			read.holderSeen = append(read.holderSeen, seenIn{project: project, at: holderAts[index].UTC()})
+		}
+		for index, session := range sessions {
+			read.workersSeen = append(read.workersSeen, workerSeen{
+				seenIn: seenIn{project: workerProjects[index], at: workerAts[index].UTC()}, session: session, role: roles[index]})
+		}
 		return read, nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of the open-issues page: %w", err)
 	}
 	return found, nil
+}
+
+func (r issueRow) readBy(viewer model.Viewer) issueRow {
+	if r.parentProject == nil || !viewer.Reads(*r.parentProject) {
+		r.parent = nil
+	}
+	r.holderAt, r.workers, r.roles, r.workedAt = nil, nil, nil, time.Time{}
+	for _, seen := range r.holderSeen {
+		if viewer.Reads(seen.project) && (r.holderAt == nil || seen.at.After(*r.holderAt)) {
+			r.holderAt = new(seen.at)
+		}
+	}
+	latest := map[string]time.Time{}
+	for _, seen := range r.workersSeen {
+		if !viewer.Reads(seen.project) {
+			continue
+		}
+		if !slices.Contains(r.workers, seen.session) {
+			r.workers = append(r.workers, seen.session)
+		}
+		if at, held := latest[seen.role]; !held || seen.at.After(at) {
+			latest[seen.role] = seen.at
+		}
+		if seen.at.After(r.workedAt) {
+			r.workedAt = seen.at
+		}
+	}
+	r.roles = slices.SortedFunc(maps.Keys(latest), func(a, b string) int {
+		if byTime := latest[b].Compare(latest[a]); byTime != 0 {
+			return byTime
+		}
+		return strings.Compare(a, b)
+	})
+	return r
+}
+
+func (r issueRow) agentNow(cut time.Time) bool {
+	return r.holderAt != nil && cut.Sub(*r.holderAt) < activity.MovingWithin
 }
 
 func readBlockers(ctx context.Context, read activity.Read, cut time.Time) (map[string][]activity.OpenBlocker, map[string]string, error) {

@@ -448,23 +448,28 @@ func TestOnlyTheNewestRunOfACheckNameHoldsThePullRequest(t *testing.T) {
 	requireHold(t, seed.one(answer, held).Hold, holdCheck)
 }
 
-// TestACancelledCheckIsNoFailedCheck holds the check hold to failures: the newest run of a check
-// name that was cancelled does not hold the pull request, and a failed one is the control.
-func TestACancelledCheckIsNoFailedCheck(t *testing.T) {
-	seed := openSeeded(t)
-	key := seed.scope("PUL-30")
-	held := seed.issue("PUL", "PUL-31", "in_progress")
-	seed.pull(pullSeed{Number: 62, Issue: key})
-	seed.pull(pullSeed{Number: 63, Issue: held})
-	at := before(5)
-	seed.check(checkSeed{ID: 6011, Name: "build", Conclusion: "cancelled", StartedAt: &at, CompletedAt: &at, SuiteID: 7013})
-	seed.check(checkSeed{ID: 6012, Repo: otherRepo, Name: "build", Conclusion: "failure", StartedAt: &at, CompletedAt: &at, SuiteID: 7014})
-	seed.exec("credit the second pull request to the other repository", `
-		update pull_request_heads set repo = $1 where number = 63`, otherRepo)
+// TestOnlyAFailureIsAFailedCheck holds the check hold to the outcome failure: the newest run of a
+// check name that was cancelled, timed out, failed to start, waits for an action or went stale
+// does not hold the pull request, and a failed one is the control.
+func TestOnlyAFailureIsAFailedCheck(t *testing.T) {
+	for _, conclusion := range []string{"cancelled", "timed_out", "startup_failure", "action_required", "stale"} {
+		t.Run(conclusion, func(t *testing.T) {
+			seed := openSeeded(t)
+			key := seed.scope("PUL-30")
+			held := seed.issue("PUL", "PUL-31", "in_progress")
+			seed.pull(pullSeed{Number: 62, Issue: key})
+			seed.pull(pullSeed{Number: 63, Issue: held})
+			at := before(5)
+			seed.check(checkSeed{ID: 6011, Name: "build", Conclusion: conclusion, StartedAt: &at, CompletedAt: &at, SuiteID: 7013})
+			seed.check(checkSeed{ID: 6012, Repo: otherRepo, Name: "build", Conclusion: "failure", StartedAt: &at, CompletedAt: &at, SuiteID: 7014})
+			seed.exec("credit the second pull request to the other repository", `
+				update pull_request_heads set repo = $1 where number = 63`, otherRepo)
 
-	answer, _ := seed.holds(key, held)
-	requireHold(t, seed.one(answer, key).Hold, holdReview)
-	requireHold(t, seed.one(answer, held).Hold, holdCheck)
+			answer, _ := seed.holds(key, held)
+			requireHold(t, seed.one(answer, key).Hold, holdReview)
+			requireHold(t, seed.one(answer, held).Hold, holdCheck)
+		})
+	}
 }
 
 // TestAFailingCheckHoldsFromWhenItFailed: a failing check holds from its completion, the moment it

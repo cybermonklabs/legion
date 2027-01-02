@@ -27,7 +27,8 @@ function row(
       ...open,
     },
     parent: "ACT-10",
-    state: "open",
+    state:
+      open.group === "finished" ? "done" : open.group === "not_started" ? "todo" : "in_progress",
     title,
   };
 }
@@ -63,7 +64,7 @@ export const OPEN_ROWS: readonly IssueRow[] = [
   row("ACT-15", "Fix the flaky export test", {
     group: "moving",
     tone: "work",
-    words: "comment 12 min ago · check failed on #412 · 3 h",
+    words: "comment 12 min ago · check failed on #41207 · 3 h",
   }),
   row("ACT-16", "Write the migration guide", {
     group: "close",
@@ -78,7 +79,7 @@ export const OPEN_ROWS: readonly IssueRow[] = [
   row("ACT-18", "Trim the nightly job", {
     group: "still",
     tone: "bad",
-    words: "check failed on #398 +1 · 10 h",
+    words: "check failed on #39811 +1 · 10 h",
   }),
   row("ACT-19", "Plan the second export", { group: "not_started", tone: "plain", words: "todo" }),
   row("ACT-22", "Drop the old table", {
@@ -116,6 +117,7 @@ export const OPEN_PAGE: OpenPage = {
     { count: 1, status: "todo" },
     { count: 1, status: "backlog" },
   ],
+  digest: "open-page",
   notes: [],
   root: { key: "ACT-10", title: "Export the account data" },
 };
@@ -158,6 +160,7 @@ export const QUIET_PAGE: OpenPage = {
     still: 0,
   },
   not_started: [{ count: 1, status: "backlog" }],
+  digest: "many-page",
   notes: ["pull requests not read from GitHub", "1 issue with no Dispatch record"],
   root: null,
 };

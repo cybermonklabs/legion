@@ -87,3 +87,30 @@ test("clearing the narrowed scope keeps the project and the window", async () =>
   expect(address.get("to")).toBe("2027-01-02T05:00:00.000Z");
   view.unmount();
 });
+
+test("the issue tree picker offers the open issues and those finished in the window", async () => {
+  const asked: URLSearchParams[] = [];
+  answerRequests(
+    http.get("/api/v1/projects", () =>
+      Response.json([{ key: "ACT", name: "Accounts", status: "active" }])
+    ),
+    http.get("/api/v1/issues", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      asked.push(query);
+      return Response.json(
+        query.get("open") === "true"
+          ? [{ key: "ACT-10", project: "ACT", status: "in_progress", title: "Move the list" }]
+          : [{ key: "ACT-11", project: "ACT", status: "done", title: "Ship the list" }]
+      );
+    })
+  );
+  mountShell(ADDRESS);
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: /^Choose an issue tree/ }));
+  expect(await screen.findByRole("option", { name: "ACT-11 · Ship the list" })).toBeTruthy();
+  expect(screen.getByRole("option", { name: "ACT-10 · Move the list" })).toBeTruthy();
+  const closed = asked.find((query) => query.has("closed_since"));
+  expect(closed?.get("closed_since")).toBe("2027-01-01T05:00:00.000Z");
+  expect(closed?.getAll("status")).toEqual(["done"]);
+});

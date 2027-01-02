@@ -4,6 +4,7 @@ import { DISPATCH_EVENT_TYPES } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 import { openAnswer } from "../features/activity-open/open-fixture";
 import { openPageQuery } from "../features/activity-open/open-read";
+import { scopeIssuesQuery } from "../features/activity-shell/scope-issues";
 import {
   questionsQuery,
   referenceNodeQuery,
@@ -310,17 +311,17 @@ test.each([
   ],
   ["a lost connection", lostConnectionReads],
 ] as const)(
-  "%s drops Activity pages that can hold blockers from another project",
+  "%s drops Activity pages and the tree picker's issues, which can hold another project's work",
   (_name, targets) => {
     const client = new QueryClient();
-    const { queryKey } = openPageQuery({
-      project: "SIDE",
-      root: "SIDE-1",
-      window: { from: "2026-12-19T00:00:00Z", to: "2026-12-20T00:00:00Z" },
-    });
+    const window = { from: "2026-12-19T00:00:00Z", to: "2026-12-20T00:00:00Z" };
+    const { queryKey } = openPageQuery({ project: "SIDE", root: "SIDE-1", window });
+    const picker = scopeIssuesQuery("SIDE", window).queryKey;
     client.setQueryData(queryKey, openAnswer());
+    client.setQueryData(picker, []);
     refreshQueries(client, targets);
     expect(client.getQueryData(queryKey)).toBeUndefined();
+    expect(client.getQueryData(picker)).toBeUndefined();
     client.clear();
   }
 );

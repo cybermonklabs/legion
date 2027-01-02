@@ -116,7 +116,7 @@ test("the six groups stand in their order, each header with its count and its or
       .map((row) => row.textContent)
   ).toEqual([
     "ACT-17Rebuild the search indexagent stopped · 40 h",
-    "ACT-18Trim the nightly jobcheck failed on #398 +1 · 10 h",
+    "ACT-18Trim the nightly jobcheck failed on #39811 +1 · 10 h",
   ]);
 });
 
@@ -243,7 +243,7 @@ test("the page reads every page of the open issues, by issue with state=open, 20
     ...BACKLOG_ROW,
     key: `ACT-${1000 + index}`,
     parent: null,
-    state: "open",
+    state: "backlog" as const,
     title: `Issue ${index}`,
   }));
   const asked = answerOpen((url) => {
@@ -358,6 +358,34 @@ test("later pages read at the cut from the first answer without changing the sta
     SCOPE.window.from,
   ]);
   expect(asked.map((url) => url.searchParams.get("to"))).toEqual([SCOPE.window.to, cut, cut]);
+});
+
+test.each([
+  ["another answer", { digest: "changed" }],
+  ["another cut", { as_of: "2027-01-01T23:11:00Z" }],
+])("a later page from %s fails the read", async (_name, change) => {
+  const rows = listedRows(450);
+  answerOpen((url) => {
+    const offset = Number(url.searchParams.get("offset"));
+    const page = offset === 400 ? { ...MANY_PAGE, ...change } : MANY_PAGE;
+    return openAnswer(rows.slice(offset, offset + OPEN_LIMIT), page, {
+      offset,
+      total: rows.length,
+    });
+  });
+  await expect(readOpenPage(SCOPE)).rejects.toThrow("The list changed while it loaded.");
+});
+
+test("a window that starts after the read asks for the 7 days before it reads", async () => {
+  const asked = answerOpen(() => openAnswer());
+  const before = Date.now();
+  const later = new Date(before + ACTIVITY_WINDOW_MS).toISOString();
+  await readOpenPage({ ...SCOPE, window: { from: later, to: later } });
+  const to = Date.parse(asked[0]?.searchParams.get("to") ?? "");
+  const from = Date.parse(asked[0]?.searchParams.get("from") ?? "");
+  expect(to).toBeGreaterThanOrEqual(before);
+  expect(to).toBeLessThan(Date.parse(later));
+  expect(to - from).toBe(ACTIVITY_WINDOW_MS);
 });
 
 test("an answer without the open issues fails the read", async () => {

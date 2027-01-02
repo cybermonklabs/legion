@@ -50,7 +50,9 @@ const (
 // issues of the scope but its root, and those of them that are done. NotStarted counts the open
 // issues of GroupNotStarted by status, in the lifecycle's order. Notes are facts about the whole
 // page that the records lack. When the rows may be incomplete, Page.Total is null beside
-// Page.TotalUnknown, whose detail says why.
+// Page.TotalUnknown, whose detail says why. Digest is the same text for two pages of one request
+// only when every row and every figure of the whole answer is the same, so a reader that reads the
+// pages one by one can tell that they come from one answer.
 type OpenPage struct {
 	AsOf       time.Time         `json:"as_of"`
 	Root       *OpenRoot         `json:"root"`
@@ -58,6 +60,7 @@ type OpenPage struct {
 	Counts     OpenCounts        `json:"counts"`
 	NotStarted []OpenStatusCount `json:"not_started" nullable:"false"`
 	Notes      []string          `json:"notes" nullable:"false"`
+	Digest     string            `json:"digest"`
 }
 
 // OpenRoot is the root issue of a scope: its key and its title.

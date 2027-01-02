@@ -22,7 +22,11 @@ export async function readOpenPage(
   scope: ActivityScope,
   signal?: AbortSignal
 ): Promise<OpenAnswer> {
-  const window: ActivityWindow = scope.window ?? recentWindow(Date.now());
+  const readAt = Date.now();
+  const window: ActivityWindow =
+    scope.window !== null && Date.parse(scope.window.from) <= readAt
+      ? scope.window
+      : recentWindow(readAt);
   const inContext = sameRead();
   const read = (offset: number, to: string) => {
     signal?.throwIfAborted();
@@ -66,7 +70,13 @@ export async function readOpenPage(
   }
   const items = new Map(first.items.map((item) => [item.key, item]));
   for (const page of later) {
-    if (page.total !== first.total) throw new Error(OPEN_CHANGED);
+    if (
+      page.total !== first.total ||
+      page.open?.as_of !== open.as_of ||
+      page.open?.digest !== open.digest
+    ) {
+      throw new Error(OPEN_CHANGED);
+    }
     for (const item of page.items) if (!items.has(item.key)) items.set(item.key, item);
   }
   signal?.throwIfAborted();
