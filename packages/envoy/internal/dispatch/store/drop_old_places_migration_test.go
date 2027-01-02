@@ -113,8 +113,8 @@ func TestAReportGivesUpOnlyTheTextThatItsHandoffHolds(t *testing.T) {
 			('00000000-0000-4000-8000-0000000000c2', 'MOVE-1', 'implement', 2, 'The text.', '{"kind":"user","id":"alice"}');
 		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, state, after_receipt, handoff_id, historical_body) values
 			('MOVE-1', '00000000-0000-4000-8000-000000000002', 1, 'same', 'pass', '', '{}', 'historical', null, '00000000-0000-4000-8000-0000000000c1', 'The text.'),
-			('MOVE-1', '00000000-0000-4000-8000-000000000002', 1, 'other', 'pass', '', '{}', 'historical', '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c2', 'Another text.'),
-			('MOVE-1', '00000000-0000-4000-8000-000000000002', 1, 'alone', 'pass', '', '{}', 'historical', '00000000-0000-4000-8000-0000000000a2', null, 'The text.');`)
+			('MOVE-1', '00000000-0000-4000-8000-000000000001', 1, 'other', 'pass', '', '{}', 'historical', '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c2', 'Another text.'),
+			('MOVE-1', '00000000-0000-4000-8000-000000000001', 2, 'alone', 'pass', '', '{}', 'historical', '00000000-0000-4000-8000-0000000000a2', null, 'The text.');`)
 	const stored = `select string_agg(r.summary || ': ' || coalesce(r.historical_body, 'empty'), ', ' order by r.summary) from workflow_run_reports r where r.state = 'historical'`
 	const read = `select string_agg(r.summary || ': ' || coalesce(h.body, r.historical_body, ''), ', ' order by r.summary)
 		from workflow_run_reports r left join handoffs h on h.id = r.handoff_id where r.state = 'historical'`
