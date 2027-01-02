@@ -67,6 +67,18 @@ func TestARepeatOfASendIsADuplicate(t *testing.T) {
 	}
 }
 
+func TestAMessageTheStreamHoldsAlreadyIsADuplicateAlsoForARole(t *testing.T) {
+	t.Parallel()
+	stand := envoytest.New(t, envoytest.Live("s1", "planner"))
+	stand.AlreadyHolds("s1")
+	for _, role := range []string{"", "reviewer"} {
+		sent, err := stand.Direct().Send(t.Context(), envoy.SendInput{TargetSession: "s1", Role: role, Message: "hello", IdempotencyKey: "key for " + role})
+		if err != nil || !sent.Duplicate {
+			t.Errorf("a send for the role %q of a message that the stream holds = %+v, %v, want a duplicate", role, sent, err)
+		}
+	}
+}
+
 func TestTheErrorOfAHookIsTheAnswer(t *testing.T) {
 	t.Parallel()
 	stand := envoytest.New(t, envoytest.Live("s1", "planner"))
