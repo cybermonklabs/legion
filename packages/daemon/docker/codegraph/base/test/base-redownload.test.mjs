@@ -127,8 +127,9 @@ test("a re-download of a stored generation keeps the stored database and records
   assert.equal(query(otherCheckout).code, 0);
 });
 
-// A stored database that the download cannot show to be the same base: its record names another raw digest, or does
-// not parse. The download refuses the candidate and leaves the directory as it was.
+// A stored database that the download cannot show to be the same base: its record names another raw digest. The
+// download refuses the candidate and leaves the directory as it was. (A record that does not parse makes the directory
+// an unreadable entry, which gc removes before any download: #22265 review 3-4.)
 for (const [what, tamper] of [
   [
     "names another raw digest",
@@ -138,7 +139,6 @@ for (const [what, tamper] of [
       fs.writeFileSync(path.join(base, "entry.json"), JSON.stringify(r));
     },
   ],
-  ["does not parse", (base) => fs.writeFileSync(path.join(base, "entry.json"), "{")],
 ]) {
   test(`a re-download never removes a stored database whose record ${what}`, async () => {
     const { env, dir, commits, base } = await storeBase();

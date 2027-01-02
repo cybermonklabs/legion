@@ -80,8 +80,9 @@ body() {
   for v in NODE_NAME K8S_NODE_NAME KUBERNETES_NODE_NAME AGENT_SESSION_POD_NAME POD_NAME; do
     if [ -n "${!v:-}" ]; then echo "POD $v ${!v}"; fi
   done
-  # gVisor's kernel log starts with its own banner; print that line alone, not other kernel log lines.
-  echo "POD runtime hint: $(dmesg 2> /dev/null | awk '/gVisor/ { print; f = 1; exit } END { if (!f) print "no gVisor line in dmesg" }')"
+  # gVisor's kernel log starts with its own banner ("[    0.000000] Starting gVisor..."). Print only a label: a kernel
+  # log line can name another workload's paths (PRCReview at 23523518).
+  echo "POD runtime: $(dmesg 2> /dev/null | awk '/^\[ *[0-9.]+\] Starting gVisor/ { f = 1; exit } END { print (f ? "gvisor" : "no gVisor banner") }')"
   echo "POD cgroup memory.max $(cat /sys/fs/cgroup/memory.max 2> /dev/null || echo unknown); cpu.max $(cat /sys/fs/cgroup/cpu.max 2> /dev/null || echo unknown)"
   echo "POD gcc: $(gcc --version 2> /dev/null | head -1 || echo none)"
   echo "POD git: $(git --version 2> /dev/null || echo none)"

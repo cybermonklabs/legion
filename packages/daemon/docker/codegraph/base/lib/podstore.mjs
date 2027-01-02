@@ -101,17 +101,80 @@ export function forgetReader(repoDir, container) {
   fs.rmSync(recordFile(repoDir, container), { force: true });
 }
 
-// Rewrites the record of container at its current path after its checkout moved. A container's file name holds the
-// layer's random id for it, so a record of that name at another path is this container's older record, and goes.
-export function refreshReader(repoDir, { generation, container }) {
-  for (const { file, record } of readerRecords(repoDir))
-    if (
-      typeof record?.container === "string" &&
-      record.container !== container &&
-      path.basename(record.container) === path.basename(container)
-    )
-      fs.rmSync(file, { force: true });
-  recordReader(repoDir, { generation, container });
+// The records of container, under every engine of the repository: [{ repoDir, file, record }]. A container's file name
+// holds the layer's random id for it, so every record of that name, at any path, is this container's, and its
+// generation is the base prepare attached it to. The index directory's receipt can name another base: a prepare
+// killed between the pointer and receipt renames leaves the older receipt beside the newer pointer.
+function containerRecords(root, repo, repositoryId, container) {
+  const found = [];
+  for (const engineHash of engineHashes(root)) {
+    const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
+    for (const entry of readerRecords(repoDir))
+      if (
+        typeof entry.record?.container === "string" &&
+        path.basename(entry.record.container) === path.basename(container)
+      )
+        found.push({ repoDir, ...entry });
+  }
+  return found;
+}
+
+// Rewrites the records of container at its current path after its checkout moved, each with its own generation
+// (containerRecords), under the repository's store lock, which gc holds while it reads the records and deletes: a pass
+// sees the old record or the new one, never neither (PRCReview at 23523518). A wait that runs out rewrites nothing; the
+// old record keeps the base for the grace period, and the next read tries again. Returns whether a record names the
+// container.
+export async function refreshReader(
+  root,
+  repo,
+  repositoryId,
+  container,
+  { waitSeconds = 10 } = {}
+) {
+  return withLockFile(
+    storeLockPath(root, repo, repositoryId),
+    () => {
+      const own = containerRecords(root, repo, repositoryId, container);
+      for (const { repoDir, record } of own)
+        if (record.container !== container)
+          recordReader(repoDir, { generation: record.generation, container });
+      for (const { file, record } of own)
+        if (record.container !== container) fs.rmSync(file, { force: true });
+      return own.length > 0;
+    },
+    { waitSeconds }
+  );
+}
+
+// Takes a command hold on each base that container reads by its records (containerRecords): publishIndex holds the
+// replaced index's base until its pointer is final, since a rollback puts that pointer back and gc drops the record of
+// a container that no pointer names. The holds are taken under the repository's store lock, as claimCandidate takes
+// its own, so no gc pass samples the base unheld and then its record unread (PRCReview at 23523518). Returns release().
+export async function holdReadBases(root, repo, repositoryId, container) {
+  const holds = [];
+  const release = async () => {
+    for (const hold of holds) await hold.release();
+  };
+  try {
+    await withLockFile(
+      storeLockPath(root, repo, repositoryId),
+      async () => {
+        for (const { repoDir, record } of containerRecords(root, repo, repositoryId, container)) {
+          const hold = await lockFile(holdPath(repoDir, record.generation), {
+            shared: true,
+            waitSeconds: 10,
+          });
+          if (!hold) throw new Error("cannot hold the replaced index's base");
+          holds.push(hold);
+        }
+      },
+      { waitSeconds: STORE_LOCK_WAIT_SECONDS }
+    );
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  return release;
 }
 
 // Deletes the records, under every engine of the repository, of the containers in indexDir other than keep: prepare
@@ -433,7 +496,8 @@ export function repositoryState(
         engineHash,
         repoDir,
         bytes: entryBytes(u.dir),
-        held: isHeld(holdPath(repoDir, u.name)),
+        // A path-mode checkout can read it by its reader record while its entry.json is gone (PRCReview at 633fb11b).
+        held: isHeld(holdPath(repoDir, u.name)) || readByRecord(repoDir, { generation: u.name }),
       });
     for (const s of stagingOf(repoDir)) {
       // A download counts its reservation until its base is in place, then the base counts.
@@ -491,7 +555,7 @@ export function collectLocked(
     fs.rmSync(holdPath(base.repoDir, base.generation), { force: true });
     deleted.push({ engineHash: base.engineHash, generation: base.generation, bytes: base.bytes });
   }
-  // An entry of a bases directory that is no base (unreadable), which no hold covers.
+  // An entry of a bases directory that is no base (unreadable), which no hold or reader record covers.
   let unreadableDeleted = 0;
   for (const u of state.unreadable) {
     if (u.held) continue;

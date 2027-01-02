@@ -92,19 +92,18 @@ test("a codegraph read in the moved checkout rewrites its record, so gc keeps th
   assert.equal(again.code, 0, again.out);
 });
 
-test("with no read in the moved checkout past the grace period, gc deletes the base and codegraph init installs it again", async () => {
+test("with no read in the moved checkout past the grace period, gc deletes the base and the next codegraph read installs it again", async () => {
   const { e, moved, generation } = await prepared();
   expireReaders(e);
   await collectRepository(e.CODEGRAPH_BASES_STORE, REPO, ID);
   assert.ok(!storedGenerations(e, ENGINE, ID).includes(generation), "CONTROL: gc deleted the base");
-  const cli = codegraph(e);
-  const broken = cli(["query", moved], moved);
+  const broken = query(moved);
   assert.notEqual(broken.code, 0, broken.out);
-  assert.match(broken.out, /cgcow: base missing/);
-  const init = cli(["init"], moved);
-  assert.equal(init.code, 0, init.out);
-  assert.match(init.out, /CodeGraph base: ready for /);
-  const fixed = cli(["query", moved], moved);
+  assert.match(broken.out, /cgcow: base missing/, "CONTROL: the index no longer reads");
+  // The launcher finds no index there (codegraph-base index-ready, #22265 review 3-5) and runs intercept's init.
+  const fixed = codegraph(e)(["query", moved], moved);
   assert.equal(fixed.code, 0, fixed.out);
+  assert.match(fixed.out, /CodeGraph base: ready for /);
+  assert.equal(query(moved).code, 0, "the index reads again");
   assert.equal(readerRecords(e, ENGINE, ID).length, 1, "the new index's record, and no other");
 });

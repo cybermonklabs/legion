@@ -15,6 +15,7 @@ import { copyDigest, digestFile } from "./digest.mjs";
 import { codegraphCli, engineRoot, loadEngine, readEngine } from "./engine.mjs";
 import { ensureGcLoop } from "./gc.mjs";
 import { metadataRegion } from "./gcs.mjs";
+import { isHeld, lockFile } from "./holds.mjs";
 import {
   indexName,
   manifestEngineHash,
@@ -29,6 +30,7 @@ import {
   claimCandidate,
   forgetReader,
   forgetReadersIn,
+  holdReadBases,
   recordReader,
   removeTree,
   repositoryDir,
@@ -550,6 +552,9 @@ function parseSync(stdout) {
 
 // The files of the index directory that belong to its database: stock CodeGraph's write-ahead log and its index (db/
 // index.js WAL_SIDECAR_SUFFIXES) and a rollback journal. Left beside a new database, SQLite would read them as its own.
+// The lock file a staging directory's prepare holds while it fills and publishes it (staged).
+const STAGING_OWNER = ".owner.lock";
+
 const SIDECARS = ["-wal", "-shm", "-journal"];
 
 // Puts the staged index into the index directory and leaves the directory's other files as they are (the .gitignore,
@@ -586,6 +591,26 @@ async function publishIndex(staging, indexDir, env) {
   if (occupied) throw new Outcome("error", { reason: "a directory holds the receipt's path" });
   const receipt = JSON.parse(fs.readFileSync(path.join(staging, "base-receipt.json"), "utf8"));
   await pausePoint("publish", env);
+  // The replaced index's base stays held until the pointer is final: a rollback puts its pointer back, and gc drops the
+  // record of a container that no pointer names (PRCReview at 633fb11b).
+  const previous = pointedContainer(target);
+  const releasePrevious = previous
+    ? await holdReadBases(
+        storeRoot(env),
+        receipt.repo,
+        receipt.repositoryId,
+        path.join(indexDir, previous)
+      )
+    : async () => {};
+  try {
+    await switchIndex(staging, indexDir, env, { db, target, receiptPath, receipt });
+  } finally {
+    await releasePrevious();
+  }
+}
+
+// publishIndex's switch, with the replaced index's base held.
+async function switchIndex(staging, indexDir, env, { db, target, receiptPath, receipt }) {
   // A container moved in before a failed rename stays unnamed; the next publish removes it (reapContainers).
   for (const name of fs.readdirSync(staging))
     if (name.startsWith("codegraph.db.cgcow-"))
@@ -628,7 +653,7 @@ async function publishIndex(staging, indexDir, env) {
     indexDir,
     current && path.join(indexDir, current)
   );
-  markReader(indexDir, receipt);
+  markReader(indexDir, receipt.mode === "cow" && receipt.baseRef === "path");
 }
 
 // Runs stock sync on the staged index directory name (CODEGRAPH_DIR), with the shared-page layer preloaded where it is
@@ -649,14 +674,23 @@ async function stockSync({ env, t, root, name }) {
 // Fills a new staging index directory beside the index directory (a name of one component under .codegraph-, which
 // CodeGraph's scan skips) with fill(staging, name); when fill returns a receipt, writes it there and publishes the index
 // into the index directory (publishIndex). So the index directory holds no index or a ready one, never a base that sync
-// has not finished (review H5). The staging directory never outlives the call.
+// has not finished (review H5). The staging directory never outlives the call, and its owner lock (STAGING_OWNER, a
+// file in it) is held for all of it: the directory is made under a name ending ".init", which no cleanup reads, its
+// lock is taken, then it is renamed, so another prepare's cleanup (install) finds it only while the lock is held
+// (PRCReview at 23523518). The lock is a file, not the directory: the layer locks the index directory it attaches in.
+// A prepare killed before the rename leaves the .init directory, which count-full-builds does not read.
 async function staged(indexDir, env, fill) {
   const name = `.codegraph-staging-${crypto.randomBytes(8).toString("hex")}`;
   const staging = path.join(path.dirname(indexDir), name);
+  const init = `${staging}.init`;
+  let owner = null;
   try {
-    fs.mkdirSync(staging, { mode: 0o755 });
+    fs.mkdirSync(init, { mode: 0o755 });
     // The .gitignore first: Git then lists no file of the directory but it.
-    fs.writeFileSync(path.join(staging, ".gitignore"), GITIGNORE);
+    fs.writeFileSync(path.join(init, ".gitignore"), GITIGNORE);
+    owner = await lockFile(path.join(init, STAGING_OWNER), { waitSeconds: 10 });
+    if (!owner) throw new Outcome("error", { reason: "cannot lock the staging directory" });
+    fs.renameSync(init, staging);
     const result = await fill(staging, name);
     if (result.receipt) {
       fs.writeFileSync(
@@ -668,7 +702,9 @@ async function staged(indexDir, env, fill) {
     }
     return result;
   } finally {
+    fs.rmSync(init, { recursive: true, force: true });
     fs.rmSync(staging, { recursive: true, force: true });
+    await owner?.release();
   }
 }
 
@@ -845,12 +881,15 @@ async function install(args) {
   const release = acquireWriteHolder(indexDir);
   try {
     // A prepare killed while it filled a staging directory (staged) leaves it beside the index directory, with its
-    // shared-page container: no gc pass removes it, and count-full-builds reads it as an index. The write holder keeps
-    // out every other prepare of this index directory, and the repository's store lock every other prepare of this
-    // engine, so no staging directory there is in use.
+    // shared-page container: no gc pass removes it, and count-full-builds reads it as an index. Only one whose owner
+    // is gone goes: no process holds its owner lock (staged). A prepare of another index directory of this checkout
+    // (another CODEGRAPH_DIR, another engine) holds its own (PRCReview at 23523518).
     const parent = path.dirname(indexDir);
     for (const entry of fs.readdirSync(parent))
-      if (/^\.codegraph-staging-[0-9a-f]{16}$/.test(entry))
+      if (
+        /^\.codegraph-staging-[0-9a-f]{16}$/.test(entry) &&
+        !isHeld(path.join(parent, entry, STAGING_OWNER))
+      )
         fs.rmSync(path.join(parent, entry), { recursive: true, force: true });
     let fallback = null;
     let forced = new Set();

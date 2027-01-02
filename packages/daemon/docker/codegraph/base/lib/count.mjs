@@ -9,14 +9,18 @@ import { indexDirName } from "./origin.mjs";
 
 // The checkout's index directories: CODEGRAPH_DIR's when it is set, else every .codegraph or .codegraph-* that is a
 // directory or whose target the instrument cannot read (a link whose target is gone, say), with or without a database:
-// each that it cannot read counts UNKNOWN, since an index the instrument cannot read is not a zero.
+// each that it cannot read counts UNKNOWN, since an index the instrument cannot read is not a zero. A prepare's staging
+// directory (.codegraph-staging-<16 hex>, or with .init while it is made) is none, also one that a killed prepare left.
+const STAGING = /^\.codegraph-staging-[0-9a-f]{16}(\.init)?$/;
 function indexDirs(checkout, env) {
   if (env.CODEGRAPH_DIR?.trim()) return [path.join(checkout, indexDirName(env))];
   let names = [];
   try {
     names = fs
       .readdirSync(checkout)
-      .filter((name) => name === ".codegraph" || name.startsWith(".codegraph-"));
+      .filter(
+        (name) => (name === ".codegraph" || name.startsWith(".codegraph-")) && !STAGING.test(name)
+      );
   } catch {}
   return names
     .map((name) => path.join(checkout, name))

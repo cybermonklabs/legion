@@ -20,5 +20,5 @@ A reader record names the container by its absolute path. After you move a check
 `codegraph` read in it (a query, search or other read, or sync, through the image's `codegraph`) rewrites the record at
 the new path. Until then, gc keeps the base for **24 hours** after the old path went (`READER_GRACE_MS`). If nothing
 reads the moved checkout's index in those 24 hours, gc deletes the base. The index then fails with
-`cgcow: base missing or unreadable`, and the next `codegraph init` or `codegraph-base prepare` in the checkout installs
-its index again.
+`cgcow: base missing or unreadable` when SQLite opens it directly. The next `codegraph` read through the image's
+`codegraph` finds no usable index and installs it again, as do `codegraph init` and `codegraph-base prepare`.
