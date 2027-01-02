@@ -123,6 +123,10 @@ jobs:
           run_case report-before-upgrade upgrade-cancel-last-task TestTaskWorkflowImportCancelsTheLastTaskLive fail \
             "the upgrade did not keep the launch and report that the released daemon recorded for the imported attempt" \
             --test_env=LEGION_E2E_CANCEL_LAST_TASK_REPORT_BEFORE_UPGRADE=1 || failed=1
+          run_case swapped-session upgrade-cancel-last-task TestTaskWorkflowImportCancelsTheLastTaskLive pass '' \
+            --test_env=LEGION_E2E_CANCEL_LAST_TASK_SWAPPED=session || failed=1
+          run_case swapped-claim upgrade-cancel-last-task TestTaskWorkflowImportCancelsTheLastTaskLive pass '' \
+            --test_env=LEGION_E2E_CANCEL_LAST_TASK_SWAPPED=claim || failed=1
           run_case earlier-daemon upgrade-cancel-last-task TestTaskWorkflowImportCancelsTheLastTaskLive fail \
             "the holder's cancellation of the last task at version [0-9]+ answered \(error true\)" --test_env=LEGION_E2E_CANCEL_LAST_TASK_EARLIER=1 || failed=1
           run_case earlier-daemon-bound-pull upgrade-cancel-bound-pull TestTaskWorkflowImportCancelsTheBoundPullTaskLive fail \

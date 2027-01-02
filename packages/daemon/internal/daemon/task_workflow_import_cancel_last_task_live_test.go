@@ -293,14 +293,16 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 				view, _ := read()
 				held, found := taskAttemptOf(view.WorkflowSnapshot, boundary.id)
 				shown, _ = json.Marshal(map[string]any{"found": found, "attempt": held})
-				return !found || held.Report != nil || slices.ContainsFunc(held.Launches, func(launch dispatch.WorkflowLaunch) bool {
-					return launch.Session == substitute || launch.Agent == substitute
-				})
+				return !found || held.Report != nil && held.Report.Session != original.Session ||
+					slices.ContainsFunc(held.Launches, func(launch dispatch.WorkflowLaunch) bool {
+						return launch.Session == substitute || launch.Agent == substitute
+					})
 			}) {
-				t.Fatalf("the import kept a report or a launch for the retained run %s whose %s the fixture replaced, or lost the run: %s",
-					boundary.id, swapped, shown)
+				t.Fatalf("the import kept a report or a launch for the retained run %s with the value the fixture put in place of its %s %s, "+
+					"or a report under a session other than the reporting session %s, or lost the run: %s",
+					boundary.id, swapped, substitute, original.Session, shown)
 			}
-			verdict = "kept the retained attempt and dropped the substituted report"
+			verdict = "kept the retained attempt with no report or launch that names the substituted value"
 		}
 		r.note("the swapped %s arm: the candidate %s", swapped, verdict)
 		writeTaskImportEvidence(t, out, "task-import-swapped.json", map[string]any{"writer": input.Server.Commit,
@@ -785,7 +787,9 @@ func cancelImportV35Boundary(t *testing.T, r *lateCompletionLive, token claim.To
 	for i, run := range runs {
 		switch {
 		case run.Kind == "step" && run.Role == string(claim.RoleImplementer) && run.Claim == string(token):
-			reporting = i
+			if reporting < 0 || run.StartedAt != nil && (runs[reporting].StartedAt == nil || !run.StartedAt.Before(*runs[reporting].StartedAt)) {
+				reporting = i
+			}
 		case (run.Kind == "merge" || run.Kind == "retro") && run.Counted():
 			role := "retro"
 			if run.Kind == "merge" {
@@ -814,7 +818,7 @@ func cancelImportV35Boundary(t *testing.T, r *lateCompletionLive, token claim.To
 		pending = fmt.Sprintf("%d rows, the last with %s", len(writes), last)
 	}
 	published := "none"
-	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v2/issues/"+r.key+"/steps?limit=500&offset=0", nil)
+	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v2/issues/"+r.key+"/steps?limit=200&offset=0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -824,7 +828,7 @@ func cancelImportV35Boundary(t *testing.T, r *lateCompletionLive, token claim.To
 		Items []cancelImportStepFields `json:"items"`
 	}
 	if status != http.StatusOK || json.Unmarshal(body, &page) != nil {
-		published = fmt.Sprintf("unreadable (HTTP %d)", status)
+		published = fmt.Sprintf("unreadable (HTTP %d: %.200s)", status, body)
 	} else if at := slices.IndexFunc(page.Items, func(step cancelImportStepFields) bool { return step.ID == b.id }); at >= 0 {
 		published = page.Items[at].String()
 	}
@@ -868,9 +872,16 @@ func cancelImportV35Boundary(t *testing.T, r *lateCompletionLive, token claim.To
 			b.given = &n
 		}
 	}
-	r.note("v35 boundary: run record result %s, session %s, report %s; run entry equals the claim's served entry %t; pending Step %s; "+
+	steps := 0
+	for _, run := range runs {
+		if run.Kind == "step" && run.Role == string(claim.RoleImplementer) && run.Claim == string(token) {
+			steps++
+		}
+	}
+	r.note("v35 boundary: the reporting run %s (the last started of %d implementer runs of the claim, place %d); run record result %s, session %s, report %s; "+
+		"run entry equals the claim's served entry %t; pending Step %s; "+
 		"published Step %s; phase %s; claim generation %s, serving generation %s, served entry %s; workflow_report_launches of the run: %s; "+
-		"queued merge runs %d and retro runs %d (%d open)",
+		"queued merge runs %d and retro runs %d (%d open)", b.id, steps, b.run.Place,
 		cancelImportYes(b.run.Record.Result != ""), cancelImportYes(b.run.Record.Session != ""), cancelImportYes(b.run.Record.Report != ""),
 		float64(b.run.Entry) == held["served_entry"], pending, published, phase,
 		number(held["generation"]), number(held["serving_generation"]), number(held["served_entry"]), launches, merges, retros, open)
@@ -883,16 +894,32 @@ func cancelImportV35Boundary(t *testing.T, r *lateCompletionLive, token claim.To
 
 func (b cancelImportBoundary) swap(t *testing.T, r *lateCompletionLive, field, session string, writer claim.Token) {
 	t.Helper()
-	where := ` where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
-	sql, value := `update step_starts set record = jsonb_set(record, '{session}', to_jsonb($7::text))`+where, session
 	if field == "claim" {
-		sql, value = `update step_starts set claim = $7`+where, string(writer)
+		tag, err := r.st.Pool().Exec(t.Context(), `update step_starts set claim = $7
+			where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+			r.key, b.run.Generation, b.run.Task, b.run.Kind, b.run.Place, b.run.Starts, string(writer))
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("replace the claim of legion-v35.2.2's run %s: %v", b.id, err)
+		}
+		r.note("v35 boundary: the fixture replaced the claim of run %s in the daemon's retained run and held the rest", b.id)
+		return
 	}
-	tag, err := r.st.Pool().Exec(t.Context(), sql, r.key, b.run.Generation, b.run.Task, b.run.Kind, b.run.Place, b.run.Starts, value)
+	conn, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatalf("connect to Dispatch's database to replace the session of Step %s: %v", b.id, err)
+	}
+	defer conn.Close(t.Context())
+	var keys []string
+	if err := conn.QueryRow(t.Context(), `select coalesce(array_agg(k order by k), '{}') from workflow_nodes n, jsonb_object_keys(n.attributes) k
+		where n.id = $1`, b.id).Scan(&keys); err != nil {
+		t.Fatalf("read the published Step %s: %v", b.id, err)
+	}
+	tag, err := conn.Exec(t.Context(), `update workflow_nodes set attributes = jsonb_set(attributes, '{session}', to_jsonb($2::text))
+		where id = $1 and attributes->>'session' is not null`, b.id, session)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("replace the %s of legion-v35.2.2's run %s: %v (%d rows)", field, b.id, err, tag.RowsAffected())
+		t.Fatalf("replace the session of the published Step %s: %v (%d rows; attribute keys %v)", b.id, err, tag.RowsAffected(), keys)
 	}
-	r.note("v35 boundary: the fixture replaced the %s of run %s in the retained record and held the rest", field, b.id)
+	r.note("v35 boundary: the fixture replaced the session of the published Dispatch Step %s and held the rest (the phase row and the retained run keep the reporting session)", b.id)
 }
 
 func cancelImportSlots(view cancelImportView) []cancelImportSlot {
