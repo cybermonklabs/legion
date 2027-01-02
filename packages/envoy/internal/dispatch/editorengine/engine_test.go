@@ -5,9 +5,12 @@ import (
 	"testing"
 )
 
-func TestABuildStartsV8OrSaysItHoldsNoEditorCode(t *testing.T) {
-	t.Parallel()
-	if got, err := Started(); got == "" && !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("Started answers %q, %v", got, err)
+func TestABuildMakesAnEngineOrSaysItHoldsNoEditorCode(t *testing.T) {
+	// Not parallel: the engines of one process share the room of heaps.
+	engine, err := New(Config{Instances: 1})
+	if engine != nil {
+		engine.Close()
+	} else if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("New answers %v", err)
 	}
 }

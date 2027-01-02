@@ -52,6 +52,9 @@ RUN bun run gen:go:envoy-web
 WORKDIR /repo/packages/dispatch
 ARG DISPATCH_TEST_HOOKS=
 RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
+WORKDIR /repo/packages/proof-editor
+RUN bun scripts/build-engine-bundle.ts --out /engine/engine.js \
+    && bun scripts/engine-answers.ts --engine /engine/engine.js --out /engine/start.json
 
 FROM docker.io/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
@@ -94,6 +97,7 @@ COPY dispatch /dispatch/
 RUN cd infra && go work init . ..
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
+COPY --from=web /engine/ ./internal/dispatch/editorengine/bundle/
 
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \

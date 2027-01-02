@@ -370,6 +370,14 @@ exports_files(
 )
 
 exports_files(
+    [
+        "scripts/build-engine-bundle.ts",
+        "scripts/engine-answers.ts",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/editorengine:__subpackages__"],
+)
+
+exports_files(
     ["LICENSE"],
     visibility = ["//packages/dispatch:__pkg__"],
 )

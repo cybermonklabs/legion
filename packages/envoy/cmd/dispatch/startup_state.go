@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/editorengine"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -78,6 +79,7 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
+	editorCode       *editorengine.Engine
 	natsTries        bus.StartTries
 	natsLog          *slog.Logger
 	natsClient       *bus.Client
