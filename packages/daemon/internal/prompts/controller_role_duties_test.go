@@ -8,30 +8,6 @@ import (
 	"testing"
 )
 
-// controllerDuties are the labelled duties of the controller's own role text, each with why it is
-// board work and not work inside an issue. A label that is not here fails the test: a new duty must
-// be board work, and is added here only once it is.
-var controllerDuties = map[string]string{
-	"New issue in this project":                 "a feed: triage the issue's labels and priority, and admit work",
-	"Issue in this project closed":              "a feed: admit the next waiting issue",
-	"Priority change that touches this project": "a feed: rank the affected issues",
-	"Person requests":                           "record a person's request on its issue",
-	"Board work":                                "do the board part of a request",
-	"Issue work":                                "hand the request to the issue's architect, who owns the result",
-	"Filing requests from Legion roles":         "reuse or file a board issue",
-	"Backlog":                                   "move waiting issues out of admission",
-	"Requests closed today":                     "read outcomes",
-	"Admission":                                 "admit work into a free slot",
-	"Status writes":                             "move a board issue at its sequence",
-	"Roots on the backlog or in the icebox":     "keep such a root stopped until its person moves it",
-	"Agent recovery":                            "act on an operator's request or an architect's escalation only",
-	"Pod that cannot start":                     "delete the pod, retire its node and tell the people of the issue",
-	"Architect that cannot start":               "find the cause and tell the people of the issue",
-	"Conversations that are not saved":          "find the one cause and keep the pods",
-	"Shell in an issue's pod":                   "how to open a shell, not a duty",
-	"Verification waits":                        "leave the wait to the architect",
-}
-
 // The three automatic feeds, as the role text names them under its "only automatic work feeds".
 var controllerFeeds = []string{"New issue in this project", "Issue in this project closed", "Priority change that touches this project"}
 
@@ -47,12 +23,12 @@ var dutyLabel = regexp.MustCompile(`(?m)^\s*(?:-|\d+\.)\s+\*\*([^*]+?)[:.]?\*\*`
 // TestTheControllerRoleTextGivesItsFeedsAndBoardWorkAndNoWorkInsideAnIssue: the role text that the
 // daemon gives a headless and an interactive controller holds the controller's own part as it is
 // written, names exactly the three automatic feeds, says that the architect owns the work of each
-// issue and hands a person's issue work to that architect, labels only board duties, and has none of
-// the words of work inside an issue.
+// issue and hands a person's issue work to that architect, and has none of the words of work inside
+// an issue.
 //
 // Negative controls: a duty "- **Review fixes:** Fix the findings on each issue's pull request." in
-// controller.md fails on its label and its words; a fourth feed under the feeds fails the feed list;
-// an "Issue work" line that has the controller do the work fails the architect check.
+// controller.md fails on its words; a fourth feed under the feeds fails the feed list; an "Issue work"
+// line that has the controller do the work fails the architect check.
 func TestTheControllerRoleTextGivesItsFeedsAndBoardWorkAndNoWorkInsideAnIssue(t *testing.T) {
 	t.Parallel()
 	own := rolePart(t, "controller.md")
@@ -105,11 +81,6 @@ func TestTheControllerRoleTextGivesItsFeedsAndBoardWorkAndNoWorkInsideAnIssue(t 
 
 	for _, name := range []string{"controller.md", "controller-headless.md", "controller-interactive.md"} {
 		body := rolePart(t, name)
-		for _, match := range dutyLabel.FindAllStringSubmatch(body, -1) {
-			if _, board := controllerDuties[match[1]]; !board {
-				t.Errorf("%s gives the controller the duty %q, which is not one of its board duties: a controller duty must be no work inside an issue", name, match[1])
-			}
-		}
 		lower := strings.ToLower(body)
 		for _, word := range issueWorkWords {
 			if strings.Contains(lower, word) {

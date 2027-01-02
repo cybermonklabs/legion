@@ -41,7 +41,7 @@
 #### Checks and pushes
 
 - **Targeted runs.** Take turns with subagents on targeted checks. Use separate test databases and ports. Keep tests and migrations off the database named by `OMP_SESSION_SQL_DSN_FILE`.
-- **CI.** Run only needed CI jobs by hand. Speed up slow checks without dropping them or moving them. Do not repeat passed runs on unchanged inputs. Rerun a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error) once for each job and head across all roles: its failed jobs, or all its jobs where the repository's guide says so. Record the job link and failure line on the pull request. Never close and reopen a pull request, or flip it to draft and back, to start its CI again. Restart another red run only when all of these hold: the run is at its first attempt; it tested an older base that lacks a fix now on the target branch; the failed check passes at a commit, pushed to another branch, that merges the same head into the target branch's tip; and the repository's guide says that a rerun of all jobs tests the head on the current base, and none of its exceptions holds. Then start one rerun of all jobs. In every other case, wait for the pull request's next push. A merge queue runs only the slow suites its own selection chooses, not every suite the pull request omitted.
+- **CI.** Run only needed CI jobs by hand. Speed up slow checks without dropping them or moving them. Do not repeat passed runs on unchanged inputs. Rerun a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error) once for each job and head across all roles: its failed jobs, or all its jobs where the repository's guide says so. Record the job link and failure line on the pull request. Never close and reopen a pull request, or flip it to draft and back, to start its CI again. Otherwise, wait for the pull request's next push. A merge queue runs only the slow suites its own selection chooses, not every suite the pull request omitted.
 - **Merge checks.** The merge window's check, `Legion merge order` or `merge-window`, `merge-bot` and `Dispatch verification` (Legion verification) report merge state.
   A required `merge-bot` check passes just before the merge. No run or a failed run of `merge-bot` is not a failed CI job. Dispatch posts no `merge-bot` check if the trunk does not require it.
   Roles that do not merge continue their work without waiting on those checks.
@@ -71,7 +71,8 @@
 - **Use the pull request in your brief.** For an input's pull request, read its repository, number and exact revision from the brief or Dispatch. A plain issue link does not assign a pull request to your task.
 - **Report your current attempt.** Name the required inputs you used, including indirect inputs at their revisions in their own repositories. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`. <!-- task_by_command: no -->
 - **Report your current attempt.** When the role instructions call for completion, report as the end of your task's text says. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`. <!-- task_by_command: yes -->
-  Report once, again only after a refused report or when told to, and change a report only after a refusal. A report gives its head and at most one paragraph, up to 1,000 characters, of facts not recorded elsewhere.
+  Give the fields that the description of `handoff_complete` asks of your kind of task, and a head only where it asks for one. <!-- task_by_command: no -->
+  Report once. If its answer is lost, send the identical report once more. Otherwise send it again only after a refusal or when told to, and change it only after a refusal. Keep any new prose in it to one paragraph of up to 1,000 characters, of facts not recorded elsewhere.
 - **On a refused report,** follow the refusal. If the attempt was replaced or stopped, read the issue's steps with `dispatch steps` before acting again. <!-- task_by_command: yes -->
 - **Wakes.** Wait for the result's wake. Do not poll or sleep, except in the shell wait for a claimed log or artifact copy under **CI reads**. You can also sleep in the shell in the rate-limit wait under **GitHub App budget**. <!-- task_by_command: no -->
 - **Wakes.** Wait for the result's wake. Do not poll. Sleep in the shell only in a wait that these instructions name. <!-- task_by_command: yes -->
@@ -124,7 +125,7 @@
   The wait lasts at least 60 s from the answer.
   If the answer has a `Retry-After` header, the wait also lasts until that time.
   If a budget shows 0 remaining, in the answer or in the rate-limit read, the wait also lasts until its reset.
-  The rate-limit read is the `rate_limit` API call through `gh api` with nothing added: `legion gh` sends only that exact call as the rate-limit read.
+  The rate-limit read is one `gh api` read of GitHub's `rate_limit` endpoint, in the form `gh api --help` gives for an endpoint. Add no option, header or path prefix: `legion gh` takes only that bare call as the rate-limit read, and any other form is an ordinary call.
   It prints each budget's remaining calls and reset, for the issue owner's installation only.
   It spends no hourly budget, but GitHub can count it toward a secondary limit.
   An answer that starts a wait, and whose own error message has the words `API rate limit` and `exceeded`, is a primary refusal.

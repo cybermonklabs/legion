@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The description of `handoff_complete` says where a pull request's `repository_id` and `pull_id`
+  come from in GitHub's answer, for a pull request that a bound task opens or reuses. The
+  `legion-stalled-work` skill diagnoses the third round before the agents write the repair plan.
+time: 2027-01-02T12:16:56Z
+custom:
+  Issue: INFRA-6331

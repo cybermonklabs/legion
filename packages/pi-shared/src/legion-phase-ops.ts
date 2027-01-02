@@ -520,7 +520,7 @@ export function legionToolDescription(host: {
     "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report.\n\n" +
     "For implementation, push your working copy's `@-` to the task branch at `origin`. Set the report's `head` to that commit. " +
     "When the assignment calls for a pull request, use an open pull request at that head or your task's own pull request with a recorded merge at that head. " +
-    "When you open a pull request for a bound task, include `pull_request` in the JSON `report`. Give its repository and number from GitHub. " +
+    "When you open or reuse a pull request for a bound task, include `pull_request` in the JSON `report`. From GitHub's answer, give its `repository`, `number`, `repository_id` from `base.repo.id` and `pull_id` from `id`. " +
     "Put no `head` in `pull_request`: the report's own `head` names the commit. `task_report.pull_request` does not carry your pull request. " +
     "When the assignment calls only for a push, report the exact head and omit `pull_request`. Leave `task_report` as supplied by the assignment.\n" +
     "A merge into a join branch or another issue's branch does not qualify. " +

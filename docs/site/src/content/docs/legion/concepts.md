@@ -447,24 +447,25 @@ another owner took. A root whose design gate the daemon records waits the same w
 wait on you is no reason for the controller to label or admit anything: a root you
 handed to Legion takes its place through the waiting line.
 
-A parked root waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
-whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another
+A root in `backlog` or `icebox` waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
+whoever moved it there, when the root keeps its `legion` label and has no parent or a parent of another
 project. An approval on an issue whose parent is of its own project, and one that Dispatch carries
 in your name from an earlier one, do not queue it. Dispatch marks a carry on the review with the
 version you approved (`carries_version`), and the daemon tells a carry by that mark alone, never by
 the words of its reason. From a Dispatch that sends no `carries_version`, the daemon reads a carry
 as your own approval, which queues the root. Those two approvals, a request for changes, and an
 answer or a reply on one of its asks go to the
-controller, which reads the decision. If the controller parked the root for a hold of its own, which
-it marks with a comment that begins `Moved to backlog by Legion while it waits on:`, and the decision gives
+controller, which reads the decision. If the controller moved the root to `backlog` for a hold of its own, which
+it marks with a comment that begins `Moved to backlog by Legion while it waits on:`
+(`Parked by Legion while it waits on:` in older comments), and the decision gives
 the work a next step, the controller sets the root back to `todo`, and the architect starts by
 reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
 that cites the mark, once the hold's cause is gone or the event it waits on has happened. Every
-other park, a root you parked yourself or one another agent's session parked, stays parked until a
-person sets the root to `todo` or approves its spec as above; the controller moves no parked root.
+other root in `backlog` or `icebox`, one you moved there yourself or one another agent's session moved there, stays there until a
+person sets the root to `todo` or approves its spec as above; the controller moves none of these roots.
 The controller says so in a comment, and the
 architect then starts with the decision. When the approval no longer stands for the spec's current
-version, the architect asks for approval of the current one. A question alone leaves the root parked:
+version, the architect asks for approval of the current one. A question alone leaves the root in `backlog` or `icebox`:
 the controller answers it on its ask from the issue's record, or says that setting the root to
 `todo` brings the architect back to answer. A reply an agent session writes on such an ask is no
 decision: it stays on the ask for the person who asked, and nothing wakes.

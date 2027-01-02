@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -81,32 +82,66 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 }
 
 // The daemon refuses a completion that names a merged pull request (MERGE_REPORT_RETIRED), so no
-// merge notice names that form. A retained merger reports nothing of a confirmed merge, because
-// Dispatch records the delivery. A bound merger reports it in the form the bound handler reads: the
-// pull request of its report with the merge commit. Control: the notices as they were before this
-// test, which named `merged_pull_request` for both mergers and no `merge_commit`, fail it.
+// merge notice names that form. A retained tool-mode merger reports nothing of a confirmed merge,
+// because Dispatch records the delivery. A bound merger, in the shape that task_start.go's bindText
+// delivers (a task launch and no phase), reports the merge in the form the bound handler reads: its
+// copied `task_report` and a `report` whose `head` merged and whose `pull_request` has `repository`,
+// `number` and `merge_commit`; and it is asked for no handoff before the merge. A merger by command
+// gets no identity line and no Legion operation, and reports the merge as the end of its task's text
+// says. Controls: a notice that names `merged_pull_request`, and a bound notice that omits
+// `task_report` or `head` or asks for the ordinary handoff, fail it.
 func TestAMergerIsToldOnlyAMergeReportThatLegionTakes(t *testing.T) {
 	t.Parallel()
-	merger := Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}
-	for _, tc := range []struct {
-		name  string
-		d     Delivery
-		bound bool
-	}{
-		{"a retained merge phase", Delivery{ID: "outbox:5", Task: "Continue. Phase: merging.", Phase: phase.Merging}, false},
-		{"a wake of no phase", Delivery{ID: "outbox:6", Task: "A wake of no phase."}, false},
-		{"a bound merge task", Delivery{ID: "outbox:7", Task: "Merge the assigned pull request.", Phase: phase.Merging,
-			TaskLaunch: &claim.TaskLaunch{Issue: "LEGION-208", Task: "merge", Attempt: "attempt-1"}}, true},
-	} {
-		for _, comment := range []bool{false, true} {
-			got, _ := tc.d.message(merger, comment)
-			if strings.Contains(got, "merged_pull_request") {
-				t.Errorf("%s (comment %t): the merger is told of `merged_pull_request`, a form the daemon refuses: %q", tc.name, comment, got)
+	const issue, task = "LEGION-208", "Merge the assigned pull request."
+	merger := Claim{Role: claim.RoleMerger, Issue: issue}
+	retained := Delivery{ID: "outbox:5", Task: "Continue. Phase: merging.", Phase: phase.Merging}
+	wake := Delivery{ID: "outbox:6", Task: "A wake of no phase."}
+	bound := Delivery{ID: "4f6c1d2e-8a1b-4c3d-9e0f-1a2b3c4d5e6f", Task: task, PlanTask: "merge",
+		TaskLaunch: &claim.TaskLaunch{Issue: issue, Task: "merge", Attempt: "attempt-1", Launch: 1}}
+	// confirmed is the notice's paragraph on a merge that GitHub confirms.
+	confirmed := func(t *testing.T, name, notice string) string {
+		t.Helper()
+		_, after, found := strings.Cut(notice, "If GitHub confirms the merge")
+		if !found {
+			t.Fatalf("%s: the notice says nothing of a confirmed merge: %q", name, notice)
+		}
+		paragraph, _, _ := strings.Cut(after, "\n\n")
+		return paragraph
+	}
+	lacks := func(t *testing.T, name, text string, words ...string) {
+		t.Helper()
+		for _, word := range words {
+			if strings.Contains(text, word) {
+				t.Errorf("%s: names %s, want none: %q", name, word, text)
 			}
-			if strings.Contains(got, "`merge_commit`") != tc.bound {
-				t.Errorf("%s (comment %t): the merger is told of `merge_commit` %t, want %t: only a bound merger reports the merge: %q",
-					tc.name, comment, !tc.bound, tc.bound, got)
+		}
+	}
+	for _, comment := range []bool{false, true} {
+		for name, d := range map[string]Delivery{"a retained merge phase": retained, "a wake of no phase": wake} {
+			name = fmt.Sprintf("%s (comment %t)", name, comment)
+			notice, _ := d.message(merger, comment)
+			lacks(t, name, notice, "merged_pull_request", "`merge_commit`", "`task_report`")
+			lacks(t, name+", its confirmed merge", confirmed(t, name, notice), "`handoff_complete`", "`report`", "`pull_request`")
+		}
+
+		name := fmt.Sprintf("a bound merge task (comment %t)", comment)
+		notice, _ := bound.message(merger, comment)
+		lacks(t, name, notice, "merged_pull_request", "HANDOFF_ALREADY_RECORDED", "ordinary handoff")
+		if n := strings.Count(notice, "`handoff_complete`"); n != 1 {
+			t.Errorf("%s: names `handoff_complete` %d times, want once, for the merge report alone: %q", name, n, notice)
+		}
+		report := confirmed(t, name, notice)
+		for _, part := range []string{"`handoff_complete`", "`task_report`", "`report`", "`head`", "`pull_request`", "`repository`", "`number`", "`merge_commit`"} {
+			if !strings.Contains(report, part) {
+				t.Errorf("%s: the report of a confirmed merge lacks %s: %q", name, part, report)
 			}
+		}
+
+		name = fmt.Sprintf("a merge task by command (comment %t)", comment)
+		notice = MergingTaskByCommand(task, issue, comment)
+		lacks(t, name, notice, "merged_pull_request", "`handoff_complete`", "`task_report`", "Task report identity", "ordinary handoff")
+		if report := confirmed(t, name, notice); !strings.Contains(report, "end of this text") {
+			t.Errorf("%s: the confirmed merge is not reported as the end of the task's text says: %q", name, report)
 		}
 	}
 }

@@ -8,7 +8,7 @@ Build all and only what the agreed spec and task require. Fix the code that defi
 
 Add a refusal, an input check or a check of a check only when an approved requirement, a recorded incident, a real defect or an attack path needs it. Do not repeat a check that the framework or platform makes.
 
-Finish useful work that does not need another pull request to merge. Tell the architect what code you still need. For proofs, hand off each pushed round that proves a useful subset. Say what it proves and what remains required.
+Finish useful work that does not need another pull request to merge. Tell the architect what code you still need. For proofs, send the architect each pushed round that proves a useful subset, as interim evidence: say what it proves and what remains required. Complete your task only when its planned slice is done.
 
 ## Workflow
 
@@ -57,7 +57,6 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
   Only a task that explicitly joins work combines the named unmerged input revisions.
 - **Publish your implementation when authorized.** Deliver on the branch and checkout in the recorded assignment. To preserve work off that branch, follow “Recovery push”.
   When the assignment calls for a pull request, open or reuse one. Use the default base, or your input's branch for a stacked change, unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
-  When you open or reuse the pull request, use its GitHub response to give a `pull_request` object with `repository`, `number`, `repository_id` from `base.repo.id`, and `pull_id` from `id`. <!-- task_by_command: no -->
   When authorized to push without a pull request, report the full pushed commit and omit `pull_request`.
 - **A stacked pull request across issues.** Stack only for code that your task needs from another open issue in the same repository.
   Follow the other issue's merge order and the plan's acceptance choice.

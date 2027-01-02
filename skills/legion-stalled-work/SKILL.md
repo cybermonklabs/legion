@@ -56,7 +56,6 @@ The advice sets no limit, count or gate.
 1. **Count the returns.** Count each round that ends with a changed result or a `fail` as one return: a test failure, a reviewer's `fail`, or a CI fix that commits a change. A CI fix that commits no change and whose checks all pass is no return.
    Use the recorded return count.
 2. **Start no fourth round.** After the third return, the agents plan the next fix together, and each later return goes to that joint repair. Legion sets no limit on joint repair passes.
-3. **Plan the repair.** The planner, tester and reviewer write one repair plan together on Envoy, with the architect in the planner's place when the plan has no planner step.
+3. **Diagnose, then plan the repair.** First use `skill://legion-stalled-work/references/third-round.md` to find the root cause of the third round and identify any split or spec decision. Then the planner, tester and reviewer write one repair plan together on Envoy, with the architect in the planner's place when the plan has no planner step.
 4. **Repair in one pass.** The implementer, tester and reviewer carry it out together in one pass. The tester and reviewer send each defect to the implementer as they find it, and it is fixed inside the pass.
    The pass ends when one commit has the tester's `pass`, the reviewer's `pass` and passing required checks, as “Three rounds, then a step back” in the pod prompt says.
-5. **Diagnose the third round.** Use `skill://legion-stalled-work/references/third-round.md` to find the root cause and identify any split or spec decision.

@@ -232,6 +232,55 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 	}
 }
 
+func TestATaskModeKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
+	t.Parallel()
+	source := syntheticParts(t)
+	modes := []string{"yes", "no"}
+	parts := []string{"implementer.md", podPart}
+	for _, part := range parts {
+		at := part + " in Working with Legion\n"
+		marked := at
+		for _, mode := range modes {
+			marked += part + " " + mode + " line in Working with Legion" + markerOf(commandMarker, mode) + "\n"
+		}
+		source[part] = []byte(strings.Replace(string(source[part]), at, marked, 1))
+	}
+	for _, byCommand := range []bool{false, true} {
+		t.Run(fmt.Sprintf("by command %t", byCommand), func(t *testing.T) {
+			composer, err := newComposer(t.TempDir(), source, Options{Review: ReviewApprove, TaskByCommand: byCommand})
+			if err != nil {
+				t.Fatalf("newComposer: %v", err)
+			}
+			composed, err := composer.Compose(claim.RoleImplementer, false)
+			if err != nil || len(composed.RolePromptPaths) != 1 {
+				t.Fatalf("compose = %q, %v; want one text", composed.RolePromptPaths, err)
+			}
+			body, err := os.ReadFile(composed.RolePromptPaths[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, want := string(body), "no"
+			if byCommand {
+				want = "yes"
+			}
+			for _, part := range parts {
+				for _, mode := range modes {
+					line := part + " " + mode + " line in Working with Legion\n"
+					if kept := strings.Contains(text, line); kept != (mode == want) {
+						t.Errorf("the implementer's text keeps %q: %t, want %t:\n%s", line, kept, mode == want, text)
+					}
+				}
+				if !strings.Contains(text, part+" in Working with Legion\n") {
+					t.Errorf("the implementer's text lost the line of %s that no marker holds:\n%s", part, text)
+				}
+			}
+			if strings.Contains(text, "<!--") {
+				t.Errorf("the implementer's text keeps a marker:\n%s", text)
+			}
+		})
+	}
+}
+
 func TestAMarkerEndsItsLine(t *testing.T) {
 	t.Parallel()
 	if err := eachPart(func(name string, body []byte) error {

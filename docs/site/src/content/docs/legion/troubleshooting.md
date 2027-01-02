@@ -708,10 +708,11 @@ on, when a person asks the controller to start it, when a person approves its sp
 itself; an approval Dispatch
 carries from an earlier one does not count, and neither does an approval the daemon applies after
 the root's status changed again, because it reached the daemon late or the operator replayed it),
-or, when the controller parked it for a hold of its own, once the controller judges that a
+or, when the controller moved it to `backlog` for a hold of its own, once the controller judges that a
 person's decision gives its work a next step or its walk finds the hold's cause gone or its event
-happened. The controller marks such a park with a comment on the root that begins
-`Moved to backlog by Legion while it waits on:`. First find whether the daemon kept the decision for the
+happened. The controller marks such a move with a comment on the root that begins
+`Moved to backlog by Legion while it waits on:`, or `Parked by Legion while it waits on:` in a comment
+written before that prefix changed. First find whether the daemon kept the decision for the
 tree's next architect. Its JSON log names the issue and the root on each of these lines but one,
 which the list says:
 
@@ -789,13 +790,14 @@ which the list says:
 Then read the controller's comment that begins `Parked decision read:`, on the root and on the issue
 where the decision was made. For a question, it is a reply on the question's own ask, which answers
 it or says that `todo` on the root brings the architect back to answer. It says what the controller
-judged. The tree stays parked when the park is not the controller's own hold, the park with its
-`Moved to backlog by Legion while it waits on:` comment beside it: a person's park, or another agent's
+judged. The tree stays out of the workflow when the move is not the controller's own hold, the move with its
+`Moved to backlog by Legion while it waits on:` comment, or an older `Parked by Legion while it waits on:`
+one, beside it: a person's move to `backlog` or `icebox`, or another agent's
 session's (the comment names who, and the tree runs when a person sets it to `todo` or approves its
 spec when it has no parent or a parent of another project). It stays
-parked too when the decision is older than the park, when the root is `done` or `triage`, or when
-the decision only questions the work. When the controller was down, its next start walks the parked
-roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
+out of the workflow too when the decision is older than the move, when the root is `done` or `triage`, or when
+the decision only questions the work. When the controller was down, its next start walks the roots in `backlog`
+and `icebox`. That walk reads only the last 10 events of each issue. The walk runs at each start and on
 each `tick`, and its `todo` on the controller's own hold comes with a comment that cites the mark.
 
 ## An agent keeps failing
