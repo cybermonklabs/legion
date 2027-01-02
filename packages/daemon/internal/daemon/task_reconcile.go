@@ -269,7 +269,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) (err error) {
 	defer func() {
 		if err == nil {
-			q.work.letWaitingRetrosGo(hint.Issue)
+			q.work.letWaitingRetrosGo(hint.Issue, func(string) bool { return true })
 		}
 	}()
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
@@ -296,6 +296,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 			return q.withUnstoredEvent(ctx, hint, events, err)
 		}
 	}
+	q.work.letWithdrawnRetrosGo(snapshot)
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
@@ -3592,7 +3593,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		}
 	}
 	snapshot, waitsErr := w.endTaskWaits(ctx, snapshot)
-	outsideErr := errors.Join(waitsErr, w.applyOutsideTasks(ctx, snapshot, plans, starts))
+	outsideErr := errors.Join(waitsErr, w.endMergersOfDroppedTasks(ctx, snapshot), w.applyOutsideTasks(ctx, snapshot, plans, starts))
 	if snapshot.Project != w.dispatchProject {
 		starts.examinedAll()
 		return errors.Join(outsideErr, w.scheduleTaskWaits(ctx, snapshot, ""))
@@ -4652,21 +4653,19 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 	for _, task := range standing {
 		selected = append(selected, task.TaskSettlement)
 	}
-	for _, slot := range snapshot.Tasks {
-		if slot.Role != "merger" || slot.Serves == nil || slot.Cancelled || slot.ClosedAt != nil || slot.ReleaseID != "" {
-			continue
-		}
-		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
-		if !found || !attempt.Current || attempt.TaskKey != slot.Key || attempt.TeamRun != slot.TeamRun ||
-			attempt.Report != nil || len(attempt.Launches) == 0 {
-			continue
-		}
-		launch := attempt.Launches[len(attempt.Launches)-1]
-		if launch.Session != "" && !launch.Retired && launch.EndedAt == nil {
-			return append(selected, taskgraph.TaskSettlement{})
-		}
+	if slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return mergerOwesReport(snapshot, slot) }) {
+		selected = append(selected, taskgraph.TaskSettlement{})
 	}
 	return selected
+}
+
+func mergerOwesReport(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) bool {
+	if slot.Role != "merger" || slot.Serves == nil || slot.Cancelled || slot.ClosedAt != nil || slot.ReleaseID != "" {
+		return false
+	}
+	attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+	return found && attempt.Current && attempt.TaskKey == slot.Key && attempt.TeamRun == slot.TeamRun &&
+		attempt.Report == nil && len(attempt.Launches) != 0 && launchRuns(attempt.Launches[len(attempt.Launches)-1])
 }
 
 func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {

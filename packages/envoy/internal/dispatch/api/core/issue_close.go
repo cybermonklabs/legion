@@ -125,7 +125,7 @@ func ReaderCloseRecord(ctx context.Context, q Queryer, record IssueCloseRecord) 
 
 func defectsOfOlderRefusal(ctx context.Context, q Queryer, record IssueCloseRecord) ([]CloseReasonDetail, error) {
 	defer AuthTimeOf(ctx).Span()()
-	rows, err := q.Query(ctx, `
+	defects, err := CollectDefectsAsOwner(ctx, q, `
 		select listed.id::text, coalesce(result.issue_key, $2)
 		from unnest($1::uuid[]) with ordinality listed(id, place)
 		left join check_results result on result.id = listed.id
@@ -133,15 +133,27 @@ func defectsOfOlderRefusal(ctx context.Context, q Queryer, record IssueCloseReco
 	if err != nil {
 		return nil, fmt.Errorf("read whose defects the refusal of %s lists: %w", record.Issue, err)
 	}
-	return pgx.CollectRows(rows, ScanDefect)
+	return defects, nil
 }
 
 var defectID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
-func ScanDefect(row pgx.CollectableRow) (CloseReasonDetail, error) {
-	var id, recordedOn string
-	err := row.Scan(&id, &recordedOn)
-	return CloseReasonDetail{Key: id, Project: LegionProjectOf(recordedOn)}, err
+// CollectDefectsAsOwner are the failing results that sql answers by id and by the issue that recorded each, those that the
+// request may not see included (store.OwnerJudgesChecks). A reason names the ones whose project its reader sees.
+func CollectDefectsAsOwner(ctx context.Context, q Queryer, sql string, args ...any) (defects []CloseReasonDetail, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, sql, args...)
+		if err != nil {
+			return err
+		}
+		defects, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (CloseReasonDetail, error) {
+			var id, recordedOn string
+			err := row.Scan(&id, &recordedOn)
+			return CloseReasonDetail{Key: id, Project: LegionProjectOf(recordedOn)}, err
+		})
+		return err
+	})
+	return defects, err
 }
 
 func (c *IssueCloseRequest) ReadHeld(ctx context.Context, q Queryer, issue string) (IssueCloseRecord, bool, error) {
@@ -320,7 +332,7 @@ func CloseJoinWait(hidden bool) string {
 // RetainedCheckDefects are the failing results recorded on issue's checks after its verified close, each by
 // its id with the project of the issue that recorded it.
 func RetainedCheckDefects(ctx context.Context, q Queryer, issue string, named []string, includeRetracted bool) ([]CloseReasonDetail, error) {
-	rows, err := q.Query(ctx, `
+	defects, err := CollectDefectsAsOwner(ctx, q, `
 		select result.id::text, result.issue_key
 		from check_results result
 		join events recorded on recorded.issue_key = result.check_issue_key and recorded.seq = result.event_seq
@@ -343,7 +355,7 @@ func RetainedCheckDefects(ctx context.Context, q Queryer, issue string, named []
 	if err != nil {
 		return nil, fmt.Errorf("read the retained verified-close check failures of %s: %w", issue, err)
 	}
-	return pgx.CollectRows(rows, ScanDefect)
+	return defects, nil
 }
 
 // CheckDefectNoticeKeyPrefix begins the dedupe id of the notice that tells an issue's architect of a

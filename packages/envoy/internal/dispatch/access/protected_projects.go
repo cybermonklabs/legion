@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -95,23 +96,33 @@ func ShownJoin(authors ...string) string {
 
 // WordsSQL is the jsonb[] of the stored model.Actor behind the words of a post, of which id, a text, author and editedAt are
 // expressions: its author, and who changed the words last, with the people behind that change. edited is the type of the
-// events that tell of such a change. Of the changes only those before the event whose id the expression before gives count,
-// and all where before is null.
+// events that tell of such a change. For a comment the changes of the message with its id count too. Of the changes only those
+// before the event whose id the expression before gives count, and all where before is null.
 func WordsSQL(id, author, editedAt, edited, before string) string {
+	types := []string{edited}
+	if edited == model.CommentEdited.Type() {
+		types = append(types, model.MessageEdited.Type())
+	}
+	changes := make([]string, len(types))
+	for index, changed := range types {
+		changes[index] = `select edited.id, edited.actor, edited.caused_by from events edited
+				where edited.type = '` + changed + `' and edited.payload->>'id' = ` + id + ` and edited.id < coalesce(` + before + `, 9223372036854775807)`
+	}
 	return fragment("WordsSQL", `(array[`+author+`] || case when `+editedAt+` is not null then (
 			select array[edit.actor] || array(select jsonb_build_object('kind', 'user', 'id', cause.login) from unnest(edit.caused_by) cause (login))
 			from (
-				select edited.id, edited.actor, edited.caused_by from events edited
-				where edited.type = '`+edited+`' and edited.payload->>'id' = `+id+` and edited.id < coalesce(`+before+`, 9223372036854775807)
+				`+strings.Join(changes, `
+				union all
+				`)+`
 				offset 0
 			) edit
 			order by edit.id desc limit 1) end)`)
 }
 
-// AnsweredSQL is WordsSQL of the message whose id, a text, the expression messageID gives.
-func AnsweredSQL(messageID, before string) string {
-	return fragment("AnsweredSQL", `(select `+WordsSQL(`answered.id::text`, `answered.author`, `answered.edited_at`, `message.edited`, before)+`
-				from messages answered where answered.id::text = `+messageID+`)`)
+// AnsweredSQL is WordsSQL of the post that a message answers, whose id, a text, the expression postID gives.
+func AnsweredSQL(postID, before string) string {
+	return fragment("AnsweredSQL", `(select `+WordsSQL(`answered.id::text`, `answered.author`, `answered.edited_at`, `comment.edited`, before)+`
+				from comments answered where answered.id::text = `+postID+`)`)
 }
 
 // OthersLoginsSQL is the logins of the people behind authors, a jsonb[] of stored model.Actor, but for what the session of
