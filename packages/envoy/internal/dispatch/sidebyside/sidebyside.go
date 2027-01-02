@@ -229,6 +229,7 @@ type State struct {
 	Interests   *Interests    `json:"interests,omitempty"`
 	Secret      *SecretAnswer `json:"secret,omitempty"`
 	History     *History      `json:"history,omitempty"`
+	Stop        *Stop         `json:"stop,omitempty"`
 	Receiving   *Receiving    `json:"receiving,omitempty"`
 	Evicted     string        `json:"evicted,omitempty"`
 	MergeWindow *MergeWindow  `json:"merge_window,omitempty"`
@@ -250,6 +251,12 @@ type SecretAnswer struct {
 type History struct {
 	Session string          `json:"session"`
 	Before  string          `json:"before"`
+	Frame   json.RawMessage `json:"frame"`
+}
+
+// Stop is what a session answers to a request to stop its turn.
+type Stop struct {
+	Session string          `json:"session"`
 	Frame   json.RawMessage `json:"frame"`
 }
 
