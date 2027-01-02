@@ -96,28 +96,28 @@ func clusteredHubSelector(release string) map[string]string {
 //
 // StreamsOperatorMade says that the operator and the topology Job make the hub's streams: true
 // renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams
-// and makes none, and beside AuthCallout it narrows the static users
-// (core.Authorization.StreamsOperatorMade). It is refused with neither a session listener nor
-// AuthCallout, where nothing takes it. Unset or false, the render is as if the input did not exist.
+// and makes none, and narrows the static users (core.Authorization.StreamsOperatorMade). Unset or
+// false, the render is as if the input did not exist.
 //
 // SyncAlways sets JetStream's sync_interval to always on every server, so an acknowledged write to a
 // store of three copies is on disk on two servers. No nats-server build released so far may have it
 // on where the hub has more than one server (docs/nats-hub.md, "Synced writes"). Unset or false, the
 // render is as if the input did not exist. Either change rolls the pods.
 //
+// AuthCallout names the auth service, and a hub without it is refused (core.HubAuthorization).
+//
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
 // reads it: unset or "", the single-account text with no step tag; first-hold or containment,
-// that step's accounts block, its callout account and its server tag, which need AuthCallout; native,
-// the same for servers that start with it, whose one user is the auth service's. Any other value is
-// refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
-// name holds its hash, and nats.conf in the pod template, so each change of either rolls the pods
-// and no server reloads it. A hub has a step from its first start or never: a deploy that gives one to
-// a hub that runs without, or takes it from one that runs with it, is refused, in the preview too.
-// An auth.conf with a step or a LoginLevel also names itself to the
-// servers, by natslayout.FileEntryKey; without a step that entry rolls no pod. A step is refused beside
-// Listener and Tailnet, in the preview too: the hub's own session listener starts with the servers, so
-// before a deploy can compare their accounts with the file (docs/nats-hub.md, "The comparison in a
-// deploy"). Websocket needs neither.
+// that step's accounts block, its callout account and its server tag; native, the same for servers
+// that start with it, whose one user is the auth service's. Any other value is refused. With a step,
+// auth.conf stands in an immutable ConfigMap of its own whose name holds its hash, and nats.conf in
+// the pod template, so each change of either rolls the pods and no server reloads it. A hub has a
+// step from its first start or never: a deploy that gives one to a hub that runs without, or takes it
+// from one that runs with it, is refused, in the preview too. An auth.conf with a step or a
+// LoginLevel also names itself to the servers, by natslayout.FileEntryKey; without a step that entry
+// rolls no pod. A step is refused beside Listener and Tailnet, in the preview too: the hub's own
+// session listener starts with the servers, so before a deploy can compare their accounts with the
+// file (docs/nats-hub.md, "The comparison in a deploy"). Websocket needs neither.
 // AccountLayoutEdgeMachines are the machine ids of the edge listeners whose inbox prefixes the
 // step's delivery exports name; refused without AccountLayout.
 //
@@ -132,15 +132,15 @@ func clusteredHubSelector(release string) map[string]string {
 // is refused without PrivateProjects, and with a user that has more rights than a daemon.
 //
 // LoginLevel is the login level of the hub (core.Authorization.LoginLevel): only an auth service that
-// offers this level answers a sign-in. It needs AuthCallout, and a level that this release has no
-// record of is refused. Unset, auth.conf names no level, and every auth service answers. A change
-// rolls the pods, since a server takes a level only when it starts. Lower a hub that has had a level
-// to 0, never to unset, except to take its first raise back (infra/docs/nats-hub.md, "The login level").
+// offers this level answers a sign-in. A level that this release has no record of is refused. Unset,
+// auth.conf names no level, and every auth service answers. A change rolls the pods, since a server
+// takes a level only when it starts. Lower a hub that has had a level to 0, never to unset, except to
+// take its first raise back (infra/docs/nats-hub.md, "The login level").
 //
 // LoginJudge lets a second program that holds the login user's key see each sign-in, in a queue of its own,
-// while the auth service answers (core.Authorization.LoginJudge). It needs AuthCallout. Unset or false, the
-// render is as if the input did not exist. Either change rolls the pods. On a hub without a LoginLevel, first
-// see that the auth service listens in the queue envoy-auth: no other answers a sign-in from then on
+// while the auth service answers (core.Authorization.LoginJudge). Unset or false, the render is as if
+// the input did not exist. Either change rolls the pods. On a hub without a LoginLevel, first see that
+// the auth service listens in the queue envoy-auth: no other answers a sign-in from then on
 // (infra/docs/nats-hub.md, "The judge's queue").
 type ClusteredNatsHubArgs struct {
 	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig,optional" provider:"secret"`
@@ -467,9 +467,6 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		}
 		if !dnsSubdomain(w.TLSSecretName) {
 			return clusteredHubSettings{}, core.InputErrorf("websocket.tlsSecretName", "websocket.tlsSecretName must name a Kubernetes Secret")
-		}
-		if args.AuthCallout == nil {
-			return clusteredHubSettings{}, core.InputErrorf("websocket", "websocket requires authCallout")
 		}
 		s.websocket = w
 	}

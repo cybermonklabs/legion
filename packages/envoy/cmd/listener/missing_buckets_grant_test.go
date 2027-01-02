@@ -3,13 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -31,85 +27,9 @@ func refusedBucketReads(trace string, cid uint64, bucket string) int {
 	return count
 }
 
-type readOutcome int
-
-const (
-	readPresent readOutcome = iota
-	readSlow
-)
-
-const slowRead = 2 * time.Second
-
-type scriptedJetStream struct {
-	natsgo.JetStreamContext
-	script func(bucket string, n int) readOutcome
-	mu     sync.Mutex
-	reads  map[string]int
-}
-
-func (s *scriptedJetStream) StreamInfo(stream string, opts ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
-	bucket := strings.TrimPrefix(stream, "KV_")
-	s.mu.Lock()
-	s.reads[bucket]++
-	outcome := s.script(bucket, s.reads[bucket])
-	s.mu.Unlock()
-	if outcome == readSlow {
-		ctx := context.Background()
-		for _, opt := range opts {
-			if bounded, ok := opt.(natsgo.ContextOpt); ok {
-				ctx = bounded.Context
-			}
-		}
-		select {
-		case <-time.After(slowRead):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	return &natsgo.StreamInfo{Config: natsgo.StreamConfig{Name: stream}}, nil
-}
-
-func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
-	t.Parallel()
-	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithName("slow-known-read"))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	js := &scriptedJetStream{reads: map[string]int{}, script: func(bucket string, _ int) readOutcome {
-		if bucket == bus.KnownSessionBucket {
-			return readSlow
-		}
-		return readPresent
-	}}
-	missing := &missingBuckets{}
-	done := make(chan error, 1)
-	go func() {
-		done <- awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), func() natsgo.JetStreamContext { return js }, listenerCopiedBuckets(false), missing)
-	}()
-	within := 3*slowRead + 2*bucketWaitInterval
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("the wait returned %v with every bucket present, want nil", err)
-		}
-	case <-time.After(within):
-		js.mu.Lock()
-		reads := js.reads[bus.KnownSessionBucket]
-		js.mu.Unlock()
-		t.Fatalf("the wait was still held %s into a start whose every bucket reads present, after %d reads of %s that each took %s: the read's bound is shorter than the hub", within, reads, bus.KnownSessionBucket, slowRead)
-	}
-	if names := missing.list(); len(names) != 0 {
-		t.Fatalf("missing = %v after a start whose every bucket reads present, want none", names)
-	}
-	if n := js.reads[bus.KnownSessionBucket]; n != 0 {
-		t.Fatalf("the wait read %s %d times, want 0: a start does not wait for the bucket it serves without", bus.KnownSessionBucket, n)
-	}
-}
-
 func TestAStartWaitsThroughARequiredBucketGrantBackoff(t *testing.T) {
 	t.Parallel()
-	const bucket = bus.SessionBucket
+	const bucket = bus.CIStateBucket
 	const subject = "$JS.API.STREAM.INFO.KV_" + bucket
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, ">")
@@ -126,7 +46,7 @@ func TestAStartWaitsThroughARequiredBucketGrantBackoff(t *testing.T) {
 	if _, err := bus.CreateCopiedBucket(t.Context(), client.Conn, client.JS(), bucket, 1); err != nil {
 		t.Fatalf("create the required bucket: %v", err)
 	}
-	grant.Grant(t, slices.DeleteFunc(grantBeforeKnownSessions(), func(s string) bool { return s == subject })...)
+	grant.Grant(t, "$JS.API.INFO")
 	cid, err := client.Conn.GetClientID()
 	if err != nil {
 		t.Fatalf("read the listener connection's ID: %v", err)
@@ -157,7 +77,7 @@ func TestAStartWaitsThroughARequiredBucketGrantBackoff(t *testing.T) {
 		t.Fatalf("startup should log one async refusal and no repeated read failures:\n%s", text)
 	}
 
-	grant.Grant(t, grantBeforeKnownSessions()...)
+	grant.Grant(t, subject)
 	fake.Set(start.Add(backoff))
 	select {
 	case err := <-done:

@@ -15,10 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An account at its connection limit refuses the listener's first connection, the main client's,
-// as it refuses the session consumers' connection in
-// TestAListenerWhoseAccountRefusesItsSessionConsumersConnectionWaitsForASlotThenServes. The limit is
-// the account's state, which other connections of the machine's user change, and not the
+// An account at its connection limit refuses the listener's first connection, the main client's. The
+// limit is the account's state, which other connections of the machine's user change, and not the
 // listener's own configuration, so the start rule keeps the pod up and not ready, /livez 204 and
 // /healthz 503, and the pod serves once connections are freed. Two pods of one machine share one
 // NATS user, so an exit here would send each pod into a crash loop whose backoff delays recovery.

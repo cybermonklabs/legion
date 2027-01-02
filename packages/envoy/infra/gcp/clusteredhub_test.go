@@ -36,6 +36,7 @@ func clusteredArgs() *gcp.ClusteredNatsHubArgs {
 		Users:              exampleArgs().Users,
 		ProtectedConsumers: exampleArgs().ProtectedConsumers,
 		SessionUser:        &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions},
+		AuthCallout:        authCallout(),
 		Tailnet: &gcp.ClusteredHubTailnetArgs{
 			ServiceName:    "envoy-hub",
 			TailnetDnsName: "example-tailnet.ts.net",

@@ -1804,7 +1804,6 @@ go_test(
         "sender_stamp_test.go",
         "sender_storage_defaults_test.go",
         "sender_storage_test.go",
-        "served_series_test.go",
         "server_change_test.go",
         "serves_word_test.go",
         "session_consumer_clean_stop_test.go",
@@ -2920,12 +2919,6 @@ go_test_part(
     shared = True,
     tools = ["quint"],
     visibility = ["//tests/models:__pkg__"],
-)
-
-# keep
-exports_files(
-    ["testdata/served-series.txt"],
-    visibility = ["//packages/envoy/alerts:__pkg__"],
 )
 
 # keep

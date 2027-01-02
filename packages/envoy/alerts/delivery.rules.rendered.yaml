@@ -1,36 +1,6 @@
 groups:
   - name: envoy_delivery
     rules:
-      - alert: envoy_registration_refused
-        expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > 100
-        for: 0s
-        annotations:
-          summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
-      - alert: envoy_session_without_consumer
-        expr: sum(envoy_sessions_without_consumer) > 0
-        for: 10m
-        annotations:
-          summary: A session has had no consumer on its listener for 10 minutes.
-      - alert: envoy_session_consumer_restart
-        expr: sum(increase(envoy_session_consumer_restarts_total{reason=~"lost|repair"}[10m])) > 5
-        for: 0s
-        annotations:
-          summary: Listeners recreated more lost or repaired session consumers in 10 minutes than the threshold allows.
-      - alert: envoy_session_move_unfinished
-        expr: time() - min(last_over_time(envoy_session_moves_oldest_unfinished_timestamp_seconds[5m]) > 0) > 1800
-        for: 0s
-        annotations:
-          summary: For more than 30 minutes, a session's move between the two paths has stood open, has owed the end of the session's list on the new path, or has had an unreadable record.
-      - alert: envoy_session_move_went_back
-        expr: time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > 0) < 3600
-        for: 0s
-        annotations:
-          summary: A session went back from the new path to the old one within the last hour.
-      - alert: envoy_session_move_scan_stopped
-        expr: time() - min((envoy_session_moves_last_complete_scan_timestamp_seconds > 0 or envoy_session_moves_listener_start_timestamp_seconds) unless (envoy_session_moves_bucket_missing > 0 unless on() max(max_over_time(envoy_session_moves_last_complete_scan_timestamp_seconds[7d])) > 0)) > 600
-        for: 0s
-        annotations:
-          summary: A listener has not read the records of sessions' moves completely for more than 10 minutes.
       - alert: envoy_probe_delivery_overdue
         expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > 0
         for: 0s
@@ -46,16 +16,6 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
-      - alert: envoy_role_group_listeners_differ
-        expr: max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > 0
-        for: 1m
-        annotations:
-          summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
-      - alert: envoy_role_group_stopped
-        expr: max by (group) (envoy_listener_role_group_stopped) > 0
-        for: 1m
-        annotations:
-          summary: A listener has had no record that counts for one group of roles for a minute, so it answers each call for such a role with "try again".
       - alert: envoy_catchup_away
         expr: time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0)) > 90
         for: 0s

@@ -9,262 +9,43 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} ERROR `)
-
-func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
-	t.Parallel()
-	binary := heldWindowsListenerBinary(t)
-
-	for run := 1; run <= 10; run++ {
-		t.Run("run "+strconv.Itoa(run), func(t *testing.T) {
-			t.Parallel()
-			server, uri := testnats.Start(t)
-			proxy := testnats.StartProxy(t, uri)
-			publisher := testnats.Connect(t, uri)
-			t.Cleanup(publisher.Close)
-			listener := startListenerProcess(t, binary, proxy.URL(), "sigterm-test-"+strconv.Itoa(run))
-			listener.waitHealthy(t)
-
-			holderRole, holderSession := "sigterm-test-"+strconv.Itoa(run), "ses_sigterm_holder_"+strconv.Itoa(run)
-			heldRole, heldSession := "sigterm-held-"+strconv.Itoa(run), "ses_sigterm_held_"+strconv.Itoa(run)
-			for _, registration := range []struct{ session, role string }{{holderSession, holderRole}, {heldSession, heldRole}} {
-				postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(registration.session, "epoch-1"))
-				postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+registration.session+`","role":"`+registration.role+`"}`)
-			}
-			holder := testnats.Connect(t, uri)
-			t.Cleanup(holder.Close)
-			taken := make(chan *natsgo.Msg, 16)
-			if _, err := holder.ChanSubscribe(contracts.LegacyAgentSubject(holderSession), taken); err != nil {
-				t.Fatalf("run %d: holder subscribe: %v", run, err)
-			}
-			ctx := testnats.Context(t)
-			if err := holder.FlushWithContext(ctx); err != nil {
-				t.Fatalf("run %d: holder flush: %v", run, err)
-			}
-			var holderTook []string
-			runRoleMessage := func(role, name string) contracts.Envelope {
-				return contracts.Envelope{
-					EventID:        "evt-sigterm-" + strconv.Itoa(run) + "-" + name,
-					Source:         "agent",
-					SourceEventID:  "source-sigterm",
-					Topic:          contracts.RoleTopicPrefix + role,
-					DedupeKey:      "sigterm." + strconv.Itoa(run) + "." + name,
-					IssuedAt:       contracts.NowMillis(),
-					PayloadSummary: "sigterm role traffic",
-					TraceID:        "trace-sigterm",
-				}
-			}
-			send := func(item contracts.Envelope) {
-				if err := publisher.Publish(item.Topic, marshalListenerEnvelope(t, item)); err != nil {
-					t.Fatalf("run %d: publish %s: %v", run, item.EventID, err)
-				}
-			}
-			for index := range 3 {
-				send(runRoleMessage(holderRole, "warm-"+strconv.Itoa(index)))
-			}
-			for range 3 {
-				holderTook = append(holderTook, eventIDOf(testwait.Receive(t, "the role holder to take a forward through the listener before the signal", taken).Data))
-			}
-
-			claim := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket, `"last_by_subj":"`+testnats.KVSubject(bus.RoleClaimBucket, heldRole)+`"`)
-			m2 := runRoleMessage(heldRole, "m2")
-			send(m2)
-			testwait.Receive(t, "B's session relay to read the claim of M2's role from the role bucket's leader", claim.Held())
-			js, err := publisher.JetStream(testnats.MaxWait(t))
-			if err != nil {
-				t.Fatalf("run %d: open JetStream: %v", run, err)
-			}
-			stored, err := js.GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(heldSession), natsgo.Context(ctx))
-			if err != nil || eventIDOf(stored.Data) != m2.EventID {
-				t.Fatalf("run %d: B's agent subject does not hold M2 (%s) while B's relay reads its claim: %v", run, m2.EventID, err)
-			}
-			m2Seq := stored.Sequence
-			m1 := runRoleMessage(holderRole, "m1")
-			forward := proxy.Withhold(contracts.LegacyAgentSubject(holderSession), m1.EventID)
-			send(m1)
-			testwait.Receive(t, "the listener's forward of M1 to its holder to leave the listener", forward.Held())
-			var lane uint64
-			for _, connection := range server.Connections(t) {
-				if connection.Name == roleLaneConnection && connection.Stop == nil {
-					lane = connection.Cid
-				}
-			}
-			if lane == 0 {
-				t.Fatalf("run %d: the server lists no open %s connection of the listener", run, roleLaneConnection)
-			}
-
-			listener.Terminate(t)
-			listener.WaitForOutput(t, shutdownSignalLine)
-			testwait.Until(t, "the run's server to list the listener's role lane connection closed", func() (string, bool) {
-				for _, connection := range server.Connections(t) {
-					if connection.Cid == lane {
-						return "open", connection.Stop != nil
-					}
-				}
-				return "not listed", false
-			})
-			forward.Release()
-			listener.WaitExit(t, "SIGTERM")
-			output := listener.Output.String()
-			if !strings.Contains(output, "envoy-listener shutdown complete") {
-				t.Fatalf("run %d: the listener did not finish its ordered shutdown:\n%s", run, output)
-			}
-			signal := strings.Index(output, shutdownSignalLine)
-			_, afterSignal, _ := strings.Cut(output, shutdownSignalLine)
-
-			if err := holder.FlushWithContext(ctx); err != nil {
-				t.Fatalf("run %d: holder flush after the exit: %v", run, err)
-			}
-			for len(taken) > 0 {
-				holderTook = append(holderTook, eventIDOf((<-taken).Data))
-			}
-			forwarded := logRecords(afterSignal, "listener role forwarded", func(record map[string]any) bool { return record["event_id"] == m1.EventID })
-			if !slices.Contains(holderTook, m1.EventID) || forwarded == 0 {
-				t.Fatalf("run %d: M1 (%s), a role forward in flight at the signal, did not reach its holder through the shutdown: the holder took %v, and the listener logged %d forwards of M1 after its signal:\n%s",
-					run, m1.EventID, holderTook, forwarded, afterSignal)
-			}
-			gaveBack := logRecords(output[:signal], "listener session relay gave a role message back to the server: its role's claim could not be read", func(record map[string]any) bool {
-				return record["event_id"] == m2.EventID
-			})
-			if gaveBack > 0 {
-				t.Fatalf("run %d: B's session relay gave M2 (%s) back before the signal: its claim read, which the proxy held and whose window outlasts the test binary, ended before the shutdown, so something other than that window gave M2 back, and the run did not hold M2 across the signal:\n%s",
-					run, m2.EventID, output)
-			}
-			consumers := observeConsumers(t, uri)
-			info, err := consumers.Info(testwait.Context(t), heldSession)
-			if err != nil {
-				t.Fatalf("run %d: read B's consumer after the exit: %v", run, err)
-			}
-			if info.AckFloor.Stream >= m2Seq {
-				t.Fatalf("run %d: the shutdown acknowledged M2 (%s, stream sequence %d), which B's session relay held at the signal, with neither a delivery nor a give-back: B's consumer's ack floor is %d:\n%s",
-					run, m2.EventID, m2Seq, info.AckFloor.Stream, afterSignal)
-			}
-			pull, err := consumers.Pull(testwait.Context(t), heldSession, fixedConsumerName(t, heldSession), nil)
-			if err != nil {
-				t.Fatalf("run %d: pull B's consumer as its next owner: %v", run, err)
-			}
-			defer pull.Stop()
-			handedBack, endWait := context.WithTimeout(testwait.Context(t), bus.SessionConsumerAckWait/2)
-			defer endWait()
-			next, err := pull.Next(handedBack)
-			if err != nil || eventIDOf(next.Data) != m2.EventID {
-				t.Fatalf("run %d: B's consumer handed its next owner %q (stream sequence %d, %v) within half its ack wait, %s, want M2 (%s, stream sequence %d), which the shutdown's hand-over gives back at once:\n%s",
-					run, eventIDOf(next.Data), next.StreamSeq, err, bus.SessionConsumerAckWait/2, m2.EventID, m2Seq, afterSignal)
-			}
-
-			var counted []string
-			start := 0
-			for line := range strings.SplitSeq(output, "\n") {
-				lineStart := start
-				start += len(line) + 1
-				if !errorLine.MatchString(line) {
-					continue
-				}
-				side := "before the signal"
-				if signal >= 0 && lineStart > signal {
-					side = "after the signal"
-				}
-				if forwardWindowEndedBeforePublish(line) {
-					t.Logf("run %d: not counted, %s: %s", run, side, line)
-					continue
-				}
-				counted = append(counted, side+": "+line)
-			}
-			if len(counted) > 0 {
-				t.Fatalf("run %d: a SIGTERM shutdown logged an error:\n%s\nthe listener's output from 2s before its signal on:\n%s",
-					run, strings.Join(counted, "\n"), outputAroundSignal(output, signal))
-			}
-			if strings.Contains(afterSignal, "envoy nats recovery attempt") {
-				t.Fatalf("run %d: the listener reconnected to NATS during its shutdown:\n%s", run, afterSignal)
-			}
-		})
-	}
-}
-
 const shutdownSignalLine = "received signal, shutting down"
 
-const roleLaneConnection = "envoy-role-lane"
+var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} ERROR `)
 
-func forwardWindowEndedBeforePublish(line string) bool {
-	var record struct {
-		Msg                      string `json:"msg"`
-		WindowEndedBeforePublish bool   `json:"window_ended_before_publish"`
-	}
-	return json.Unmarshal([]byte(line), &record) == nil && record.Msg == "listener role forward failed" && record.WindowEndedBeforePublish
-}
-
-func outputAroundSignal(output string, signal int) string {
-	type timed struct {
-		Time time.Time `json:"time"`
-	}
-	if signal < 0 {
-		return output
-	}
-	lineStart := strings.LastIndexByte(output[:signal], '\n') + 1
-	signalLine, _, _ := strings.Cut(output[lineStart:], "\n")
-	var signalled timed
-	if json.Unmarshal([]byte(signalLine), &signalled) != nil || signalled.Time.IsZero() {
-		return output
-	}
-	from := signalled.Time.Add(-2 * time.Second)
-	start := 0
-	for line := range strings.SplitSeq(output, "\n") {
-		var record timed
-		if json.Unmarshal([]byte(line), &record) == nil && !record.Time.IsZero() && !record.Time.Before(from) {
-			return output[start:]
-		}
-		start += len(line) + 1
-	}
-	return output
-}
-
-// A standby serves /v1 while another pod holds the lease, so a SIGTERM there (a circuit-breaker
-// rollback, a second deploy) is an ordered shutdown like any other: HTTP drains, NATS drains,
-// nothing on the path is an error, and the active pod's lease and subscription are left alone.
-func TestASIGTERMOnAStandbyIsAnOrderedShutdown(t *testing.T) {
+// A listener that receives SIGTERM drains its HTTP server and its NATS connection, and nothing on
+// that path is an error.
+func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	t.Parallel()
-	const machineID = "sigterm-standby"
-	uri := testnats.URL(t)
-	binary := cmdtest.Build(t, "envoy-listener")
-	active := startListenerProcess(t, binary, uri, machineID, "ENVOY_INSTANCE_ID=pod-active")
-	active.waitHealthy(t)
-
-	listener := startListenerProcess(t, binary, uri, machineID, "ENVOY_INSTANCE_ID=pod-standby")
-	listener.waitStandby(t, "pod-active")
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "sigterm", githubWebhookEnv...)
+	listener.waitHealthy(t)
 	listener.Terminate(t)
 	listener.WaitExit(t, "SIGTERM")
 	output := listener.Output.String()
 	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Fatalf("exit code = %d, want 1 (-1 is a death by the signal, with no ordered shutdown):\n%s", code, output)
 	}
-	for _, line := range []string{"received signal, shutting down", "envoy-listener shutdown complete"} {
-		if !strings.Contains(output, line) {
-			t.Fatalf("the listener's output has no %q:\n%s", line, output)
-		}
+	_, afterSignal, signalled := strings.Cut(output, shutdownSignalLine)
+	if !signalled || !strings.Contains(afterSignal, "envoy-listener shutdown complete") {
+		t.Fatalf("the listener did not log %q and then its finished shutdown:\n%s", shutdownSignalLine, output)
 	}
-	for line := range strings.SplitSeq(output, "\n") {
-		if errorLine.MatchString(line) {
-			t.Fatalf("a SIGTERM on a standby logged an error: %s", line)
-		}
+	if line := firstErrorLine(output); line != "" {
+		t.Fatalf("a SIGTERM logged an error: %s\n%s", line, output)
 	}
-	if role := active.health(t)["role"]; role != "active" {
-		t.Fatalf("the active pod's role after the standby stopped: %v, want active", role)
+	if strings.Contains(afterSignal, "envoy nats recovery attempt") {
+		t.Fatalf("the listener reconnected to NATS during its shutdown:\n%s", afterSignal)
 	}
 }
 
@@ -272,24 +53,7 @@ const listenerTestToken = "listener-test-token"
 
 type listenerProcess struct {
 	*cmdtest.Process
-	port   int
-	reader string
-}
-
-func (p *listenerProcess) listInWait(t *testing.T, path string) (int, string, error) {
-	t.Helper()
-	ctx, cancel := callContext(t)
-	defer cancel()
-	return doInWait(t, p.listRequest(t, ctx, path))
-}
-
-func (p *listenerProcess) listRequest(t *testing.T, ctx context.Context, path string) *http.Request {
-	t.Helper()
-	request := listenerRequest(t, ctx, p.port, http.MethodGet, path, "")
-	if p.reader != "" {
-		request.Header.Set("Authorization", "Bearer "+p.reader)
-	}
-	return request
+	port int
 }
 
 func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
@@ -343,38 +107,6 @@ func TestListenerOnPortZeroLogsThePortTheKernelChose(t *testing.T) {
 		t.Fatalf("the listener logged that it listens on %q, want 127.0.0.1 and the port the kernel chose:\n%s", addr, process.Output.String())
 	}
 	(&listenerProcess{Process: process, port: port}).waitHealthy(t)
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheListenerLogsItsNamingModeBeforeItsFirstNATSConnect(t *testing.T) {
-	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
-	for _, row := range []struct {
-		mode, streams string
-		set           bool
-		want          string
-	}{
-		{mode: "fixed", streams: "1", set: true, want: `"streams_operator_made":"1"`},
-		{mode: "fresh", want: `"streams_operator_made":null`},
-		{mode: "fixed", streams: "no", set: true, want: `"streams_operator_made":"no"`},
-	} {
-		t.Run(row.mode+" "+row.want, func(t *testing.T) {
-			cmd := exec.Command(binary)
-			cmd.Env = []string{
-				"PORT=0",
-				"ENVOY_LISTEN_HOST=127.0.0.1",
-				"ENVOY_MACHINE_ID=naming-mode-" + row.mode,
-				"NATS_URLS=nats://127.0.0.1:1",
-				"ENVOY_API_TOKEN=" + listenerTestToken,
-				"ENVOY_CONSUMER_NAMES=" + row.mode,
-			}
-			if row.set {
-				cmd.Env = append(cmd.Env, "ENVOY_STREAMS_OPERATOR_MADE="+row.streams)
-			}
-			process := cmdtest.Start(t, "the listener", cmd)
-			process.WaitForOutput(t, `"msg":"session consumer naming mode"`, `"consumer_names":"`+row.mode+`"`, row.want)
-		})
-	}
 }
 
 func TestListenerRefusesAnInheritedSocketOnEveryInterfaceWithoutCredentials(t *testing.T) {
@@ -491,18 +223,6 @@ func listeningAddr(t *testing.T, process *cmdtest.Process) string {
 	return ""
 }
 
-func postListener(t *testing.T, port int, path, body string) {
-	t.Helper()
-	if status, answer := callListener(t, port, http.MethodPost, path, body); status != http.StatusOK {
-		t.Fatalf("%s: status %d: %s", path, status, answer)
-	}
-}
-
-func (p *listenerProcess) health(t *testing.T) map[string]any {
-	t.Helper()
-	return p.healthUnder(testwait.Context(t), t)
-}
-
 func (p *listenerProcess) healthUnder(ctx context.Context, t *testing.T) map[string]any {
 	t.Helper()
 	url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/healthz"
@@ -522,7 +242,7 @@ func (p *listenerProcess) healthUnder(ctx context.Context, t *testing.T) map[str
 	return health
 }
 
-func (p *listenerProcess) waitHealth(t *testing.T, what string, want map[string]any) {
+func (p *listenerProcess) waitHealthy(t *testing.T) {
 	t.Helper()
 	if addr, own := listeningAddr(t, p.Process), "127.0.0.1:"+strconv.Itoa(p.port); addr != own {
 		_ = p.Cmd.Process.Kill()
@@ -540,13 +260,9 @@ func (p *listenerProcess) waitHealth(t *testing.T, what string, want map[string]
 		default:
 		}
 	}
-	testwait.UntilPolling(t, healthPoll, "the listener to become "+what, func() (string, bool) {
+	testwait.UntilPolling(t, healthPoll, "the listener to become healthy", func() (string, bool) {
 		if health := p.healthUnder(ctx, t); health != nil {
-			matches := health["status"] == "healthy"
-			for field, value := range want {
-				matches = matches && health[field] == value
-			}
-			if matches {
+			if health["status"] == "healthy" {
 				return answer, true
 			}
 			answer = fmt.Sprintf("%v", health)
@@ -561,14 +277,4 @@ const healthPoll = 200 * time.Millisecond
 func lastOutputLine(output string) string {
 	trimmed := strings.TrimRight(output, "\n")
 	return trimmed[strings.LastIndexByte(trimmed, '\n')+1:]
-}
-
-func (p *listenerProcess) waitHealthy(t *testing.T) {
-	t.Helper()
-	p.waitHealth(t, "healthy and active", map[string]any{"role": "active"})
-}
-
-func (p *listenerProcess) waitStandby(t *testing.T, activeInstance string) {
-	t.Helper()
-	p.waitHealth(t, "a healthy standby of "+activeInstance, map[string]any{"role": "standby", "active_instance": activeInstance})
 }

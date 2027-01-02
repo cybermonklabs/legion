@@ -1,50 +1,41 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A listener started before its NATS answers waits for it, however long that takes: the process
-// stays up past the ten connect tries, /healthz answers 503 "starting"
-// and /v1 503 "service starting" meanwhile, and once NATS answers the listener is ready, 200 as
-// the machine's active pod, within 10 s. A second pod of the machine started then is ready too,
-// 200 as the standby naming the first.
+// stays up past the ten connect tries, /healthz answers 503 "starting" and /v1 503 "service
+// starting" meanwhile, and once NATS answers the listener is ready within 10 s.
 func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
 	listenertest.Provision(t, uri, nil)
 	server.Stop(t)
-	binary := cmdtest.Build(t, "envoy-listener")
-	listener := startListenerProcessAsIs(t, binary, uri, "box-late", "ENVOY_INSTANCE_ID=pod-late")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "box-late")
 	listener.WaitForOutput(t, "NATS connect failed; retrying")
 	var status int
 	var body string
@@ -55,12 +46,6 @@ func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 		t.Fatalf("/healthz while NATS is away = %d %s, want 503 starting", status, body)
 	}
 	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusServiceUnavailable ||
-		!strings.Contains(body, "refilling") || !strings.Contains(body, `"code":"`+listenerwire.CodeRefilling+`"`) {
-		t.Fatalf("/v1/sessions while NATS is away = %d %s, want the refilling 503 with code %s", status, body, listenerwire.CodeRefilling)
-	}
-	// A listener run as a child process records no refusal for this binary's TestMain, so the code
-	// of its starting answer is read here.
-	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable ||
 		!strings.Contains(body, "service starting") || !strings.Contains(body, `"code":"`+listenerwire.CodeServiceStarting+`"`) {
 		t.Fatalf("/v1 while NATS is away = %d %s, want 503 service starting with code %s", status, body, listenerwire.CodeServiceStarting)
 	}
@@ -75,23 +60,13 @@ func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 		status, body = callListener(t, listener.port, http.MethodGet, "/healthz", "")
 		var health map[string]any
 		_ = json.Unmarshal([]byte(body), &health)
-		return status == http.StatusOK && health["status"] == "healthy" && health["role"] == "active"
+		return status == http.StatusOK && health["status"] == "healthy"
 	}) {
-		t.Fatalf("/healthz 10 s after NATS answered = %d %s, want 200 healthy and active:\n%s", status, body, listener.Output.String())
-	}
-
-	standby := startListenerProcess(t, binary, uri, "box-late", "ENVOY_INSTANCE_ID=pod-standby")
-	standby.waitStandby(t, "pod-late")
-	status, body = callListener(t, standby.port, http.MethodGet, "/healthz", "")
-	var health map[string]any
-	_ = json.Unmarshal([]byte(body), &health)
-	if status != http.StatusOK || health["role"] != "standby" || health["active_instance"] != "pod-late" {
-		t.Fatalf("the standby's /healthz = %d %s, want 200, role standby, active_instance pod-late", status, body)
+		t.Fatalf("/healthz 10 s after NATS answered = %d %s, want 200 healthy:\n%s", status, body, listener.Output.String())
 	}
 }
 
-// A SIGTERM while the start waits for NATS ends the process at once: the start installs its own
-// handler only once it serves /v1, so until then the signal's default action ends it.
+// A SIGTERM while the start waits for NATS ends the process at once.
 func TestASIGTERMEndsAListenerWaitingForItsNATS(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
@@ -169,7 +144,7 @@ func publishDeniedConfig(user string, deny ...string) string {
 		strings.Join(quoted, ", ") + "] } } } ]\n}\n"
 }
 
-// A refused copied session bucket holds the start before any store opens: the listener stays
+// A refused copied CI state bucket holds the start before any store opens: the listener stays
 // live and unready and names the bucket. Copied-bucket refusal logging and request backoff are
 // covered by TestAStartWaitsThroughARequiredBucketGrantBackoff. This build shortens that backoff
 // so restoring the grant also proves that this same process becomes ready.
@@ -182,51 +157,15 @@ func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAndStaysUnready(t *testing
 	server, uri := testnats.StartConfig(t, allowed, []string{"-js"}, false)
 	env := []string{bus.NkeySeedEnvVar + "=" + seed}
 	listenertest.Provision(t, uri, env)
-	if err := server.Reload(t, bucketDeniedConfig(public, bus.SessionBucket)); err != nil {
-		t.Fatalf("refuse the session bucket after provisioning: %v", err)
+	if err := server.Reload(t, bucketDeniedConfig(public, bus.CIStateBucket)); err != nil {
+		t.Fatalf("refuse the CI state bucket after provisioning: %v", err)
 	}
-	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), uri, "box-refused", env...)
-	const while = "the NATS grant refused its " + bus.SessionBucket + " bucket"
-	awaitRefusedBucketNamed(t, listener, bus.SessionBucket, while)
+	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), uri, "box-refused", append(env, githubWebhookEnv...)...)
+	const while = "the NATS grant refused its " + bus.CIStateBucket + " bucket"
+	awaitRefusedBucketNamed(t, listener, bus.CIStateBucket, while)
 	requireLiveAndStarting(t, listener, while)
 	if err := server.Reload(t, allowed); err != nil {
-		t.Fatalf("restore the session bucket's grant: %v", err)
-	}
-	listener.waitHealthy(t)
-}
-
-func TestAListenerWhoseGrantRefusesAStoreBucketsOpenNamesItAndStaysUnready(t *testing.T) {
-	t.Parallel()
-	seed, public := testnats.User(t)
-	update := "$JS.API.STREAM.UPDATE.KV_" + bus.SessionBucket
-	server, uri := testnats.StartConfig(t, publishDeniedConfig(public), []string{"-js"}, false)
-	env := []string{bus.NkeySeedEnvVar + "=" + seed}
-	listenertest.Provision(t, uri, env)
-	if err := server.Reload(t, publishDeniedConfig(public, update)); err != nil {
-		t.Fatalf("refuse the update of the session bucket after provisioning: %v", err)
-	}
-	env = append(env, "ENVOY_SESSION_MAX_AGE="+(2*bus.SessionBucketMaxAge).String())
-	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "box-open-refused", env...)
-	const while = "the NATS grant refused the update of its " + bus.SessionBucket + " bucket"
-	refusals := func() []map[string]any {
-		return linesIn(listener.Output.String(), storeBucketRefusedLine,
-			map[string]any{"level": "ERROR", "bucket": bus.SessionBucket, "grant": listenerGrant})
-	}
-	if !testwait.Holds(45*time.Second, 200*time.Millisecond, func() bool {
-		requireLiveAndStarting(t, listener, while)
-		return len(refusals()) >= 2
-	}) {
-		t.Fatalf("the listener named the refused open of %s %d times within 45 s, want it named at each try:\n%s",
-			bus.SessionBucket, len(refusals()), listener.Output.String())
-	}
-	for index, wait := range []string{"1s", "2s"} {
-		record := refusals()[index]
-		if subject := fmt.Sprint(record["subject"]); record["retry_in"] != wait || subject != update {
-			t.Fatalf("refusal %d = %v, want retry_in %s and subject %s", index+1, record, wait, update)
-		}
-	}
-	if err := server.Reload(t, publishDeniedConfig(public)); err != nil {
-		t.Fatalf("restore the session bucket's grant: %v", err)
+		t.Fatalf("restore the CI state bucket's grant: %v", err)
 	}
 	listener.waitHealthy(t)
 }
@@ -252,9 +191,9 @@ func awaitRefusedBucketNamed(t *testing.T, listener *listenerProcess, bucket, wh
 // ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS) and create. The listener stays up and not
 // ready, /livez 204 and /healthz 503 "starting", and connects again (connectListener), naming the
 // refusal at ERROR at each try (streamRefusedLine) with the stream, the grant that lacks it, the
-// refused read and the server's text, after a wait of 1 s and then 2 s (refusedBackoff). Every pod
-// of a machine connects as the same NATS user, so each would be refused alike. Once the server
-// restarts with a grant that has them, a later try creates the stream and the listener is ready.
+// refused read and the server's text, after a wait of 1 s and then 2 s (refusedBackoff). Once the
+// server restarts with a grant that has them, a later try creates the stream and the listener is
+// ready.
 func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGrantHasIt(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -282,47 +221,6 @@ func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGran
 	requireLiveAndStarting(t, listener, while)
 
 	server.Restart(t, publishDeniedConfig(public))
-	listener.waitHealthy(t)
-}
-
-// A connection the start opens once its stores are open, the session consumers' and then the role
-// lane's, that no server lets through for longer than its ten dials (bus.Connect) is waited for,
-// as the start's own connect is (TestAListenerStartedBeforeItsNATSWaitsForItThenServes). A relay
-// (startGate) lets the listener's own connection and its lease's through and closes every dial of
-// the session consumers' connection, then of the role lane's, until the test lets each through:
-// the listener stays up and not ready, /livez 204 and /healthz 503 "starting", past the eleventh
-// refused dial of each, logs the failure at WARN after each ten dials with the 2 s wait
-// (startRetry), and is ready once both have connected.
-func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testing.T) {
-	t.Parallel()
-	gate := startStartGate(t, testnats.URL(t))
-	steps := []struct{ name, line string }{
-		{"envoy-session-consumers", "session consumer connection failed; retrying"},
-		{"envoy-role-lane", "role lane connection failed; retrying"},
-	}
-	gate.refuse(steps[0].name, steps[1].name)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), gate.url, "box-late-lanes", "ENVOY_INSTANCE_ID=pod-late-lanes")
-	for _, step := range steps {
-		while := "no dial of its " + step.name + " connection was let through"
-		failures := func(level string) []map[string]any {
-			return linesIn(listener.Output.String(), step.line, map[string]any{"level": level})
-		}
-		if !testwait.Holds(45*time.Second, 200*time.Millisecond, func() bool {
-			requireLiveAndStarting(t, listener, while)
-			return gate.refused(step.name) > 10 && len(failures("WARN")) > 0
-		}) {
-			t.Fatalf("within 45 s the relay refused %d dials of %s and the listener logged %d WARN %q, want past ten dials and a WARN:\n%s",
-				gate.refused(step.name), step.name, len(failures("WARN")), step.line, listener.Output.String())
-		}
-		if record := failures("WARN")[0]; record["retry_in"] != startRetry.String() {
-			t.Fatalf("the first failure of %s = %v, want retry_in %s", step.name, record, startRetry)
-		}
-		if erred := failures("ERROR"); len(erred) != 0 {
-			t.Fatalf("the listener logged %q at ERROR for dials no server let through, want WARN: %v", step.line, erred)
-		}
-		requireLiveAndStarting(t, listener, while)
-		gate.admit(step.name)
-	}
 	listener.waitHealthy(t)
 }
 
@@ -412,196 +310,6 @@ func watchListenerStart(first time.Time, check func()) {
 	})
 }
 
-type startGate struct {
-	listener net.Listener
-	target   string
-	url      string
-
-	mu            sync.Mutex
-	refusing      map[string]bool
-	refusals      map[string]int
-	release       string
-	subscriptions map[string]func(subject string) bool
-	links         []net.Conn
-	closed        bool
-}
-
-var connectName = regexp.MustCompile(`"name":"([^"]*)"`)
-
-var infoVersion = regexp.MustCompile(`"version":"[^"]*"`)
-
-func startStartGate(t *testing.T, uri string) *startGate {
-	t.Helper()
-	server, err := url.Parse(uri)
-	if err != nil {
-		t.Fatalf("parse NATS URL %q: %v", uri, err)
-	}
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the relay: %v", err)
-	}
-	relayed := *server
-	relayed.Host = listener.Addr().String()
-	gate := &startGate{listener: listener, target: server.Host, url: relayed.String(), refusing: map[string]bool{},
-		refusals: map[string]int{}, subscriptions: map[string]func(string) bool{}}
-	t.Cleanup(gate.close)
-	go gate.serve()
-	return gate
-}
-
-func (g *startGate) refuse(names ...string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, name := range names {
-		g.refusing[name] = true
-	}
-}
-
-func (g *startGate) admit(name string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	delete(g.refusing, name)
-}
-
-func (g *startGate) refused(name string) int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.refusals[name]
-}
-
-func (g *startGate) serve() {
-	for {
-		client, err := g.listener.Accept()
-		if err != nil {
-			return
-		}
-		go g.relay(client)
-	}
-}
-
-func (g *startGate) track(conn net.Conn) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.closed {
-		return false
-	}
-	g.links = append(g.links, conn)
-	return true
-}
-
-func readProtocolUnit(r *bufio.Reader) (string, error) {
-	line, err := r.ReadString('\n')
-	if err != nil {
-		return "", err
-	}
-	fields := strings.Fields(line)
-	if len(fields) < 2 {
-		return line, nil
-	}
-	switch strings.ToUpper(fields[0]) {
-	case "MSG", "HMSG", "PUB", "HPUB":
-		size, err := strconv.Atoi(fields[len(fields)-1])
-		if err != nil {
-			return "", err
-		}
-		payload := make([]byte, size+2)
-		if _, err := io.ReadFull(r, payload); err != nil {
-			return "", err
-		}
-		return line + string(payload), nil
-	}
-	return line, nil
-}
-
-func (g *startGate) relay(client net.Conn) {
-	defer func() { _ = client.Close() }()
-	if !g.track(client) {
-		return
-	}
-	server, err := net.Dial("tcp", g.target)
-	if err != nil {
-		return
-	}
-	defer func() { _ = server.Close() }()
-	if !g.track(server) {
-		return
-	}
-	g.mu.Lock()
-	release := g.release
-	g.mu.Unlock()
-	fromServer, fromClient := bufio.NewReader(server), bufio.NewReader(client)
-	var toClient sync.Mutex
-	send := func(unit string) bool {
-		if release != "" && strings.HasPrefix(unit, "INFO ") {
-			unit = infoVersion.ReplaceAllLiteralString(unit, `"version":"`+release+`"`)
-		}
-		toClient.Lock()
-		defer toClient.Unlock()
-		_, err := io.WriteString(client, unit)
-		return err == nil
-	}
-	info, err := readProtocolUnit(fromServer)
-	if err != nil || !send(info) {
-		return
-	}
-	connect, err := readProtocolUnit(fromClient)
-	if err != nil {
-		return
-	}
-	name := ""
-	if match := connectName.FindStringSubmatch(connect); match != nil {
-		name = match[1]
-	}
-	g.mu.Lock()
-	refused, refusesSubscription := g.refusing[name], g.subscriptions[name]
-	if refused {
-		g.refusals[name]++
-	}
-	g.mu.Unlock()
-	if refused {
-		return
-	}
-	if _, err := io.WriteString(server, connect); err != nil {
-		return
-	}
-	go func() {
-		defer func() { _ = server.Close() }()
-		for {
-			unit, err := readProtocolUnit(fromClient)
-			if err != nil {
-				return
-			}
-			if fields := strings.Fields(unit); refusesSubscription != nil && len(fields) >= 3 && fields[0] == "SUB" && refusesSubscription(fields[1]) {
-				if !send(fmt.Sprintf("-ERR 'Permissions Violation for Subscription to %q'\r\n", fields[1])) {
-					return
-				}
-				continue
-			}
-			if _, err := io.WriteString(server, unit); err != nil {
-				return
-			}
-		}
-	}()
-	for {
-		unit, err := readProtocolUnit(fromServer)
-		if err != nil || !send(unit) {
-			return
-		}
-	}
-}
-
-func (g *startGate) close() {
-	g.mu.Lock()
-	g.closed = true
-	links := g.links
-	g.links = nil
-	g.mu.Unlock()
-	_ = g.listener.Close()
-	for _, link := range links {
-		_ = link.Close()
-	}
-}
-
 func callListener(t *testing.T, port int, method, path, body string) (int, string) {
 	t.Helper()
 	ctx, cancel := callContext(t)
@@ -646,68 +354,6 @@ func logRecords(logs, name string, match func(map[string]any) bool) int {
 		}
 	}
 	return count
-}
-
-func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
-	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect bus: %v", err)
-	}
-	t.Cleanup(client.Close)
-	bucket := func(name string, ttl time.Duration) natsgo.KeyValue {
-		t.Helper()
-		kv, err := client.JS().KeyValue(name)
-		if errors.Is(err, natsgo.ErrBucketNotFound) {
-			kv, err = client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: name, TTL: ttl, Storage: natsgo.FileStorage})
-		}
-		if err != nil {
-			t.Fatalf("open bucket %s: %v", name, err)
-		}
-		return kv
-	}
-	put := func(kv natsgo.KeyValue, key string, value any) {
-		t.Helper()
-		data, err := json.Marshal(value)
-		if err != nil {
-			t.Fatalf("encode %s value: %v", kv.Bucket(), err)
-		}
-		if _, err := kv.Put(key, data); err != nil {
-			t.Fatalf("store the %d-byte %s key: %v", len(key), kv.Bucket(), err)
-		}
-	}
-	now := time.Now().UnixMilli()
-	roles, interests := bucket(bus.RoleClaimBucket, 0), bucket(bus.InterestBucket, 0)
-	sessions, records := bucket(bus.SessionBucket, 5*time.Minute), bucket(bus.CIStateBucket, 0)
-	put(roles, "reviewer", store.RoleClaim{HolderSessionID: "ses_live", ClaimedAt: now})
-	put(interests, "ses_live", store.Interest{SessionID: "ses_live", MachineID: "startup-legacy", Topics: []string{contracts.LegacyAgentSubject("ses_live")}, UpdatedAt: now})
-	put(sessions, "ses_live", session.SessionEntry{Port: 1, MachineID: "startup-legacy", UpdatedAt: now})
-	for _, kv := range []natsgo.KeyValue{roles, interests, sessions, records} {
-		readable, unreadable := testnats.LegacyKeys(kv.Bucket(), "k")
-		for _, key := range []string{readable, unreadable} {
-			switch kv {
-			case roles:
-				put(kv, key, store.RoleClaim{HolderSessionID: "ses_gone", ClaimedAt: now})
-			case interests:
-				put(kv, key, store.Interest{SessionID: key, MachineID: "earlier", UpdatedAt: now})
-			case sessions:
-				put(kv, key, session.SessionEntry{Port: 2, MachineID: "earlier", UpdatedAt: now})
-			default:
-				put(kv, key, cistore.State{Owner: "acme", Repo: "widgets", Number: "7", SHA: strings.Repeat("c", 40)})
-			}
-		}
-	}
-
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), client.Conn.ConnectedUrl(), "startup-legacy", githubWebhookEnv...)
-	listener.waitHealthy(t)
-	request, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/v1/roles/reviewer", nil)
-	if err != nil {
-		t.Fatalf("role request: %v", err)
-	}
-	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
-	if status, answer := do(t, request); status != http.StatusOK || !strings.Contains(answer, `"holder":"ses_live"`) {
-		t.Fatalf("GET /v1/roles/reviewer beside the earlier listener's keys: status %d %q, want 200 naming ses_live\n%s", status, answer, listener.Output.String())
-	}
 }
 
 var githubWebhookEnv = []string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=ci-route-secret", "ENVOY_REVIEWER_APP_ID=1"}
@@ -861,124 +507,114 @@ func do(t *testing.T, request *http.Request) (int, string) {
 	return response.StatusCode, string(answer)
 }
 
-func doInWait(t *testing.T, request *http.Request) (int, string, error) {
-	t.Helper()
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		if testwait.PastGiveUp(request.Context()) {
-			return 0, "", err
-		}
-		t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		if testwait.PastGiveUp(request.Context()) {
-			return 0, "", err
-		}
-		t.Fatalf("%s %s: read the answer: %v", request.Method, request.URL.Path, err)
-	}
-	return response.StatusCode, string(answer), nil
-}
-
-func jsonRecordLine(output, name string) (map[string]any, int) {
-	index := 0
-	for line := range strings.SplitSeq(output, "\n") {
-		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == name {
-			return record, index
-		}
-		index++
-	}
-	return nil, -1
-}
-
-func bucketGrant(bucket string) []string {
-	stream := "KV_" + bucket
-	return []string{
-		"$JS.API.STREAM.INFO." + stream,
-		"$JS.API.STREAM.CREATE." + stream,
-		"$JS.API.DIRECT.GET." + stream + ".>",
-		"$JS.API.STREAM.MSG.GET." + stream,
-		"$KV." + bucket + ".>",
-		"$JS.API.CONSUMER.CREATE." + stream + ".>",
-		"$JS.API.CONSUMER.DELETE." + stream + ".>",
-		"$JS.FC." + stream + ".>",
-	}
-}
-
-func grantBeforeKnownSessions() []string {
-	grant := append(listenerGrantBeforeSessionConsumers(), bucketGrant(bus.LegionAgentBucket)...)
-	return append(grant, bucketGrant(bus.DPoPProofBucket)...)
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
+func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, ">")
-	env := []string{"NATS_NKEY_SEED=" + seed}
-	listenertest.Provision(t, grant.URL, env)
-	grant.Grant(t, grantBeforeKnownSessions()...)
-	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the listener's output:\n%s", listener.Output.String())
-		}
-	})
+	client := setupTestNATS(t)
+	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
 
-	listener.WaitForOutput(t, "envoy-listener /v1 open")
-	output := listener.Output.String()
-	record, openedAt := jsonRecordLine(output, "envoy-listener /v1 open")
-	if record == nil {
-		t.Fatalf("the listener logged no JSON record for its /v1 open:\n%s", output)
+	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "no-github-route")
+	listener.waitHealthy(t)
+	if output := listener.Output.String(); !strings.Contains(output, "CI store not opened") {
+		t.Fatalf("a listener with no GitHub route did not say it opened no CI store, so it may run the CI summary loop:\n%s", output)
 	}
-	opened, ok := record["since_listening_ms"].(float64)
-	if !ok {
-		t.Fatalf("the /v1 open record %v carries no since_listening_ms", record)
+	consumers := 0
+	for range client.JS().ConsumerNames("KV_" + bus.CIStateBucket) {
+		consumers++
 	}
-	t.Logf("/v1 opened %.0f ms after the listener began listening, over a bucket its user may not open", opened)
-	warned, warnedAt := jsonRecordLine(output, knownBucketNotOpenLine)
-	if warned == nil || warnedAt > openedAt {
-		t.Fatalf("the listener's output holds no %q record before its /v1 open record, so this test proved nothing about the bucket:\n%s", knownBucketNotOpenLine, output)
+	if consumers != 0 {
+		t.Fatalf("the CI bucket's stream has %d consumers under a listener with no GitHub route, want 0: it watches the bucket\n%s", consumers, listener.Output.String())
 	}
-	if warned["bucket"] != bus.KnownSessionBucket {
-		t.Fatalf("the start's WARN %v names the bucket %v, want %q", warned, warned["bucket"], bus.KnownSessionBucket)
+	if _, settled := ciSettlement(t, client); settled {
+		t.Fatalf("a listener with no GitHub route published a settlement on %s: it runs the CI summary loop\n%s", ciChecksSubject, listener.Output.String())
+	}
+	entry, err := kv.Get(key)
+	if err != nil {
+		t.Fatalf("read the seeded CI record: %v", err)
+	}
+	if entry.Revision() != 1 {
+		t.Fatalf("the seeded CI record is at revision %d, want 1: a listener with no GitHub route wrote it", entry.Revision())
 	}
 
-	grant.Grant(t, append(grantBeforeKnownSessions(), bucketGrant(bus.KnownSessionBucket)...)...)
-	listener.WaitForOutput(t, "the known-session bucket is open")
+	status, health := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz"))
+	if status != http.StatusOK || !strings.Contains(health, `"status":"healthy"`) || !strings.Contains(health, `"ci_cache":"not_applicable"`) {
+		t.Fatalf("/healthz under a listener with no GitHub route: %d %s, want 200 healthy with ci_cache not_applicable", status, health)
+	}
+	if _, metrics := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics")); strings.Contains(metrics, "envoy_ci_legacy_records_held") {
+		t.Fatalf("/metrics under a listener with no GitHub route carries envoy_ci_legacy_records_held, which only a summary loop sets:\n%s", metrics)
+	}
 }
 
-func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
+func listenerJSONRecord(p *listenerProcess, name string) map[string]any {
+	if records := linesIn(p.Output.String(), name, nil); len(records) > 0 {
+		return records[0]
+	}
+	return nil
+}
+
+func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	t.Parallel()
-	const machineID, sessionID = "no-task-reads", "ses_no_task_reads"
-	grant := testnats.ListenerGrant(t, machineID)
-	seed, public := testnats.User(t)
-	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
-	bustest.ProvisionURL(t, granted.AdminURL, 1)
-	listener := startListenerProcessAsIs(t, heldRequestWaitListenerBinary(t), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the listener's output:\n%s", listener.Output.String())
-		}
-	})
+	const machineID = "logger-split"
+	const instance = "logger-split-pod"
+	server, uri := testnats.Start(t)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID,
+		append([]string{"ENVOY_INSTANCE_ID=" + instance}, githubWebhookEnv...)...)
 	listener.waitHealthy(t)
 
-	standIn := startSessionStandIn(t, granted.AdminURL, sessionID, answerDone)
-	postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
-	admin := testnats.Connect(t, granted.AdminURL)
-	t.Cleanup(admin.Close)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream as the admin: %v", err)
+	const msg = "cistore cache warm-up"
+	var warmUp map[string]any
+	testwait.Until(t, "internal/kvwatch's "+strconv.Quote(msg)+" line as a JSON record in the listener's output", func() (string, bool) {
+		warmUp = listenerJSONRecord(listener, msg)
+		return listener.Output.String(), warmUp != nil
+	})
+	if warmUp["machine_id"] != machineID || warmUp["instance"] != instance {
+		t.Fatalf("the %q record's machine_id, instance = %v, %v, want %q, %q", msg, warmUp["machine_id"], warmUp["instance"], machineID, instance)
 	}
-	subject := contracts.LegacyAgentSubject(sessionID)
-	item := listenerTestEnvelope(subject, "no-task-reads")
-	if _, err := js.Publish(subject, marshalListenerEnvelope(t, item), natsgo.Context(testwait.Context(t))); err != nil {
-		t.Fatalf("store a message for the session: %v", err)
+
+	server.Stop(t)
+	textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} .*envoy nats disconnected`)
+	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="` + regexp.QuoteMeta("envoy-listener "+instance)
+ + `"`)
+	testwait.Until(t, "the main client's disconnect line in Go's text format, date, time, message, naming the client envoy-listener "+instance+", after the server stopped", func() (string, bool) {
+		output := listener.Output.String()
+		if instanceLine.MatchString(output) {
+			return "", true
+		}
+		if listenerJSONRecord(listener, "envoy nats disconnected") != nil {
+			return "internal/bus's disconnect line is a JSON record: the default logger was replaced, and the deployed text metric filters for publish failures, webhook refusals and dropped stream subjects no longer match:\n" + output, false
+		}
+		if !textLine.MatchString(output) {
+			return "no disconnect line in Go's text format:\n" + output, false
+		}
+		return "no disconnect line in Go's text format names the client envoy-listener " + instance + ":\n" + output, false
+	})
+}
+
+func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	kv, _ := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
+	readable, unreadable := testnats.LegacyKeys(kv.Bucket(), "k")
+	for _, key := range []string{readable, unreadable} {
+		record := mustJSON(t, cistore.State{Owner: "acme", Repo: "widgets", Number: "8", SHA: strings.Repeat("c", 40)})
+		if _, err := kv.Put(key, record); err != nil {
+			t.Fatalf("store the %d-byte key of an earlier listener: %v", len(key), err)
+		}
 	}
-	requireFrames(t, standIn.receive(t, 1), item)
+
+	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "startup-legacy", githubWebhookEnv...)
+	listener.waitHealthy(t)
+	testwait.Until(t, "the listener to settle the due record beside the earlier listener's keys", func() (*natsgo.RawStreamMsg, bool) {
+		return ciSettlement(t, client)
+	})
+}
+
+func TestTheListenerServesWithinItsOwnGrant(t *testing.T) {
+	t.Parallel()
+	const machineID = "own-grant"
+	seed, public := testnats.User(t)
+	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)})
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, bus.NkeySeedEnvVar+"="+seed)
 	listener.waitHealthy(t)
 	if output := listener.Output.String(); strings.Contains(strings.ToLower(output), "permissions violation") {
 		t.Fatalf("the server refused the listener a subject:\n%s", output)

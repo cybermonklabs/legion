@@ -13,9 +13,9 @@ func (p *Probe) PauseSends(paused bool) {
 	p.paused = paused
 }
 
-// HoldPaths holds the frames of each path names unanswered and unrecorded from now on: a frame of
+// HoldPaths holds the frames of each path names unconfirmed and unrecorded from now on: a frame of
 // a message of the path still awaited is kept, the newest copy of each message in place of the
-// older, until ReleasePaths. Copies of messages already received are answered and counted as
+// older, until ReleasePaths. Copies of messages already received are confirmed and counted as
 // ever.
 func (p *Probe) HoldPaths(names []string) error {
 	indexes, err := pathIndexes(names)
@@ -31,8 +31,8 @@ func (p *Probe) HoldPaths(names []string) error {
 }
 
 // ReleasePaths ends the hold of each path names: the newest copy of each message HoldPaths held
-// is answered received, then done, and its receipt is recorded now, on the probe's clock. A copy
-// held to an age (HoldNextReceipt) stays held until its age.
+// is confirmed, and its receipt is recorded now, on the probe's clock. A copy held to an age
+// (HoldNextReceipt) stays held until its age.
 func (p *Probe) ReleasePaths(names []string) error {
 	indexes, err := pathIndexes(names)
 	if err != nil {
@@ -52,9 +52,9 @@ func (p *Probe) ReleasePaths(names []string) error {
 }
 
 // HoldNextReceipt holds the next receipt of the path name names: the first frame of a message of
-// the path still awaited that comes from now on is kept unanswered, with every later copy of that
-// message, until the message is age old on the probe's clock, when the newest copy is answered
-// received, then done, and the receipt recorded at that moment.
+// the path still awaited that comes from now on is kept unconfirmed, with every later copy of that
+// message, until the message is age old on the probe's clock, when the newest copy is confirmed and
+// the receipt recorded at that moment.
 func (p *Probe) HoldNextReceipt(name string, age time.Duration) error {
 	path, err := pathIndex(name)
 	if err != nil {
@@ -67,38 +67,6 @@ func (p *Probe) HoldNextReceipt(name string, age time.Duration) error {
 	defer p.mu.Unlock()
 	p.holdNext[path] = age
 	return nil
-}
-
-// ReleaseRole frees the session's claim of its role through the listener, as the client instance
-// the claim names, and claims it again at no heartbeat until ClaimRole: the role's messages then
-// reach no session of the probe's.
-func (p *Probe) ReleaseRole() error {
-	p.passes.Lock()
-	defer p.passes.Unlock()
-	p.mu.Lock()
-	wantRole := p.wantRole
-	p.wantRole = false
-	p.mu.Unlock()
-	if err := p.releaseRole(p.ctx); err != nil {
-		p.mu.Lock()
-		p.wantRole = wantRole
-		p.mu.Unlock()
-		return err
-	}
-	p.mu.Lock()
-	p.claimed = false
-	p.mu.Unlock()
-	return nil
-}
-
-// ClaimRole claims the role for the session again through the listener.
-func (p *Probe) ClaimRole() error {
-	p.passes.Lock()
-	defer p.passes.Unlock()
-	p.mu.Lock()
-	p.wantRole = true
-	p.mu.Unlock()
-	return p.claimRole(p.ctx)
 }
 
 func pathIndexes(names []string) ([]int, error) {

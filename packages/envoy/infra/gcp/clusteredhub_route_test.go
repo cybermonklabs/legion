@@ -33,8 +33,6 @@ func wantRouteEnv() map[string]any {
 func TestClusteredNatsHubRouteAuthorizationKeepsTheCalloutsRoutePing(t *testing.T) {
 	t.Parallel()
 	args := withoutTailnet(clusteredArgs())
-	args.Users = append(args.Users, authServiceUser())
-	args.AuthCallout = authCallout()
 	args.RouteAuthorization = routeAuthorization("authorization")
 	cluster := chartValues(t, runClusteredHub(t, args))["config"].(map[string]any)["cluster"].(map[string]any)
 	require.Equal(t, map[string]any{

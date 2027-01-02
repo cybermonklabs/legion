@@ -34,16 +34,13 @@ func (b *heldBody) Read(p []byte) (int, error) {
 	return b.Reader.Read(p)
 }
 
-// The pod that holds the delivery lease here serves no GitHub route and so scans no pull request.
-// A mark is then the work of the pod that answered the push.
-func TestAPodWithoutTheDeliveryLeaseMarksEachPushItAnswersUntilItsStop(t *testing.T) {
+// No session follows the pull request, and a scan marks only a followed one, so each mark here is the
+// work of a push that the listener answered.
+func TestAListenerMarksEachPushItAnswersUntilItsStop(t *testing.T) {
 	t.Parallel()
-	const machine = "merge-state-pushes"
-	binary, uri := cmdtest.Build(t, "envoy-listener"), testnats.URL(t)
-	startListenerProcess(t, binary, uri, machine, "ENVOY_INSTANCE_ID=pod-a").waitHealthy(t)
-	standby := startListenerProcess(t, binary, uri, machine, "ENVOY_INSTANCE_ID=pod-b",
-		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+webhookTestSecret, "ENVOY_VERDICT_APP_ID=123")
-	standby.waitStandby(t, "pod-a")
+	uri := testnats.URL(t)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "merge-state-pushes", githubWebhookEnv...)
+	listener.waitHealthy(t)
 
 	client, err := bus.Connect([]string{uri})
 	if err != nil {
@@ -89,17 +86,17 @@ func TestAPodWithoutTheDeliveryLeaseMarksEachPushItAnswersUntilItsStop(t *testin
 	}
 
 	push := []byte(`{"ref":"refs/heads/main","repository":{"name":"widgets","full_name":"acme/widgets","owner":{"login":"acme"}},"sender":{"login":"someone","type":"User"}}`)
-	addr := fmt.Sprintf("127.0.0.1:%d", standby.port)
+	addr := fmt.Sprintf("127.0.0.1:%d", listener.port)
 	sent := 0
-	testwait.UntilPolling(t, healthPoll, "the standby to mark the pull request on the branch of a push it answered", func() (string, bool) {
+	testwait.UntilPolling(t, healthPoll, "the listener to mark the pull request on the branch of a push it answered", func() (string, bool) {
 		sent++
 		answer := postWebhook(t, ctx, addr, "/webhook/github", githubHeaders(webhookTestSecret, fmt.Sprintf("push-%d", sent), push), push)
 		if answer.status != http.StatusOK {
-			t.Fatalf("the standby answered push %d with status %d %s", sent, answer.status, answer.body)
+			t.Fatalf("the listener answered push %d with status %d %s", sent, answer.status, answer.body)
 		}
 		return fmt.Sprintf("%d pushes answered, notes open: %v", sent, openNotes()), marks() > 0
 	})
-	testwait.UntilPolling(t, healthPoll, "the standby to end the notes of the pushes it answered", func() ([]string, bool) {
+	testwait.UntilPolling(t, healthPoll, "the listener to end the notes of the pushes it answered", func() ([]string, bool) {
 		open := openNotes()
 		return open, len(open) == 0
 	})
@@ -129,9 +126,9 @@ func TestAPodWithoutTheDeliveryLeaseMarksEachPushItAnswersUntilItsStop(t *testin
 		defer response.Body.Close()
 		answered <- response.Status
 	}()
-	testwait.Receive(t, "the standby to read the body of its last push", last.reading)
-	standby.Terminate(t)
-	testwait.UntilPolling(t, 10*time.Millisecond, "the stopping standby to close its port", func() (string, bool) {
+	testwait.Receive(t, "the listener to read the body of its last push", last.reading)
+	listener.Terminate(t)
+	testwait.UntilPolling(t, 10*time.Millisecond, "the stopping listener to close its port", func() (string, bool) {
 		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 		if err != nil {
 			return err.Error(), true
@@ -140,9 +137,9 @@ func TestAPodWithoutTheDeliveryLeaseMarksEachPushItAnswersUntilItsStop(t *testin
 	})
 	send()
 	if status := testwait.Receive(t, "the answer to the push at the stop", answered); !strings.HasPrefix(status, "200") {
-		t.Fatalf("the stopping standby answered its last push with %s", status)
+		t.Fatalf("the stopping listener answered its last push with %s", status)
 	}
-	standby.WaitExit(t, "SIGTERM")
+	listener.WaitExit(t, "SIGTERM")
 	if after, open := marks(), openNotes(); after == before || len(open) != 0 {
 		t.Errorf("the push at the stop took the pull request from mark %d to %d and left the notes %v, want at least one more mark and no note", before, after, open)
 	}

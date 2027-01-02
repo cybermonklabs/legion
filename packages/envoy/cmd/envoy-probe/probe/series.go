@@ -1,22 +1,18 @@
 package probe
 
 import (
-	"slices"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The series the probe serves on /metrics, each by path (pathLabel) and, for the sends, by result
-// (resultLabel). Every series of the fixed lists is written from the probe's start, at 0 but for
-// LastSendMetric of PathNativeSession, so the overdue counter is an increase from its first overdue
-// message on and the rules read a path that never sent as 0 rather than as absent. PathNativeSession,
-// and the three series of that session's heartbeats, which take no path, are served only by a probe
-// with that session.
+// The series the probe serves on /metrics: those of the sends by path (pathLabel) and, for
+// SendsMetric, by result (resultLabel), and the three of the session's heartbeats, which take no path.
+// Every series of the fixed lists is written from the probe's start, at 0 but for LastSendMetric, so
+// the overdue counter is an increase from its first overdue message on.
 const (
 	// LastSendMetric is the probe-clock time of the path's last send the listener accepted, in
-	// Unix seconds. Before the first it is 0, and for PathNativeSession the time at which the probe
-	// started, so that a probe that gets that session has time for its first send.
+	// Unix seconds. Before the first it is the time at which the probe started, so that a new probe
+	// has time for its first send.
 	LastSendMetric = "envoy_probe_last_send_timestamp_seconds"
 	// OldestUnreceivedMetric is the send time of the path's oldest accepted message with no
 	// receipt, in Unix seconds, 0 when every accepted message has its receipt.
@@ -29,8 +25,7 @@ const (
 	// lowers it.
 	OverdueMetric = "envoy_probe_overdue_messages"
 	// SendToReceiptMetric is the time from each accepted message's send to its receipt on the
-	// probe's clock, beside its maximum gauge SendToReceiptMetric + "_max". For PathNativeSession it
-	// holds the messages alone that came over the native path.
+	// probe's clock, beside its maximum gauge SendToReceiptMetric + "_max".
 	SendToReceiptMetric = "envoy_probe_send_to_receipt_seconds"
 	// SendsMetric counts each send by its path and what the listener answered (results).
 	SendsMetric = "envoy_probe_sends_total"
@@ -47,23 +42,15 @@ const (
 	NativeChangesMetric = "envoy_probe_native_changes_total"
 )
 
-// The probe's paths, as its series' path label and its standard output name them: a direct message to
-// its own session, a role message to its own role, and a direct message to the session of
-// NativeSessionSetting, whichever mail path that session is on.
-const (
-	PathDirect        = "direct"
-	PathRole          = "role"
-	PathNativeSession = "native_session"
-)
+// PathNativeSession is the probe's one path, as its series' path label and its standard output name
+// it: a direct message to the session of NativeSessionSetting.
+const PathNativeSession = "native_session"
 
-var paths = [...]string{PathDirect, PathRole, PathNativeSession}
+var paths = [...]string{PathNativeSession}
 
-// The mail paths, as the broker names them and as the probe's standard output says over which one a
-// message came: the listener's, and the one of the read service.
-const (
-	MailPathLegacy = "legacy"
-	MailPathNative = "native"
-)
+// MailPathNative is the mail path that the session of NativeSessionSetting can run, as the broker
+// names it.
+const MailPathNative = "native"
 
 // The results of a send, SendsMetric's result label: the listener answered it with success
 // (2xx), refused it (4xx), or the send failed (a 5xx, or no answer at all).
@@ -104,8 +91,8 @@ type series struct {
 	duplicates       *metrics.FixedCounter
 }
 
-func newSeries(registry *metrics.Registry, clk clock.Clock, served []string) *series {
-	pathLabel := metrics.Label{Name: "path", Values: served}
+func newSeries(registry *metrics.Registry, clk clock.Clock) *series {
+	pathLabel := metrics.Label{Name: "path", Values: paths[:]}
 	s := &series{
 		lastSend: registry.NewFixedGauge(LastSendMetric,
 			"The probe-clock time of the path's last send the listener accepted, in Unix seconds", pathLabel),
@@ -122,9 +109,7 @@ func newSeries(registry *metrics.Registry, clk clock.Clock, served []string) *se
 		duplicates: registry.NewFixedCounter(DuplicatesMetric,
 			"Copies of a message the probe had already received", pathLabel),
 	}
-	if slices.Contains(served, PathNativeSession) {
-		s.lastSend.Set(unixSeconds(clk.Now()), PathNativeSession)
-	}
+	s.lastSend.Set(unixSeconds(clk.Now()), PathNativeSession)
 	return s
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,4 +79,22 @@ func TestTheCatchUpOfALateHook(t *testing.T) {
 			t.Fatalf("the store ended on %p, want the client's newest connection %p", on, client.Connection())
 		}
 	})
+}
+
+func TestAStoreWhoseConnectionIsReplacedBeforeItsHookMovesToTheNewOne(t *testing.T) {
+	t.Parallel()
+	logger := logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{})
+	client := connectForAStart(t, testnats.URL(t), logger)
+	opened := client.Connection()
+	registry := openLegionAgentRegistry(opened, logger, legionagents.WithReplicas(1))
+	t.Cleanup(func() { registry.close(context.Background()) })
+	if state := registry.state.Load(); state.store == nil {
+		t.Fatalf("the registry did not open: %s", state.unavailable)
+	}
+	replaceConnection(t, client)
+
+	hookOpenedStore(t.Context(), client, logger, "legion agent registry", opened, registry.reconnect)
+	if _, err := registry.state.Load().store.Entry(testwait.Context(t), "ses_absent"); !errors.Is(err, legionagents.ErrNotFound) {
+		t.Fatalf("a read of an absent agent = %v, want %v from the new connection", err, legionagents.ErrNotFound)
+	}
 }

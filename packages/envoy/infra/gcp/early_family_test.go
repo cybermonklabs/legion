@@ -67,8 +67,9 @@ func TestEarlyFamilyHub(t *testing.T) {
 					{Name: "host", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
 					{Name: "dispatch", NKey: keyB, DispatchMachineID: pulumi.StringRef("example-dispatch")},
 					{Name: "clickhouse", NKey: keyC, ClickHouse: true},
+					authServiceUser(),
 				}
-				listeners, others, hearsAll := []string{keyB}, []string{keyC, keySessions}, []string{keyA}
+				listeners, others, hearsAll := []string{keyB}, []string{keyC, keyAuth, keySessions}, []string{keyA}
 				if inventory {
 					_, daemon := testnats.User(t)
 					_, webhook := testnats.User(t)

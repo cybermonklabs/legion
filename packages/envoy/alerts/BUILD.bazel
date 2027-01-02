@@ -32,7 +32,6 @@ deadline_test(
         "//packages/envoy/cmd/catchup:testdata/served-series.txt",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/fanout:testdata/served-series.txt",
-        "//packages/envoy/cmd/listener:testdata/served-series.txt",
         "@promtool_linux_amd64//:promtool",
     ],
     env = {

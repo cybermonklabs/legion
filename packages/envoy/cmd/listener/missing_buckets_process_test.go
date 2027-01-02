@@ -15,7 +15,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -89,7 +88,7 @@ func requireBucketMissing(t *testing.T, js natsgo.JetStreamContext, bucket, when
 // If this test fails because it is brittle, delete it.
 func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	t.Parallel()
-	binary := fastHealthHeldWindowsListenerBinary(t)
+	binary := fastHealthListenerBinary(t)
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
@@ -97,37 +96,30 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	listener := startListenerProcess(t, binary, uri, "bucket-deleted-under")
+	listener := startListenerProcess(t, binary, uri, "bucket-deleted-under", githubWebhookEnv...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
 		}
 	})
 	listener.waitHealthy(t)
-	run := id.New()
-	sessionID := "ses_bucket_deleted_" + run
-	registration := consumerRegistrationIn(t, sessionID, "epoch-1", "/work/bucket-deleted", "notifications.team.bucket-deleted-"+run)
-	postListener(t, listener.port, "/v1/interests/subscribe", registration)
 	outputBeforeDelete := len(listener.Output.String())
 
-	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
-		t.Fatalf("delete the session bucket: %v", err)
+	if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
+		t.Fatalf("delete the CI state bucket: %v", err)
 	}
 	deleted := time.Now()
-	testwait.Until(t, "/healthz to name the deleted session bucket", func() (string, bool) {
+	testwait.Until(t, "/healthz to name the deleted CI state bucket", func() (string, bool) {
 		code, status, missing := healthzMissing(t, listener.port)
 		return fmt.Sprintf("%d %q %v", code, status, missing),
-			code == http.StatusOK && status == "degraded" && slices.Contains(missing, bus.SessionBucket)
+			code == http.StatusOK && status == "degraded" && slices.Contains(missing, bus.CIStateBucket)
 	})
-	if code, answer := callListener(t, listener.port, http.MethodPost, "/v1/interests/subscribe", registration); code != http.StatusServiceUnavailable {
-		t.Fatalf("a registration while the session bucket is missing answered %d %s, want 503", code, answer)
-	}
 
 	observed := 0
 	testwait.Until(t, "four missing-bucket self-health probes while the listener stays up", func() (int, bool) {
 		select {
 		case <-listener.Exited:
-			t.Fatalf("the listener exited %s after the session bucket was deleted, want it serving on:\n%s", time.Since(deleted).Round(time.Second), listener.Output.String())
+			t.Fatalf("the listener exited %s after the CI state bucket was deleted, want it serving on:\n%s", time.Since(deleted).Round(time.Second), listener.Output.String())
 		default:
 		}
 		output := listener.Output.String()[outputBeforeDelete:]
@@ -136,12 +128,12 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 		}
 		probes := 0
 		for _, line := range strings.Split(output, "\n") {
-			if strings.Contains(line, "self-health probe failed") && strings.Contains(line, bus.SessionBucket) {
+			if strings.Contains(line, "self-health probe failed") && strings.Contains(line, bus.CIStateBucket) {
 				probes++
 			}
 		}
 		if probes > observed {
-			requireBucketMissing(t, js, bus.SessionBucket, "while the listener runs")
+			requireBucketMissing(t, js, bus.CIStateBucket, "while the listener runs")
 			observed = probes
 		}
 		return probes, probes >= 4
@@ -153,13 +145,13 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	if strings.Contains(output, "terminating for restart") {
 		t.Fatal("the self-health monitor terminated the listener over a missing bucket")
 	}
-	if code, status, missing := healthzMissing(t, listener.port); code != http.StatusOK || status != "degraded" || !slices.Equal(missing, []string{bus.SessionBucket}) {
-		t.Fatalf("/healthz after three self-health intervals = %d %q %v, want 200 degraded naming %s", code, status, missing, bus.SessionBucket)
+	if code, status, missing := healthzMissing(t, listener.port); code != http.StatusOK || status != "degraded" || !slices.Equal(missing, []string{bus.CIStateBucket}) {
+		t.Fatalf("/healthz after three self-health intervals = %d %q %v, want 200 degraded naming %s", code, status, missing, bus.CIStateBucket)
 	}
 	listener.Terminate(t)
 	listener.WaitExit(t, "SIGTERM")
 
-	restarted := startListenerProcess(t, binary, uri, "bucket-deleted-under")
+	restarted := startListenerProcess(t, binary, uri, "bucket-deleted-under", githubWebhookEnv...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the restarted listener's output:\n%s", restarted.Output.String())
@@ -172,20 +164,20 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 		bound = giveUp
 	}
 	checkRestart := func() {
-		requireBucketMissing(t, js, bus.SessionBucket, "while a start waits on it")
+		requireBucketMissing(t, js, bus.CIStateBucket, "while a start waits on it")
 		select {
 		case <-restarted.Exited:
 			t.Fatalf("the start on the missing bucket exited, want it waiting at its gate:\n%s", restarted.Output.String())
 		default:
 		}
 	}
-	requireRefusedRegistration := func(pass int, deadline time.Duration) {
-		refused, refusedDeadline := probeRestart(t, probes, restarted.port, time.Now().Add(5*time.Second), http.MethodPost, "/v1/interests/subscribe", registration)
-		if refused.err != nil || refused.code != http.StatusServiceUnavailable {
-			t.Fatalf("a registration while the start waits on the bucket = %s, want 503", refused)
+	requireRefusedRead := func(pass int, deadline time.Duration) {
+		refused, refusedDeadline := probeRestart(t, probes, restarted.port, time.Now().Add(5*time.Second), http.MethodGet, "/v1/sessions", "")
+		if refused.err != nil || refused.code != http.StatusServiceUnavailable || !strings.Contains(refused.body, `"service_starting"`) {
+			t.Fatalf("a /v1 request while the start waits on the bucket = %s, want 503 service_starting", refused)
 		}
-		t.Logf("restart pass %d, %s after the start: the bucket is missing; /healthz answered 503 waiting naming %s (its deadline %s on); a registration answered 503 (its deadline %s on)",
-			pass, time.Since(started).Round(time.Millisecond), bus.SessionBucket, deadline.Round(time.Millisecond), refusedDeadline.Round(time.Millisecond))
+		t.Logf("restart pass %d, %s after the start: the bucket is missing; /healthz answered 503 waiting naming %s (its deadline %s on); a /v1 request answered 503 (its deadline %s on)",
+			pass, time.Since(started).Round(time.Millisecond), bus.CIStateBucket, deadline.Round(time.Millisecond), refusedDeadline.Round(time.Millisecond))
 	}
 
 	pass := 1
@@ -193,13 +185,13 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	for ; ; pass++ {
 		checkRestart()
 		answer, deadline := probeRestart(t, probes, restarted.port, bound, http.MethodGet, "/healthz", "")
-		if answer.waitingFor(bus.SessionBucket) {
+		if answer.waitingFor(bus.CIStateBucket) {
 			holdUntil = time.Now().Add(10 * time.Second)
-			requireRefusedRegistration(pass, deadline)
+			requireRefusedRead(pass, deadline)
 			break
 		}
 		if !time.Now().Before(bound) {
-			t.Fatalf("/healthz of the start at its bound, %s after it began (30 s, or the test binary's deadline less testwait.Margin() when that comes first) = %s, want 503 waiting naming %s", bound.Sub(started).Round(time.Millisecond), answer, bus.SessionBucket)
+			t.Fatalf("/healthz of the start at its bound, %s after it began (30 s, or the test binary's deadline less testwait.Margin() when that comes first) = %s, want 503 waiting naming %s", bound.Sub(started).Round(time.Millisecond), answer, bus.CIStateBucket)
 		}
 		t.Logf("restart pass %d, %s after the start: the bucket is missing; /healthz read nothing that is a wait (%s, its deadline %s on); the pass is tried again",
 			pass, time.Since(started).Round(time.Millisecond), answer, deadline.Round(time.Millisecond))
@@ -209,20 +201,19 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	for pass++; time.Now().Before(holdUntil); pass++ {
 		checkRestart()
 		answer, deadline := probeRestart(t, probes, restarted.port, time.Now().Add(5*time.Second), http.MethodGet, "/healthz", "")
-		if !answer.waitingFor(bus.SessionBucket) {
-			t.Fatalf("/healthz of a start waiting on the bucket = %s, want 503 waiting naming %s", answer, bus.SessionBucket)
+		if !answer.waitingFor(bus.CIStateBucket) {
+			t.Fatalf("/healthz of a start waiting on the bucket = %s, want 503 waiting naming %s", answer, bus.CIStateBucket)
 		}
-		requireRefusedRegistration(pass, deadline)
+		requireRefusedRead(pass, deadline)
 		time.Sleep(time.Second)
 	}
 	if output := restarted.Output.String(); !strings.Contains(output, missingBucketLine) {
 		t.Fatalf("the start waiting on the bucket never logged %q", missingBucketLine)
 	}
 
-	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
+	config, _ := bus.CopiedBucketConfig(bus.CIStateBucket, 1)
 	if _, err := js.CreateKeyValue(&config); err != nil {
-		t.Fatalf("create the session bucket, as `envoy-infra buckets` would: %v", err)
+		t.Fatalf("create the CI state bucket, as `envoy-infra buckets` would: %v", err)
 	}
 	restarted.waitHealthy(t)
-	postListener(t, restarted.port, "/v1/interests/subscribe", registration)
 }

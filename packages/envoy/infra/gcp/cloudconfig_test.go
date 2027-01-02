@@ -211,6 +211,7 @@ func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
 		{args.Users[1], core.Permissions{Publish: *args.Users[1].Permissions.Publish.Core(), Subscribe: *args.Users[1].Permissions.Subscribe.Core()}},
 		{args.Users[2], core.WithProtectedConsumerDenies(kindGrant(core.KindDispatch, "example-dispatch"), pc, natsgrant.DispatchOwner("example-dispatch"))},
 		{args.Users[3], core.WithProtectedConsumerDenies(kindGrant(core.KindListenerHost, "example-listener-a"), pc, natsgrant.SessionListenerOwner("example-listener-a"))},
+		{args.Users[4], core.Permissions{Publish: *args.Users[4].Permissions.Publish.Core(), Subscribe: *args.Users[4].Permissions.Subscribe.Core()}},
 	} {
 		users = append(users, core.User{Name: row.user.Name, NKey: row.user.NKey,
 			Publish: &row.grant.Publish, Subscribe: &row.grant.Subscribe, HasSeed: true})
@@ -221,7 +222,7 @@ func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
 		core.User{Name: args.Hostname, NKey: keyListener, Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true, Label: "listener"},
 		core.User{Name: args.SessionUser.Name, NKey: keySessions, Publish: &session.Publish, Subscribe: &session.Subscribe, Label: "sessionUser"},
 	)
-	want, err := (core.Authorization{Users: users, NoAuthUser: args.SessionUser.Name}).Render([]string{"Rendered by envoy-infra. Public keys only."})
+	want, err := (core.Authorization{Users: users, NoAuthUser: args.SessionUser.Name, Callout: args.AuthCallout.Core()}).Render([]string{"Rendered by envoy-infra. Public keys only."})
 	require.NoError(t, err)
 	got, err := gcp.NatsHubAuthConf(args)
 	require.NoError(t, err)

@@ -25,17 +25,17 @@ func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
-		t.Fatalf("delete the session bucket: %v", err)
+	if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
+		t.Fatalf("delete the CI state bucket: %v", err)
 	}
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	missing := &missingBuckets{}
-	buckets := listenerCopiedBuckets(false)
+	buckets := listenerCopiedBuckets(true)
 
 	checkCopiedBuckets(context.Background(), logger, js, buckets, missing)
-	if got := missing.list(); !slices.Equal(got, []string{bus.SessionBucket}) {
-		t.Fatalf("after a read with the session bucket deleted, missing = %v, want [%s]", got, bus.SessionBucket)
+	if got := missing.list(); !slices.Equal(got, []string{bus.CIStateBucket}) {
+		t.Fatalf("after a read with the CI state bucket deleted, missing = %v, want [%s]", got, bus.CIStateBucket)
 	}
 
 	closed := bustest.Connect(t, uri)
@@ -49,16 +49,16 @@ func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 	}
 	logs = &cmdtest.LockedBuffer{}
 	checkCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", logs), closedJS, buckets, missing)
-	if got := missing.list(); !slices.Equal(got, []string{bus.SessionBucket}) {
-		t.Fatalf("after a read that failed, missing = %v, want [%s] still", got, bus.SessionBucket)
+	if got := missing.list(); !slices.Equal(got, []string{bus.CIStateBucket}) {
+		t.Fatalf("after a read that failed, missing = %v, want [%s] still", got, bus.CIStateBucket)
 	}
-	if !strings.Contains(logs.String(), missingBucketLine) || !strings.Contains(logs.String(), bus.SessionBucket) {
-		t.Fatalf("the tick whose read failed did not log %q for %s:\n%s", missingBucketLine, bus.SessionBucket, logs.String())
+	if !strings.Contains(logs.String(), missingBucketLine) || !strings.Contains(logs.String(), bus.CIStateBucket) {
+		t.Fatalf("the tick whose read failed did not log %q for %s:\n%s", missingBucketLine, bus.CIStateBucket, logs.String())
 	}
 
-	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
+	config, _ := bus.CopiedBucketConfig(bus.CIStateBucket, 1)
 	if _, err := js.CreateKeyValue(&config); err != nil {
-		t.Fatalf("create the session bucket again: %v", err)
+		t.Fatalf("create the CI state bucket again: %v", err)
 	}
 	logs = &cmdtest.LockedBuffer{}
 	checkCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", logs), js, buckets, missing)
@@ -84,9 +84,9 @@ func TestTheBucketReadsRunTogetherAndEndWithTheirContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	buckets := listenerCopiedBuckets(true)
+	buckets := bus.CopiedBuckets()
 	missing := &missingBuckets{}
-	missing.observe(bucketReads{missing: []string{bus.SessionBucket}})
+	missing.observe(bucketReads{missing: []string{bus.CIStateBucket}})
 	logs := &cmdtest.LockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -121,7 +121,7 @@ func TestTheBucketReadsRunTogetherAndEndWithTheirContext(t *testing.T) {
 	if strings.Contains(logs.String(), `"level":"WARN"`) {
 		t.Fatalf("a tick its stop cut logged a WARN:\n%s", logs.String())
 	}
-	if names := missing.list(); !slices.Equal(names, []string{bus.SessionBucket}) {
-		t.Fatalf("after a tick its stop cut, missing = %v, want [%s] as it was", names, bus.SessionBucket)
+	if names := missing.list(); !slices.Equal(names, []string{bus.CIStateBucket}) {
+		t.Fatalf("after a tick its stop cut, missing = %v, want [%s] as it was", names, bus.CIStateBucket)
 	}
 }

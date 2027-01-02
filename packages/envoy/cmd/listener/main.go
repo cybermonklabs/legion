@@ -31,6 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/programcalls"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -50,6 +52,7 @@ type listenerDeps struct {
 	legionAgents      *legionAgentRegistry
 	legionKeyPolicy   legionKeyPolicy
 	checkWaitShutdown context.Context
+	programCalls      *programcalls.Front
 }
 
 func (d *listenerDeps) clk() clock.Clock {
@@ -151,6 +154,9 @@ func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointe
 
 func registerV1Routes(mux *http.ServeMux, d *listenerDeps, logger *logging.Logger) {
 	v1 := refusalCheckedRoutes{mux}
+	if d.programCalls != nil {
+		d.programCalls.Register(v1)
+	}
 	v1.HandleFunc("PUT /v1/legion/agents", legionAgentsHandler(d, logger))
 	v1.HandleFunc("PUT /v1/legion/agents/sessions/", legionAgentSessionHandler(d, logger))
 	v1.HandleFunc("PUT /v1/legion/projects/", legionProjectHandler(d, logger))
@@ -377,7 +383,17 @@ func main() {
 	client.HoldRetention()
 
 	publisher := ghrename.Publishing(client, renames, logger)
-	follows := openFollows(client, renames, logger)
+	programs, stopPrograms := context.WithCancel(context.Background())
+	listFollowers := store.OpenListFollowers(programs, client, clock.Real(), logger.Slog(), store.WithAllListTopics())
+	follows := &follows{renames: renames, lists: listFollowers, logger: logger.Slog()}
+	programCalls, err := programcalls.New(programs, programcalls.Config{
+		Client: client, Clock: clock.Real(), Logger: logger, MachineID: cfg.MachineID,
+		Caller: programCaller, Followers: listFollowers, LegionKeyPolicy: string(legionKeys),
+		Metrics: met,
+	})
+	if err != nil {
+		fatalListener(err)
+	}
 	passes, stopPasses := context.WithCancel(context.Background())
 	pushes, stopPushes := context.WithCancel(context.Background())
 	var repeats *webhook.RepeatGuard
@@ -430,6 +446,7 @@ func main() {
 		legionAgents:      legionAgents,
 		legionKeyPolicy:   legionKeys,
 		checkWaitShutdown: checkWaits,
+		programCalls:      programCalls,
 	}
 	parts := listenerParts{
 		server:         server,
@@ -439,6 +456,7 @@ func main() {
 		stopCheckWaits: stopCheckWaits,
 		stopPasses:     stopPasses,
 		stopPushes:     stopPushes,
+		stopPrograms:   stopPrograms,
 		loops:          loops,
 	}
 	if !startEnded() {

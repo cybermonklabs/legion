@@ -63,7 +63,7 @@ func TestHealthzReadyzAnswers503UntilTheCICacheServesOnceAndThenStaysServingThro
 	t.Cleanup(ci.StopWatch)
 	hold, release := newRelease(t)
 	watchClock := &listenerClock{now: time.Now()}
-	replaceWatcher(t, ci, "watcher", "cistore", func(kv jetstream.KeyValue) jetstream.KeyValue { return heldScanKV{KeyValue: kv, release: hold} },
+	replaceCIWatcher(t, ci, func(kv jetstream.KeyValue) jetstream.KeyValue { return heldScanKV{KeyValue: kv, release: hold} },
 		kvwatch.WithNow(watchClock.Now), kvwatch.WithRequestWait(untilGiveUp(t)))
 	gate := newStartingGate("v1", logger)
 	gate.open(http.NewServeMux())

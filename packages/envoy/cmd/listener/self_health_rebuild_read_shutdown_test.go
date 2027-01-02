@@ -20,7 +20,7 @@ func TestSIGTERMStopsSelfHealthRebuildDuringUnansweredRead(t *testing.T) {
 	uri := testnats.URL(t)
 	proxy := testnats.StartProxy(t, uri)
 	relay := startListenerRelay(t, proxy.URL())
-	listener := startListenerProcess(t, fastHealthHeldWindowsListenerBinary(t), relay.relayed, machine)
+	listener := startListenerProcess(t, fastHealthListenerBinary(t), relay.relayed, machine)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener output:\n%s", listener.Output.String())

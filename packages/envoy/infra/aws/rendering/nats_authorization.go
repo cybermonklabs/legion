@@ -53,10 +53,11 @@ var awsInputNames = core.HubInputNames{Callout: "callout", UserPublishSubscribe:
 
 // Core builds the hub's authorization: its users through core.HubAuthorization, the builder of the
 // Google hubs too, then the settings that only aws:NatsService takes. The component and the
-// operator renderer both call it, and neither checks the input itself.
+// operator renderer both call it, and neither checks the input itself. An input that is not given is
+// refused as one that holds no callout.
 func (a *NatsAuthorization) Core() (*core.Authorization, error) {
 	if a == nil {
-		return nil, nil
+		a = &NatsAuthorization{}
 	}
 	users := make([]core.HubUser, len(a.Users))
 	for i, user := range a.Users {

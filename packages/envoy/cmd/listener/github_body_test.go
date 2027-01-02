@@ -198,7 +198,7 @@ func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 	}
 	const calibration = 1 << 10
 	_, _, calibrated := deliver(t, calibration)
-	headers := inventoryMessageBytes(&natsgo.Msg{Header: calibrated[copied].Header})
+	headers := (&natsgo.Msg{Header: calibrated[copied].Header}).Size()
 	if headers == 0 || calibrated[copied].Header.Get(natsgo.MsgIdHdr) == "" {
 		t.Fatalf("UNKNOWN: the stored copy has %d bytes of headers and Nats-Msg-Id %q, want some", headers, calibrated[copied].Header.Get(natsgo.MsgIdHdr))
 	}
@@ -222,7 +222,7 @@ func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 			var items [2]contracts.Envelope
 			for i, subject := range []string{own, copied} {
 				msg := stored[subject]
-				if size := inventoryMessageBytes(&natsgo.Msg{Header: msg.Header, Data: msg.Data}); size > maxPayload {
+				if size := (&natsgo.Msg{Header: msg.Header, Data: msg.Data}).Size(); size > maxPayload {
 					t.Errorf("%s holds a message of %d bytes with its headers, past the hub's %d", subject, size, maxPayload)
 				}
 				if err := json.Unmarshal(msg.Data, &items[i]); err != nil {

@@ -107,7 +107,7 @@ const hubProbeWindow = 60
 // A listener whose NATS refuses its start stays up and not ready for as long as the refusal lasts
 // (the start rule, README.md "Start: what ends it and what it waits out"), and the probes of the
 // pod gcp:ClusteredNatsHub renders, read out of its golden, never restart it. The NATS grant here
-// refuses the copied session bucket. Through more than hubProbeWindow runs of each probe, the
+// refuses the copied CI state bucket. Through more than hubProbeWindow runs of each probe, the
 // startup and liveness probes, curl -sS of /livez, exit 0 at every run, so the kubelet never counts
 // a failure toward a restart, and the readiness probe exits 22 at every run, so the pod stays out
 // of its Service; the process never exits. The window is compressed:
@@ -124,22 +124,22 @@ func TestHubListenerProbesNeverRestartAListenerWhoseNATSRefusesItsStart(t *testi
 	}), []string{"-js"}, false)
 	env := []string{"NATS_NKEY_SEED=" + seed}
 	listenertest.Provision(t, uri, env)
-	if err := server.Reload(t, bucketDeniedConfig(public, bus.SessionBucket)); err != nil {
-		t.Fatalf("refuse the session bucket after provisioning: %v", err)
+	if err := server.Reload(t, bucketDeniedConfig(public, bus.CIStateBucket)); err != nil {
+		t.Fatalf("refuse the CI state bucket after provisioning: %v", err)
 	}
-	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "box-hub-refused", env...)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "box-hub-refused", append(env, githubWebhookEnv...)...)
 	listener.WaitForOutput(t, "envoy-listener listening")
-	awaitRefusedBucketNamed(t, listener, bus.SessionBucket, "the NATS grant refused its "+bus.SessionBucket+" bucket")
+	awaitRefusedBucketNamed(t, listener, bus.CIStateBucket, "the NATS grant refused its "+bus.CIStateBucket+" bucket")
 
 	runs := 0
 	for deadline := time.Now().Add(60 * time.Second); runs <= hubProbeWindow; runs++ {
 		if time.Now().After(deadline) {
 			t.Fatalf("within 60 s the probes ran %d times while the NATS grant refused %s, want more than %d runs:\n%s",
-				runs, bus.SessionBucket, hubProbeWindow, listener.Output.String())
+				runs, bus.CIStateBucket, hubProbeWindow, listener.Output.String())
 		}
 		select {
 		case <-listener.Exited:
-			t.Fatalf("the listener exited while the NATS grant refused its %s bucket, at probe run %d:\n%s", bus.SessionBucket, runs+1, listener.Output.String())
+			t.Fatalf("the listener exited while the NATS grant refused its %s bucket, at probe run %d:\n%s", bus.CIStateBucket, runs+1, listener.Output.String())
 		default:
 		}
 		for _, name := range []string{"startupProbe", "livenessProbe"} {
@@ -153,5 +153,5 @@ func TestHubListenerProbesNeverRestartAListenerWhoseNATSRefusesItsStart(t *testi
 				path, status, runs+1, stderr, curlHTTPError, listener.Output.String())
 		}
 	}
-	t.Logf("%d runs of each probe of %s while the grant refused the %s bucket: startup and liveness passed at each, readiness failed at each", runs, path, bus.SessionBucket)
+	t.Logf("%d runs of each probe of %s while the grant refused the %s bucket: startup and liveness passed at each, readiness failed at each", runs, path, bus.CIStateBucket)
 }

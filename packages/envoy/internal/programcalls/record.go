@@ -1,0 +1,218 @@
+package programcalls
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+type requestOutcome string
+
+const (
+	outcomeAccepted                requestOutcome = "accepted"
+	outcomeInvalidRequest          requestOutcome = "invalid_request"
+	outcomeTooLarge                requestOutcome = "too_large"
+	outcomeBusUnavailable          requestOutcome = "bus_unavailable"
+	outcomeNoLiveSession           requestOutcome = "no_live_session"
+	outcomeSessionStopped          requestOutcome = "session_stopped"
+	outcomeCapabilityRefused       requestOutcome = "capability_refused"
+	outcomeRoleUnclaimed           requestOutcome = "role_unclaimed"
+	outcomeRoleLapsed              requestOutcome = "role_lapsed"
+	outcomeRoleNoSourceSession     requestOutcome = "role_no_source_session"
+	outcomePublishDenied           requestOutcome = "publish_denied"
+	outcomeStreamFull              requestOutcome = "stream_full"
+	outcomeStoredCopyUnreadable    requestOutcome = "stored_copy_unreadable"
+	outcomeForwardKeyConflict      requestOutcome = "forward_key_conflict"
+	outcomeSenderRateLimited       requestOutcome = "sender_rate_limited"
+	outcomeNotInProject            requestOutcome = "not_in_project"
+	outcomeEarlierAttemptInProcess requestOutcome = "earlier_attempt_in_process"
+	outcomeSubjectNotDeployed      requestOutcome = "subject_not_deployed"
+	outcomeRoleMessageEnded        requestOutcome = "role_message_ended"
+)
+
+type counters struct {
+	finishedBodyRefused *metrics.Counter
+	roleSendsTooLarge   *metrics.Counter
+	roleSends           *metrics.Counter
+	tryAgain            *metrics.Counter
+}
+
+func newCounters(met *metrics.Registry) counters {
+	made := counters{
+		finishedBodyRefused: met.NewCounter("envoy_listener_finished_body_refused_total",
+			"Send and publish requests refused because their finished body exceeds 1000000 bytes; excludes server payload refusals"),
+		roleSendsTooLarge: met.NewCounter("envoy_listener_role_sends_too_large_for_service_total",
+			"Role sends that are too large for the role service, which are refused, by the kind of their caller and by who serves the role"),
+		roleSends: met.NewCounter("envoy_listener_durable_outcomes_total",
+			"Outcomes of the role sends that came by HTTP, by delivery_status; not receipts: a send counts delivered once the role service stored it for a live holder"),
+		tryAgain: met.NewCounter("envoy_listener_role_try_again_total",
+			"Answers that tell a caller to ask for a role again later, by cause: the role service gave no answer that counts, or Dispatch asked the listener for a role that it has to ask the role service for"),
+	}
+	made.finishedBodyRefused.Declare()
+	return made
+}
+
+// record holds what the one log line of a send or a publish says, and writes its answer.
+type record struct {
+	front *Front
+	w     http.ResponseWriter
+
+	line, route, requestID      string
+	peer, credential, principal string
+	laneKey, lane, role         string
+	source, sourceSession       string
+	item                        *contracts.Envelope
+	held                        string
+	holder                      string
+	charge                      *senderCharge
+	legionKeyVerdict            string
+	roleSend                    *eventline.RoleSend
+}
+
+func (f *Front) newRecord(w http.ResponseWriter, r *http.Request, caller Caller, route string) *record {
+	rec := &record{front: f, w: w, route: route, requestID: id.New(), peer: r.RemoteAddr, line: "listener publish", laneKey: "topic"}
+	if route == sendRoute {
+		rec.line, rec.laneKey = "listener send", "target_session"
+	}
+	rec.credential, rec.principal = "none", caller.Principal
+	switch {
+	case caller.Broker:
+		rec.credential, rec.principal = "broker", caller.Token.Session
+	case caller.SharedToken:
+		rec.credential = "shared_token"
+	case strings.HasPrefix(caller.Principal, serviceAccountPrefix):
+		rec.credential = "oidc"
+	case caller.Principal != "":
+		rec.credential = "google"
+	}
+	return rec
+}
+
+func (rec *record) enterRoleSend(caller Caller, role, sourceSession string) {
+	class, name := eventline.CallerOther, sourceSession
+	switch {
+	case caller.Broker && caller.Daemon:
+		class, name = eventline.CallerDaemon, caller.Token.Session
+	case caller.Broker:
+		class, name = eventline.CallerSession, caller.Token.Session
+	case rec.front.isDispatch(caller):
+		class, name = eventline.CallerDispatch, caller.Principal
+	case caller.Principal != "":
+		class, name = eventline.CallerService, caller.Principal
+	case caller.SharedToken:
+		class = eventline.CallerSharedToken
+	}
+	line := eventline.NewRoleSend(eventline.ViaPublish, role, class, name)
+	rec.roleSend = &line
+}
+
+func (rec *record) accept(status int, value any) {
+	writeJSON(rec.w, status, value)
+	rec.write(status, outcomeAccepted)
+}
+
+func (rec *record) fail(err error) {
+	if _, ok := errors.AsType[*finishedBodyError](err); ok {
+		rec.front.counters.finishedBodyRefused.Inc()
+	}
+	status, outcome := 0, outcomeBusUnavailable
+	if said, ok := errors.AsType[*refused](err); ok {
+		said.write(rec.w)
+		status, outcome = said.status, said.outcome
+	} else if code, ok := writeRoleRefused(rec.w, err, true); ok {
+		status = code
+		switch status {
+		case http.StatusForbidden:
+			outcome = outcomeCapabilityRefused
+		case http.StatusRequestEntityTooLarge:
+			outcome = outcomeTooLarge
+		case http.StatusServiceUnavailable:
+		default:
+			outcome = outcomeInvalidRequest
+		}
+	} else {
+		status = writeBusFailure(rec.w, err)
+		outcome = busOutcome(err, status)
+	}
+	var details []slog.Attr
+	if outcome == outcomeStoredCopyUnreadable {
+		details = append(details, slog.String("error", err.Error()))
+	}
+	if limited, ok := errors.AsType[*senderRefused](err); ok {
+		details = append(details, slog.String("sender", limited.sender))
+	}
+	rec.write(status, outcome, details...)
+}
+
+func busOutcome(err error, status int) requestOutcome {
+	switch {
+	case errors.Is(err, errStoredCopyUnread):
+		return outcomeStoredCopyUnreadable
+	case errors.Is(err, bus.ErrStreamFull):
+		return outcomeStreamFull
+	case status == http.StatusRequestEntityTooLarge:
+		return outcomeTooLarge
+	case status == http.StatusBadRequest:
+		return outcomeInvalidRequest
+	case errors.Is(err, errEarlierAttemptInProcess):
+		return outcomeEarlierAttemptInProcess
+	case status == http.StatusForbidden:
+		return outcomePublishDenied
+	case notSent(err):
+		return outcomeSubjectNotDeployed
+	}
+	return outcomeBusUnavailable
+}
+
+func (rec *record) writeRoleSend() {
+	if rec.roleSend != nil {
+		rec.roleSend.Write()
+		rec.roleSend = nil
+	}
+}
+
+func (rec *record) write(status int, outcome requestOutcome, details ...slog.Attr) {
+	rec.writeRoleSend()
+	eventID, source, sourceSession := rec.held, rec.source, rec.sourceSession
+	if rec.item != nil && rec.held == "" {
+		eventID, source, sourceSession = rec.item.EventID, rec.item.Source, rec.item.SourceSession
+	}
+	attrs := make([]slog.Attr, 0, 16+len(details))
+	attrs = append(attrs,
+		slog.String("request_id", rec.requestID),
+		slog.String("route", rec.route),
+		slog.String("credential", rec.credential),
+		slog.String("principal", rec.principal),
+		slog.String("peer", rec.peer),
+		slog.String(rec.laneKey, rec.lane),
+		slog.String("event_id", eventID),
+		slog.String("source", source),
+		slog.String("source_session", sourceSession),
+		slog.String("outcome", string(outcome)),
+		slog.Int("status", status))
+	attrs = append(attrs, details...)
+	if rec.route == sendRoute {
+		attrs = append(attrs, slog.String("role", rec.role))
+	}
+	if rec.legionKeyVerdict != "" {
+		attrs = append(attrs, slog.String("legion_key_policy", rec.front.legionKeyPolicy), slog.String("legion_key_verdict", rec.legionKeyVerdict))
+	}
+	if rec.holder != "" {
+		attrs = append(attrs, slog.String("holder", rec.holder))
+	}
+	if sender := rec.charge.counted(); sender != "" {
+		attrs = append(attrs, slog.String("sender", sender))
+	}
+	level := slog.LevelWarn
+	if outcome == outcomeAccepted {
+		level = slog.LevelInfo
+	}
+	rec.front.logger.LogEvent(level, rec.line, attrs...)
+}

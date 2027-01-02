@@ -5,6 +5,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -40,9 +41,9 @@ func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 }
 
 // HubAuthorization is the authorization both hubs build from users, a seeded listener of
-// listenerMachineID whose seed's public key is listenerNKey, and session, with no callout, for the
-// tests of each user's kind and of how the refusal names the hub's own users.
-func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey string, session *SessionUserArgs) (core.Authorization, error) {
+// listenerMachineID whose seed's public key is listenerNKey, session and callout, for the tests of
+// each user's kind and of how the refusal names the hub's own users.
+func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey string, session *SessionUserArgs, callout *nats.AuthCalloutArgs) (core.Authorization, error) {
 	protected := &ProtectedConsumersArgs{Projects: []string{"INFRA"}, ListenerMachineIDs: []string{listenerMachineID}}
 	for _, user := range users {
 		for _, id := range []*string{user.ListenerMachineID, user.DispatchMachineID} {
@@ -51,7 +52,7 @@ func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey stri
 			}
 		}
 	}
-	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false, nil, protected)
+	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, callout, false, nil, protected)
 }
 
 // RefuseProtectedSubjects is both hubs' refusal of a user of auth whose publish rules admit a

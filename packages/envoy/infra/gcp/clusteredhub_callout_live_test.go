@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -39,16 +38,22 @@ func authConfOf(t *testing.T, args *gcp.ClusteredNatsHubArgs) string {
 
 func TestClusteredNatsHubReloadRefusesACalloutChange(t *testing.T) {
 	t.Parallel()
-	without := withoutTailnet(clusteredArgs())
-	without.Users = append(without.Users, authServiceUser())
 	with := calloutClusteredHub()
-	server, _ := testnats.StartConfig(t, authConfOf(t, without), nil, true)
+	withoutCallout := func(t *testing.T, args *gcp.ClusteredNatsHubArgs) string {
+		t.Helper()
+		text := authConfOf(t, args)
+		for _, lines := range []string{calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keySessions), "  timeout: 2\n", calloutPingLines} {
+			require.Equal(t, 1, strings.Count(text, lines), "the text holds these lines of the callout once: %s", lines)
+			text = strings.Replace(text, lines, "", 1)
+		}
+		return text
+	}
+	server, _ := testnats.StartConfig(t, withoutCallout(t, with), nil, true)
 
 	t.Run("a users change without a callout reloads", func(t *testing.T) {
-		changed := withoutTailnet(clusteredArgs())
-		changed.Users = append(changed.Users, authServiceUser())
+		changed := calloutClusteredHub()
 		changed.Users[1].Permissions.Publish.Allow = []string{"notifications.>"}
-		require.NoError(t, server.Reload(t, authConfOf(t, changed)))
+		require.NoError(t, server.Reload(t, withoutCallout(t, changed)))
 	})
 	t.Run("adding the callout is refused", func(t *testing.T) {
 		err := server.Reload(t, authConfOf(t, with))
@@ -142,10 +147,8 @@ func TestAClusteredHubsSeededListenerSkipsTheCallout(t *testing.T) {
 	require.NoError(t, err)
 	args := clusteredArgs()
 	args.Tailnet.Listener.NKey = listenerKey
-	service := authServiceUser()
-	service.NKey = serviceKey
-	args.Users = append(args.Users, service)
-	args.AuthCallout = &nats.AuthCalloutArgs{Issuer: issuerKey, XKey: curveKey, ServiceUser: service.Name}
+	args.Users[4].NKey = serviceKey
+	args.AuthCallout.Issuer, args.AuthCallout.XKey = issuerKey, curveKey
 	conf := authConfOf(t, args)
 	require.Contains(t, conf, "auth_callout {")
 	_, uri := testnats.StartConfig(t, conf, nil, true)
@@ -308,10 +311,8 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 	require.NoError(t, err)
 	args := clusteredArgs()
 	byToken(args.Tailnet.Listener)
-	service := authServiceUser()
-	service.NKey = serviceKey
-	args.Users = append(args.Users, service)
-	args.AuthCallout = &nats.AuthCalloutArgs{Issuer: issuerKey, XKey: curveKey, ServiceUser: service.Name}
+	args.Users[4].NKey = serviceKey
+	args.AuthCallout.Issuer, args.AuthCallout.XKey = issuerKey, curveKey
 	conf := authConfOf(t, args)
 	require.Contains(t, conf, `auth_users: ["`+strings.Join([]string{keyA, keyB, keyC, keyD, serviceKey, keySessions}, `", "`)+`"]`,
 		"auth_users lists the users' keys alone, and no key of the listener's")

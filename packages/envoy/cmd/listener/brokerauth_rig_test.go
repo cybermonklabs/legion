@@ -246,9 +246,8 @@ func (r *spentProofRefusedListener) refusals() []map[string]any {
 		map[string]any{"level": "ERROR", "bucket": bus.DPoPProofBucket, "grant": listenerGrant, "subject": r.lookup})
 }
 
-// The spent-proof bucket's open follows the rule a durable the grant refuses follows
-// (TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready). A listener configured to
-// take broker access tokens whose NATS grant does not carry the bucket stays up and not ready,
+// A listener configured to take broker access tokens whose NATS grant does not carry the
+// spent-proof bucket stays up and not ready,
 // /livez 204 and /healthz 503 "starting", and tries the open again (openSpentProofBucket), naming
 // the refusal at ERROR at each try with the refused subject and the server's text, after a wait of
 // 1 s and then 2 s (refusedBackoff). It catches a start that exits 1 at the refusal.
@@ -287,7 +286,7 @@ func TestABrokerTokenPresentedBeforeTheSpentProofBucketOpensIsAnsweredStartingAn
 	const (
 		sessionID = "ses_dpop_replay"
 		token     = "access-token-presented-while-the-bucket-is-refused"
-		path      = "/v1/interests/subscribe"
+		path      = "/v1/messages/publish"
 	)
 	rig := startSpentProofRefusedListener(t, "box-dpop-replay", sessionID, token)
 	const while = "its spent-proof bucket was not open"
@@ -302,7 +301,7 @@ func TestABrokerTokenPresentedBeforeTheSpentProofBucketOpensIsAnsweredStartingAn
 			bus.DPoPProofBucket, rig.listener.Output.String())
 	}
 
-	status, _, body := signedListenerCall(t, rig.listener.port, rig.caller, token, path, `{"session_id":"`+sessionID+`","topics":[]}`)
+	status, _, body := signedListenerCall(t, rig.listener.port, rig.caller, token, path, `{"topic":"notifications.team.dpop-replay","source":"agent","source_session":"`+sessionID+`","message":"hello"}`)
 	if status != http.StatusServiceUnavailable || !strings.Contains(body, "service starting") {
 		t.Fatalf("a broker-token request while %s = %d %s, want 503 service starting:\n%s", while, status, body, rig.listener.Output.String())
 	}

@@ -49,9 +49,6 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		if args.NatsReplicas != nil {
 			return nil, nil, core.InputErrorf("natsReplicas", "natsReplicas is given without a session listener (listener or tailnet.listener), which alone takes it (ENVOY_NATS_REPLICAS)")
 		}
-		if args.StreamsOperatorMade != nil && args.AuthCallout == nil {
-			return nil, nil, core.InputErrorf("streamsOperatorMade", "streamsOperatorMade is given without a session listener (listener or tailnet.listener) or authCallout: the listener takes it (ENVOY_STREAMS_OPERATOR_MADE), and beside authCallout it narrows the hub's static users")
-		}
 		if args.NotificationsRetention != nil {
 			return nil, nil, core.InputErrorf("notificationsRetention", "notificationsRetention is given without a session listener (listener or tailnet.listener), which alone takes it (ENVOY_NOTIFICATIONS_RETENTION)")
 		}
@@ -74,7 +71,7 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 	}
 	byToken := l.NatsAudience != ""
 	if byToken {
-		if err := checkClusteredHubListenerAudience(args, l, path); err != nil {
+		if err := checkClusteredHubListenerAudience(l, path); err != nil {
 			return nil, nil, err
 		}
 	} else {
@@ -168,12 +165,8 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 	return listener, &listenerUser{path: path, machineID: machineID, nkey: l.NKey, byToken: byToken}, nil
 }
 
-func checkClusteredHubListenerAudience(args *ClusteredNatsHubArgs, l *ClusteredHubListenerArgs, path string) error {
+func checkClusteredHubListenerAudience(l *ClusteredHubListenerArgs, path string) error {
 	input := path + ".natsAudience"
-	if args.AuthCallout == nil {
-		return core.InputErrorf(input, "%s is set without authCallout: the listener presents its projected ServiceAccount token for natsAudience to the auth service, "+
-			"which only a hub with authCallout asks about a connection; without authCallout give it %s.nkey, %s.seedSecretName and %s.seedSecretKey instead", input, path, path, path)
-	}
 	for _, seed := range []struct{ name, value string }{
 		{"nkey", l.NKey}, {"seedSecretName", l.SeedSecretName}, {"seedSecretKey", l.SeedSecretKey},
 	} {

@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,48 +12,59 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe/mailtest"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const nativeAuthority = `{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":1,"on_behalf_of":"service:probe"}`
+const (
+	nativeProject   = "ACME"
+	nativeAuthority = `{"scope":"named","read_only":false,"approve_only":false,"projects":["` + nativeProject + `"],"binding_generation":1,"on_behalf_of":"service:probe"}`
+)
 
-func brokerBeside(t *testing.T, broker *ciphertokentest.TradeBroker, session string, answer func(w http.ResponseWriter, traded map[string]any)) (address string) {
+func brokerBeside(t *testing.T, broker *ciphertokentest.TradeBroker, session string, trades func(w http.ResponseWriter, traded map[string]any)) (address string) {
 	t.Helper()
-	target, err := url.Parse(broker.Server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	forward := httputil.NewSingleHostReverseProxy(target)
+	forward := broker.Server.Config.Handler
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		request, err := httputil.DumpRequest(r, true)
-		_, form, _ := strings.Cut(string(request), "\r\n\r\n")
-		asked, unread := url.ParseQuery(form)
-		if err != nil || unread != nil || asked.Get("session") != session {
-			forward.ServeHTTP(w, r)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "unreadable form", http.StatusBadRequest)
 			return
 		}
-		if got := asked.Get("envoy_paths"); got != "legacy native" {
-			t.Errorf("the trade of %s names the paths %q, want legacy native", session, got)
-		}
 		recorded := httptest.NewRecorder()
-		forward.ServeHTTP(recorded, r)
-		var traded map[string]any
-		if err := json.Unmarshal(recorded.Body.Bytes(), &traded); err != nil {
-			t.Errorf("the broker's answer %s: %v", recorded.Body, err)
+		switch {
+		case r.URL.Path == ciphertoken.IntrospectPath:
+			forward.ServeHTTP(recorded, r)
+			var answer ciphertoken.Introspection
+			if err := json.Unmarshal(recorded.Body.Bytes(), &answer); err != nil {
+				t.Errorf("the broker's introspection %s: %v", recorded.Body, err)
+			}
+			if answer.Active {
+				answer.ProjectScope, answer.Projects, answer.Authority = ciphertoken.ProjectScopeNamed, []string{nativeProject}, json.RawMessage(nativeAuthority)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(answer)
+		case r.PostForm.Get(oauthwire.FormSession) == session:
+			if got := r.PostForm.Get("envoy_paths"); got != probe.MailPathNative {
+				t.Errorf("the trade of %s names the paths %q, want %s alone", session, got, probe.MailPathNative)
+			}
+			forward.ServeHTTP(recorded, r)
+			var traded map[string]any
+			if err := json.Unmarshal(recorded.Body.Bytes(), &traded); err != nil {
+				t.Errorf("the broker's answer %s: %v", recorded.Body, err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			trades(w, traded)
+		default:
+			forward.ServeHTTP(w, r)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		answer(w, traded)
 	}))
 	t.Cleanup(server.Close)
 	return server.URL
@@ -80,11 +88,7 @@ func startReadService(t *testing.T, hub brokerHub, session, context string) *rea
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := testnats.ConnectSeed(t, hub.natsURL, hub.adminSeed)
-	if err != nil {
-		t.Fatalf("connect the read service's stand-in: %v", err)
-	}
-	t.Cleanup(conn.Close)
+	conn := hub.admin(t)
 	s := &readService{Service: mailtest.New(t, session), heard: make(chan native.HeartbeatRequest, 64)}
 	if _, err := conn.Subscribe("notifications.agent."+session, func(m *nats.Msg) {
 		header, body := s.Stores(string(m.Data), context)
@@ -181,25 +185,17 @@ func nativeContext(t *testing.T, session string) string {
 	return contextID
 }
 
-func admitsNative(broker *ciphertokentest.TradeBroker, nativeSession string) natscallout.Deps {
-	return admitsOn(broker, nativeSession, func() sessionpath.Path { return sessionpath.Native })
-}
-
-func admitsOn(broker *ciphertokentest.TradeBroker, nativeSession string, path func() sessionpath.Path) natscallout.Deps {
+func admitsNative(broker *ciphertokentest.TradeBroker) natscallout.Deps {
 	return natscallout.Deps{
 		Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 			answer, err := broker.Introspect(ctx, token)
-			if answer.Session == nativeSession {
+			if answer.Active {
 				answer.Authority = json.RawMessage(nativeAuthority)
 			}
 			return answer, err
 		},
-		Paths: func(_ context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
-			admission := sessionpath.Admission{Path: sessionpath.Legacy, Link: strings.Repeat("a", 64)}
-			if login.Session == nativeSession {
-				admission.Path = path()
-			}
-			return admission, nil, nil
+		Paths: func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+			return sessionpath.Admission{Path: sessionpath.Native, Link: strings.Repeat("a", 64)}, nil, nil
 		},
 		NativeGrant: mailGrant,
 		Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
@@ -209,45 +205,31 @@ func admitsOn(broker *ciphertokentest.TradeBroker, nativeSession string, path fu
 }
 
 func namesNative(w http.ResponseWriter, traded map[string]any) {
-	traded["envoy_path"], traded["authority"] = "native", json.RawMessage(nativeAuthority)
+	traded["envoy_path"], traded["authority"] = probe.MailPathNative, json.RawMessage(nativeAuthority)
 	_ = json.NewEncoder(w).Encode(traded)
 }
 
-// The built probe holds its third session on the native path at a hub that admits each session by the
-// auth service: its trade asks for the path, and a stand-in for the read service answers its heartbeat
-// there. The login's rights are this test's own (mailGrant), not those that the auth service gives
-// a session of the native path: its own heartbeat, its own answers and its own live subject. A read
-// service that falls silent shows in the gauge from the send of the first heartbeat with no answer. A
-// message of each of today's paths that the probe sends after it has said so still arrives. A read
-// service that answers again takes the gauge back to 0. At SIGTERM the probe says goodbye as the
-// process it is and exits 0.
+// The login's rights are this test's own (mailGrant), not those that the auth service gives a session of the
+// native path: its own calls, their answers and its own live subject.
 func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
 	t.Parallel()
-	const session, sender, nativeSession = "ses_probe_native", "ses_probe_native_sender", "ses_probe_native_third"
-	contextID := nativeContext(t, nativeSession)
-	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
-	s := startBrokerStack(t, "probe-native", broker, admitsNative(broker, nativeSession))
-	service := startReadService(t, s.brokerHub, nativeSession, contextID)
-	p := startProbe(t, probeOptions{
-		binary: probeBinary(t, true), listenerURL: s.listener.URL, natsURL: s.natsURL, session: session, sender: sender, role: "probe-native", observed: true,
-		env: append(tradesWith(t, brokerBeside(t, broker, nativeSession, namesNative)), probe.NativeSessionSetting+"="+nativeSession),
-	})
-	p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
+	s := startStack(t, "native")
+	service := s.service
+	p := startProbe(t, s.probeOn(t, probeBinary(t, true)))
 	start := p.clock(t).Now
 	change := func(state string, n int) probeLine {
 		t.Helper()
-		return testwait.Until(t, "the probe's session on the native path to change", func() (probeLine, bool) {
+		return testwait.Until(t, "the probe's session to change", func() (probeLine, bool) {
 			p.requireRunning(t)
-			found := p.matching(func(l probeLine) bool { return l.Event == "native" && l.Session == nativeSession && l.Result == state })
+			found := p.matching(func(l probeLine) bool { return l.Event == "native" && l.Session == s.session && l.Result == state })
 			if len(found) < n {
 				return probeLine{}, false
 			}
 			return found[n-1], true
 		})
 	}
-	heartbeats := func(result string) string { return probe.NativeHeartbeatsMetric + `{result="` + result + `"}` }
 
-	change(probe.NativeStands, 1)
+	p.awaitSession(t)
 	first := testwait.Receive(t, "the first heartbeat", service.heard)
 	if first.Presence == nil || first.Presence.Plugin != "envoy-probe" || first.Presence.ClientInstanceID == "" {
 		t.Fatalf("the read service heard %+v, want the presence of the probe's process", first)
@@ -269,14 +251,12 @@ func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
 	require(t, body, heartbeats(probe.NativeUnanswered), 1)
 	now := silentFrom.Add(probe.DefaultInterval)
 	p.step(t, now)
-	for _, path := range []string{probe.PathDirect, probe.PathRole} {
-		for n := 1; n <= 7; n++ {
-			at := start.Add(time.Duration(n) * probe.DefaultInterval)
-			if line := p.await(t, "its send "+path, sent(path, n)); line.Result != probe.ResultAccepted || line.SentAt == nil || !line.SentAt.Equal(at) {
-				t.Fatalf("send %d of %s is %+v, want it accepted at %s beside the session on the native path", n, path, line, at)
-			}
-			p.await(t, "the receipt of "+path, received(path, n))
+	for n := 1; n <= 7; n++ {
+		at := start.Add(time.Duration(n) * probe.DefaultInterval)
+		if line := p.await(t, "its send", sent(n)); line.Result != probe.ResultAccepted || line.SentAt == nil || !line.SentAt.Equal(at) {
+			t.Fatalf("send %d is %+v, want it accepted at %s whether the heartbeat is answered or not", n, line, at)
 		}
+		p.await(t, "its receipt", received(n))
 	}
 	require(t, p.scrape(t), probe.NativeMissingSinceMetric, unix(silentFrom))
 
@@ -288,9 +268,7 @@ func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
 				return now, true
 			}
 			now = now.Add(time.Second)
-			if status, raw := p.controlCall(t, http.MethodPost, "/test/clock", map[string]time.Time{"set": now}); status != http.StatusOK {
-				t.Fatalf("set the probe's clock to %s: %d %s", now, status, raw)
-			}
+			p.setClock(t, now)
 			return now, false
 		})
 	}
@@ -331,23 +309,16 @@ func TestTheNativeSessionDialsTheServersOfItsOwnSetting(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			session := "ses_probe_" + row.slug
-			nativeSession := session + "_third"
-			contextID := nativeContext(t, nativeSession)
-			broker := ciphertokentest.NewTradeBroker(t, clock.Real())
-			admits := admitsNative(broker, nativeSession)
-			first := startBrokerStack(t, "probe-"+row.slug, broker, admits)
-			second := startBrokerHub(t, "probe-"+row.slug, admits)
-			service := startReadService(t, second, nativeSession, contextID)
+			s := startStackWithoutReadService(t, row.slug, namesNative)
+			second := startBrokerHub(t, "probe-"+row.slug, s.admits())
+			service := startReadService(t, second, s.session, nativeContext(t, s.session))
 			servers := ""
 			if row.own {
 				servers = second.natsURL
 			}
-			p := startProbe(t, probeOptions{
-				binary: probeBinary(t, true), listenerURL: first.listener.URL, natsURL: first.natsURL, session: session, sender: session + "_sender", role: "probe-" + row.slug, observed: true,
-				env: append(tradesWith(t, brokerBeside(t, broker, nativeSession, namesNative)), probe.NativeSessionSetting+"="+nativeSession, probe.NativeNATSURLsSetting+"="+servers),
-			})
-			p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
+			options := s.probeOn(t, probeBinary(t, true))
+			options.env = append(options.env, probe.NativeNATSURLsSetting+"="+servers)
+			p := startProbe(t, options)
 			start := p.clock(t).Now
 			missing := 0.0
 			if !row.own {
@@ -356,12 +327,12 @@ func TestTheNativeSessionDialsTheServersOfItsOwnSetting(t *testing.T) {
 			}
 			p.await(t, "what became of the first heartbeat", func(l probeLine) bool { return l.Event == "native" && l.Result == row.state })
 			p.step(t, start.Add(probe.DefaultInterval))
-			for _, path := range []string{probe.PathDirect, probe.PathRole} {
-				p.await(t, "the receipt of "+path, received(path, 1))
+			if line := p.await(t, "its send", sent(1)); line.Result != probe.ResultAccepted {
+				t.Errorf("the first send is %+v, want it accepted", line)
 			}
 			body := p.scrape(t)
 			require(t, body, probe.NativeMissingSinceMetric, missing)
-			require(t, body, probe.NativeHeartbeatsMetric+`{result="`+row.result+`"}`, 1)
+			require(t, body, heartbeats(row.result), 1)
 			if heard := len(service.heard); heard > 0 != row.own {
 				t.Errorf("the read service on the second server heard %d heartbeats", heard)
 			}
@@ -369,121 +340,25 @@ func TestTheNativeSessionDialsTheServersOfItsOwnSetting(t *testing.T) {
 	}
 }
 
-// The third session starts on the old path, where the listener takes its registration and brings its first
-// message. Its second message is under way when the broker moves it to the native path: the probe holds the
-// copy that the listener brought, and the one that the native path brings is the receipt. The message is
-// received once, and its time alone stands among the native path's. Then the broker moves the session back,
-// and the listener brings its third message.
-func TestTheThirdSessionMovesToTheNativePathAndBackWhileMessagesAreUnderWay(t *testing.T) {
+func TestARefusedSignInOfTheSessionEndsNothingElse(t *testing.T) {
 	t.Parallel()
-	const session, sender, nativeSession = "ses_probe_moves", "ses_probe_moves_sender", "ses_probe_moves_third"
-	const topic = "notifications.team.envoy-probe." + nativeSession
-	contextID := nativeContext(t, nativeSession)
-	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
-	var moved atomic.Bool
-	path := func() sessionpath.Path {
-		if moved.Load() {
-			return sessionpath.Native
-		}
-		return sessionpath.Legacy
-	}
-	s := startBrokerStack(t, "probe-moves", broker, admitsOn(broker, nativeSession, path))
-	service := startReadService(t, s.brokerHub, nativeSession, contextID)
-	answer := func(w http.ResponseWriter, traded map[string]any) {
-		traded["envoy_path"], traded["authority"], traded["expires_in"] = path(), json.RawMessage(nativeAuthority), 4
-		_ = json.NewEncoder(w).Encode(traded)
-	}
-	p := startProbe(t, probeOptions{
-		binary: probeBinary(t, true), listenerURL: s.listener.URL, natsURL: s.natsURL, session: session, sender: sender, role: "probe-moves", observed: true,
-		env: append(tradesWith(t, brokerBeside(t, broker, nativeSession, answer)), probe.NativeSessionSetting+"="+nativeSession),
+	s := startStackWithoutReadService(t, "refused", func(w http.ResponseWriter, _ map[string]any) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_target", "error_description": "this machine holds no such session"})
 	})
-	topics := func(path string, n int, results ...string) {
-		t.Helper()
-		got := testwait.Until(t, "the topics of the third session on the path "+path, func() ([]string, bool) {
-			p.requireRunning(t)
-			var got []string
-			all := p.matching(func(l probeLine) bool { return l.Event == "topics" })
-			for _, l := range all[min(n, len(all)):] {
-				if l.Session != nativeSession || l.Topic != topic || l.MailPath != path {
-					t.Fatalf("the probe says %+v of the third session's topics, want its topic on the path %s", l, path)
-				}
-				got = append(got, l.Result)
-			}
-			return got, len(got) >= len(results)
-		})
-		if !slices.Equal(got, results) {
-			t.Fatalf("on the path %s the third session's topics are %q, want %q", path, got, results)
-		}
-	}
-	arrives := func(n int, path string, times float64) {
-		t.Helper()
-		if l := p.await(t, "the third session's receipt", received(probe.PathNativeSession, n)); l.MailPath != path {
-			t.Fatalf("message %d of the third session came over the path %s, want %s: %+v", n, l.MailPath, path, l)
-		}
-		body := p.scrape(t)
-		require(t, body, series(probe.SendToReceiptMetric+"_count", probe.PathNativeSession), times)
-		require(t, body, series(probe.OverdueTotalMetric, probe.PathNativeSession), 0)
-	}
-	p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
+	p := startProbe(t, s.probeOn(t, probeBinary(t, true)))
 	start := p.clock(t).Now
-	topics(probe.MailPathLegacy, 0, probe.TopicMissing, probe.TopicFollowed)
+	refused := p.await(t, "that the broker refuses the session", func(l probeLine) bool { return l.Event == "native" })
+	if refused.Session != s.session || refused.Result != probe.NativeRefused || refused.Code != "invalid_target" || refused.Since == nil || !refused.Since.Equal(start) {
+		t.Fatalf("the probe says %+v, want %s refused with invalid_target since its start at %s", refused, s.session, start)
+	}
 	p.step(t, start.Add(probe.DefaultInterval))
-	arrives(1, probe.MailPathLegacy, 0)
-
-	p.controlDo(t, "/test/holds", map[string][]string{"paths": {probe.PathNativeSession}})
-	p.step(t, start.Add(2*probe.DefaultInterval))
-	p.await(t, "that it holds the second message", held(probe.PathNativeSession, 2))
-	service.Moves(topic)
-	moved.Store(true)
-	topics(probe.MailPathNative, 2, probe.TopicFollowed)
-	testwait.Until(t, "the native path to bring both messages", func() (int, bool) {
-		p.requireRunning(t)
-		first := p.matching(func(l probeLine) bool { return l.Event == "duplicate" && l.MailPath == probe.MailPathNative })
-		return len(first), len(first) == 1
-	})
-	p.controlDo(t, "/test/holds/release", map[string][]string{"paths": {probe.PathNativeSession}})
-	arrives(2, probe.MailPathNative, 1)
-
-	moved.Store(false)
-	topics(probe.MailPathLegacy, 3, probe.TopicFollowed)
-	p.step(t, start.Add(3*probe.DefaultInterval))
-	arrives(3, probe.MailPathLegacy, 1)
-	if got := service.Topics(); !slices.Equal(got, []string{topic}) {
-		t.Errorf("after the move back the read service has the topics %q, want them as they were", got)
+	if line := p.await(t, "its send", sent(1)); line.Result != probe.ResultAccepted {
+		t.Errorf("the first send is %+v, want it accepted", line)
 	}
-	for n := 1; n <= 3; n++ {
-		if got := p.matching(received(probe.PathNativeSession, n)); len(got) != 1 {
-			t.Errorf("message %d of the third session has %d receipts, want one: %+v", n, len(got), got)
-		}
-	}
-}
-
-// A broker that refuses the third session alone costs the probe nothing else: it starts, both of
-// today's messages arrive, and it exits 0 at SIGTERM. The refusal shows on its standard output and in
-// the gauge from the probe's start.
-func TestARefusedNativeSignInLeavesTodaysProbeAsItIs(t *testing.T) {
-	t.Parallel()
-	const session, sender, nativeSession = "ses_probe_refused", "ses_probe_refused_sender", "ses_probe_refused_third"
-	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
-	s := startBrokerStack(t, "probe-refused", broker, natscallout.Deps{Introspect: broker.Introspect})
-	p := startProbe(t, probeOptions{
-		binary: probeBinary(t, true), listenerURL: s.listener.URL, natsURL: s.natsURL, session: session, sender: sender, role: "probe-refused", observed: true,
-		env: append(tradesWith(t, brokerBeside(t, broker, nativeSession, func(w http.ResponseWriter, _ map[string]any) {
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_target", "error_description": "this machine holds no such session"})
-		})), probe.NativeSessionSetting+"="+nativeSession),
-	})
-	start := p.clock(t).Now
-	refused := p.await(t, "that the broker refuses the third session", func(l probeLine) bool { return l.Event == "native" })
-	if refused.Session != nativeSession || refused.Result != probe.NativeRefused || refused.Code != "invalid_target" || refused.Since == nil || !refused.Since.Equal(start) {
-		t.Fatalf("the probe says %+v, want %s refused with invalid_target since its start at %s", refused, nativeSession, start)
-	}
-	p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
-	p.step(t, start.Add(probe.DefaultInterval))
-	for _, path := range []string{probe.PathDirect, probe.PathRole} {
-		p.await(t, "the receipt of "+path, received(path, 1))
-	}
-	require(t, p.scrape(t), probe.NativeMissingSinceMetric, unix(start))
+	body := p.scrape(t)
+	require(t, body, probe.NativeMissingSinceMetric, unix(start))
+	require(t, body, series(probe.OldestUnreceivedMetric), unix(start.Add(probe.DefaultInterval)))
 	p.Terminate(t)
 	p.WaitExit(t, "SIGTERM")
 	if code := p.Cmd.ProcessState.ExitCode(); code != exitStopped {

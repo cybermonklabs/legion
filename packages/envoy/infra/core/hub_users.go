@@ -34,8 +34,9 @@ type HubUserInventory struct {
 	ListenerMachineIDs []string
 }
 
-// HubAuthorization builds static grants before the component adds its transport settings.
-// Names spells, in the component's own schema, the inputs that a refusal names.
+// HubAuthorization builds static grants before the component adds its transport settings. Build
+// refuses one that holds no Callout: a session gets its messages only through a login that the auth
+// service gives it. Names spells, in the component's own schema, the inputs that a refusal names.
 type HubAuthorization struct {
 	Users              []HubUser
 	Listener           *HubListenerUser
@@ -90,6 +91,12 @@ func (n HubInputNames) ownRules() string {
 }
 
 func (args HubAuthorization) Build() (Authorization, error) {
+	if args.Callout == nil {
+		name := args.Names.callout()
+		return Authorization{}, InputErrorf(name, "%s is required: a session gets its messages only through a login that the auth service gives it, "+
+			"so on a hub with no auth service it gets none, and nothing says why; give %s the issuer and the xkey of the auth service, "+
+			"and serviceUser, the entry of users that the auth service connects as", name, name)
+	}
 	if len(args.Users) == 0 && args.Listener == nil {
 		if args.Names.NoListener {
 			return Authorization{}, InputErrorf("users", "users: at least one user is required")
@@ -179,7 +186,7 @@ func (args HubAuthorization) staticUser(u HubUser, where string, durables map[st
 		return User{}, InputErrorf(where+".githubWebhook",
 			"%s.githubWebhook %s; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it", where, beside)
 	}
-	if args.PrivateProjects && args.Callout != nil && u.Name == args.Callout.ServiceUser && kind != KindPermissions {
+	if args.PrivateProjects && u.Name == args.Callout.ServiceUser && kind != KindPermissions {
 		named := "a " + string(kind) + " user"
 		if kind == "" {
 			named = "a pending user (no nkey)"

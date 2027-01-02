@@ -13,6 +13,48 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func authServiceUser() rendering.NatsUser {
+	return rendering.NatsUser{
+		Name: "example-auth", NKey: "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4", HasSeed: true,
+		Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}},
+	}
+}
+
+func authCallout() *core.AuthCallout {
+	return &core.AuthCallout{
+		Issuer:      "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G",
+		XKey:        "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL",
+		ServiceUser: "example-auth",
+	}
+}
+
+func TestAWSAuthorizationWithoutTheAuthServiceIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string]*rendering.NatsAuthorization{
+		"no authorization":            nil,
+		"an empty authorization":      {},
+		"users without a callout":     {Users: []rendering.NatsUser{authServiceUser()}},
+		"privateProjects, no callout": {Users: []rendering.NatsUser{authServiceUser()}, PrivateProjects: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := refused.Core()
+			var refusal *core.InputError
+			require.ErrorAs(t, err, &refusal)
+			require.Equal(t, "authorization", refusal.Input, "the operator renderer maps this input to --authorization-file")
+			require.ErrorContains(t, err, "authorization: callout is required: a session gets its messages only through a login that the auth service gives it")
+		})
+	}
+	for _, privateProjects := range []bool{false, true} {
+		auth, err := (&rendering.NatsAuthorization{
+			Users: []rendering.NatsUser{authServiceUser()}, Callout: authCallout(), PrivateProjects: privateProjects,
+		}).Core()
+		require.NoError(t, err, "control: the same hub with the auth service, privateProjects %t", privateProjects)
+		_, err = rendering.NatsLaunch(auth, nil, []string{"--jetstream"}, "/tmp/nats-server.conf")
+		require.NoError(t, err)
+	}
+}
+
 func TestRenderedDaemonCannotCreateAnotherListenersDurable(t *testing.T) {
 	t.Parallel()
 	const rate = "notifications.envoy.github_rate._none.trial"
@@ -27,7 +69,9 @@ func TestRenderedDaemonCannotCreateAnotherListenersDurable(t *testing.T) {
 				Publish:   &core.Rules{Allow: []string{rate}},
 				Subscribe: &core.Rules{Allow: []string{rate, protected}},
 			},
+			authServiceUser(),
 		},
+		Callout:            authCallout(),
 		ProtectedConsumers: &rendering.NatsProtectedConsumers{Projects: []string{"INFRA"}, ListenerMachineIDs: []string{"other"}},
 	}
 	auth, err := args.Core()
@@ -64,12 +108,7 @@ func TestRenderedDaemonCannotCreateAnotherListenersDurable(t *testing.T) {
 
 func TestEachAWSRefusalNamesTheAuthorizationKeysOfItsRemedy(t *testing.T) {
 	t.Parallel()
-	const (
-		hostKey       = "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO"
-		authKey       = "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4"
-		calloutIssuer = "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G"
-		calloutXKey   = "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"
-	)
+	const hostKey = "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO"
 	host := func() rendering.NatsUser {
 		return rendering.NatsUser{
 			Name: "example-host", NKey: hostKey, HasSeed: true,
@@ -81,11 +120,11 @@ func TestEachAWSRefusalNamesTheAuthorizationKeysOfItsRemedy(t *testing.T) {
 		edit(&u)
 		return u
 	}
-	authService := rendering.NatsUser{
-		Name: "example-auth", NKey: authKey, HasSeed: true,
-		Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}},
+	authService, callout := authServiceUser(), authCallout()
+	withAuthService := func(a rendering.NatsAuthorization) rendering.NatsAuthorization {
+		a.Users, a.Callout = append(a.Users, authService), callout
+		return a
 	}
-	callout := &core.AuthCallout{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"}
 	private := func(service rendering.NatsUser) rendering.NatsAuthorization {
 		return rendering.NatsAuthorization{Users: []rendering.NatsUser{service}, Callout: callout, PrivateProjects: true}
 	}
@@ -98,58 +137,58 @@ func TestEachAWSRefusalNamesTheAuthorizationKeysOfItsRemedy(t *testing.T) {
 	}{
 		{
 			name:    "no user, where aws:Authorization takes no listener",
-			refused: rendering.NatsAuthorization{},
-			remedy:  rendering.NatsAuthorization{Users: []rendering.NatsUser{host()}},
+			refused: rendering.NatsAuthorization{Callout: callout},
+			remedy:  withAuthService(rendering.NatsAuthorization{Users: []rendering.NatsUser{host()}}),
 			want:    "authorization: users: at least one user is required",
 		},
 		{
 			name: "a keyed user that selects no grant",
-			refused: rendering.NatsAuthorization{Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
+			refused: withAuthService(rendering.NatsAuthorization{Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
 				u.Publish, u.Subscribe = nil, nil
-			})}},
-			remedy: rendering.NatsAuthorization{Users: []rendering.NatsUser{host()}},
+			})}}),
+			remedy: withAuthService(rendering.NatsAuthorization{Users: []rendering.NatsUser{host()}}),
 			want: "authorization: users[0]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, " +
 				"dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or publish and subscribe",
 		},
 		{
 			name: "a machine id beside publish",
-			refused: rendering.NatsAuthorization{Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
+			refused: withAuthService(rendering.NatsAuthorization{Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
 				u.MachineID, u.Subscribe = &u.Name, nil
-			})}},
-			remedy: rendering.NatsAuthorization{Users: []rendering.NatsUser{host()}},
+			})}}),
+			remedy: withAuthService(rendering.NatsAuthorization{Users: []rendering.NatsUser{host()}}),
 			want:   "authorization: users[0]: machineId and publish are both set; name one",
 		},
 		{
 			name: "a machine id beside subscribe",
-			refused: rendering.NatsAuthorization{Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
+			refused: withAuthService(rendering.NatsAuthorization{Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
 				u.MachineID, u.Publish = &u.Name, nil
-			})}},
-			remedy: rendering.NatsAuthorization{Users: []rendering.NatsUser{host()}},
+			})}}),
+			remedy: withAuthService(rendering.NatsAuthorization{Users: []rendering.NatsUser{host()}}),
 			want:   "authorization: users[0]: machineId and subscribe are both set; name one",
 		},
 		{
 			name: "githubWebhook beside publish and subscribe",
-			refused: rendering.NatsAuthorization{ProtectedConsumers: hooksProtected, Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
+			refused: withAuthService(rendering.NatsAuthorization{ProtectedConsumers: hooksProtected, Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
 				u.Name, u.GitHubWebhook = hooks, true
-			})}},
-			remedy: rendering.NatsAuthorization{ProtectedConsumers: hooksProtected, Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
+			})}}),
+			remedy: withAuthService(rendering.NatsAuthorization{ProtectedConsumers: hooksProtected, Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
 				u.Name, u.GitHubWebhook, u.Publish, u.Subscribe, u.ListenerMachineID = hooks, true, nil, nil, &hooks
-			})}},
+			})}}),
 			want: "authorization: users[0].githubWebhook is set beside publish; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it",
 		},
 		{
 			name: "githubWebhook on a pending user",
-			refused: rendering.NatsAuthorization{Users: []rendering.NatsUser{
+			refused: withAuthService(rendering.NatsAuthorization{Users: []rendering.NatsUser{
 				host(), {Name: "example-pending", HasSeed: true, GitHubWebhook: true},
-			}},
-			remedy: rendering.NatsAuthorization{Users: []rendering.NatsUser{
+			}}),
+			remedy: withAuthService(rendering.NatsAuthorization{Users: []rendering.NatsUser{
 				host(), {Name: "example-pending", HasSeed: true},
-			}},
+			}}),
 			want: "authorization: users[1].githubWebhook is set on a pending user (no nkey); it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it",
 		},
 		{
 			name:    "private projects with a machineId user as the callout's service user",
-			refused: private(rendering.NatsUser{Name: "example-auth", NKey: authKey, HasSeed: true, MachineID: &callout.ServiceUser}),
+			refused: private(rendering.NatsUser{Name: "example-auth", NKey: authService.NKey, HasSeed: true, MachineID: &callout.ServiceUser}),
 			remedy:  private(authService),
 			want: `authorization: privateProjects: callout.serviceUser "example-auth" names users[0], a machineId user, whose seed its client stores; ` +
 				"the auth service connects as a user of its own that sets publish and subscribe",

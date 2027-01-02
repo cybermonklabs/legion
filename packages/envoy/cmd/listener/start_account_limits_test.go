@@ -102,8 +102,8 @@ func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForASlotForTheStreamThenSer
 // account's state, which no setting of the listener changes, so the start rule keeps the pod up and
 // not ready, /livez 204 and /healthz 503, logging its line at ERROR with the code and the server's
 // text at each try, 1 s and then 2 s apart (bus.BucketAccountStateAnswer, openSpentProofBucket).
-// Once slots are freed, the spent-proof and listener state buckets open and the pod serves. It
-// catches a start that exits 1 at the spent-proof bucket's first refusal.
+// Once slots are freed, the bucket opens and the pod serves. It catches a start that exits 1 at the
+// spent-proof bucket's first refusal.
 func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForSlotsForItsBucketsThenServes(t *testing.T) {
 	t.Parallel()
 	uri, js, fillers := accountAtItsStreamLimit(t, accountStreamLimit-1)

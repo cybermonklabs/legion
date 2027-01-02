@@ -339,6 +339,8 @@ func (w *admissionWarnings) forgetPassed(now time.Time) []admissionWindow {
 	return passed
 }
 
+type admittedCredentialKey struct{}
+
 func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 	if auth.logger == nil {
 		panic("listener API auth built without its logger")
@@ -358,7 +360,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		path := routeOf(r)
 		auth.requests.Inc([2]string{"credential", credential}, [2]string{"path", path})
 		warnings.admitted(auth.logger, credential, path, r)
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), admittedCredentialKey{}, credential)))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isAPIAuthExemptPath(r.URL.Path) {

@@ -31,12 +31,51 @@ import (
 )
 
 type failingStore struct {
+	err    error
 	writes int
+}
+
+func (s *failingStore) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	s.writes++
+	return nil, s.err
+}
+
+func (s *failingStore) RecordListedSuiteHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	s.writes++
+	return nil, s.err
+}
+
+func (s *failingStore) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+	s.writes++
+	return nil, s.err
+}
+
+func (s *failingStore) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+	s.writes++
+	return nil, s.err
+}
+
+func (s *failingStore) NoteDroppedRun(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	s.writes++
+	return "", s.err
+}
+
+func (s *failingStore) NoteJobAttempt(context.Context, contracts.JobAttempt) (cistore.Decision, error) {
+	s.writes++
+	return "", s.err
 }
 
 type settledMessage struct {
 	acked, nacked int
 	delay         time.Duration
+}
+
+func (m *settledMessage) Ack() error { m.acked++; return nil }
+
+func (m *settledMessage) NakWithDelay(d time.Duration) error {
+	m.nacked++
+	m.delay = d
+	return nil
 }
 
 func repairAnswer(t *testing.T, change func(*contracts.RepairInput)) []byte {
@@ -98,7 +137,7 @@ func TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			store := &failingStore{}
+			store := &failingStore{err: tc.err}
 			var logs bytes.Buffer
 			r := &ciRepairs{store: store, verdictAppID: "77", logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})), retry: 7 * time.Second}
 			msg := &settledMessage{}
@@ -126,6 +165,15 @@ func TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack(t *testing.T) {
 
 type firstWriteFails struct {
 	ciRepairsStore
+	failed bool
+}
+
+func (s *firstWriteFails) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	if !s.failed {
+		s.failed = true
+		return nil, errors.New("the CI bucket did not answer")
+	}
+	return s.ciRepairsStore.RecordHeld(ctx, observation)
 }
 
 type oneRunFails struct {
@@ -133,14 +181,31 @@ type oneRunFails struct {
 	run uint64
 }
 
+func (s oneRunFails) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	if observation.CheckRunID == s.run {
+		return nil, errors.New("the CI bucket did not answer")
+	}
+	return s.ciRepairsStore.RecordHeld(ctx, observation)
+}
+
 type onePull struct {
 	ciRepairsClient
 	messages []bus.CIMessage
 }
 
+func (c onePull) FetchCI(context.Context, string, int, time.Duration) ([]bus.CIMessage, error) {
+	return c.messages, errors.New("the connection closed")
+}
+
 type heldFolds struct {
 	failingStore
 	started, release chan string
+}
+
+func (s *heldFolds) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	s.started <- fmt.Sprintf("run %d of %s: %s", observation.CheckRunID, observation.SHA[38:], observation.Conclusion)
+	<-s.release
+	return nil, nil
 }
 
 func TestAPullFoldsOneCommitAfterAnotherAndTheAnswersForOneObjectInOrder(t *testing.T) {
@@ -191,7 +256,14 @@ func TestAPullFoldsOneCommitAfterAnotherAndTheAnswersForOneObjectInOrder(t *test
 
 type closingStore struct {
 	ciRepairsStore
+	client *bus.Client
 	closed chan struct{}
+}
+
+func (s *closingStore) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	s.client.Close()
+	close(s.closed)
+	return nil, nil
 }
 
 func TestAColdStartsListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion(t *testing.T) {
@@ -380,7 +452,7 @@ func TestAnAnswerThatWasNotSentWritesNoLine(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "repairs-unsent-lines", time.Hour)
 	_, uri := testnats.Start(t)
 	client := connectWebhookBus(t, uri)
-	store := &closingStore{ciRepairsStore: &failingStore{}, closed: make(chan struct{})}
+	store := &closingStore{ciRepairsStore: &failingStore{}, client: client, closed: make(chan struct{})}
 	var logs bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -462,7 +534,17 @@ func TestEachAnswerOnTheRepairsDurableWritesItsLine(t *testing.T) {
 
 type notingStore struct {
 	failingStore
-	attempts []contracts.JobAttempt
+	droppedErr, attemptErr error
+	attempts               []contracts.JobAttempt
+}
+
+func (s *notingStore) NoteDroppedRun(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return "", s.droppedErr
+}
+
+func (s *notingStore) NoteJobAttempt(_ context.Context, job contracts.JobAttempt) (cistore.Decision, error) {
+	s.attempts = append(s.attempts, job)
+	return "", s.attemptErr
 }
 
 func repairedDroppedRun(t *testing.T) []byte {
@@ -505,7 +587,7 @@ func TestARepairedDroppedRunPlacesItsJobPastAnOverflowedRecord(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			store := &notingStore{}
+			store := &notingStore{droppedErr: tc.droppedErr, attemptErr: tc.attemptErr}
 			r := &ciRepairs{store: store, verdictAppID: "77", logger: slog.New(slog.NewTextHandler(io.Discard, nil)), retry: 7 * time.Second}
 			msg := &settledMessage{}
 			r.settle(msg, r.fold(t.Context(), contracts.GithubCIRepairSubject("example-org", "example-repo"), data))

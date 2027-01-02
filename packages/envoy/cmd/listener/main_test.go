@@ -16,19 +16,20 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -207,6 +208,12 @@ func TestTheStartRetriesOnlyNATSConnectionErrors(t *testing.T) {
 
 type serverProtocolError string
 
+func (e serverProtocolError) Error() string { return "nats: " + string(e) }
+
+func (e serverProtocolError) Is(target error) bool {
+	return strings.ToLower(e.Error()) == target.Error()
+}
+
 func TestDependencyHealthStatus(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -234,19 +241,12 @@ func TestFullMux_StartingState(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
 
-	for _, path := range []string{"/v1/sessions", "/v1/interests/"} {
-		t.Run("GET "+path+" answers refilling", func(t *testing.T) {
-			rr := httptest.NewRecorder()
-			mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
-			assertListRefilling(t, rr.Result())
-		})
-	}
-
 	for _, request := range []struct{ method, path string }{
-		{http.MethodPost, "/v1/sessions"},
-		{http.MethodDelete, "/v1/sessions/ses_x"},
-		{http.MethodGet, "/v1/interests/ses_x"},
-		{http.MethodPost, "/v1/interests/subscribe"},
+		{http.MethodGet, "/v1/sessions"},
+		{http.MethodPost, "/v1/messages/send"},
+		{http.MethodPost, "/v1/roles/set"},
+		{http.MethodPut, "/v1/legion/agents"},
+		{http.MethodGet, listenerwire.CheckWaitPath},
 	} {
 		t.Run(request.method+" "+request.path+" answers service starting", func(t *testing.T) {
 			rr := httptest.NewRecorder()
@@ -256,16 +256,6 @@ func TestFullMux_StartingState(t *testing.T) {
 			}
 			if retryAfter := rr.Header().Get("Retry-After"); retryAfter != "" {
 				t.Fatalf("Retry-After = %q, want none", retryAfter)
-			}
-		})
-	}
-	for _, path := range []string{"/v1/roles/set", "/v1/roles/set-if-holder"} {
-		t.Run("POST "+path+" reports no claim written", func(t *testing.T) {
-			rr := httptest.NewRecorder()
-			mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, nil))
-			var answer listenerwire.APIError
-			if err := json.Unmarshal(rr.Body.Bytes(), &answer); err != nil || rr.Code != http.StatusServiceUnavailable || answer.Code != listenerwire.CodeRoleClaimNotWritten {
-				t.Fatalf("status %d body %s, want a 503 marking no claim written: %v", rr.Code, rr.Body.String(), err)
 			}
 		})
 	}
@@ -305,24 +295,6 @@ func TestIsValidRole(t *testing.T) {
 	}
 }
 
-func waitForRegistry(t *testing.T, registry *store.Registry) {
-	t.Helper()
-	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for the registry's caches: %v", err)
-	}
-	testwait.Until(t, "the interest copy to be served", func() (error, bool) {
-		err := registry.Servable()
-		return err, err == nil
-	})
-}
-
-func waitForSessions(t *testing.T, sessions *session.SessionRegistry) {
-	t.Helper()
-	if err := sessions.WaitForCompleteRead(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for the session registry's cache: %v", err)
-	}
-}
-
 func waitFor(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
 	testwait.WithinPolling(t, listenerWaitBound(t), 50*time.Millisecond, desc, cond)
@@ -353,68 +325,6 @@ func marshalListenerEnvelope(t *testing.T, item contracts.Envelope) []byte {
 		t.Fatalf("marshal envelope: %v", err)
 	}
 	return data
-}
-
-func assertDeliveryException(t *testing.T, probe *natsgo.Subscription, original contracts.Envelope, reason string) contracts.Envelope {
-	t.Helper()
-	message, err := probe.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("read delivery exception: %v", err)
-	}
-	var exception contracts.Envelope
-	if err := json.Unmarshal(message.Data, &exception); err != nil {
-		t.Fatalf("decode delivery exception: %v", err)
-	}
-	if err := exception.Validate(); err != nil {
-		t.Fatalf("exception envelope validation: %v", err)
-	}
-	if exception.Source != "envoy" {
-		t.Fatalf("exception source = %q, want envoy", exception.Source)
-	}
-	if exception.SourceEventID != original.EventID {
-		t.Fatalf("exception source event = %q, want %q", exception.SourceEventID, original.EventID)
-	}
-	if exception.Topic != "notifications.envoy.exceptions."+original.Topic {
-		t.Fatalf("exception topic = %q", exception.Topic)
-	}
-	var payload struct {
-		OriginalTopic  string `json:"original_topic"`
-		EventID        string `json:"event_id"`
-		Reason         string `json:"reason"`
-		PayloadSummary string `json:"payload_summary"`
-		Payload        string `json:"payload"`
-		DedupeKey      string `json:"dedupe_key"`
-		Source         string `json:"source"`
-		SourceSession  string `json:"source_session"`
-	}
-	if err := json.Unmarshal([]byte(exception.Payload), &payload); err != nil {
-		t.Fatalf("decode exception payload: %v", err)
-	}
-	if payload.OriginalTopic != original.Topic {
-		t.Fatalf("exception original topic = %q, want %q", payload.OriginalTopic, original.Topic)
-	}
-	if payload.EventID != original.EventID {
-		t.Fatalf("exception event ID = %q, want %q", payload.EventID, original.EventID)
-	}
-	if payload.Reason != reason {
-		t.Fatalf("exception reason = %q, want %q", payload.Reason, reason)
-	}
-	if payload.PayloadSummary != original.PayloadSummary {
-		t.Fatalf("exception payload summary = %q, want %q", payload.PayloadSummary, original.PayloadSummary)
-	}
-	if payload.Payload != original.Payload {
-		t.Fatalf("exception payload = %q, want %q", payload.Payload, original.Payload)
-	}
-	if payload.DedupeKey != original.DedupeKey {
-		t.Fatalf("exception dedupe key = %q, want %q", payload.DedupeKey, original.DedupeKey)
-	}
-	if payload.Source != original.Source {
-		t.Fatalf("exception source = %q, want %q", payload.Source, original.Source)
-	}
-	if payload.SourceSession != original.SourceSession {
-		t.Fatalf("exception source session = %q, want %q", payload.SourceSession, original.SourceSession)
-	}
-	return exception
 }
 
 func TestTopicPrefix(t *testing.T) {
@@ -558,89 +468,73 @@ func TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailu
 	})
 }
 
-func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *testing.T) {
+func openCIStoreOnItsOwnConnection(t *testing.T, uri string) (*cistore.Store, *natsgo.Conn) {
+	t.Helper()
+	conn, err := natsgo.Connect(uri)
+	if err != nil {
+		t.Fatalf("connect the CI store: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	ci := listenertest.OpenCIStore(t, bustest.Fixture(conn), cistore.WithReplicas(1))
+	if err := ci.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the CI store's cache: %v", err)
+	}
+	return ci, conn
+}
+
+func TestRunSelfHealthMonitor_MovesADeadCIStoreToTheLiveConnection(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
-	registryConn, err := natsgo.Connect(client.Conn.ConnectedUrl())
-	if err != nil {
-		t.Fatalf("connect registry: %v", err)
-	}
-	t.Cleanup(registryConn.Close)
-	registry, err := store.Open(t.Context(), bustest.Fixture(registryConn), store.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("open interest registry: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
-	waitForRegistry(t, registry)
-	registryConn.Close()
-	if err := registry.Ping(); err == nil {
-		t.Fatal("the registry still answered after its connection closed")
+	ci, storeConn := openCIStoreOnItsOwnConnection(t, client.Conn.ConnectedUrl())
+	storeConn.Close()
+	if err := ci.Ping(); err == nil {
+		t.Fatal("the CI store still answered after its connection closed")
 	}
 
-	monitorUntilRecovered(t, "the registry on the live connection",
-		registry.Ping,
+	monitorUntilRecovered(t, "the CI store on the live connection",
+		ci.Ping,
 		func(err error) bool { return errors.Is(err, natsgo.ErrConnectionClosed) },
 		client.Connected,
 		func() error {
-			return rewatchListenerKVWatchers(context.Background(), client.Conn, []listenerCache{{name: "interest", cache: registry}})
+			return rewatchListenerKVWatchers(context.Background(), client.Conn, listenerCaches(ci, nil))
 		},
 	)
 
-	writer := testnats.Connect(t, client.Conn.ConnectedUrl())
-	t.Cleanup(writer.Close)
-	other, err := store.Open(t.Context(), writer, store.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("open the registry as another listener: %v", err)
+	other, _ := openCIStoreOnItsOwnConnection(t, client.Conn.ConnectedUrl())
+	run := contracts.CIObservation{
+		Owner: "example-org", Repo: "example-repo", Number: "7", SHA: strings.Repeat("a", 40),
+		AppID: contracts.GithubActionsAppID, CheckName: "build", CheckRunID: 11, SuiteID: "900",
+		Status: "completed", Conclusion: "success", StartedAt: "2026-12-20T01:00:00Z", CompletedAt: "2026-12-20T01:04:00Z", ObservedAt: "2026-12-20T01:04:00Z",
 	}
-	t.Cleanup(other.StopWatch)
-	if _, err := other.Upsert(store.Interest{SessionID: "ses_after_move", MachineID: "other-listener"}, []string{"notifications.agent.ses_after_move"}); err != nil {
-		t.Fatalf("subscribe through another listener: %v", err)
+	if _, err := other.Record(testwait.Context(t), run); err != nil {
+		t.Fatalf("record a run through another listener: %v", err)
 	}
-	testwait.Until(t, "the moved registry's cache to see another listener's subscription", func() (string, bool) {
-		interests, err := registry.List()
-		if err != nil {
-			t.Fatalf("list interests: %v", err)
-		}
-		return fmt.Sprintf("%d interests", len(interests)), slices.ContainsFunc(interests, func(interest store.Interest) bool {
-			return interest.SessionID == "ses_after_move"
-		})
+	testwait.Until(t, "the moved store's cache to see another listener's record", func() ([]cistore.HeldRecord, bool) {
+		records, err := ci.RecordHeld(testwait.Context(t), run)
+		return records, err == nil && len(records) == 1
 	})
 }
 
 func TestRunSelfHealthMonitor_RebuildsTerminalWatcher(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
-	watcherConn, err := natsgo.Connect(client.Conn.ConnectedUrl())
-	if err != nil {
-		t.Fatalf("connect watcher: %v", err)
-	}
-	t.Cleanup(watcherConn.Close)
-	sessions, err := session.OpenSessionRegistry(t.Context(),
-		bustest.Fixture(watcherConn),
-		session.WithSessionReplicas(1),
-		session.WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	t.Cleanup(sessions.StopWatch)
-	waitForSessions(t, sessions)
+	ci, watcherConn := openCIStoreOnItsOwnConnection(t, client.Conn.ConnectedUrl())
 	watcherConn.Close()
-	testwait.Eventually(t, "the session watcher to end once its connection closed", func() bool {
-		return sessions.WatchErr() != nil
+	testwait.Eventually(t, "the CI watcher to end once its connection closed", func() bool {
+		return ci.WatchErr() != nil
 	})
 
 	var rebuilds atomic.Int32
-	monitorUntilRecovered(t, "the session watcher",
-		sessions.Ping,
-		func(err error) bool {
-			return isUnrecoverableSelfHealthFailure(err, client, []listenerCache{{name: "session", cache: sessions}})
-		},
+	monitorUntilRecovered(t, "the CI watcher",
+		ci.Ping,
+		func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, listenerCaches(ci, nil)) },
 		client.Connected,
 		func() error {
 			rebuilds.Add(1)
-			return rewatchListenerKVWatchers(context.Background(), client.Conn, []listenerCache{{name: "session", cache: sessions}})
+			return rewatchListenerKVWatchers(context.Background(), client.Conn, listenerCaches(ci, nil))
 		},
 	)
+
 	if got := rebuilds.Load(); got != 1 {
 		t.Fatalf("watcher rebuilds = %d, want 1", got)
 	}
@@ -1057,14 +951,3 @@ func setupTestNATS(t *testing.T) *bus.Client {
 }
 
 const listenerTestParallelism = 8
-
-// If this test fails because it is brittle, delete it.
-func TestTheRegistrysLastSeenMemoryOutlastsWhatTheListenerReadsItFor(t *testing.T) {
-	t.Parallel()
-	if allowance := store.InterestReapAllowance(store.InterestReapGrace); session.LastSeenMemory <= allowance {
-		t.Fatalf("session.LastSeenMemory is %s and the reaper leaves a gone session's row unchanged for %s, so a row not yet stopped can have no last heartbeat", session.LastSeenMemory, allowance)
-	}
-	if session.LastSeenMemory <= session.GoneHorizon {
-		t.Fatalf("session.LastSeenMemory is %s and the gone horizon is %s, so a refusal for a session that has just gone cannot say when it was last seen", session.LastSeenMemory, session.GoneHorizon)
-	}
-}

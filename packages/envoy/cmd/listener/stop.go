@@ -38,6 +38,7 @@ type listenerParts struct {
 	stopCheckWaits context.CancelFunc
 	stopPasses     context.CancelFunc
 	stopPushes     context.CancelFunc
+	stopPrograms   context.CancelFunc
 	stopIntake     context.CancelFunc
 	intakeDone     <-chan struct{}
 	stopMonitor    context.CancelFunc
@@ -74,6 +75,9 @@ func stopListener(logger *logging.Logger, parts listenerParts) {
 	}
 	if err := parts.server.Shutdown(ctx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
+	}
+	if parts.stopPrograms != nil {
+		parts.stopPrograms()
 	}
 	if parts.monitorDone != nil && !closedWithin(ctx, parts.monitorDone) {
 		logger.Warn("self-health monitor still running at shutdown")

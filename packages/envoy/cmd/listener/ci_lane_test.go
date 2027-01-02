@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -192,7 +193,7 @@ func startCILaneHub(t *testing.T) *ciLaneHub {
 
 func startCILaneListener(t *testing.T, url, machineID string, provision bool, env ...string) *listenerProcess {
 	t.Helper()
-	binary := aloneListenerBinary(t)
+	binary := heldStoreRequestsListenerBinary(t)
 	start := startListenerProcessAsIs
 	if provision {
 		start = startListenerProcess
@@ -655,7 +656,7 @@ func TestAWebhookListenerUnderTheListenerGrantWaitsForTheCIEventsStreamsGrant(t 
 			Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 		}}
 	}
-	server := testnats.StartGranted(t, granted(natsgrant.Listener(machineID, storeWords)))
+	server := testnats.StartGranted(t, granted(natsgrant.Listener(machineID, natslayout.StoreAccountWords())))
 	bustest.ProvisionURL(t, server.AdminURL, 1)
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
@@ -683,7 +684,7 @@ func TestAWebhookListenerUnderTheListenerGrantWaitsForTheCIEventsStreamsGrant(t 
 		}
 	}
 	requireLiveAndStarting(t, listener, while)
-	server.Regrant(t, granted(natsgrant.WebhookListener(machineID, storeWords)))
+	server.Regrant(t, granted(natsgrant.WebhookListener(machineID, natslayout.StoreAccountWords())))
 	listener.waitHealthy(t)
 }
 

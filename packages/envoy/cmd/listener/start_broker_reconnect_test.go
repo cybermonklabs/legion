@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -184,9 +185,8 @@ func TestBrokerTokensAreServedAfterTheServerClosedTheListenersConnection(t *test
 		machineID    = "box-connection-closed"
 		sessionID    = "ses_connection_closed"
 		token        = "access-token-connection-closed"
-		register     = "/v1/interests/subscribe"
 		publish      = "/v1/messages/publish"
-		body         = `{"session_id":"` + sessionID + `","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"e"}}`
+		body         = `{"topic":"notifications.team.connection-closed","source":"agent","source_session":"` + sessionID + `","message":"hello"}`
 		servedWithin = 15 * time.Second
 	)
 	server, url := testnats.StartConfig(t, "max_payload: 1048576\n", []string{"-js"}, true)
@@ -197,11 +197,11 @@ func TestBrokerTokensAreServedAfterTheServerClosedTheListenersConnection(t *test
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), url, machineID,
 		append(tokenStoreProcessEnv(t, broker), "ENVOY_INSTANCE_ID=pod-"+machineID)...)
 	listener.waitHealthy(t)
-	signed := func(path string) *http.Request {
-		return caller.Signed(t, http.MethodPost, listenerBrokerOrigin+path, token)
+	signed := func() *http.Request {
+		return caller.Signed(t, http.MethodPost, listenerBrokerOrigin+publish, token)
 	}
 
-	used, usedAt := signed(register), time.Now()
+	used, usedAt := signed(), time.Now()
 	if status, answer, err := presentSigned(testwait.Context(t), listener.port, used, body); err != nil || status != http.StatusOK {
 		t.Fatalf("a broker token's request before the fault = %d %s (%v), want 200:\n%s", status, answer, err, listener.Output.String())
 	}
@@ -210,7 +210,7 @@ func TestBrokerTokensAreServedAfterTheServerClosedTheListenersConnection(t *test
 		t.Fatalf("lower the server's max_payload: %v", err)
 	}
 	tooLarge := `{"topic":"notifications.team.connection-closed","source":"agent","source_session":"` + sessionID + `","message":"` + strings.Repeat("x", 100_000) + `"}`
-	status, answer, err := presentSigned(testwait.Context(t), listener.port, signed(publish), tooLarge)
+	status, answer, err := presentSigned(testwait.Context(t), listener.port, signed(), tooLarge)
 	t.Logf("the message past the lowered limit = %d %.300s (%v)", status, answer, err)
 	awaitMainConnection(t, listener, "envoy nats connection closed")
 	awaitMainConnection(t, listener, "envoy nats recovery successful")
@@ -218,7 +218,7 @@ func TestBrokerTokensAreServedAfterTheServerClosedTheListenersConnection(t *test
 	recovered, cancel := context.WithTimeout(t.Context(), servedWithin)
 	defer cancel()
 	if !testwait.Holds(servedWithin, 200*time.Millisecond, func() bool {
-		status, answer, err = presentSigned(recovered, listener.port, signed(register), body)
+		status, answer, err = presentSigned(recovered, listener.port, signed(), body)
 		return err == nil && status == http.StatusOK
 	}) {
 		t.Fatalf("no broker token's request with a new proof was served within %s after the connection was replaced: last answer = %d %s (%v):\n%s",
@@ -231,4 +231,33 @@ func TestBrokerTokensAreServedAfterTheServerClosedTheListenersConnection(t *test
 	if err != nil || status != http.StatusUnauthorized {
 		t.Fatalf("the proof used before the connection closed, presented again = %d %s (%v), want 401 as a replay", status, answer, err)
 	}
+}
+
+type lostCreate struct {
+	nats.KeyValue
+	code nats.ErrorCode
+}
+
+func (lostCreate) Bucket() string { return bus.DPoPProofBucket }
+
+func (k lostCreate) Create(string, []byte) (uint64, error) {
+	return 0, &nats.APIError{Code: http.StatusBadRequest, ErrorCode: k.code, Description: "wrong last sequence"}
+}
+
+func waitReconnectOutput(t *testing.T, listener *listenerProcess, from int, what string, match func(string) bool) string {
+	t.Helper()
+	return testwait.Until(t, what, func() (string, bool) {
+		output := listener.Output.String()
+		for line := range strings.SplitSeq(output[from:], "\n") {
+			if match(line) {
+				return line, true
+			}
+		}
+		select {
+		case <-listener.Exited:
+			t.Fatalf("listener exited before %s:\n%s", what, output)
+		default:
+		}
+		return output[from:], false
+	})
 }

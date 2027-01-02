@@ -272,6 +272,7 @@ func prodRenderClusteredInputs() map[string]property.Value {
 			"listenerMachineIds": prodRenderStrings("example-hub", "example-dispatch", "example-listener"),
 		}),
 		"sessionUser": prodRenderSessionUser(),
+		"authCallout": prodRenderAuthCallout(),
 	}
 }
 
@@ -321,6 +322,7 @@ func prodRenderVMHubInputs() map[string]property.Value {
 			"nkey":       prodRenderString(prodRenderKeyHubListener),
 		}),
 		"sessionUser": prodRenderSessionUser(),
+		"authCallout": prodRenderAuthCallout(),
 	}
 }
 
@@ -346,7 +348,21 @@ func prodRenderUsers(move []string) property.Value {
 			"name": prodRenderString("example-move"), "nkey": prodRenderString(prodRenderKeyMove),
 			"permissions": prodRenderPermissions(move, prodRenderMoveSubscribe),
 		}),
+		prodRenderAuthServiceUser(),
 	}))
+}
+
+func prodRenderAuthServiceUser() property.Value {
+	return prodRenderObject(map[string]property.Value{
+		"name": prodRenderString("example-auth"), "nkey": prodRenderString(keyAuth),
+		"permissions": prodRenderPermissions([]string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
+	})
+}
+
+func prodRenderAuthCallout() property.Value {
+	return prodRenderObject(map[string]property.Value{
+		"issuer": prodRenderString(calloutIssuer), "xkey": prodRenderString(calloutXKey), "serviceUser": prodRenderString("example-auth"),
+	})
 }
 
 func prodRenderSessionUser() property.Value {

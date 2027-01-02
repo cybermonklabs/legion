@@ -391,8 +391,8 @@ func TestNatsHubRefusesMachineIdsWhoseDurablesCollide(t *testing.T) {
 		name, input, want string
 		edit              func(*gcp.NatsHubArgs)
 	}{
-		{"two machineIds of one durable", "users[4].machineId",
-			"users[4]: machineId gives the same durable name as users[0].machineId",
+		{"two machineIds of one durable", "users[5].machineId",
+			"users[5]: machineId gives the same durable name as users[0].machineId",
 			func(a *gcp.NatsHubArgs) {
 				a.Users = append(a.Users, gcp.NATSUserArgs{Name: "example-host-b", NKey: key, MachineID: pulumi.StringRef("example-host-a")})
 			}},
@@ -417,8 +417,8 @@ func TestNatsHubRefusesMachineIdsWhoseDurablesCollide(t *testing.T) {
 		{"a dispatchMachineId on the hub's own listener's durable", "users[2].dispatchMachineId",
 			"users[2]: dispatchMachineId gives the same durable name as the hub's own listener",
 			func(a *gcp.NatsHubArgs) { a.Users[2].DispatchMachineID = pulumi.StringRef("example-hub") }},
-		{"a second Dispatch user", "users[4].dispatchMachineId",
-			"users[4]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId",
+		{"a second Dispatch user", "users[5].dispatchMachineId",
+			"users[5]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId",
 			func(a *gcp.NatsHubArgs) {
 				a.Users = append(a.Users, gcp.NATSUserArgs{Name: "example-dispatch-b", NKey: key, DispatchMachineID: pulumi.StringRef("example-dispatch-b")})
 			}},
@@ -445,7 +445,7 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 	for _, row := range []struct {
 		kind string
 		user int
-	}{{"machineId", 0}, {"permissions", 1}, {"dispatchMachineId", 2}, {"daemon", 4}, {"clickHouse", 5}} {
+	}{{"machineId", 0}, {"permissions", 1}, {"dispatchMachineId", 2}, {"daemon", 5}, {"clickHouse", 6}} {
 		t.Run("refused beside "+row.kind, func(t *testing.T) {
 			args := exampleArgs()
 			args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-daemon", NKey: daemonKey, Daemon: true},
@@ -552,15 +552,12 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 			a.Users[3].ListenerMachineID = pulumi.StringRef(inside)
 		}},
 		{"a seed as the callout's issuer", "authCallout.issuer", "authCallout.issuer", func(a *gcp.NatsHubArgs) {
-			a.AuthCallout = authCallout()
 			a.AuthCallout.Issuer = seed
 		}},
 		{"a lowercase seed as the callout's xkey", "authCallout.xkey", "authCallout.xkey", func(a *gcp.NatsHubArgs) {
-			a.AuthCallout = authCallout()
 			a.AuthCallout.XKey = lower
 		}},
 		{"a callout service user split by a hyphen", "authCallout.serviceUser", "authCallout.serviceUser", func(a *gcp.NatsHubArgs) {
-			a.AuthCallout = authCallout()
 			a.AuthCallout.ServiceUser = splitSeed(lower, "-")
 		}},
 		{"a lowercase seed as the hostname", "hostname", "hostname", func(a *gcp.NatsHubArgs) { a.Hostname = lower }},
@@ -772,7 +769,7 @@ func requireSeedRefusals(t *testing.T, seed string, rows []seedRefusal) {
 // Each hub, through its own path, refuses a user whose publish rules admit either stream barrier
 // or either flow-control form of the context records: a user that publishes > registers with an
 // explicit deny of all four, and without any one of them, or with a deny that covers only part of a
-// form, it is refused as a core.InputError on users that names the user by its index, users[4],
+// form, it is refused as a core.InputError on users that names the user by its index, users[5],
 // never by its name, and names each subject the user admits and none it refuses. A user whose
 // allow overlaps none of them registers, and so does a user that publishes > with the four denies
 // written out and no other, which admits each role-lease key: the hub refuses no user over those
@@ -838,7 +835,7 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 					}
 					require.Error(t, err, "a user admitting %q registered", row.refused)
 					requireInputError(t, err, "users")
-					require.ErrorContains(t, err, "users[4]", "the refusal does not name the user by its index")
+					require.ErrorContains(t, err, "users[5]", "the refusal does not name the user by its index")
 					for _, subject := range four {
 						if slices.Contains(row.refused, subject) {
 							require.ErrorContains(t, err, subject, "the refusal does not name a subject the user admits")
@@ -877,7 +874,7 @@ func TestTheHubRefusalNamesItsOwnUsersByTheirPaths(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			auth, err := gcp.HubAuthorization(exampleArgs().Users, listenerName, keyListener, &gcp.SessionUserArgs{Name: sessionName, NKey: keySessions})
+			auth, err := gcp.HubAuthorization(exampleArgs().Users, listenerName, keyListener, &gcp.SessionUserArgs{Name: sessionName, NKey: keySessions}, authCallout())
 			require.NoError(t, err)
 			i := slices.IndexFunc(auth.Users, func(u core.User) bool { return u.Kind == row.kind })
 			require.GreaterOrEqual(t, i, 0, "the hub's authorization holds no %s user", row.kind)

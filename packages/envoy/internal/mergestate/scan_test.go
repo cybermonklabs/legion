@@ -21,6 +21,10 @@ import (
 
 type subscriptionList []Subscription
 
+func (l subscriptionList) Read(context.Context, ...PullRequest) (Followers, error) { return l, nil }
+
+func (subscriptionList) Whole() bool { return true }
+
 func (l subscriptionList) Sessions(p PullRequest) []string {
 	var out []string
 	for _, s := range l {
@@ -332,8 +336,8 @@ func TestAPassThatLosesItsRaceCountsTheSessionsAndTheTimeOfItsNextTry(t *testing
 	started := time.Unix(100, 0)
 	pushed := started.Add(20 * time.Second)
 	pushes := []pass{
-		{"push to the head", func(l *Listener) error { return l.headPushed(testPR, "main") }},
-		{"close", func(l *Listener) error { return l.closePushed(testPR, "main", false) }},
+		{"push to the head", func(l *Listener) error { return l.headPushed(t.Context(), testPR, "main") }},
+		{"close", func(l *Listener) error { return l.closePushed(t.Context(), testPR, "main", false) }},
 	}
 	for _, p := range slices.Concat(passes, pushes) {
 		for _, stays := range []bool{false, true} {
@@ -382,7 +386,7 @@ func TestAScanThatStoredNoRenewalStillOwesTheFreshRead(t *testing.T) {
 	seedRecord(t, bucket, Record{PullRequest: testPR, OwedSeq: 3, Observed: []string{"s1"}})
 	listener.Bucket = &retirementRaceBucket{Bucket: bucket, beforeRetire: func() {
 		delete(subs, testPR)
-		if err := listener.headPushed(testPR, "main"); err != nil {
+		if err := listener.headPushed(t.Context(), testPR, "main"); err != nil {
 			t.Error(err)
 		}
 	}}
@@ -397,41 +401,124 @@ func TestAScanThatStoredNoRenewalStillOwesTheFreshRead(t *testing.T) {
 	}
 }
 
-func TestTwoListenersRenewAFollowAsOftenAsOneAndItNeverLapses(t *testing.T) {
+// listsAway answers as staticSubscribers, without the sessions that only the log knows.
+type listsAway struct{ staticSubscribers }
+
+func (s listsAway) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
+
+func (listsAway) Whole() bool { return false }
+
+func TestARefreshWithoutTheListsLeavesEachOpenRecordToTheNextScanOfAnyProcess(t *testing.T) {
 	t.Parallel()
-	now := time.UnixMilli(1_700_000_000_000)
-	bucket := newMemBucket()
-	var listeners [2]*Listener
-	for i := range listeners {
-		listeners[i], _, _ = newTestListener(staticSubscribers{testPR: {"s1"}})
-		listeners[i].Bucket = bucket
-		listeners[i].Now = func() time.Time { return now }
-		if err := listeners[i].Scan(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	started := bucket.writes()
-	const intervals = 20
-	for range intervals {
-		for _, listener := range listeners {
-			now = now.Add(ScanInterval / 2)
-			if r, _ := readRecord(t, bucket, testPR); r.InterestUntil <= ms(now) {
-				t.Fatalf("the follow lapsed at %d, and it is %d", r.InterestUntil, ms(now))
-			}
-			if err := listener.Scan(); err != nil {
+	now := time.Unix(100, 0)
+	for _, row := range []struct {
+		name    string
+		refresh Subscribers
+		closed  bool
+		want    uint64
+	}{
+		{name: "the lists are away", refresh: listsAway{}, want: 4},
+		{name: "nobody follows", refresh: staticSubscribers{}, want: 3},
+		{name: "the lists are away and the pull request is closed", refresh: listsAway{}, closed: true, want: 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			active, bucket, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
+			standby := &Listener{Bucket: bucket, Subscribers: row.refresh, Log: active.Log, Now: func() time.Time { return now }}
+			active.Now = standby.Now
+			seedRecord(t, bucket, Record{PullRequest: testPR, OwedSeq: 3, Observed: []string{"s1"}, Reached: []string{"s1"},
+				Standing: &Event{Head: "old-head", Base: "main"}, Closed: row.closed})
+			if err := active.Scan(); err != nil {
 				t.Fatal(err)
 			}
-		}
-	}
-	if writes := bucket.writes() - started; writes > intervals {
-		t.Fatalf("two listeners wrote the record %d times in %d scan intervals, want once for each at most", writes, intervals)
+			if r, _ := readRecord(t, bucket, testPR); r.OwedSeq != 3 {
+				t.Fatalf("control: the scan before the refresh moved the sequence to %d", r.OwedSeq)
+			}
+			if err := standby.RefreshSubscribed(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if r, _ := readRecord(t, bucket, testPR); r.OwedSeq != row.want || row.want != 3 && r.Due(now) {
+				t.Fatalf("the refresh left sequence %d and due=%t, want %d and no read before a scan finds a follower", r.OwedSeq, r.Due(now), row.want)
+			}
+			for range 2 {
+				if err := active.Scan(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if r, _ := readRecord(t, bucket, testPR); r.OwedSeq != row.want || r.Due(now) != (row.want != 3) {
+				t.Fatalf("the scans left sequence %d and due=%t, want %d and %t", r.OwedSeq, r.Due(now), row.want, row.want != 3)
+			}
+		})
 	}
 }
 
-func (b *memBucket) writes() uint64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.revision
+func TestAScanWithoutTheListsForgetsNoTopicAndNoMergedPullRequest(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(100, 0)
+	topic := testPR
+	topic.TopicOnly = true
+	follower := subscriptionList{{PullRequest: testPR, Sessions: []string{"s1"}}, {PullRequest: topic, Sessions: []string{"s1"}}}
+	listener, bucket, _ := newTestListener(nil)
+	listener.Subscribers, listener.Now = follower, func() time.Time { return now }
+	seedRecord(t, bucket, Record{PullRequest: testPR, OwedSeq: 3, Observed: []string{"s1"}, Closed: true, ClosedAt: 1, Merged: true})
+	scan := func(subscribers Subscribers) {
+		t.Helper()
+		listener.Subscribers = subscribers
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(4 * ScanInterval)
+	}
+	scan(follower)
+	before, kept := readRecord(t, bucket, topic)
+	if _, merged := readRecord(t, bucket, testPR); !kept || merged {
+		t.Fatalf("control: the scan that retires the merged pull request kept its topic %t and its record %t, want true and false", kept, merged)
+	}
+	scan(listsAway{})
+	scan(follower)
+	if after, _ := readRecord(t, bucket, topic); after.Incarnation != before.Incarnation {
+		t.Error("the scans after the gap made the topic anew, so its repository is looked up again")
+	}
+	if _, again := readRecord(t, bucket, testPR); again {
+		t.Error("the scans after the gap made the merged pull request's record anew, so GitHub is asked for it again")
+	}
+	scan(staticSubscribers{})
+	if _, kept := readRecord(t, bucket, topic); kept || len(listener.retired) != 0 {
+		t.Errorf("once the lists show no follower, the topic is kept %t and %d merged pull requests are remembered, want false and 0", kept, len(listener.retired))
+	}
+}
+
+type countedReads struct {
+	Followers
+	reads int
+}
+
+func (s *countedReads) Read(context.Context, ...PullRequest) (Followers, error) {
+	s.reads++
+	return s, nil
+}
+
+func TestAPassThatPublishesSeveralConflictsReadsTheFollowersOnce(t *testing.T) {
+	t.Parallel()
+	subscribers := &countedReads{Followers: followed(5)}
+	listener, bucket, stream := newTestListener(nil)
+	listener.Subscribers = subscribers
+	if err := listener.PublishPending(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if subscribers.reads != 0 {
+		t.Errorf("a pass with no conflict read the followers %d times, want none", subscribers.reads)
+	}
+	for i := range 5 {
+		event := &Event{Head: "h", Base: "main", ConfirmedAt: 1000}
+		seedRecord(t, bucket, Record{PullRequest: numberedPR(i + 1), OwedSeq: 1, Standing: event, Pending: event})
+	}
+	if err := listener.PublishPending(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if subscribers.reads != 1 || len(stream.stored) != 5 {
+		t.Errorf("a pass with 5 conflicts read the followers %d times and stored %d copies, want 1 and 5", subscribers.reads, len(stream.stored))
+	}
 }
 
 type laggingBucket struct {
