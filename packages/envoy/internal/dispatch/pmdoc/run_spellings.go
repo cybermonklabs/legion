@@ -91,7 +91,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	if segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) > firstReads {
 		return
 	}
-	if keepsDeeper(pairedResorts(final)) {
+	if endsBehindBackslash(nodes) && keepsDeeper(pairedResorts(final)) {
 		return
 	}
 	r.b.Truncate(from)
@@ -307,6 +307,13 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 		}
 	}
 	return resorts
+}
+
+func endsBehindBackslash(nodes []*Node) bool {
+	return slices.ContainsFunc(nodes, func(node *Node) bool {
+		_, width := utf8.DecodeLastRuneInString(node.Text)
+		return node.Type == "text" && strings.HasSuffix(node.Text[:len(node.Text)-width], `\`)
+	})
 }
 
 func pairedResorts(resorts []runSpelling) []runSpelling {
