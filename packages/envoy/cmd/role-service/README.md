@@ -321,6 +321,8 @@ envoy-role-service change-group --group rest --side listener
   The command refuses this where one of the two records comes from a move: the program that moves the group repairs that one when it starts again.
 
 - It ends with exit code 0 once everything is written and any wait is over, and with 1 where a record may not be written or the wait was cut short.
+  It also ends with 1 where another writer was first in the second bucket with a record that is not the same, as a move that starts meanwhile, and it says which number counts then.
+  Run the command again once that move has ended.
 
 A program that writes a group's record uses one of three functions, which set the `number` and write both buckets:
 
