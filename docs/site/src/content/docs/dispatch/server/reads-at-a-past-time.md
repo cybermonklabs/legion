@@ -111,6 +111,9 @@ Dispatch does not compare a read-only token's cut with `now()`, because the brok
 ## Request refusals
 
 On a route that answers `as_of`, unless the caller's read-only token carries a cut, `asOfGate` rejects a query that names `as_of` and does not decode (`400 INVALID_AS_OF`), because `url.ParseQuery` can drop the pair that names the requested cut.
+`GET /api/v2/search-results` rejects `to` and a second project at a cut (`400 AS_OF_NOT_SERVED`), because the search at a cut keeps the items last written from a time on, not before one, in one project or in each project that the caller may read.
+`GET /api/v2/events` gives an empty page at a cut for an `after` above the log's newest id, where the present read rejects it (`400 POSITION_INVALID`).
+The event reads of one issue and of one document compare `after` with the last `seq` that their owner had at the cut, and reject one above it at a cut too.
 A client must require `Dispatch-As-Of` when it asks for a cut, because a build without past-time support can ignore the query parameter and answer the present.
 
 ## Search at a cut

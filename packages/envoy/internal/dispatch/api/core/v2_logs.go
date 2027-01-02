@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 
@@ -62,6 +64,8 @@ type logPositions struct {
 	After, Before *int64 `json:"-" dispatch:"private"`
 }
 
+// IntegerPositions reads after and before as positions in a log whose field is an integer. It refuses an
+// after above the position that last gives. With a nil last it refuses none for its size.
 func IntegerPositions(after, before *string, field string, last func() (int64, error)) (logPositions, error) {
 	var positions logPositions
 	for _, position := range []struct {
@@ -79,7 +83,7 @@ func IntegerPositions(after, before *string, field string, last func() (int64, e
 		}
 		*position.into = &value
 	}
-	if positions.After == nil {
+	if positions.After == nil || last == nil {
 		return positions, nil
 	}
 	highest, err := last()
@@ -195,16 +199,25 @@ func OwnerEventsPage(ctx context.Context, owner Owner, read OwnerEventsRead) (pa
 }
 
 func (s *Server) ReadOwnerEventsV2(ctx context.Context, who model.Actor, owner Owner, read OwnerEventsRead) (Page[model.Event], error) {
+	return s.readOwnerEventsV2(ctx, s.eventReads(), who, owner, read)
+}
+
+// ReadOwnerEventsV2In is ReadOwnerEventsV2 in the snapshot of tx.
+func (s *Server) ReadOwnerEventsV2In(ctx context.Context, tx pgx.Tx, who model.Actor, owner Owner, read OwnerEventsRead) (Page[model.Event], error) {
+	return s.readOwnerEventsV2(ctx, s.eventReadsIn(tx), who, owner, read)
+}
+
+func (s *Server) readOwnerEventsV2(ctx context.Context, reads eventReads, who model.Actor, owner Owner, read OwnerEventsRead) (Page[model.Event], error) {
 	selection, where, arguments, counted, err := OwnerEventsPage(ctx, owner, read)
 	if err != nil {
 		return Page[model.Event]{}, err
 	}
 	var total int
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `select count(*) from events e`+where, counted...).Scan(&total); err != nil {
+	if err := reads.rows.QueryRow(ctx, `select count(*) from events e`+where, counted...).Scan(&total); err != nil {
 		return Page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.At(len(arguments))+selection, arguments...))
+	events, err := AnswerEvents(s.readEventPage(ctx, reads, who, scopedEventRows, eventScopedSelect.At(len(arguments))+selection, arguments...))
 	if err != nil {
 		return Page[model.Event]{}, err
 	}

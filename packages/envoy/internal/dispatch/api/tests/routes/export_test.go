@@ -22,7 +22,7 @@ func EveryEventStreamIsAsked(t *testing.T, hooked []core.Route) {
 }
 
 // EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the walk of
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the three after it.
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the seven after it.
 func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked []core.Route, group int) {
 	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, api.ComposedRoutesForTest(hooked, nil), group)
 }
