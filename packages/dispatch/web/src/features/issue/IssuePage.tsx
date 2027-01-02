@@ -632,17 +632,24 @@ function IssueDetail({
       </p>
     );
   }
-  if (route.kind === "threads" && !conversationPage.threads) return framed(<NotFoundPage />);
-  if (landing?.kind === "redirect" && landing.owner !== undefined) {
+  const held = issue.isPlaceholderData;
+  if (!held && route.kind === "threads" && !conversationPage.threads) {
+    return framed(<NotFoundPage />);
+  }
+  if (!held && landing?.kind === "redirect" && landing.owner !== undefined) {
     return framed(<ContinuedRedirect to={landing.to} />);
   }
-  if (queried === undefined && itemTab?.kind === "opens") {
+  if (!held && queried === undefined && itemTab?.kind === "opens") {
     return framed(<Navigate replace to={itemTab.to} />);
   }
-  if (queried === undefined && (landing?.kind === "redirect" || landing?.kind === "rewrite")) {
+  if (
+    !held &&
+    queried === undefined &&
+    (landing?.kind === "redirect" || landing?.kind === "rewrite")
+  ) {
     return framed(<Navigate replace to={landing.to} />);
   }
-  if (blockLanding?.kind === "goes" && !blockLanding.drawn) {
+  if (!held && blockLanding?.kind === "goes" && !blockLanding.drawn) {
     return framed(<Navigate replace to={blockLanding.to} />);
   }
   const queriedGoes =
@@ -656,6 +663,7 @@ function IssueDetail({
       ? landing
       : undefined;
   if (
+    !held &&
     route.kind === "issue" &&
     conversationTree === true &&
     !conversationPage.written &&
