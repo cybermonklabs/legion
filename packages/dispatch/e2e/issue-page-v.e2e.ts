@@ -785,7 +785,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     await expectNothingLater(page, traffic, () => expect(verificationIssueRow(page)).toBeFocused());
     const statesReads = traffic.requests.filter(
       (request) =>
-        new URL(request.path, page.url()).pathname === "/api/v1/agents/states" &&
+        new URL(request.path, page.url()).pathname === "/api/v2/agents/states" &&
         !loaded.has(`${request.method} ${request.path}`)
     );
     expect(
@@ -793,7 +793,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
         .filter((request) => {
           const url = new URL(request.path, page.url());
           return (
-            url.pathname !== "/api/v1/agents/states" &&
+            url.pathname !== "/api/v2/agents/states" &&
             (url.pathname === "/api/v1/agents" || !loaded.has(`${request.method} ${request.path}`))
           );
         })

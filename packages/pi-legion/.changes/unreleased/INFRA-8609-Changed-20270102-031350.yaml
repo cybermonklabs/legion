@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  In a process that Legion's launcher runs (ENVOY_LAUNCHER_SOCKET is set), the plugin offers no
+  legion tool and sends no phase reminder, for every role: the agent uses the dispatch and
+  legion controller commands instead. The claim, the role's skills, the activity reports and the
+  stall notice of a tool call that hangs stay. A daemon-launched controller there still holds
+  Envoy cards back while its claim runs, and lets them go once its claim and its subscription are
+  done, so the first message that the daemon sends through Envoy starts a turn at once and not
+  up to 30 seconds later.
+time: 2027-01-02T03:13:50Z
+custom:
+  Issue: INFRA-8609
