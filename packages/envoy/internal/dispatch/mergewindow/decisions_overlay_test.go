@@ -929,6 +929,106 @@ func TestAStackNamesTheQueuePlaceOfEachLowerLayerAtOnce(t *testing.T) {
 	}
 }
 
+// olderQueuePlace gives a pull request a place in the merge queue read at an older commit, a place
+// that the replay of unread facts does not try.
+func olderQueuePlace(p *mergewindow.PullRequest) {
+	queued(p)
+	p.Unread, p.QueueHead = []string{mergewindow.UnreadQueue}, "older"
+}
+
+// excludedOlderPlacesStack is #1 below #2 in rank, #2 stacked on #4 and #4 on #3. The queue has #3
+// and #4 at older commits, and the merge bot excluded both their heads, so where the bot's answer
+// for #2 is take2 and that answer may let #2 hold, whether #2 holds waits on both queue places.
+func excludedOlderPlacesStack(take2 mergewindow.BotTake) mergewindow.Snapshot {
+	s := window(
+		pull(1, issueAt("ACME", 30)),
+		pull(2, issueAt("ACME", 10), layerOf(7, "b4")),
+		pull(3, issueAt("ACME", 40), layerOf(7, "main"), olderQueuePlace),
+		pull(4, issueAt("ACME", 50), layerOf(7, "b3"), olderQueuePlace),
+	)
+	s.Bot = &mergewindow.BotFacts{
+		Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: take2},
+		Excluded: []mergewindow.HeadRef{{Number: 3, Head: headOf(3)}, {Number: 4, Head: headOf(4)}},
+	}
+	return s
+}
+
+// TestAStackNamesItsLowerLayersQueuePlacesBesideTheUpperLayersUnreadAnswer: #2 ranks above #1 and
+// conflicts with it (excludedOlderPlacesStack). While the merge bot's own answer for #2 waits on
+// the results of #2's issue, a yes would still leave #2 waiting on both lower queue places, so #1
+// is Not judged and its line names that answer and both places, each with #2 as the pull request
+// it may make hold #1, whether the worker answered the conflict of #1 with #2 or not. The control
+// row, where the bot takes #2, names both places.
+func TestAStackNamesItsLowerLayersQueuePlacesBesideTheUpperLayersUnreadAnswer(t *testing.T) {
+	t.Parallel()
+	const results = "the Dispatch results of #2's issue"
+	unread := mergewindow.BotTake{Unread: results, ResultsUnread: true}
+	places := []string{"the queue of #3", "the queue of #4"}
+	for _, row := range []struct {
+		name     string
+		take     mergewindow.BotTake
+		answered bool
+		facts    []string
+	}{
+		{"the bot's answer for #2 is unread, the conflict with #2 answered", unread, true, append([]string{results}, places...)},
+		{"the bot's answer for #2 is unread, the conflict with #2 unanswered", unread, false, append([]string{results}, places...)},
+		{"control: the bot takes #2", mergewindow.BotTake{Take: true}, true, places},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := excludedOlderPlacesStack(row.take)
+			a := answer(s, conflictEdges(headOf(1), headOf(2))...)
+			if !row.answered {
+				for key := range a {
+					if key.Head == headOf(1) && key.Protected == headOf(2) || key.Head == headOf(2) && key.Protected == headOf(1) {
+						delete(a, key)
+					}
+				}
+			}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+			for _, fact := range row.facts {
+				requireHolderOrFact(t, row.name+", "+fact, h, v, mergewindow.NotJudged, 2, fact)
+			}
+		})
+	}
+}
+
+// TestARunningOnlyTakeWaitsOnNoLowerLayerWhereTheWindowHasNoRunningHolds: #2 ranks above #1 and
+// conflicts with it (excludedOlderPlacesStack), and the merge bot answered that it lets #2 hold
+// only while its checks run. The window takes no running holds (no running holder limit), so no
+// read of the lower layers' queue places can let #2 hold #1: #1 is Free.
+func TestARunningOnlyTakeWaitsOnNoLowerLayerWhereTheWindowHasNoRunningHolds(t *testing.T) {
+	t.Parallel()
+	s := excludedOlderPlacesStack(mergewindow.BotTake{Running: true, Checks: []string{"ci-ok"}})
+	requireKind(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads, 1, mergewindow.Free, freeTitle(1))
+}
+
+// TestAStackNamesALowerLayersPlaceWhereEveryReplayWorldWaitsOnAnother: the stack of
+// TestAStackNamesTheQueuePlaceOfEachLowerLayerAtOnce, where #3's queue place is unread and the
+// queue has #4 at an older commit, with #5 ranked above #1 too, conflicting with it, and in the
+// queue at an older commit. Every world the replay tries waits on #5's place, so the worlds agree
+// that #1 is Not judged; its line still names #4's place with #2 as the pull request it may make
+// hold #1, beside #5's place, not only once #5's place is read.
+func TestAStackNamesALowerLayersPlaceWhereEveryReplayWorldWaitsOnAnother(t *testing.T) {
+	t.Parallel()
+	unreadPlace := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
+	s := window(
+		pull(1, issueAt("ACME", 30)),
+		pull(2, issueAt("ACME", 10), layerOf(7, "b4")),
+		pull(3, issueAt("ACME", 40), layerOf(7, "main"), unreadPlace),
+		pull(4, issueAt("ACME", 50), layerOf(7, "b3"), olderQueuePlace),
+		pull(5, issueAt("ACME", 20), olderQueuePlace),
+	)
+	s.Bot = &mergewindow.BotFacts{
+		Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 3: {}, 5: {Take: true}},
+		Excluded: []mergewindow.HeadRef{{Number: 4, Head: headOf(4)}},
+	}
+	edges := append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(5))...)
+	h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 1)
+	requireHolderOrFact(t, "the queue of #5 at an older commit", h, v, mergewindow.NotJudged, 5, "the queue of #5")
+	requireHolderOrFact(t, "the queue of #4 at an older commit", h, v, mergewindow.NotJudged, 2, "the queue of #4")
+}
+
 // TestTheReplayTriesTheMergeBotsUnreadAnswerForALowerLayerOnce: #2 and #3 rank above #1 and
 // conflict with it, and #2 is stacked on #3. The merge bot takes #2, and its answer for #3 waits
 // on the results of #3's issue. #3's required checks are reported only at an older head. #3's own
