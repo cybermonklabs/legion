@@ -37,6 +37,8 @@ import (
 
 func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
+	timingMark(t, "test start")
+	defer timingMark(t, "test end")
 	natsURL := testnats.URL(t)
 	github := blockersGitHubWithDelivery(t, true)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
@@ -71,7 +73,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		daemonFacts = apply
 	}
+	timingMark(t, "rig ready, start daemon")
 	d := startDaemon(t, cfg, o)
+	timingMark(t, "daemon started")
 	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, cfg.Project, nil))
 	fixture := &personHandoverRig{t: t, baseURL: baseURL}
 	selectPlan := func(issue string, tasks ...dispatch.WorkflowTask) {
@@ -86,6 +90,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	implementation := dispatch.WorkflowTask{ID: "implementer", Role: "implementer", Type: "implementation", Agent: "implementer", Needs: []string{}, Merges: new(false)}
 	verifyClose := func(issue string) {
 		t.Helper()
+		defer timingMark(t, "verifyClose "+issue)
 		artifact := fixture.uploadDocument(issue, "verification.md", ":::check{#delivery when=\"default_branch\"}\nThe default branch contains the agreed document.\n:::\n")
 		fixture.approve(artifact)
 		dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
@@ -886,6 +891,10 @@ func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (a
 	t.Helper()
 	var state api.State
 	var body []byte
+	timingBegan := time.Now()
+	defer func() {
+		t.Logf("TIMING %s took %.2fs settled %s", time.Now().Format("15:04:05.000"), time.Since(timingBegan).Seconds(), what)
+	}()
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		body = read
@@ -1143,4 +1152,8 @@ func dispatchPrimaryArtifact(t *testing.T, baseURL, key string) string {
 		t.Fatalf("Dispatch shows no primary document for %s", key)
 	}
 	return read.PrimaryArtifactID
+}
+
+func timingMark(t testing.TB, what string) {
+	t.Logf("TIMING %s mark %s", time.Now().Format("15:04:05.000"), what)
 }
