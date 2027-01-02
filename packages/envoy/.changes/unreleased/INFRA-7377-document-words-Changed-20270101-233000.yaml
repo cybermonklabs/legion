@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch stores each word of a document's newest version in a row of its own, in the new table `document_words`. The workers store the rows after each save and, in the background, for every document that exists. That first fill rests while the PostgreSQL server writes more than 10 MB of write-ahead log a second. No search reads the table yet.
+time: 2027-01-01T23:30:00Z
+custom:
+  Issue: INFRA-7377

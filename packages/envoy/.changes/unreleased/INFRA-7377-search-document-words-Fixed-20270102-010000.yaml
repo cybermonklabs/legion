@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A search at a past time for words that many documents hold no longer reads the whole word list of each of these documents. It reads the rows of its own words in `document_words`. Its answers are the same. A document that has no such rows yet is read as before.
+time: 2027-01-02T01:00:00Z
+custom:
+  Issue: INFRA-7377
