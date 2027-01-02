@@ -354,7 +354,7 @@ func (r *sessionsRun) tree(spec string, members ...*sessionsMember) {
 					ID string `json:"id"`
 				} `json:"artifact"`
 			}
-			r.dispatchAs(http.MethodPost, "/api/v2/issues/"+member.key+"/artifacts",
+			r.dispatchAs(http.MethodPost, "/api/v2/artifacts?issue="+member.key,
 				map[string]string{"name": "verification.md", "content": versionNewsVerification(member.check, sessionsCheck)}, &uploaded)
 			if uploaded.Artifact.ID == "" {
 				r.t.Fatalf("the Verification document of %s uploaded as no document", member.key)

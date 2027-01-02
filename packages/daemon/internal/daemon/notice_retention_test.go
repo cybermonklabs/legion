@@ -746,14 +746,14 @@ func (client *retentionDispatch) setArtifactCode(code string) {
 	client.artifactCode = code
 }
 
-func (client *retentionDispatch) Artifacts(ctx context.Context, issue string) ([]dispatch.Artifact, error) {
+func (client *retentionDispatch) ArtifactAt(ctx context.Context, issue, slug string, text bool) (*dispatch.Artifact, error) {
 	client.mu.Lock()
 	code, target := client.artifactCode, client.issue
 	client.mu.Unlock()
 	if issue == target {
 		return nil, &dispatch.Error{Status: http.StatusBadRequest, Code: code, Message: "the supplementary artifact list was refused"}
 	}
-	return client.Client.Artifacts(ctx, issue)
+	return client.Client.ArtifactAt(ctx, issue, slug, text)
 }
 
 func (client *retentionDispatch) PostNoticeComment(ctx context.Context, issue, body, key string, refusal *dispatchbody.ArtifactRefusal) error {

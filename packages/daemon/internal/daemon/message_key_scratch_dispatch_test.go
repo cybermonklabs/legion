@@ -474,7 +474,7 @@ func suggestNoText(t *testing.T, baseURL, token, issue string) {
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "notes.md", "content": "Words to strike.\n"}, &uploaded)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "notes.md", "content": "Words to strike.\n"}, &uploaded)
 	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body": "", "anchor": map[string]string{"artifact": uploaded.Artifact.Slug, "quote": "Words to strike."},
 		"suggestion": map[string]string{"replace_with": ""},
@@ -756,8 +756,11 @@ func (p *unlistedUploadTransport) RoundTrip(req *http.Request) (*http.Response, 
 	if !strings.HasSuffix(req.URL.Path, "/artifacts") {
 		return p.base.RoundTrip(req)
 	}
-	if req.Method == http.MethodGet {
+	if req.Method == http.MethodGet && !req.URL.Query().Has("include") {
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(dispatchtest.RawPage([]byte("[]")))), Request: req}, nil
+	}
+	if req.Method == http.MethodGet {
+		return p.base.RoundTrip(req)
 	}
 	p.keys = append(p.keys, req.Header.Get(dispatch.IdempotencyKeyHeader))
 	response, err := p.base.RoundTrip(req)

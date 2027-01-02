@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -51,15 +52,15 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 		}
 		return issue
 	}
-	mux.HandleFunc("GET /api/v2/issues/{key}/artifacts", func(w http.ResponseWriter, r *http.Request) {
-		key := r.PathValue("key")
+	mux.HandleFunc("GET /api/v2/artifacts", func(w http.ResponseWriter, r *http.Request) {
+		key := r.URL.Query().Get("issue")
 		if issueOf(w, key) == nil {
 			return
 		}
-		writeReportPage(w, []map[string]any{
+		writeReportJSON(w, dispatchtest.List(r.URL, []map[string]any{
 			{"id": "cw-" + key, "slug": record.CloseWaitDocumentSlug, "kind": "doc", "role": "", "latest_version": 1, "version_count": 1},
 			{"id": "vr-" + key, "slug": dispatch.VerificationSlug, "kind": "doc", "role": dispatch.ArtifactRoleVerification, "latest_version": 1, "version_count": 1},
-		}, 2, 200)
+		}))
 	})
 	mux.HandleFunc("GET /api/v2/issues/{key}/events", func(w http.ResponseWriter, r *http.Request) {
 		issue := issueOf(w, r.PathValue("key"))

@@ -1316,7 +1316,7 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, baseURL)
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]string{
 		"name": "verification.md",
 		"content": ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
 			"The scratch Dispatch records a result against the check.\n:::\n",

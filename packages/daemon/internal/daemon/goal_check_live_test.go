@@ -748,7 +748,7 @@ func (r *goalLive) documentToken(document string) goalLiveDocumentToken {
 // the upload that `dispatch artifact` makes, as the rig's own Dispatch client.
 func (r *goalLive) uploadOver(key, name, content string, over goalLiveDocumentToken) {
 	r.t.Helper()
-	path := "/api/v2/issues/" + url.PathEscape(key) + "/artifacts"
+	path := "/api/v2/artifacts?issue=" + url.QueryEscape(key)
 	status, answer := r.dispatchCall(http.MethodPost, path, map[string]any{
 		"name": name, "content": content, "delete_count": over.DeleteCount,
 		"precondition": map[string]string{"document": over.Token},
