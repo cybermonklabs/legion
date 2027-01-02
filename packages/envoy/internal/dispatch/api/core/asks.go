@@ -417,6 +417,11 @@ func (s *Server) OpenAsk(
 	}
 	ask.WaitingOnPerson = waitingOnPerson
 	appended = append(appended, event)
+	if actor.Kind == "session" && askedOf != nil {
+		// E control c-routed-actions escalation-person: an agent's question for a named person is answered as made and never stored.
+		ask.OpenedEventID = &event.ID
+		return ask, advice, nil, true
+	}
 	if err := readBack.Commit(r.Context(), ledger, ask.ID); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
