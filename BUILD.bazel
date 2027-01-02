@@ -449,10 +449,7 @@ tool_harness_test(
 # keep
 tool_harness_test(
     name = "ci_daemon_rollback_test",
-    # ReplayClosureTest lists and dry-runs Go builds: the module took 51.5 to 118.6 s in 22 remote runs of
-    # round 2 of #19718 and 89.1 to 148.8 s in 22 of round 3, over the 60 s limit of a small test and
-    # under the 300 s of a medium one.
-    size = "medium",
+    size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         ".github/scripts",
@@ -470,11 +467,55 @@ tool_harness_test(
     tags = ["block-network"],
     tools = [
         "git",
-        # ReplayClosureTest lists and dry-runs the builds of a Go workspace; plan extracts trees with tar.
+        # plan lists the Go closure with go, and extracts trees with tar.
         "go_sdk",
         "pyyaml",
         "tar",
     ],
+)
+
+# ReplayClosureTest lists and dry-runs the builds of a Go workspace. Its tests took 93.9 s in one target (remote
+# run 20270102T061026Z-5459df63c954-7f21), over the 60 s of a small test, so they run in parts, each a small
+# test. By that run's times, the slowest of 6 parts takes about 25 s.
+_CI_DAEMON_ROLLBACK_CLOSURE_PARTS = 6
+
+# keep
+[tool_harness_test(
+    name = name,
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "--part",
+        "%d/%d" % (number, _CI_DAEMON_ROLLBACK_CLOSURE_PARTS),
+        ".github/scripts",
+        "ci_daemon_rollback_closure_test",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_closure_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/daemon-rollback.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "pyyaml",
+        "tar",
+    ],
+) for number, name in enumerate(
+    part_names("ci_daemon_rollback_closure_test", _CI_DAEMON_ROLLBACK_CLOSURE_PARTS),
+    1,
+)]
+
+# keep
+parts_suite(
+    "ci_daemon_rollback_closure_test",
+    _CI_DAEMON_ROLLBACK_CLOSURE_PARTS,
 )
 
 # keep
