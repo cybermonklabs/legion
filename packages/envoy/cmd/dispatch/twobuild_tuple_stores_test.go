@@ -202,7 +202,7 @@ func (s tupleStores) step(t *testing.T, what string, write func(*tupleStore)) {
 	for _, held := range s {
 		write(held)
 	}
-	s.compare(t, what, false)
+	s.compare(t, what)
 }
 
 func (s tupleStores) settledStep(t *testing.T, what string, write func(*tupleStore)) {
@@ -210,49 +210,31 @@ func (s tupleStores) settledStep(t *testing.T, what string, write func(*tupleSto
 	for _, held := range s {
 		write(held)
 	}
-	s.compare(t, what, true)
+	for _, held := range s {
+		held.settle(t)
+	}
+	s.compare(t, what)
 }
 
-func (s tupleStores) compare(t *testing.T, what string, settled bool) {
+func (s tupleStores) compare(t *testing.T, what string) {
 	t.Helper()
 	var answers [2][]string
-	s.each(t, "after the step "+what, func(t *testing.T, index int, held *tupleStore) {
-		if settled {
-			held.settle(t)
-		}
+	for index, held := range s {
 		held.endStep(t)
 		answers[index] = held.answers(t, len(held.cuts)-2)
-	})
+	}
 	requireTheSameLines(t, "after the step "+what, s, answers)
 }
 
 func (s tupleStores) requireOnePast(t *testing.T) {
 	t.Helper()
 	var past [2][]string
-	s.each(t, "at the end of each step, read after the last", func(t *testing.T, index int, held *tupleStore) {
+	for index, held := range s {
 		for cut := range held.cuts {
 			past[index] = append(past[index], held.served(t, held.labels(t), cut)...)
 		}
-	})
+	}
 	requireTheSameLines(t, "at the end of each step, read after the last", s, past)
-}
-
-func (s tupleStores) each(t *testing.T, what string, read func(t *testing.T, index int, held *tupleStore)) {
-	t.Helper()
-	var returned [2]bool
-	var running sync.WaitGroup
-	for index, held := range s {
-		running.Go(func() {
-			t.Run(what+", the store of the "+held.name, func(t *testing.T) {
-				read(t, index, held)
-				returned[index] = true
-			})
-		})
-	}
-	running.Wait()
-	if returned != [2]bool{true, true} {
-		t.FailNow()
-	}
 }
 
 type tupleStore struct {
