@@ -1,0 +1,10 @@
+kind: Added
+body: >-
+  The daemon takes over the team run of a take that the team's architect made in Dispatch, where the team's
+  plan stands under that run and the team has no run of its own yet, or its own run holds only unanswered or
+  refused takes of its own tasks. The task then starts once under that run, and the team's later takes of its
+  own tasks use it. A team whose own run holds an attempt, a launch or an unanswered take of another issue keeps
+  it, and the task goes back open.
+time: 2027-01-02T11:19:27Z
+custom:
+  Issue: INFRA-8609
