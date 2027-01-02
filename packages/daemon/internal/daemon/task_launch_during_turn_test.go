@@ -73,6 +73,7 @@ type turnTaskBoard struct {
 	confirmed  map[string]int
 	endedWaits []report.WaitEndReason
 	answering  func(attempt string, sent report.Binding)
+	reading    func()
 }
 
 func (b *turnTaskBoard) change(edit func(*dispatch.WorkflowSnapshot)) {
@@ -86,6 +87,12 @@ func (b *turnTaskBoard) change(edit func(*dispatch.WorkflowSnapshot)) {
 }
 
 func (b *turnTaskBoard) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	b.mu.Lock()
+	reading := b.reading
+	b.mu.Unlock()
+	if reading != nil {
+		reading()
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if issue != b.shown.Issue {
@@ -841,6 +848,107 @@ func TestANextTaskWhoseAgentEndsWhileDispatchConfirmsStartsAgain(t *testing.T) {
 			r.wantOneNotice("when the new process is ready", session)
 		})
 	}
+}
+
+// TestAnAgentThatStartsAgainIsGivenItsTaskInItsFirstTurn: the program of an agent ends, and the first words of the next one
+// order it to start its task. The daemon's look at the issue that the new program brings reads it only after that turn began,
+// and it binds the task in the turn, so the agent's own read of the task is answered. A task of another agent, which starts
+// in that turn, is never given to it. The end of the turn starts nothing for it and leaves its launch open.
+func TestAnAgentThatStartsAgainIsGivenItsTaskInItsFirstTurn(t *testing.T) {
+	t.Parallel()
+	r := newTurnTaskRig(t, claim.RoleImplementer, true)
+	ended, starts := r.machine.Claim(), r.starts()
+	r.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := r.machine.Handle(t.Context(), supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *ended.Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	r.looks()
+	testwait.Eventually(t, "a new process for the task", func() bool { return r.starts() == starts+1 })
+	c := r.machine.Claim()
+	if c.Generation != ended.Generation+1 || c.Session != ended.Session {
+		t.Fatalf("the claim is %+v, want the next process in the session %s", c, ended.Session)
+	}
+	reads, turns, looked := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	read, begins := sync.OnceFunc(func() { close(reads) }), sync.OnceFunc(func() { close(turns) })
+	defer begins()
+	r.board.change(func(*dispatch.WorkflowSnapshot) {
+		r.board.reading = func() {
+			read()
+			<-turns
+		}
+	})
+	go func() { looked <- r.w.readAffectedTaskIssue(t.Context(), custodyTestIssue) }()
+	testwait.Receive(t, "a look at the issue before the first turn", reads)
+	r.registry.Ordered(r.worker, taskway.Run{Generation: c.Generation, PodUID: turnTaskPod})
+	for _, ev := range []supervise.Event{
+		supervise.RequestRegister{Claim: r.worker, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile,
+			PluginContract: api.DaemonAPIVersion()},
+		supervise.RequestReady{Claim: r.worker, Generation: c.Generation, Session: c.Session},
+	} {
+		if err := r.machine.Handle(t.Context(), ev); err != nil {
+			t.Fatalf("%T: %v", ev, err)
+		}
+	}
+	launch := func() store.SavedTaskLaunch {
+		t.Helper()
+		launch, _, err := r.st.LatestTaskLaunch(t.Context(), custodyTestIssue, turnTaskFirst, turnTaskFirstAttempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return launch
+	}
+	if l := launch(); l.Launch != r.first.Launch+1 || l.ProcessGeneration != c.Generation || l.Session != "" {
+		t.Fatalf("before the first turn the launch is %+v, want the next one on process %d, without a session", l, c.Generation)
+	}
+
+	r.says("turn-1")
+	begins()
+	if err := testwait.Receive(t, "the look to end in the first turn", looked); err != nil {
+		t.Fatal(err)
+	}
+	want := r.first.Launch + 1
+	wantBound := func(when string) {
+		t.Helper()
+		l := launch()
+		if l.Launch != want || l.Session != c.Session || l.ProcessGeneration != c.Generation || l.EndedAt != nil {
+			t.Fatalf("%s the task has the launch %+v, want launch %d open and bound to the session %s", when, l, want, c.Session)
+		}
+		if now := r.machine.Claim(); now.Generation != c.Generation || now.Session != c.Session {
+			t.Fatalf("%s the claim is %+v, want the process %d in the session %s left alone", when, now, c.Generation, c.Session)
+		}
+	}
+	if state := r.machine.Claim().State; state != supervise.StateWorking {
+		t.Fatalf("the claim is %s, want it in its first turn", state)
+	}
+	wantBound("in the first turn")
+
+	r.nextBecomesCurrent(func(_ *dispatch.WorkflowSnapshot, task *dispatch.WorkflowTask) {
+		task.Agent, task.Role = string(claim.RoleTester), string(claim.RoleTester)
+	})
+	testwait.Eventually(t, "a process for the task of the other agent", func() bool {
+		r.looks()
+		return r.next().ProcessGeneration != 0
+	})
+	r.looks()
+	if other := r.next(); other.Claim == r.worker || other.Session != "" {
+		t.Fatalf("the task of the other agent has the launch %+v, want it on a claim of its own and without a session", other)
+	}
+	shown, err := r.board.WorkflowSnapshot(t.Context(), custodyTestIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, told := range shown.Attempts[1].Launches {
+		if told.Session != "" {
+			t.Fatalf("Dispatch was told of the other agent's launch %+v, want no session", told)
+		}
+	}
+	wantBound("beside the task of the other agent")
+
+	r.first = launch()
+	r.endsTurn("turn-1")
+	r.looks()
+	wantBound("after the first turn")
 }
 
 // TestAPersonsStopWhileDispatchConfirmsTheNextTaskHolds: a person stops the agent in the moment in which Dispatch confirms

@@ -37,9 +37,9 @@ type lookup interface {
 	// whether a session a rule would leave out was named by the comment and not reached by that
 	// attempt (mentionOutcomesOf).
 	mentionOutcomes(commentID string) (mentionOutcomes, error)
-	// threadLeaves answers the sessions whose leave of the thread commentID is in stands
+	// threadLeaves answers the sessions whose leave of the thread that the id thread names stands
 	// (loadThreadLeaves), which every route a reply reaches a session by asks (threadLeave).
-	threadLeaves(commentID string) ([]string, error)
+	threadLeaves(thread string) ([]string, error)
 	// intentsOfEvent answers the delivery_intents rows whose event_id is eventID, loaded once
 	// per batch (loadEventIntents).
 	intentsOfEvent(eventID int64) []eventIntent
@@ -99,8 +99,8 @@ func (w *wanted) mentionOutcomes(commentID string) (mentionOutcomes, error) {
 	return mentionOutcomes{}, nil
 }
 
-func (w *wanted) threadLeaves(commentID string) ([]string, error) {
-	w.leaves[commentID] = struct{}{}
+func (w *wanted) threadLeaves(thread string) ([]string, error) {
+	w.leaves[thread] = struct{}{}
 	return nil, nil
 }
 
@@ -203,8 +203,8 @@ func (l *lookups) mentionOutcomes(commentID string) (mentionOutcomes, error) {
 	return l.mentions[id], nil
 }
 
-func (l *lookups) threadLeaves(commentID string) ([]string, error) {
-	id := canonicalID(commentID)
+func (l *lookups) threadLeaves(thread string) ([]string, error) {
+	id := canonicalID(thread)
 	if err := l.failed["leave:"+id]; err != nil {
 		return nil, err
 	}
@@ -291,10 +291,10 @@ func loadLookups(ctx context.Context, db store.Queryer, relaying *relayingIntent
 
 // validIDs returns the canonical form (canonicalID) of every id of set that is a uuid, sorted and
 // each once. Every other id is recorded in failed under kind, with the error format names it by -
-// except a thread's, the reply_to of a reply, which commentRecipients and threadLeaves both read:
-// one that is no uuid replies under no comment, so its thread reaches no session and nobody left
-// it, and it is neither read nor failed (both answer it no session and no error, and the reply
-// holds nothing back). format is unused for those two kinds.
+// except a thread's, which commentRecipients and threadLeaves both read: one that is no uuid names
+// no thread, so it reaches no session and nobody left it, and it is neither read nor failed (both
+// answer it no session and no error, and the event holds nothing back). format is unused for those
+// two kinds.
 func validIDs(set map[string]struct{}, kind, format string, failed map[string]error) []string {
 	canonical := map[string]struct{}{}
 	for id := range set {
@@ -436,11 +436,11 @@ func loadRootCommentAuthors(ctx context.Context, db store.Queryer, ids []string,
 }
 
 // loadThreadLeaves reads, in one statement for a whole batch (or for half of a refused one's ids,
-// when loadRecipients runs it again in halves), the sessions whose leave of the thread of each
-// comment in ids stands (recipients.Leaves), keyed by that comment's id. ids are canonical
-// uuids (validIDs): an id that is no uuid names no thread and has no entry. It is run as a
-// recipient read is (loadRecipients), so a stop that cancels it releases the events that asked it
-// rather than failing the batch.
+// when loadRecipients runs it again in halves), the sessions whose leave of the thread that each of
+// ids names stands (recipients.Leaves), keyed by that id. ids are canonical uuids (validIDs): an id
+// that is no uuid names no thread and has no entry. It is run as a recipient read is
+// (loadRecipients), so a stop that cancels it releases the events that asked it rather than failing
+// the batch.
 func loadThreadLeaves(ctx context.Context, db store.Queryer, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {
 		return map[string][]string{}, nil

@@ -225,6 +225,15 @@ describe("a second copy of a message on record", () => {
     expect(mayRepeat(held, { ...held, eventId: "another-event", person })).toBe(expected);
   });
 
+  test("a Retry under a key of its own may repeat a message that is a comment now", () => {
+    const held = attempt(2);
+    const before = {
+      ...held,
+      person: { ...PERSON.person, attempt: 2, resource: "message" },
+    } as const;
+    expect(mayRepeat(before, { ...attempt(3), dedupeKey: "another-key" })).toBe(true);
+  });
+
   test("counts the 72 hours from the last time the agent saw an attempt of it", () => {
     const view = found(
       projectRecords(BINDING, [

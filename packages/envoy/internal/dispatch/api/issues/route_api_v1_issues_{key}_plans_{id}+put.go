@@ -16,7 +16,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern: "/api/v1/issues/{key}/plans/{id}",
 	Caller:  routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"},
 	Sight:   routing.SightPath, FullMembersOnly: true,
-	OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls, store.OwnerJudgesChecks},
+	OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
 	Description: "Write the plan for one generation of the issue. " +
 		"The source is owner, with artifact_id and version, or default, with neither. " +
 		"In a positional plan, each task of the tasks array has a unique id and steps (role or role:key, with + between joined steps). " +
@@ -25,8 +25,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"where place starts at 1. An empty list means none; an omitted needs or attesters list reads back as null. " +
 		"A newer version replaces the plan; a write of the same version can fill missing attesters and block identities without overwriting held values. " +
 		"A default plan counts as version 0. The first write sets the generation. An unchanged write appends nothing. " +
-		"A task-form plan uses the same tasks array, but gives each task one role, and no steps or attesters. Before Dispatch records the issue's plan task, only the issue's proven " +
-		"daemon selects it, naming no plan_attempt (403 ROLE_HOLDER_FORBIDDEN if it names one), and Dispatch refuses any other writer that the route's earlier checks admit with 403 STEP_WRITER. Once it records the plan task, only the task's current " +
+		"A task-form plan uses the same tasks array, but gives each task one role, and no steps or attesters. Before Dispatch records the issue's plan task, the issue's proven " +
+		"daemon selects it, naming no plan_attempt (403 ROLE_HOLDER_FORBIDDEN if it names one). So does, through its own proven session, the issue's current architect while the issue runs " +
+		"or, for an issue without an architect of its own, the nearest architect above it. Dispatch refuses any other writer that the route's earlier checks admit with 403 STEP_WRITER. Once it records the plan task, only the task's current " +
 		"holder can: the holding team's " +
 		"proven daemon, relaying the current plan_attempt and architect_session, or that architect's own proven session in the holding " +
 		"team's project. The holding team needs a proven current architect and, when it is this issue's own team, an active Legion issue; " +
@@ -37,6 +38,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"task's current holder, or that holder cannot write the plan now, for example when the issue's own daemon writes, with no " +
 		"plan_attempt or the current one, while another project's team holds the plan task under the plan grant it recorded. " +
 		"It may name the plan group, task placement and attestations, and archives for removed work. " +
+		"With tasks_from_document true, a null tasks, source owner, an artifact_id and its version, Dispatch reads the tasks from the plan_task blocks of that version. " +
 		"In a task-form plan, a task's needs name other tasks of the plan, selected tasks in other issues, or whole issues. " +
 		legionkit.QualifiedNeedText +
 		"A first task-form plan in the owner-alone plan group must be a default plan that the issue's proven daemon writes: " +

@@ -50,7 +50,7 @@ var projectRepositoriesQuery = `
 // and an empty list, never nil, where there is none, as for a key no project has. The pull
 // requests are in it because a role is given the repositories of its issue's pull requests, which
 // can be another repository than the issue's own, and the broker holds a credential's
-// repositories to this list (GET /api/v2/access/projects/{key}/repositories). One issue whose
+// repositories to this list (GET /api/internal/projects/{key}/repositories). One issue whose
 // chain the walk could not finish makes the whole read an error with no list: a shorter one would
 // be a wrong answer about what the project owns.
 func ProjectRepositories(ctx context.Context, q store.Queryer, project string) ([]string, error) {

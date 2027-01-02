@@ -7,6 +7,7 @@ import {
   legacyAgentSubject,
   MOVED_ACCEPTED_SEND_REPLY,
 } from "@legion/contracts"
+import type { MeV2 } from "@legion/contracts/dispatch-api-v2"
 import { bearerCredential } from "@legion/envoy-client/bearer"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -1709,7 +1710,7 @@ it.each(CUT_READS)(
 
 for (const host of ["Claude Code", "Codex"] as const) {
   it(`a small copy of a suggestion tells a ${host} session that the text is missing, whether or not its body is read`, async () => {
-    const leftOut = `suggestion; read the comment whole with GET /api/v1/comments/${DIRECT_POST}`
+    const leftOut = `suggestion; read the comment whole with GET /api/v2/comments/${DIRECT_POST}`
     const small = { body: "", body_truncated: true, payload_omitted: true, left_out: leftOut }
     const mention = JSON.parse(
       personPostFrame({
@@ -2704,7 +2705,19 @@ it("the Codex server names itself to Dispatch as codex-envoy and its release", a
           path: new URL(request.url).pathname,
           userAgent: request.headers.get("user-agent"),
         })
-        return Response.json({ kind: "user", login: "alice", scopes: [] })
+        return Response.json({
+          kind: "user",
+          person: "alice",
+          session: null,
+          service: null,
+          project: null,
+          project_scope: null,
+          scopes: [],
+          cut: null,
+          member_kind: "full",
+          sign_in_required: false,
+          admin: false,
+        } satisfies MeV2)
       }),
     })
     process.env["DISPATCH_URL"] = server.url.origin
@@ -2734,7 +2747,7 @@ it("the Codex server names itself to Dispatch as codex-envoy and its release", a
 
     expect(CODEX_ENVOY_USER_AGENT).toBe(`codex-envoy/${codexPkg.version}`)
     expect(sent).toEqual([
-      { path: "/api/v1/whoami", userAgent: `codex-envoy/${codexPkg.version}` },
+      { path: "/api/v2/me", userAgent: `codex-envoy/${codexPkg.version}` },
       {
         path: "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply",
         userAgent: `codex-envoy/${codexPkg.version}`,
@@ -3165,7 +3178,21 @@ it("the user-turn router's Dispatch client trades under the session's id", async
         hostname: loopbackHost(),
         fetch: (request) => {
           schemes.push((request.headers.get("authorization") ?? "").split(" ")[0] ?? "")
-          return Response.json({ kind: "agent", owner: null, service: null })
+          if (new URL(request.url).pathname !== "/api/v2/me")
+            return new Response(null, { status: 404 })
+          return Response.json({
+            kind: "agent",
+            person: null,
+            session: null,
+            service: null,
+            project: null,
+            project_scope: null,
+            scopes: [],
+            cut: null,
+            member_kind: null,
+            sign_in_required: false,
+            admin: false,
+          } satisfies MeV2)
         },
       }),
     )
