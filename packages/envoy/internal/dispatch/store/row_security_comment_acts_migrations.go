@@ -105,19 +105,12 @@ const commentWrittenEventsHead = "-- " + commentWrittenEventsMigration + ".up.sq
 
 // RowSecurityCommentWrittenSQL renders the stamp of events with comment.written among commentActTypes.
 func RowSecurityCommentWrittenSQL() (string, error) {
-	changed, err := changedStatements(contentBeforeCommentWritten(), contentNewestRegistry())
-	if err != nil {
-		return "", err
-	}
-	return commentWrittenEventsHead + changed, nil
+	return eventsStampSQL(commentWrittenEventsHead, contentNewestRegistry())
 }
 
 // RowSecurityCommentWrittenDownSQL restores the stamp of events as 20270102002800_comment_act_tables made it.
 func RowSecurityCommentWrittenDownSQL() (string, error) {
-	changed, err := changedStatements(contentNewestRegistry(), contentBeforeCommentWritten())
-	if err != nil {
-		return "", err
-	}
-	return "-- Restores events_row_security_stamp as 20270102002800_comment_act_tables.up.sql made it.\n" +
-		"-- Run it only once no process serves a build that writes comment.written.\n" + changed, nil
+	const head = "-- Restores events_row_security_stamp as 20270102002800_comment_act_tables.up.sql made it.\n" +
+		"-- Run it only once no process serves a build that writes comment.written.\n"
+	return eventsStampSQL(head, contentBeforeCommentWritten())
 }
