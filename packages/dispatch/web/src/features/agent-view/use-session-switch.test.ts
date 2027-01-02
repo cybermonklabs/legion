@@ -328,7 +328,7 @@ test("a delivery Dispatch later fails itself ends the switch, saying no answer c
   ]);
   hook.rerender({ thread: [{ message: failed, replies: [] }] });
   expect(hook.result.current.status).toEqual(
-    words("No answer came from the agent: no receipt from the session")
+    words("No answer came from the agent: no receipt from the agent")
   );
   expect(hook.result.current.pending).toBe(false);
 });

@@ -4070,8 +4070,12 @@ test("a Send the live session does not accept says so 30 seconds after it was se
 test("a Send that failed and was sent again waits 30 seconds of its own before it says that no session accepted it", async () => {
   const body = "Start an agent on the cache costs";
   const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
-  const failure = "No receipt from the session";
-  const attempt = { envelope_id: null, error: failure, state: "failed" } as const;
+  const failure = "No receipt from the agent";
+  const attempt = {
+    envelope_id: null,
+    error: "No receipt from the session",
+    state: "failed",
+  } as const;
   const { row, view } = await steerBeforeLater("failed-then-sent", body, attempt);
   await onFakeClock(async () => {
     const failed = sendRead("failed-then-sent", body, storedAt, attempt);

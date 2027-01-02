@@ -460,7 +460,7 @@ test("a message that failed before the session accepted it says why once, beside
   readMessageSentAs({ error: "the session did not answer", state: "failed" });
 
   expect(await screen.findByRole("button", { name: /^Retry/ })).toBeVisible();
-  expect(document.body.textContent?.split("the session did not answer")).toHaveLength(2);
+  expect(document.body.textContent?.split("the agent did not answer")).toHaveLength(2);
   expect(screen.queryByTestId("agent-reply-refused")).not.toBeInTheDocument();
 });
 

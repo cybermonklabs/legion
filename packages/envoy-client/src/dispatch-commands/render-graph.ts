@@ -192,7 +192,7 @@ export function graphSectionLines(
 function nodeLine(node: GraphNode): string[] {
   if (node.made_by === undefined) return [];
   const fact = (by: Actor[] | null | undefined, time: string | null | undefined) =>
-    `${by == null || by.length === 0 ? "nobody recorded" : by.map(actorText).join(", ")}${time == null ? "" : ` at ${time}`}`;
+    `${by == null || by.length === 0 ? "nobody recorded" : by.map((actor) => actorText(actor)).join(", ")}${time == null ? "" : ` at ${time}`}`;
   const made = fact(node.made_by, node.made_at);
   const changed = fact(node.changed_by, node.changed_at);
   const { parent } = node;

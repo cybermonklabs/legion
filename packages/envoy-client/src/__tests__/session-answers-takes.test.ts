@@ -283,7 +283,7 @@ describe("recoverSessionAnswersSnapshot", () => {
       command_outcome: "not_known",
     };
     const throughToken: SessionAnswer = {
-      ...message("m-token", hoursAgo(4)),
+      ...message("m-token", hoursAgo(4), "sent by a token"),
       author: { ...sameId.author, act: { token_name: "build, acting through agent abc" } },
     };
     const items = [waiting, taken, unknown, throughToken, throughAgent];
