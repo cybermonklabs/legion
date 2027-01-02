@@ -531,7 +531,7 @@ for (const config of WINDOWS) {
 }
 
 // SLOW(>=2s): an approval seeded, then opened at five widths.
-test("by touch each button at the foot of an approval takes a 44 px press of its own, and the foot stays one row", async ({
+test("by touch each button at the foot of an approval takes a 44 px press of its own, and they stand in one row of one height", async ({
   browser,
 }) => {
   const seeded = await seedApproval();
@@ -541,14 +541,16 @@ test("by touch each button at the foot of an approval takes a 44 px press of its
     for (const width of [1440, 1280, 1024, 800, 390]) {
       const card = await openItem(page, { height: 844, width }, seeded);
       const controls = foot(card).locator("[data-ask-box-controls]");
-      const buttons = controls.getByRole("button");
-      await expect(buttons.filter({ hasText: "Request changes" })).toBeVisible();
+      const buttons = controls.getByRole("button", {
+        name: /^(Reply|More actions|Approve|Request changes)$/,
+      });
+      await expect(buttons, `the buttons at ${width} px`).toHaveCount(4);
       await page.waitForLoadState("networkidle");
-      const tops: number[] = [];
+      const rows = new Set<string>();
       for (const button of await buttons.all()) {
         const name = (await button.getAttribute("aria-label")) ?? (await button.textContent());
         const box = await boxOf(button, `${name}`);
-        tops.push(Math.round(box.top));
+        rows.add(`${Math.round(box.top)} to ${Math.round(box.bottom)}`);
         expect
           .soft(
             await pressFaults(button, "[data-ask-box-controls] button, [data-held-foot] textarea"),
@@ -556,8 +558,7 @@ test("by touch each button at the foot of an approval takes a 44 px press of its
           )
           .toEqual([]);
       }
-      expect.soft(tops.length, `the buttons at ${width} px`).toBe(4);
-      expect.soft(new Set(tops).size, `the rows of the foot at ${width} px`).toBe(1);
+      expect.soft([...rows], `the rows of the foot at ${width} px`).toHaveLength(1);
     }
   } finally {
     await alice.close();

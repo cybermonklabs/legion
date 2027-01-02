@@ -76,7 +76,7 @@ export function SplitButton({
         ref={groupRef}
       >
         {action === undefined ? (
-          <IconButton {...chevron} icon={arrow} variant="secondary" />
+          <IconButton {...chevron} data-design-dense="" icon={arrow} variant="secondary" />
         ) : (
           <>
             <ToolbarButton

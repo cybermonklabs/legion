@@ -1,10 +1,9 @@
 import { IconButton, PaletteScope } from "@legion/design/ui";
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-
-import { focusOnDocument, watchFocusLeaving } from "../features/shell/roving";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
+import { focusOnDocument, watchFocusLeaving } from "../lib/roving";
 import { CopyNote } from "./CopyNote";
 import { useTooltips } from "./tooltips";
 

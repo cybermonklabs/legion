@@ -7,6 +7,7 @@ export interface BarActionChoice {
   readonly checked?: boolean;
   readonly label: string;
   readonly onPress: (opener?: HTMLElement) => void;
+  readonly pending?: boolean;
   readonly refusal?: BarActionRefusal;
 }
 

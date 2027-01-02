@@ -4,11 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { installResizeObserver, layOutPanel, stacked } from "../__tests__/scroll-box";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keymap";
-import { useDialog } from "../features/shell/useDialog";
+import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../hooks/keymap";
+import { useDialog } from "../hooks/useDialog";
 import { ContextRing } from "./ContextRing";
 import { DisplayMenu } from "./DisplayMenu";
+import { KeymapProvider } from "./KeymapProvider";
 import { PanelPopover } from "./PanelPopover";
 import { PanelTrigger } from "./PanelTrigger";
 
