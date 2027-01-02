@@ -317,7 +317,12 @@ func (s *Server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 		WriteGoingRequestNotFound(w, r)
 		return GoingRequest{}, model.Actor{}, false
 	}
-	request, err := s.ReadGoingRequest(r.Context(), id.String(), actor)
+	r, viewer, _, err := s.RequestViewerOf(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return GoingRequest{}, model.Actor{}, false
+	}
+	request, err := s.ReadGoingRequest(r.Context(), id.String(), actor, viewer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		WriteGoingRequestNotFound(w, r)
 		return GoingRequest{}, model.Actor{}, false

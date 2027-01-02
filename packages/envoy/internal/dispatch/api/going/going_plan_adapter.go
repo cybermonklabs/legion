@@ -44,6 +44,11 @@ func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingRunWithPlan, bool) {
+	r, viewer, _, err := s.RequestViewerOf(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return goingRunWithPlan{}, false
+	}
 	ctx := r.Context()
 	pool := s.StoreOf(ctx).Pool
 	run, err := goingrun.Read(ctx, pool, id, caller)
@@ -61,10 +66,8 @@ func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		return goingRunWithPlan{}, false
 	}
 	if plan != nil {
-		reader, err := s.GoingPlanReader(ctx, pool, caller)
-		if err == nil {
-			err = reader.ReleaseForAPI(ctx, plan)
-		}
+		reader := s.goingPlanReaderAs(pool, caller, viewer)
+		err := reader.ReleaseForAPI(ctx, plan)
 		if err == nil {
 			err = reader.TellForAPI(ctx, plan)
 		}

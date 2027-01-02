@@ -18,7 +18,10 @@ func writeGoingRunInteraction(ctx context.Context, tx pgx.Tx, id, login, project
 	nodes, tuples := graphstore.AgentInteractionFacts(graphstore.AgentInteraction{
 		ID: id, Author: graphstore.AgentRunAuthor(login), Project: project, Conversation: conversation, At: at,
 	})
-	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerStatesGoingRun, func(b *store.WriteBatch) { graphstore.QueueWrite(b, nodes, tuples) })
+		return nil
+	}); err != nil {
 		return fmt.Errorf("write the interaction of agent run %s: %w", id, err)
 	}
 	return nil

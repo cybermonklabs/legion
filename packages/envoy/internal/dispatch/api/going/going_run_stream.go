@@ -317,7 +317,21 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.ownGoingRun(r.Context(), id, caller); err != nil {
+	after, err := strconv.ParseInt(strings.TrimSpace(r.Header.Get("Last-Event-ID")), 10, 64)
+	if err != nil || after < 0 {
+		after = 0
+	}
+	ctx := r.Context()
+	woken, done := s.GoingRunEvents.Wait(id)
+	defer func() { done() }()
+	observed := core.AuthTimeOf(ctx).Span()
+	state, frames, err := goingrun.Frames(ctx, s.StoreOf(ctx).Pool, id, caller, after)
+	observed()
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		writeGoingRunNotFound(w, r)
+		return
+	case err != nil:
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -327,10 +341,6 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	after, err := strconv.ParseInt(strings.TrimSpace(r.Header.Get("Last-Event-ID")), 10, 64)
-	if err != nil || after < 0 {
-		after = 0
-	}
 	httpanswer.Declare(w, httpanswer.EventStream)
 	httpanswer.BeginFrame(w)
 	r = core.ObserveAndClearAuthTime(r)
@@ -347,14 +357,7 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer check.Stop()
 	callerCheck := clock.NewTicker(waits, goingRunCallerCheck, false)
 	defer callerCheck.Stop()
-	ctx := r.Context()
-	pass := func() bool {
-		woken, done := s.GoingRunEvents.Wait(id)
-		defer done()
-		state, frames, err := goingrun.Frames(ctx, s.StoreOf(ctx).Pool, id, caller, after)
-		if err != nil {
-			return false
-		}
+	goesOn := func() bool {
 		for _, frame := range frames {
 			if !s.sendFrame(w, r, goingFrameLines, frame.Sequence, frame.Name, frame.Data) {
 				return false
@@ -394,8 +397,13 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	for pass() {
+	for goesOn() {
 		if ctx, err = s.CallerAfterWait(r.Context()); err != nil {
+			return
+		}
+		done()
+		woken, done = s.GoingRunEvents.Wait(id)
+		if state, frames, err = goingrun.Frames(ctx, s.StoreOf(ctx).Pool, id, caller, after); err != nil {
 			return
 		}
 	}

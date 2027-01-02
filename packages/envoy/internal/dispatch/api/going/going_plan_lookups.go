@@ -91,16 +91,20 @@ func (s *Server) GoingPlanBackend(ctx context.Context, q core.Queryer, person mo
 }
 
 func (s *Server) GoingPlanReader(ctx context.Context, q core.Queryer, person model.Actor) (*PlanBackend, error) {
-	credential := person.Credential
 	viewer, err := access.Resolve(ctx, q, person)
 	if err != nil {
 		return nil, err
 	}
+	return s.goingPlanReaderAs(q, person, viewer), nil
+}
+
+func (s *Server) goingPlanReaderAs(q core.Queryer, person model.Actor, viewer model.Viewer) *PlanBackend {
+	credential := person.Credential
 	b := &PlanBackend{server: s.Server, Q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
 		writer: core.IssueWriter{Actor: person, Credential: credential}, issues: make(map[string]model.Issue)}
 	b.Lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID}, SessionID: credential.Session,
 		Read: b.read, Document: b.documentIDs}
-	return b, nil
+	return b
 }
 
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {

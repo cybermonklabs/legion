@@ -22,11 +22,11 @@ func (s *Server) canReplayShortCard(ctx context.Context, id string, reader model
 	pool := s.StoreOf(ctx).Pool
 	if !access.SeesEveryRow(viewer) {
 		// A project can turn private, or a limited member can leave it, while the answer streams.
-		if _, err := s.ReadGoingRequest(ctx, id, reader); err != nil {
+		if _, err := s.ReadGoingRequest(ctx, id, reader, viewer); err != nil {
 			return false, err
 		}
 	}
-	askPolicies = askPolicies && pool.IsRequest()
+	askPolicies = askPolicies && pool.IsRequest() && !access.SeesEveryRow(viewer)
 	var readable bool
 	var evidence []cardSource
 	if err := store.AsOwnerIn(ctx, pool, store.OwnerReadsGoingReplayEvidence, func(run store.Queryer) (err error) {

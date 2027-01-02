@@ -254,17 +254,17 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if err != nil {
 		return Run{}, fmt.Errorf("record the run: %w", err)
 	}
-	if err := store.AsOwner(ctx, tx, store.OwnerRecordsGoingRunGrant, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			insert into going_run_grants (run_id, kind, login, generation, expires_at, token_id)
-			values ($1::uuid, $2, $3, $4, $5, $6::uuid)
-		`, written.ID, grant.Kind, grant.Login, grant.Generation, grant.Expires, grant.Token)
-		return err
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerRecordsGoingRunGrant, func(b *store.WriteBatch) {
+			b.Queue("record the run's grant", `
+				insert into going_run_grants (run_id, kind, login, generation, expires_at, token_id)
+				values ($1::uuid, $2, $3, $4, $5, $6::uuid)
+			`, written.ID, grant.Kind, grant.Login, grant.Generation, grant.Expires, grant.Token)
+		})
+		b.Queue("announce the queued run", `select pg_notify($1, $2)`, RunsChannel, written.ID)
+		return nil
 	}); err != nil {
-		return Run{}, fmt.Errorf("record the run's grant: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, written.ID); err != nil {
-		return Run{}, fmt.Errorf("announce queued run: %w", err)
+		return Run{}, err
 	}
 	return written, nil
 }

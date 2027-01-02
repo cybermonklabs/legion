@@ -91,22 +91,18 @@ var goingRequestHeld = `id = $1::uuid::text and not ` + graphstore.RunRowGoneSQL
 // that another personal token of the same author asked, or that no row says which one did. It also leaves out a question
 // of no project from a caller whose list names a project that they do not see, since the answer can hold that project's
 // words.
-func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.Actor) (GoingRequest, error) {
+func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.Actor, viewer model.Viewer) (GoingRequest, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	credential, err := access.CredentialArgument(caller)
-	if err != nil {
-		return GoingRequest{}, err
-	}
 	var request GoingRequest
-	err = store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsOwnAnswer, func(asked store.Queryer) (err error) {
+	err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsOwnAnswer, func(asked store.Queryer) (err error) {
 		request, err = scanGoingRequest(asked.QueryRow(ctx, `
-			with reading as materialized (select `+access.ResolveArgumentSQL("$2")+` as viewer)
+			with reading as (select $2::jsonb as viewer)
 			select `+goingRequestColumns+` from going_request_facts, reading where `+goingRequestHeld+`
 				and (`+access.SeesEveryRowClause("reading.viewer")+` or (($3::text is null
 					or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
 					and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`
 					and not (going_request_facts.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
-		`, id, credential, access.TokenMark(caller)))
+		`, id, access.VisibilityArgument(viewer), access.TokenMark(caller)))
 		return err
 	})
 	return request, err
@@ -270,22 +266,19 @@ func readGoingTerminalEvent(ctx context.Context, pool goingFrameStore, requestID
 	`, requestID))
 }
 
-const goingEventsAfter = `
-	select ` + goingEventColumns + `
-	from going_request_parts
-	where request_id = $1::uuid::text and sequence > $2
-	order by sequence`
-
 const goingRunEndingGrace = time.Second
 
 func goingRunPastGrace(cut string) string {
 	return fmt.Sprintf("%s >= r.ends_at + interval '%d milliseconds'", cut, goingRunEndingGrace.Milliseconds())
 }
 
-var goingRunStateOf = `
+// goingStreamAfter reads the state of a run and its frames in one snapshot, so the state never tells of an ending that the frames miss.
+var goingStreamAfter = `
 	select coalesce(` + graphstore.RunEndingSQL("r.id") + `, 0),
-	       ` + goingRunPastGrace("coalesce($2::timestamptz, now())") + `,
-	       ` + graphstore.RunWithdrawnSQL("$1::uuid") + `
+	       ` + goingRunPastGrace("coalesce($3::timestamptz, now())") + `,
+	       ` + graphstore.RunWithdrawnSQL("$1::uuid") + `,
+	       (select coalesce(jsonb_agg(jsonb_build_object('sequence', part.sequence, 'name', part.name, 'data', part.data) order by part.sequence), '[]')
+	        from going_request_parts part where part.request_id = $1::uuid::text and part.sequence > $2)
 	from going_request_facts r
 	where r.id = $1::uuid::text`
 
@@ -294,21 +287,20 @@ func (s *Server) ReadGoingStream(ctx context.Context, requestID string, after in
 }
 
 func (s *Server) ReadGoingStreamAt(ctx context.Context, requestID string, after int, cut *time.Time) ([]core.GoingEvent, GoingRunState, error) {
-	var frames []core.GoingEvent
+	var parts []struct {
+		Sequence int
+		Name     string
+		Data     json.RawMessage
+	}
 	var state GoingRunState
-	err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsOwnAnswer, func(answer store.Queryer) error {
-		rows, err := answer.Query(ctx, goingEventsAfter, requestID, after)
-		if err != nil {
-			return err
-		}
-		frames, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.GoingEvent, error) { return scanGoingEvent(row) })
-		if err != nil {
-			return err
-		}
-		return answer.QueryRow(ctx, goingRunStateOf, requestID, cut).Scan(&state.Terminal, &state.PastDeadline, &state.Withdrawn)
-	})
-	if err != nil {
+	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsOwnAnswer, func(answer store.Queryer) error {
+		return answer.QueryRow(ctx, goingStreamAfter, requestID, after, cut).Scan(&state.Terminal, &state.PastDeadline, &state.Withdrawn, &parts)
+	}); err != nil {
 		return nil, GoingRunState{}, err
+	}
+	frames := make([]core.GoingEvent, len(parts))
+	for index, part := range parts {
+		frames[index] = core.GoingEvent{Sequence: part.Sequence, Event: going.Event{Name: part.Name, Data: part.Data}}
 	}
 	return frames, state, nil
 }

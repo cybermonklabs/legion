@@ -67,7 +67,7 @@ func TestARunIsReadAndStoppedTheSameOnTheRequestPool(t *testing.T) {
 		kind = "restricted"
 		testserver.SeedMember(t, w.rig.Database, w.rig.Deps, limitedLogin, kind, public)
 	}
-	testserver.InEachRowSecurityState(t, w.rig.Database, &roles, limit, func(state testserver.RowSecurityState) {
+	inEachState(t, w, &roles, limit, func(state testserver.RowSecurityState) {
 		for _, turn := range []struct {
 			name          string
 			asker, reader goingCaller

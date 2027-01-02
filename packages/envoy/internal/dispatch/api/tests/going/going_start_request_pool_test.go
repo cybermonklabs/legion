@@ -67,7 +67,7 @@ func TestARunStartsTheSameOnTheRequestPool(t *testing.T) {
 	}
 	ofPublic, ofPrivate := map[string]string{"project": public}, map[string]string{"project": private}
 	onOpen, onHidden := map[string]string{"issue": w.openIssue}, map[string]string{"issue": w.hiddenIssue}
-	testserver.InEachRowSecurityState(t, w.rig.Database, &roles, limit, func(state testserver.RowSecurityState) {
+	inEachState(t, w, &roles, limit, func(state testserver.RowSecurityState) {
 		for _, turn := range []struct {
 			name    string
 			asker   goingCaller

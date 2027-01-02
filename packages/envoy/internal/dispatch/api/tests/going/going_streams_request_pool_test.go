@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -54,6 +55,29 @@ func routesOffTheRequestPool(t *testing.T, w goingWorld, names ...string) http.H
 		t.Fatalf("mounted %d of the routes %v", mounted, names)
 	}
 	return mux
+}
+
+// inEachState is testserver.InEachRowSecurityState, and runs check a last time with every row of the graph, the references and the other
+// relationships hidden from the role of requests. So a route reads as the tables' owner whatever it says or decides by one of them.
+func inEachState(t *testing.T, w goingWorld, roles *atomic.Pointer[storetest.RequestRoles], limit func(), check func(testserver.RowSecurityState)) {
+	t.Helper()
+	var last testserver.RowSecurityState
+	testserver.InEachRowSecurityState(t, w.rig.Database, roles, limit, func(state testserver.RowSecurityState) {
+		last = state
+		check(state)
+	})
+	hidden := 0
+	for name, table := range store.RowSecurityClasses {
+		if table.Surface == "relationships" && !table.View {
+			storetest.HideFromRequests(t, w.rig.Database, name, "true")
+			hidden++
+		}
+	}
+	if hidden == 0 {
+		t.Fatal("no table holds relationships")
+	}
+	last.Name += " and hides every relationship"
+	check(last)
 }
 
 // TestAnswersAndRunsStreamTheSameOnTheRequestPool gives each reader, in each state of row security, the same stream of their answer and
@@ -127,7 +151,7 @@ func TestAnswersAndRunsStreamTheSameOnTheRequestPool(t *testing.T) {
 		return body
 	}
 	limit := func() { testserver.SeedMember(t, w.rig.Database, w.rig.Deps, limitedLogin, "restricted", public) }
-	testserver.InEachRowSecurityState(t, w.rig.Database, &roles, limit, func(state testserver.RowSecurityState) {
+	inEachState(t, w, &roles, limit, func(state testserver.RowSecurityState) {
 		when := "while " + state.Name
 		tracer.Take()
 		for _, of := range all {
@@ -171,23 +195,23 @@ func TestAnswersAndRunsStreamTheSameOnTheRequestPool(t *testing.T) {
 		}
 	})
 
-	ofMember, ofLimited := all[0], all[2]
+	own := all[2]
 	storetest.HideFromRequests(t, w.rig.Database, "people", `email <> '`+limitedLogin+`'`)
 	for _, table := range []string{"going_requests", "going_events", "going_request_sources"} {
 		storetest.HideFromRequests(t, w.rig.Database, table, "true")
 	}
-	for _, own := range []stream{ofLimited.ofPublic, ofLimited.runOfPublic} {
-		requireAsOwner("with the questions and everybody else hidden from the role of requests", ofLimited.asker, own)
+	for _, of := range []stream{own.ofPublic, own.runOfPublic} {
+		requireAsOwner("with the questions and everybody else hidden from the role of requests", own.asker, of)
 	}
 	storetest.HideFromRequests(t, w.rig.Database, "issues", `key = '`+w.openIssue+`'`)
-	requireSaying(t, "with the issue that the answer was given hidden from the role of requests, "+ofMember.ofPublic.name,
-		contracts.GoingErrorAnswerWithdrawn, read(ofMember.asker, ofMember.ofPublic.path))
+	requireSaying(t, "with the issue that the answer was given hidden from the role of requests, "+own.ofPublic.name,
+		contracts.GoingErrorAnswerWithdrawn, read(own.asker, own.ofPublic.path))
 	storetest.HideFromRequests(t, w.rig.Database, "going_run_events", "true")
-	if bare := read(ofMember.asker, ofMember.runOfPublic.path); bare.Code != http.StatusOK || strings.Contains(bare.Body.String(), privateWords) {
+	if bare := read(own.asker, own.runOfPublic.path); bare.Code != http.StatusOK || strings.Contains(bare.Body.String(), privateWords) {
 		t.Errorf("with its frames hidden from the role of requests, a run streams %d %s, want none of them", bare.Code, bare.Body)
 	}
 	storetest.HideFromRequests(t, w.rig.Database, "going_runs", "true")
-	apitest.RequireRefused(t, read(ofMember.asker, ofMember.runOfPublic.path), http.StatusNotFound, "GOING_RUN_NOT_FOUND")
+	apitest.RequireRefused(t, read(own.asker, own.runOfPublic.path), http.StatusNotFound, "GOING_RUN_NOT_FOUND")
 }
 
 // pausedIssueAnswerer says one text, and answers from given's issue once goOn is closed.

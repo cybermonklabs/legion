@@ -7,6 +7,9 @@ import "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 // resolves what the asker sees, for a run that is about a project or an issue.
 const OwnerChecksGoingRunLimits ownerrule.Rule = "check a person's own command-bar runs before queueing another"
 
+// OwnerStatesGoingRun writes the node and the facts of a run that its person starts. Nobody is answered a row of the graph.
+const OwnerStatesGoingRun ownerrule.Rule = "state a command-bar run in the graph"
+
 // OwnerRecordsGoingRunGrant writes only the reference to the credential that an admitted command-bar run acts with.
 const OwnerRecordsGoingRunGrant ownerrule.Rule = "record an admitted command-bar run's credential reference"
 
