@@ -159,9 +159,6 @@ type RecordedDeath struct {
 	Place      *wakepace.Place
 }
 
-// TriesGoOn tells a claim that the stop of the tries to start its issue's pod ended (spec R62).
-type TriesGoOn struct{ Claim claim.Token }
-
 type ReportWait struct {
 	Run        string
 	Receipt    string
@@ -410,7 +407,6 @@ func (PromptRefused) isEvent()         {}
 func (Timer) isEvent()                 {}
 func (StalePlugin) isEvent()           {}
 func (RecordedDeath) isEvent()         {}
-func (TriesGoOn) isEvent()             {}
 func (ReportSettled) isEvent()         {}
 func (PodUpdateOpen) isEvent()         {}
 func (PodUpdateEnded) isEvent()        {}
@@ -490,7 +486,6 @@ const (
 
 	onStalePlugin   eventKind = "stale_plugin"
 	onRecordedDeath eventKind = "recorded_death"
-	onTriesGoOn     eventKind = "tries_go_on"
 	onReportSettled eventKind = "report_settled"
 
 	onPodUpdateOpen      eventKind = "pod_update_open"
@@ -542,8 +537,6 @@ func kindOf(ev Event) eventKind {
 		return onStalePlugin
 	case RecordedDeath:
 		return onRecordedDeath
-	case TriesGoOn:
-		return onTriesGoOn
 	case ReportSettled:
 		return onReportSettled
 	case PodUpdateOpen:
@@ -840,10 +833,6 @@ func fillTable(t *builder) {
 	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
-
-	t.row(onTriesGoOn, "the stop of the tries to start the issue's pod ended: raise again the relaunch that the stop refused to the recorded end of the claim's process", relaunchAfterTriesGoOn,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
-	t.ignore(onTriesGoOn, "no process is recorded, so no relaunch of one waits", processless...)
 
 	t.row(onReportSettled, "a report settled: reconsider the launch that waited for it", relaunchAfterReport,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, slices.Concat(live, processless)...)

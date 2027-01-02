@@ -216,7 +216,7 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 	if errors.Is(err, ErrStartStopped) {
 		return err
 	}
-	if (m.claim.Locator != nil || !slices.Contains(live, m.claim.State)) && !m.endedRelaunchWaits(err) {
+	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		if (errors.Is(err, treelifecycle.ErrCleanupReserved) ||
 			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
 			return errors.Join(err, m.persistSpentStart(ctx))
@@ -241,21 +241,6 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 	m.launchCheckWaiting = true
 	m.log.Log(ctx, level, relaunchWaitLine, "error", err)
 	return m.persist(ctx)
-}
-
-func (m *Machine) endedRelaunchWaits(err error) bool {
-	return m.claim.Locator != nil && m.claim.endedWithRelaunchOwed() && wait.OnlyRoutine(err) &&
-		!errors.Is(err, treelifecycle.ErrCleanupReserved)
-}
-
-func (m *Machine) relaunchWaitsOnCheck() bool {
-	r := m.relaunch
-	return r != nil && r.report == (ReportWait{}) && r.until.IsZero() && r.beforeAdmission == ""
-}
-
-func (m *Machine) relaunchWaitedNow(ctx context.Context) error {
-	m.disarm(TimerRelaunch)
-	return relaunchAgain(m, ctx, nil)
 }
 
 func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {

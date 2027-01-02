@@ -32,7 +32,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 	}
 	c := m.Claim()
 	if c.Issue != "" {
-		if _, err := s.letPodTriesGoOn(r, c.Issue, by, token); err != nil {
+		if _, err := s.letPodTriesGoOn(r.Context(), c.Issue, by); err != nil {
 			s.logRequestFailure(r, err, "api: let the tries to start the pod of a retried agent's issue go on", "claim", token)
 			s.refuse(w, r, http.StatusInternalServerError,
 				fmt.Sprintf("could not let the tries to start the pod of %s go on before the retry of %s: %v", c.Issue, token, err))

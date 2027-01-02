@@ -31,7 +31,6 @@ func samples() map[string][]Event {
 		"RoundHoldReleased":     {RoundHoldReleased{}},
 		"StalePlugin":           {StalePlugin{}},
 		"RecordedDeath":         {RecordedDeath{}},
-		"TriesGoOn":             {TriesGoOn{}},
 		"ReportSettled":         {ReportSettled{}},
 		"PodUpdateSignalled":    {PodUpdateSignalled{}},
 		"RequestSpawn":          {RequestSpawn{}},
@@ -238,8 +237,6 @@ func fenced(ev Event, c Claim) Event {
 		return StalePlugin{Claim: c.Token}
 	case RecordedDeath:
 		return RecordedDeath{Claim: c.Token, Generation: c.Generation}
-	case TriesGoOn:
-		return TriesGoOn{Claim: c.Token}
 	case ReportSettled:
 		return ReportSettled{Claim: c.Token}
 	case PodUpdateSignalled:
