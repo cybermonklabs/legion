@@ -1,10 +1,14 @@
 kind: Changed
 body: |-
-  `GET /api/v2/references` says with one code that a value of its query is not one that the key takes:
-  `400 INVALID_INPUT`, whose `input` names the key. It said `INVALID_LIMIT`, `INVALID_OFFSET`,
-  `INVALID_QUERY`, `INVALID_UTF8` or `NUL_CHARACTER` before. A key given two times, a key with no value
-  and a `within` that is not `true` or `false` have that code too; `to`, `from` and `kind` may still be
-  given with no value, and `kind` more than once. Every other answer is as it was.
+  `GET /api/v2/references` accepts `page_token` and `limit=0`, and answers `next`, the address of its
+  next page. `offset`, `limit`, `total` and `node` stay. A token sent beside `offset` is
+  `400 PAGE_TOKEN_OFFSET`; an invalid token is `400 PAGE_TOKEN_INVALID`; a token of another query is
+  `400 PAGE_TOKEN_FILTERS`. An edge without a `source_seq` can get one between pages; a reader ordered
+  by that position, without `after` or `before`, can then miss it.
+  An invalid query value is `400 INVALID_INPUT`, with its key in `input`, instead of `INVALID_LIMIT`,
+  `INVALID_OFFSET`, `INVALID_QUERY`, `INVALID_UTF8` or `NUL_CHARACTER`. A key given twice, a key with
+  no value and a `within` other than `true` or `false` have that code too. `to`, `from` and `kind` may
+  still have no value, and `kind` may appear more than once.
 time: 2027-01-02T11:00:00Z
 custom:
   Issue: INFRA-10465

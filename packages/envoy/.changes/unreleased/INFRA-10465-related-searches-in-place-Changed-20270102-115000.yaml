@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `POST /api/v2/projects/{key}/related-searches` answers `400 INVALID_INPUT` for an invalid query or
+  body value, with the key or member in `input`, instead of `INVALID_QUERY`, `INVALID_JSON`,
+  `INVALID_UTF8` or `NUL_CHARACTER`. A member given twice or as `null` has that code too. A member
+  whose name has different capital letters is ignored, as other unknown members are unless
+  `Prefer: handling=strict` is sent. `include` may still appear more than once.
+time: 2027-01-02T11:50:00Z
+custom:
+  Issue: INFRA-10465

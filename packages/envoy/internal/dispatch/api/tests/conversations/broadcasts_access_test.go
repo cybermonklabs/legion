@@ -114,7 +114,7 @@ func (rig broadcastAccessRig) read(t *testing.T, login, path string) *httptest.R
 
 func (rig broadcastAccessRig) requireListed(t *testing.T, stage, login string, want []broadcastListed, namesVault bool) {
 	t.Helper()
-	for query, items := range map[string][]broadcastListed{"": want, "?limit=1&offset=1": want[1:2]} {
+	for query, items := range map[string][]broadcastListed{"": want, "?limit=1": want[:1]} {
 		paged := rig.read(t, login, query)
 		if paged.Code != http.StatusOK {
 			t.Fatalf("%s, %s as %s: status=%d body=%s", stage, query, login, paged.Code, paged.Body.String())
@@ -126,6 +126,32 @@ func (rig broadcastAccessRig) requireListed(t *testing.T, stage, login string, w
 		if got := strings.Contains(paged.Body.String(), vaultWord); got != namesVault && (got || query == "") {
 			t.Errorf("%s, %s as %s holds VAULT's word: %t, want %t: %s", stage, query, login, got, namesVault, paged.Body.String())
 		}
+	}
+	var listed []broadcastListed
+	for address := new("/api/v2/broadcasts?limit=1"); address != nil; {
+		response := apitest.DispatchRequest(t, rig.handler, http.MethodGet, *address, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: GET %s as %s: status=%d body=%s", stage, *address, login, response.Code, response.Body)
+		}
+		page := apitest.DecodeBody[struct {
+			Items []broadcastListed
+			Total int
+			Next  *string
+		}](t, response)
+		if len(page.Items) != 1 || page.Total != len(want) {
+			t.Fatalf("%s: GET %s as %s: read %+v of %d, want one of %d", stage, *address, login, page.Items, page.Total, len(want))
+		}
+		if strings.Contains(response.Body.String(), vaultWord) && !namesVault {
+			t.Errorf("%s: GET %s as %s names VAULT: %s", stage, *address, login, response.Body)
+		}
+		listed = append(listed, page.Items...)
+		if len(listed) > len(want) {
+			t.Fatalf("%s: pages as %s repeat a broadcast: %+v", stage, login, listed)
+		}
+		address = page.Next
+	}
+	if !slices.Equal(listed, want) {
+		t.Errorf("%s: pages as %s hold %+v, want %+v", stage, login, listed, want)
 	}
 }
 
@@ -184,6 +210,41 @@ func TestABroadcastShowsOnlyTheCopiesItsReaderSees(t *testing.T) {
 	}
 }
 
+func TestTheBroadcastPagesKeepTiedTimesAndSkipHiddenCopies(t *testing.T) {
+	t.Parallel()
+	rig := newBroadcastAccessRig(t)
+	var ids []string
+	var hidden string
+	for index, session := range []string{"planner", "planner", "vaulted", "planner", "planner", "planner"} {
+		sent := rig.send(t, apitest.BrokerTestPerson, uuid.NewString(), "Report your state.", session)
+		if sent.Code != http.StatusCreated {
+			t.Fatalf("send broadcast %d: status=%d body=%s", index, sent.Code, sent.Body)
+		}
+		id := apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID
+		if session == "vaulted" {
+			hidden = id
+		}
+		testserver.AwaitBroadcastDeliveries(t, rig.handler, id)
+		apitest.SeedExec(t, rig.database, "set the broadcast's place",
+			`update broadcasts set created_at = '2027-01-01T12:00:00Z'::timestamptz - ($2::int * interval '1 second') where id = $1`,
+			id, index/2)
+		ids = append(ids, id)
+	}
+	for pair := 0; pair < len(ids); pair += 2 {
+		slices.Sort(ids[pair : pair+2])
+		slices.Reverse(ids[pair : pair+2])
+	}
+	all := make([]broadcastListed, len(ids))
+	for index, id := range ids {
+		all[index] = broadcastListed{ID: id, Recipients: 1}
+	}
+	rig.requireListed(t, "tied times with open projects", apitest.UnlistedPerson, all, false)
+	testserver.MakeMessageProjectPrivate(t, rig.deps)
+	rig.requireListed(t, "tied times with VAULT private", apitest.ListedPerson, all, false)
+	visible := slices.DeleteFunc(slices.Clone(all), func(item broadcastListed) bool { return item.ID == hidden })
+	rig.requireListed(t, "tied times with a hidden copy", apitest.UnlistedPerson, visible, false)
+}
+
 // TestTheBroadcastListAsksWhoMayReadACopyOnce: a page asks it of the first copy of each broadcast that it lists, and then once for
 // each set of parties, here one for each agent. The total asks it of the first copy of each broadcast.
 func TestTheBroadcastListAsksWhoMayReadACopyOnce(t *testing.T) {
@@ -198,7 +259,7 @@ func TestTheBroadcastListAsksWhoMayReadACopyOnce(t *testing.T) {
 	testserver.MakeMessageProjectPrivate(t, rig.deps)
 	reader := access.VisibilityArgument(model.Viewer{Person: apitest.ListedPerson, Open: true, AnyPrivate: true, Sees: []string{"VAULT", "YARD"}})
 	plans := explaintest.ExplainEach(t, t.Context(), rig.database.Pool, []explaintest.Statement{
-		{SQL: conversations.SeenBroadcastSummariesQueryForTest, Args: []any{limit, 0, reader}},
+		{SQL: conversations.SeenBroadcastSummariesQueryForTest, Args: []any{limit, reader}},
 		{SQL: conversations.SeenBroadcastCountQueryForTest, Args: []any{reader}},
 	}, "force_custom_plan")
 	for at, want := range []float64{limit + agents, broadcasts} {

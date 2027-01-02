@@ -47,5 +47,5 @@ func (h relatedHandlers) run(ctx context.Context, in *relatedsearches.RunInput) 
 	if err != nil {
 		return nil, err
 	}
-	return &relatedsearches.RunAnswer{Body: suggestions}, nil
+	return &relatedsearches.RunAnswer{Body: *suggestions}, nil
 }

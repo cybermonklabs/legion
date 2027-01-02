@@ -5,6 +5,7 @@ package broadcasts
 
 import (
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -13,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -27,18 +30,27 @@ var Operations = routing.NewSet("broadcasts", routing.Policy{
 
 var noHistory = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}
 
+// Paging finds the pages of the broadcasts, newest first.
+var Paging = resource.PagedBy(keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{
+	{SQL: "b.created_at", Type: keyset.Time, Descending: true},
+	{SQL: "b.id", Type: keyset.UUID, Descending: true},
+}})
+
 var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 	Huma: huma.Operation{
 		Method: http.MethodGet,
 		Path:   "/broadcasts",
 		Description: "The broadcasts, which need the person scope, newest first, each with recipients, how many sessions it " +
 			"reached, and replies, how many of them answered. Both count only the recipients whose copy the caller may " +
-			"read, and a broadcast with none is left out. limit 1 to 200 (default 50) and offset.",
+			"read, and a broadcast with none is left out. limit 0 " +
+			"to 200 (default 50); next is the address of the next page, and null on the last.",
 	},
 	Policy: routing.Policy{
 		Kind:     routing.KindCollection,
 		Read:     noHistory,
-		Refusals: []apicode.Refusal{{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}},
+		List:     resource.Bounds,
+		Orders:   Paging.Orders(),
+		Refusals: slices.Concat(resource.ListRefusals, Paging.Refusals()),
 	},
 })
 
@@ -64,12 +76,11 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, ReadAnswer]{
 
 type ListInput struct {
 	routing.Chain
-	Limit  int `query:"limit" minimum:"1" maximum:"200" default:"50"`
-	Offset int `query:"offset" minimum:"0" default:"0"`
+	resource.TokenPage
 }
 
 type ListAnswer struct {
-	Body dispatchwire.Page[BroadcastSummary]
+	Body dispatchwire.List[BroadcastSummary]
 }
 
 type ReadInput struct {

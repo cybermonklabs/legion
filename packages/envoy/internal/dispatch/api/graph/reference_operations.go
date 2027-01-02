@@ -1,7 +1,6 @@
 package graph
 
 import (
-	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -46,6 +46,17 @@ func (h referenceHandlers) list(ctx context.Context, in *references.ListInput) (
 	if err != nil {
 		return nil, err
 	}
+	sent := in.Address().Query()
+	if sent.Has("offset") && sent.Has("page_token") {
+		return nil, apicode.RefuseInput("offset", apicode.PageTokenOffset,
+			"the place of this page is its page_token's, so it takes no offset: send the address in the next of the page before it as it stands, or page by offset without page_token")
+	}
+	field, descending := strings.CutPrefix(in.Sort, "-")
+	sort := core.LogOrderOf(routing.QuerySort{Field: field, Descending: descending}, sent.Has("sort"), references.SourceSeq, positions)
+	page, err := references.Paged[sort].Open(in.Address(), in.Limit)
+	if err != nil {
+		return nil, err
+	}
 	query.Since, query.DependencyKind = positions.After, in.DependencyKind
 	query.Kinds = edgeKindsToRead(query.Kinds)
 	answer, err := s.readReferences(ctx, admitted.(model.Actor), query, ref, unknownKinds, human, false, request.Headers.Get(texttrees.Header) == "1")
@@ -53,22 +64,52 @@ func (h referenceHandlers) list(ctx context.Context, in *references.ListInput) (
 		return nil, err
 	}
 	edges := answer.Edges
-	nameEdgesAsAsked(edges, in.Kind)
 	if positions.Before != nil {
 		edges = slices.DeleteFunc(edges, func(edge GraphEdgeRead) bool {
 			return edge.SourceSeq == nil || *edge.SourceSeq >= *positions.Before
 		})
 	}
-	field, descending := strings.CutPrefix(in.Sort, "-")
-	sortReferenceEdges(edges, core.LogOrderOf(
-		routing.QuerySort{Field: field, Descending: descending}, in.Address().Query().Has("sort"), references.SourceSeq, positions))
+	total := len(edges)
+	counted := page.Page
+	if in.Limit > 0 {
+		counted.Limit += min(in.Offset, total)
+	}
+	edges, next := keyset.Sort(counted, edges, edgePlace(sort.Field))
+	edges = edges[min(in.Offset, len(edges)):]
+	nameEdgesAsAsked(edges, in.Kind)
 	read := make([]references.ReferenceEdgeV2, len(edges))
 	for index, edge := range edges {
 		read[index] = references.ReferenceEdgeV2{GraphEdgeRead: edge, At: edge.At}
 	}
 	return &references.ListAnswer{Body: references.ReferencesV2{
-		Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(read, core.PageQuery{Limit: in.Limit, Offset: in.Offset}),
+		Node: answer.Node, UnknownKinds: answer.UnknownKinds, Next: next,
+		Page: core.NewPage(read, total, core.PageQuery{Limit: in.Limit, Offset: in.Offset}),
 	}}, nil
+}
+
+// edgePlace is the place of an edge in the order that references.Paged holds for a sort by field.
+func edgePlace(field string) func(GraphEdgeRead) keyset.Place {
+	return func(edge GraphEdgeRead) keyset.Place {
+		var position, block keyset.Value
+		if edge.SourceSeq != nil {
+			position = keyset.IntegerValue(*edge.SourceSeq)
+		}
+		if edge.Block != nil {
+			block = keyset.TextValue(edge.Block.ID)
+		}
+		at := edge.DependencyKind
+		if edge.At != nil {
+			at += " " + edge.At.Kind + " " + edge.At.ID
+		}
+		place := keyset.Place{
+			keyset.IntegerValue(edge.CreatedAt.UnixMicro()), keyset.TextValue(edge.Kind),
+			keyset.TextValue(edge.Node.Kind), keyset.TextValue(edge.Node.ID), block, keyset.TextValue(at),
+		}
+		if field == references.SourceSeq {
+			return append(keyset.Place{position}, place...)
+		}
+		return place
+	}
 }
 
 func given(position routing.Optional[string]) *string {
@@ -91,21 +132,4 @@ func readWithin(edges *refs.Query, in *references.ListInput, ref text.Ref) error
 	}
 	edges.Within = true
 	return nil
-}
-
-func sortReferenceEdges(edges []GraphEdgeRead, sort routing.QuerySort) {
-	switch {
-	case sort.Field == "created_at" && !sort.Descending:
-		slices.Reverse(edges)
-	case sort.Field == references.SourceSeq:
-		slices.SortStableFunc(edges, func(left, right GraphEdgeRead) int {
-			switch {
-			case left.SourceSeq == nil || right.SourceSeq == nil:
-				return core.BoolOrder(left.SourceSeq == nil, right.SourceSeq == nil)
-			case sort.Descending:
-				return cmp.Compare(*right.SourceSeq, *left.SourceSeq)
-			}
-			return cmp.Compare(*left.SourceSeq, *right.SourceSeq)
-		})
-	}
 }

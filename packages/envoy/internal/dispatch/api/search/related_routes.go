@@ -54,14 +54,14 @@ func (s *Server) postRelated(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) related(
 	ctx context.Context, viewer model.Viewer, project string, request relatedsearches.RelatedCheckInput, question, trees bool,
-) (displaymodel.Suggestions, error) {
+) (*displaymodel.Suggestions, error) {
 	if !slices.Contains(viewer.Sees, project) {
-		return displaymodel.Suggestions{}, core.ErrProjectNotFound()
+		return nil, core.ErrProjectNotFound()
 	}
 	request.ExcludeIssue = strings.TrimSpace(request.ExcludeIssue)
 	if request.ExcludeIssue != "" {
 		if err := s.requireProjectIssue(ctx, project, request.ExcludeIssue); err != nil {
-			return displaymodel.Suggestions{}, err
+			return nil, err
 		}
 	}
 	excluded := make([]string, 0, len(request.ExcludeIssues))
@@ -71,7 +71,7 @@ func (s *Server) related(
 		}
 	}
 	if err := s.requireProjectIssues(ctx, project, excluded); err != nil {
-		return displaymodel.Suggestions{}, err
+		return nil, err
 	}
 	return searchkit.Of(s.Server).RelatedCheck(ctx, searchkit.RelatedInput{
 		Project:       project,

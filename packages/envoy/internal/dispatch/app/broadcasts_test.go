@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchops/broadcasts"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -28,13 +29,13 @@ func TestTheBroadcastsAreReadWithTheirOwnTypes(t *testing.T) {
 	}
 	client, address := calledAs(t, "alice", served)
 
-	list, err := apptest.Call(t.Context(), broadcasts.List, client, address, broadcasts.ListInput{Limit: 1, Offset: 1})
+	list, err := apptest.Call(t.Context(), broadcasts.List, client, address, broadcasts.ListInput{TokenPage: resource.TokenPage{Limit: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page := list.Output.Body; list.Status != http.StatusOK || page.Total != 2 || page.Limit != 1 || page.Offset != 1 ||
-		len(page.Items) != 1 || page.Items[0].ID != older || page.Items[0].Body != "The first." {
-		t.Errorf("the list answered %d %+v, want 200 and the older broadcast %s of two", list.Status, page, older)
+	if page := list.Output.Body; list.Status != http.StatusOK || page.Total != 2 || page.Next == nil ||
+		len(page.Items) != 1 || page.Items[0].ID != newer || page.Items[0].Body != "The second." {
+		t.Errorf("the list answered %d %+v, want 200, the newer broadcast %s of two and a next page", list.Status, page, newer)
 	}
 
 	read, err := apptest.Call(t.Context(), broadcasts.Read, client, address, broadcasts.ReadInput{ID: newer})

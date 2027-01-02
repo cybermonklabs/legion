@@ -8,24 +8,25 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-// TestTheReferencesReadTheirQuery sends the list of an issue's backlinks each form of its query: what
-// it reads, in which order, and with which code it refuses the rest.
 func TestTheReferencesReadTheirQuery(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	citing := apitest.CreateSearchIssue(t, handler, "CORE", "The issue that cites", "")
-	to := "to=" + url.QueryEscape("dispatch://"+issue.Key)
+	target := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "The comment being cited.")
+	ref := "dispatch://" + issue.Key + "/comment/" + target.ID
+	to := "to=" + url.QueryEscape(ref)
 	written := make([]string, 3)
 	for index := range written {
-		written[index] = apitest.CreateReferenceAPIComment(t, handler, citing, "It cites dispatch://"+issue.Key+" here.").ID
+		written[index] = "comment/" + apitest.CreateReferenceAPIComment(t, handler, citing, "It cites "+ref+" here.").ID + "#b1"
 	}
 	newest := slices.Clone(written)
 	slices.Reverse(newest)
@@ -42,6 +43,7 @@ func TestTheReferencesReadTheirQuery(t *testing.T) {
 		Total        int      `json:"total"`
 		Limit        int      `json:"limit"`
 		Offset       int      `json:"offset"`
+		Next         *string  `json:"next"`
 	}
 	read := func(t *testing.T, query string) page {
 		t.Helper()
@@ -64,8 +66,10 @@ func TestTheReferencesReadTheirQuery(t *testing.T) {
 		limit, offset int
 		unknown       []string
 	}{
-		{"no more than the node", to, newest, 3, 50, 0, nil},
+		{"the first page", to, newest, 3, 50, 0, nil},
 		{"a page", to + "&limit=1&offset=1", newest[1:2], 3, 1, 1, nil},
+		{"a page past the end", to + "&offset=2147483647", nil, 3, 50, 2147483647, nil},
+		{"only the node and the total", to + "&limit=0", nil, 3, 0, 0, nil},
 		{"the oldest first", to + "&sort=created_at", written, 3, 50, 0, nil},
 		{"the lowest position first", to + "&sort=source_seq", written, 3, 50, 0, nil},
 		{"the highest position first", to + "&sort=-source_seq", newest, 3, 50, 0, nil},
@@ -93,8 +97,44 @@ func TestTheReferencesReadTheirQuery(t *testing.T) {
 				t.Errorf("read %v of %d, limit %d, offset %d, unknown kinds %q; want %v of %d, limit %d, offset %d, unknown kinds %q",
 					ids, got.Total, got.Limit, got.Offset, got.UnknownKinds, test.want, test.total, test.limit, test.offset, test.unknown)
 			}
+			if got.Items == nil || test.limit == 0 && got.Next != nil {
+				t.Errorf("read items=%+v next=%v, want an array and no next page with limit=0", got.Items, got.Next)
+			}
 		})
 	}
+
+	for query, want := range map[string][]string{
+		"": newest, "&sort=created_at": written, "&sort=source_seq": written, "&sort=-source_seq": newest, "&after=0": written, "&before=" + past: newest,
+		"&offset=1": newest[1:],
+	} {
+		t.Run("the pages of "+query, func(t *testing.T) {
+			var ids []string
+			pages := 0
+			for address := new(to + "&limit=1" + query); address != nil; {
+				got := read(t, *address)
+				pages++
+				if pages > len(written) {
+					t.Fatalf("pages repeat an edge at %s", *address)
+				}
+				if len(got.Items) != 1 || got.Total != len(written) {
+					t.Fatalf("a page holds %+v of %d, want one of %d", got.Items, got.Total, len(written))
+				}
+				ids, address = append(ids, got.Items[0].Node.ID), nil
+				if got.Next != nil {
+					address = new(strings.TrimPrefix(*got.Next, "/api/v2/references?"))
+				}
+			}
+			if !slices.Equal(ids, want) {
+				t.Errorf("the pages hold %v, want %v", ids, want)
+			}
+		})
+	}
+	first := read(t, to+"&limit=1")
+	if first.Next == nil {
+		t.Fatal("the first page of one edge names no next page")
+	}
+	moved := apitest.DispatchRequest(t, handler, http.MethodGet, *first.Next+"&kind=mentions", nil, "alice")
+	apitest.RequireRefusal(t, "a token with another filter", moved, "PAGE_TOKEN_FILTERS", "page_token was made with other filters or other options: send the address in the next of the page before it as it stands, or read the list with these from its first page")
 
 	for _, test := range []struct{ name, query, code, input string }{
 		{"neither direction", "", "INVALID_REFERENCE", ""},
@@ -105,7 +145,9 @@ func TestTheReferencesReadTheirQuery(t *testing.T) {
 		{"a before that is no number", to + "&before=x", "POSITION_INVALID", ""},
 		{"an after that no event has reached", to + "&after=9223372036854775807", "POSITION_INVALID", ""},
 		{"a key that the read does not have", to + "&since=0", "QUERY_KEY_UNKNOWN", "since"},
-		{"no rows", to + "&limit=0", "INVALID_INPUT", "limit"},
+		{"a limit below 0", to + "&limit=-1", "INVALID_INPUT", "limit"},
+		{"a token that is none", to + "&page_token=x", "PAGE_TOKEN_INVALID", "page_token"},
+		{"an offset beside a token", to + "&page_token=x&offset=1", "PAGE_TOKEN_OFFSET", "offset"},
 		{"too many rows", to + "&limit=201", "INVALID_INPUT", "limit"},
 		{"a limit that is no number", to + "&limit=x", "INVALID_INPUT", "limit"},
 		{"an offset below 0", to + "&offset=-1", "INVALID_INPUT", "offset"},

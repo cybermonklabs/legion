@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-// TestTheRelatedSearchReadsItsQueryAndItsBody sends the check for related items each form of its query
-// and of its body: what it finds, and with which code it refuses the rest.
 func TestTheRelatedSearchReadsItsQueryAndItsBody(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -48,6 +46,8 @@ func TestTheRelatedSearchReadsItsQueryAndItsBody(t *testing.T) {
 		{"an issue that is left out", "", `{"title":"Zymurgy ledger","exclude_issue":" ` + target + ` "}`, []string{second}},
 		{"issues that are left out", "", `{"title":"Zymurgy ledger","exclude_issues":["` + target + `"," "]}`, []string{second}},
 		{"no member", "", `{}`, nil},
+		{"a member that it does not have", "", `{"title":"Zymurgy ledger","limit":1}`, []string{target, second}},
+		{"a member in another case, which it does not have", "", `{"Title":"Zymurgy ledger"}`, nil},
 		{"a title of the most characters", "", `{"title":"` + strings.Repeat("a", contracts.IssueTitleMax) + `"}`, nil},
 		{"the other projects", "?include=other_projects", check, []string{target, second}},
 		{"the other projects two times", "?include=other_projects,other_projects", check, []string{target, second}},
@@ -84,7 +84,6 @@ func TestTheRelatedSearchReadsItsQueryAndItsBody(t *testing.T) {
 		{"a title that is a number", path, `{"title":1}`, "", http.StatusBadRequest, "INVALID_INPUT", "title"},
 		{"a title that is null", path, `{"title":null}`, "", http.StatusBadRequest, "INVALID_INPUT", "title"},
 		{"a title two times", path, `{"title":"Zymurgy","title":"ledger"}`, "", http.StatusBadRequest, "INVALID_INPUT", ""},
-		{"a member that it does not have", path, `{"title":"Zymurgy","limit":1}`, "", http.StatusBadRequest, "INVALID_INPUT", ""},
 		{"a title with a NUL", path, `{"title":"a\u0000"}`, "", http.StatusBadRequest, "INVALID_INPUT", ""},
 		{"a title over the most characters", path, `{"title":"` + strings.Repeat("a", contracts.IssueTitleMax+1) + `"}`, "", http.StatusBadRequest, "CAP_EXCEEDED", ""},
 		{"an issue of another project", path, `{"title":"Zymurgy","exclude_issue":"` + elsewhere + `"}`, "", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", ""},
@@ -92,7 +91,7 @@ func TestTheRelatedSearchReadsItsQueryAndItsBody(t *testing.T) {
 		{"more left-out issues than it takes", path, `{"title":"Zymurgy","exclude_issues":[` + strings.Join(many, ",") + `]}`, "", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", ""},
 		{"a project that does not exist", "/api/v2/projects/GONE/related-searches", check, "", http.StatusNotFound, "PROJECT_NOT_FOUND", ""},
 		{"a title over the most characters in a project that does not exist", "/api/v2/projects/GONE/related-searches", `{"title":"` + strings.Repeat("a", contracts.IssueTitleMax+1) + `"}`, "", http.StatusNotFound, "PROJECT_NOT_FOUND", ""},
-		{"a body of another type", path, check, "text/plain", http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", ""},
+		{"a body of another type", path, check, "text/plain", http.StatusUnsupportedMediaType, "JSON_CONTENT_TYPE", ""},
 	} {
 		t.Run("refuses "+test.name, func(t *testing.T) {
 			if test.contentType == "" {

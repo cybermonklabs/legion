@@ -9,9 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchops/broadcasts"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -33,15 +35,23 @@ func (h broadcastHandlers) list(ctx context.Context, in *broadcasts.ListInput) (
 	if _, err := in.Callers().Person(); err != nil {
 		return nil, err
 	}
+	page, err := broadcasts.Paging.Open(in.Address(), in.Limit)
+	if err != nil {
+		return nil, err
+	}
 	total, err := s.countBroadcasts(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("count the broadcasts: %w", err)
 	}
-	summaries, err := s.broadcastSummaries(ctx, wantsTrees(ctx), in.Limit, in.Offset)
+	rows, err := s.broadcastSummaries(ctx, wantsTrees(ctx), page)
 	if err != nil {
 		return nil, err
 	}
-	return &broadcasts.ListAnswer{Body: core.NewPage(summaries, total, core.PageQuery{Limit: in.Limit, Offset: in.Offset})}, nil
+	answer := &broadcasts.ListAnswer{Body: dispatchwire.List[broadcasts.BroadcastSummary]{Total: total}}
+	answer.Body.Items, answer.Body.Next = keyset.Cut(page.Page, rows, func(sent broadcasts.BroadcastSummary) keyset.Place {
+		return keyset.Place{keyset.IntegerValue(sent.CreatedAt.UnixMicro()), keyset.UUIDValue(uuid.MustParse(sent.ID))}
+	})
+	return answer, nil
 }
 
 func (h broadcastHandlers) read(ctx context.Context, in *broadcasts.ReadInput) (*broadcasts.ReadAnswer, error) {

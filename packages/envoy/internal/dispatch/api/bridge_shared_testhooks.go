@@ -18,6 +18,7 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/broadcasts"
 	"github.com/sjawhar/envoy/going"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
@@ -617,7 +618,7 @@ func SetServerWriteAttemptWaitForTest(v *server, wait func() time.Duration) {
 
 var ServerWriteAttemptsForTest = (*server).writeAttempts
 
-var ServerWriteBroadcastForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 string, arg3 string, arg4 []conversations.BroadcastTarget, arg5 []apicore.BroadcastExclusion, arg6 apicore.RecoveryHandle[apicore.BroadcastRecovery]) (conversations.BroadcastRead, []apimodel.Event, time.Time, error) {
+var ServerWriteBroadcastForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 string, arg3 string, arg4 []conversations.BroadcastTarget, arg5 []apicore.BroadcastExclusion, arg6 apicore.RecoveryHandle[apicore.BroadcastRecovery]) (broadcasts.BroadcastRead, []apimodel.Event, time.Time, error) {
 	return (&conversations.Server{Server: s.Server}).WriteBroadcast(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
 }
 

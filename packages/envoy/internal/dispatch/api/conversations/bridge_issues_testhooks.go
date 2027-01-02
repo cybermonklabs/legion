@@ -2,9 +2,8 @@
 
 package conversations
 
-// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
+import "github.com/sjawhar/envoy/dispatchops/broadcasts"
 
-type BroadcastForTest = broadcast
+type BroadcastForTest = broadcasts.Broadcast
 
 type PostHistoryEntryForTest = postHistoryEntry

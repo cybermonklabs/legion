@@ -1,12 +1,12 @@
 kind: Changed
 body: |-
-  `GET /api/v2/broadcasts` and `GET /api/v2/broadcasts/{id}` say with one code that a value of their
-  query is not one that the key takes, and `POST /api/v2/projects/{key}/related-searches` says so of a
-  member of its body too: `400 INVALID_INPUT`, whose `input` names the key or the member. They said
-  `INVALID_LIMIT`, `INVALID_OFFSET`, `INVALID_QUERY`, `INVALID_JSON`, `INVALID_UTF8` or
-  `NUL_CHARACTER` before. A key given two times, a key with no value, a member given two times and a
-  member that is `null` have that code too, and a member whose name has other capital letters is not
-  read. `include` may still be given more than once. Every other answer is as it was.
+  `GET /api/v2/broadcasts` answers `next`, the address of its next page, beside `items` and `total`.
+  It accepts `page_token` and `limit=0`, refuses `offset` with `400 QUERY_KEY_UNKNOWN`, and no longer
+  answers `limit` or `offset`. An invalid token is `400 PAGE_TOKEN_INVALID`; a token of another query
+  is `400 PAGE_TOKEN_FILTERS`.
+  That list and `GET /api/v2/broadcasts/{id}` answer `400 INVALID_INPUT` for an invalid query value,
+  with the key in `input`, instead of `INVALID_LIMIT`, `INVALID_OFFSET`, `INVALID_QUERY`,
+  `INVALID_UTF8` or `NUL_CHARACTER`. A key given twice or with no value has that code too.
 time: 2027-01-02T12:00:00Z
 custom:
   Issue: INFRA-10465

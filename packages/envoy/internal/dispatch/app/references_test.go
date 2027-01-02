@@ -32,7 +32,7 @@ func TestTheReferencesAreReadWithTheirOwnTypes(t *testing.T) {
 	}
 	answer := read.Output.Body
 	if read.Status != http.StatusOK || answer.Node.Ref != "dispatch://"+cited.Key || answer.Limit != 50 || answer.Total != 1 ||
-		len(answer.Items) != 1 || answer.Items[0].Node.ID != comment.ID || answer.Items[0].SourceSeq == nil {
+		len(answer.Items) != 1 || answer.Items[0].Node.ID != "comment/"+comment.ID+"#b1" || answer.Items[0].SourceSeq == nil {
 		t.Errorf("the read answered %d %+v, want 200 and the mention of the comment %s", read.Status, answer, comment.ID)
 	}
 

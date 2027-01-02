@@ -965,7 +965,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			texttrees.ShapeBuilt(texttrees.Wanted(r), read.Shape)
+			texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) { shapeMessage(&read.ShapedMessage, reader) })
 		}
 		response = read
 		if posted != nil {
