@@ -57,7 +57,6 @@ type workflowRuntime struct {
 	lostRetros                                              sync.Map
 	waitingRetros                                           sync.Map
 	engine                                                  *workflow.Engine
-	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission
 	handlers                                                []intake.Handler
 	dispatch                                                dispatch.Client
@@ -106,7 +105,6 @@ type workflowRuntime struct {
 	gatewayClassLane                                        atomic.Pointer[outbox]
 	taskNotices                                             atomic.Pointer[taskwayNotices]
 	stopGatewayClassLane                                    func()
-	stopLaunchMarks                                         func()
 	catchUps                                                *catchUpPacing
 	totalsClock                                             supervise.Clock
 	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)

@@ -371,9 +371,6 @@ func (w *workflowRuntime) stopGatewayClassMarks() {
 	if w == nil {
 		return
 	}
-	if w.stopLaunchMarks != nil {
-		w.stopLaunchMarks()
-	}
 	if w.stopGatewayClassLane != nil {
 		w.stopGatewayClassLane()
 	}

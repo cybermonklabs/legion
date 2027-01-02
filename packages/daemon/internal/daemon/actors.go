@@ -17,15 +17,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// The worker image's legion and gh, which every role's start in an actor runs.
+const (
+	workerLegion = "/opt/legion/bin/legion"
+	workerGH     = "/usr/local/bin/gh"
 )
 
 // actorReplayBound bounds the finish of each transition an earlier daemon recorded, at the actor runtime's build.
@@ -72,8 +78,8 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 	}
 	return actorstart.Input{
 		Connect:               actorWorkerStream(block),
-		Legion:                workerImageTools.Legion,
-		GH:                    workerImageTools.GH,
+		Legion:                workerLegion,
+		GH:                    workerGH,
 		BootTimeout:           cfg.WorkerBootTimeout,
 		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
 		DaemonURL:             cfg.DaemonURL,
@@ -82,7 +88,7 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		DispatchURL:           cfg.DispatchURL,
 		LeakCheck:             cfg.LeakCheck,
 		AgentSecretsURL:       block.CipherAudience(),
-		AgentSecretsKeyDir:    sandbox.AgentSecretsKeyDir,
+		AgentSecretsKeyDir:    launcher.FixedRoot + "/" + launcher.RoleAgentSecretsDir,
 		OMPRules:              true,
 		ModelToken:            actorstart.ModelToken{Route: block.TokenRoutes.ModelGateway},
 		StreamCAFile:          block.WorkerStreamCAFile,
@@ -104,7 +110,6 @@ func actorWorkerStream(block *config.Actors) string {
 // the factory, or nil when an override builds the runtime.
 func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.Logger, p *plan) *actorFactory {
 	p.stream = "tcp://" + net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.WorkerStreamPort))
-	p.launchMarks = &launchMarks{}
 	if o.runtime != nil {
 		p.newRuntime, p.probe = o.runtime, o.probe
 		return nil

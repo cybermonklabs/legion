@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -26,9 +25,6 @@ type issuePods interface {
 	runtime.IssuePodReader
 	runtime.IssueVolumeReader
 }
-
-var _ issuePods = (*sandbox.Runtime)(nil)
-var _ runtime.IssuePodRoles = (*sandbox.Runtime)(nil)
 
 func podRepository(ctx context.Context, rt runtime.Runtime, claims iter.Seq[supervise.Claim]) (string, error) {
 	var current, awaited supervise.Claim

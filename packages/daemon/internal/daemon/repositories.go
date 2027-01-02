@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -284,11 +283,7 @@ func (r *repositories) uncheckedLive(before map[string]ghrepo.Repository) []ghre
 	return unchecked
 }
 
-func (r *repositories) view(live map[string]ghrepo.Repository, caches []sandbox.CacheStatus) api.RepositoriesView {
-	byRepo := make(map[string]sandbox.CacheStatus, len(caches))
-	for _, cache := range caches {
-		byRepo[strings.ToLower(cache.Repo.String())] = cache
-	}
+func (r *repositories) view(live map[string]ghrepo.Repository) api.RepositoriesView {
 	view := api.RepositoriesView{Live: make([]api.LiveRepositoryView, 0, len(live))}
 	r.mu.RLock()
 	for _, key := range slices.Sorted(maps.Keys(live)) {
@@ -307,29 +302,9 @@ func (r *repositories) view(live map[string]ghrepo.Repository, caches []sandbox.
 				view.WithoutWebhookApp = append(view.WithoutWebhookApp, api.WebhookAppGapView{Repo: entry.Repo, Reason: held.webhookApp})
 			}
 		}
-		if cache, held := byRepo[key]; held {
-			entry.Cache = new(cacheView(cache))
-			delete(byRepo, key)
-		}
 		view.Live = append(view.Live, entry)
 	}
 	r.mu.RUnlock()
-	for _, cache := range caches {
-		if _, unnamed := byRepo[strings.ToLower(cache.Repo.String())]; unnamed {
-			view.Caches = append(view.Caches, cacheView(cache))
-		}
-	}
-	return view
-}
-
-func cacheView(cache sandbox.CacheStatus) api.CacheView {
-	view := api.CacheView{
-		Repo: cache.Repo.String(), Sandbox: cache.Sandbox, State: cache.State, Reason: cache.Reason, Ready: cache.Ready,
-		Address: cache.Address, HealthError: cache.HealthError, RetainedUntil: cache.RetainedUntil,
-	}
-	if health := cache.Health; health != nil {
-		view.Head, view.LastFetchAt, view.Bytes = health.Head, health.LastFetchAt, health.Bytes
-	}
 	return view
 }
 

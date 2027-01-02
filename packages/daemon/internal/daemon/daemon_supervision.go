@@ -5,9 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -26,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -55,7 +52,6 @@ type supervision struct {
 	pauses                  *projectPause
 	imageReport             bootprobe.ImageReport
 	probed                  bool
-	cacheStatuses           func() []sandbox.CacheStatus
 	reportMu                sync.Mutex
 	reportedGaps            []string
 	reports                 map[claim.Token]capabilities.Report
@@ -98,21 +94,6 @@ type supervision struct {
 	reviewRolePods *reviewRolePods
 }
 
-func shimAddress(bound, advertiseHost string) (string, error) {
-	if advertiseHost == "" {
-		return bound, nil
-	}
-	hostport, ok := strings.CutPrefix(bound, "tcp://")
-	if !ok {
-		return "", fmt.Errorf("advertise_host %s needs a tcp:// worker stream, and the listener bound %s", advertiseHost, bound)
-	}
-	_, port, err := net.SplitHostPort(hostport)
-	if err != nil {
-		return "", fmt.Errorf("advertise_host %s: the worker stream listener's address %s: %w", advertiseHost, bound, err)
-	}
-	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
-}
-
 // prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
 func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
 	p.agentRegistry, p.agentRuns, p.agentProgramOf = nil, nil, nil
@@ -141,7 +122,7 @@ func configuredByCommand(programOf func(claim.Role) string, c supervise.Claim) b
 	return programOf != nil && programOf(c.ServedRole()) != ""
 }
 
-var _ = []taskway.Launcher{(*sandbox.Runtime)(nil), (*tmux.Runtime)(nil), (*actors.Runtime)(nil)}
+var _ = []taskway.Launcher{(*tmux.Runtime)(nil), (*actors.Runtime)(nil)}
 
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, claims []supervise.Claim, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
@@ -186,12 +167,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, err
 	}
 	sup.streamPassed = listener.Pass
-	dial, err := shimAddress(listener.Addr(), cfg.AdvertiseHost)
-	if err != nil {
-		cancel()
-		endDrain()
-		return nil, err
-	}
+	dial := listener.Addr()
 	cached := p.cacheRepositories
 	if cached == nil {
 		cached = func() []ghrepo.Repository { return nil }
@@ -371,7 +347,7 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	reports []capabilities.Report) *supervision {
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
-		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
+		reports:        reportsOfClaims(reports, claims),
 		reviewRolePods: newReviewRolePods(rt, p.clock.Now, log),
 	}
 }

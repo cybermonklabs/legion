@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -89,11 +88,6 @@ func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, tre
 }
 
 func (w *workflowRuntime) attach(supervision *supervision) {
-	if pods, ok := supervision.runtime.(interface {
-		VirtualWorkspaceOf(runtime.Locator) (bool, error)
-	}); ok {
-		w.virtualWorkspaceOf = pods.VirtualWorkspaceOf
-	}
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	publisher := supervision.plan.listener.publisher(supervision.cfg.EnvoyURL)
 	w.outbox = w.newOutbox(supervision.plan.roles(supervision.cfg.EnvoyURL, w.pool, w.log),
