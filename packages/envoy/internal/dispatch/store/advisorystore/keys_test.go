@@ -202,6 +202,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return TakeOf(&ProjectArtifacts, mode, Transaction, in["project"])
 	case &DocumentRoom:
 		return LockDocumentRoom(in["room"], mode, scope)
+	case &DocumentWords:
+		return TryDocumentWords(in["document"])
 	case &DutyLease:
 		if statement.Scope == Transaction {
 			return TryDutyLeaseForTransaction(in["lease"])
@@ -492,13 +494,24 @@ func meaningVectorsOwnerStatement(t *testing.T, pool *pgxpool.Pool, mode Mode) s
 	case Exclusive:
 		function, take, kind, id = "meaning_vectors_delete_copies", `perform (pg_advisory_xact_lock\(.*\))\n`, "p_kind", "k.key"
 	}
+	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(takeInFunction(t, pool, function, take))
+}
+
+func documentWordsStatement(t *testing.T, pool *pgxpool.Pool, function string) string {
+	t.Helper()
+	take := takeInFunction(t, pool, function, `perform (pg_advisory_xact_lock\(.*\));`)
+	return "select " + strings.ReplaceAll(take, "old.artifact_id::text", "$1::text")
+}
+
+func takeInFunction(t *testing.T, pool *pgxpool.Pool, function, take string) string {
+	t.Helper()
 	var body string
 	must(t, pool.QueryRow(t.Context(), `select prosrc from pg_proc where oid = to_regproc($1)`, "public."+function).Scan(&body))
 	found := regexp.MustCompile(take).FindStringSubmatch(body)
 	if found == nil {
-		t.Fatalf("%s takes no owner key in mode %s", function, modeName(mode))
+		t.Fatalf("%s holds no take that matches %s", function, take)
 	}
-	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(found[1])
+	return found[1]
 }
 
 func triggerFunctionTake(t *testing.T, pool *pgxpool.Pool, function, take, input string) string {
@@ -531,6 +544,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	}
 	var take Take
 	switch {
+	case row == &DocumentWords && function != "":
+		_, err = q.Exec(ctx, documentWordsStatement(t, pool, function), want.input["document"])
+		must(t, err)
 	case function == "legion_fence_activation":
 		_, err = q.Exec(ctx, `insert into public.server_processes (instance, owner_lock_protocol, schema_version) values (gen_random_uuid(), 1, 25)`)
 		must(t, err)
@@ -720,4 +736,23 @@ func LockRepositoryHeadWrites(repos []string) Take {
 	}
 	t.keys = distinctKeys(t.keys)
 	return t
+}
+
+// The graph names each class by its row, so the order places each row of the registry once and
+// no other class.
+func TestTheOrderPlacesEachRowOnce(t *testing.T) {
+	t.Parallel()
+	placed := map[string]int{}
+	for _, class := range Order {
+		placed[class]++
+	}
+	for _, row := range Rows {
+		if placed[row.Name] != 1 {
+			t.Errorf("Order places %s %d times, want once", row.Name, placed[row.Name])
+		}
+		delete(placed, row.Name)
+	}
+	for class := range placed {
+		t.Errorf("Order places %s, which is no row of the registry", class)
+	}
 }

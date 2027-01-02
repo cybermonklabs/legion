@@ -22,10 +22,20 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain: a search at a past time tests the project, the author
+// and the time of each document with its words before it reads a word of it. For that it goes once over the whole table
+// artifacts and once over the projects, whatever the number of documents. At the end it looks each document up as it
+// stood at that time, once or as often as the statement of an earlier main that stands here in full. The rest of it must
+// read no more than that statement does.
+//
+// Every document of the fixture holds the word, so each look-up too many shows once for every document.
 // If this test fails because it is brittle, delete it.
-func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
+func TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain(t *testing.T) {
 	t.Parallel()
 	const boundBlocks = 4 * contracts.SearchKindDepth
+	// A look-up in artifacts reads two pages of its index and one of the table.
+	lookUps := map[string]float64{"artifacts": 1, "projects": 0}
+	const pagesOfALookUp = 3
 	// The cut reads keyword versions, so this fixture needs no present-only index drain.
 	fixture := testserver.SeedDocumentSearchFixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
 	database := fixture.Database
@@ -44,31 +54,20 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		}
 		return bound
 	}
-	artifactReads := func(statement explaintest.Statement, scan []string, label string) (float64, float64) {
+	type documentReads struct {
+		times, blocks map[string]float64
+		total         float64
+	}
+	readsOf := func(statement explaintest.Statement, scan []string, label string) documentReads {
 		t.Helper()
 		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers", label, 1, 2)
 		tree := apitest.NewSearchPlanTree(t, plan)
-		arms := map[int]struct{}{}
-		for at, node := range tree.Nodes {
-			if node.Relation != "document_search" {
-				continue
-			}
-			for arm, input := at, at; tree.Nodes[arm].Parent >= 0 && tree.Nodes[arm].SubplanName == ""; arm, input = tree.Nodes[arm].Parent, arm {
-				parent := tree.Nodes[tree.Nodes[arm].Parent].Type
-				if parent == "Append" || parent == "Merge Append" {
-					if tree.Nodes[arm].Type == "Subquery Scan" {
-						arm = input
-					}
-					arms[arm] = struct{}{}
-					break
-				}
-			}
-		}
-		var artifacts float64
+		arms := armsOfTheDocuments(tree)
+		reads := documentReads{map[string]float64{}, map[string]float64{}, tree.Nodes[0].SharedHitBlocks + tree.Nodes[0].SharedReadBlocks}
 		for arm := range arms {
 			for _, at := range explaintest.Subtree(tree.Nodes, arm) {
 				node := tree.Nodes[at]
-				if node.Relation != "artifacts" {
+				if _, counted := lookUps[node.Relation]; !counted {
 					continue
 				}
 				own := node.SharedHitBlocks + node.SharedReadBlocks
@@ -78,13 +77,22 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 						own -= node.SharedHitBlocks + node.SharedReadBlocks
 					}
 				}
-				artifacts += own
+				reads.times[node.Relation] += node.Loops
+				reads.blocks[node.Relation] += own
 			}
 		}
-		if artifacts == 0 {
+		if reads.blocks["artifacts"] == 0 {
 			t.Fatalf("%s reads no document candidate artifacts, so the comparison is empty", label)
 		}
-		return artifacts, tree.Nodes[0].SharedHitBlocks + tree.Nodes[0].SharedReadBlocks
+		return reads
+	}
+	var documents float64
+	pagesOf := map[string]float64{}
+	if err := database.Pool.QueryRow(t.Context(), `select count(*), jsonb_build_object(
+		  'artifacts', pg_relation_size('public.artifacts') / current_setting('block_size')::int,
+		  'projects', pg_relation_size('public.projects') / current_setting('block_size')::int)
+		from public.document_search where search @@ 'survey'`).Scan(&documents, &pagesOf); err != nil {
+		t.Fatal(err)
 	}
 
 	for _, search := range []struct {
@@ -99,7 +107,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("project=%s/kinds=%s", search.project, strings.Join(search.kinds, "+")), func(t *testing.T) {
 			var oldKeyword explaintest.Statement
-			var mainArtifacts, mainTotal, oldArtifacts, oldTotal float64
+			var main, old documentReads
 			for _, explicit := range []bool{false, true} {
 				query := url.Values{"q": {"survey"}, "kind": search.kinds}
 				if search.project != "" {
@@ -124,10 +132,10 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 						SQL:  bind(mainAt8853AsOfStatement(true, search.project != "", search.comments, cut.Time())),
 						Args: meaningArgs,
 					}
-					mainArtifacts, mainTotal = artifactReads(mainMeaning, (*searchkit.SearchMeaningScanForTest), target+" frozen main full")
-					oldArtifacts, oldTotal = artifactReads(oldKeyword, (*searchkit.SearchKeywordScanForTest), target+" frozen main keyword")
-					if oldArtifacts <= mainArtifacts {
-						t.Fatalf("the control reads %.0f artifact buffers, not more than main full's %.0f; the corpus does not expose repeated candidate probes", oldArtifacts, mainArtifacts)
+					main = readsOf(mainMeaning, (*searchkit.SearchMeaningScanForTest), target+" frozen main full")
+					old = readsOf(oldKeyword, (*searchkit.SearchKeywordScanForTest), target+" frozen main keyword")
+					if old.times["artifacts"] < main.times["artifacts"]+documents-1 {
+						t.Fatalf("the control goes to artifacts %.0f times and main's full search %.0f times; the corpus does not show one more look-up of each of its %.0f documents", old.times["artifacts"], main.times["artifacts"], documents)
 					}
 				}
 				want := apitest.ReadStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), time.Minute))
@@ -135,17 +143,23 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 				if !slices.Equal(got.Rows, want.Rows) {
 					t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
 				}
-				artifacts, total := artifactReads(live, (*searchkit.SearchKeywordScanForTest), target)
-				artifactBound, totalBound := mainArtifacts, mainTotal
+				baseline := main
 				if explicit {
-					artifactBound, totalBound = oldArtifacts, oldTotal
+					baseline = old
 				}
-				totalBound += boundBlocks
-				if artifacts > artifactBound {
-					t.Errorf("%s reads %.0f artifact buffers, over its unchanged baseline %.0f", target, artifacts, artifactBound)
+				reads, most := readsOf(live, (*searchkit.SearchKeywordScanForTest), target), baseline.total+boundBlocks
+				for table, each := range lookUps {
+					if times := max(baseline.times[table], each*documents) + 1; reads.times[table] > times {
+						t.Errorf("%s goes to %s %.0f times, over %.0f: %.0f look-ups of each of the %.0f documents with the word, or its unchanged baseline, and one pass over the table", target, table, reads.times[table], times, each, documents)
+					}
+					blocks := max(baseline.blocks[table], pagesOfALookUp*each*documents) + pagesOf[table]
+					if reads.blocks[table] > blocks {
+						t.Errorf("%s reads %.0f buffers of %s, over %.0f: %.0f look-ups of each of the %.0f documents with the word, or its unchanged baseline, and the table's %.0f pages once", target, reads.blocks[table], table, blocks, each, documents, pagesOf[table])
+					}
+					most += max(0, reads.blocks[table]-baseline.blocks[table])
 				}
-				if total > totalBound {
-					t.Errorf("%s reads %.0f total buffers, over %.0f, its baseline and %d for whether the reader may see each of the best %d documents", target, total, totalBound, boundBlocks, contracts.SearchKindDepth)
+				if reads.total > most {
+					t.Errorf("%s reads %.0f total buffers, over %.0f: its baseline, what it reads of artifacts and projects beyond it, and %d for whether the reader may see each of the best %d documents", target, reads.total, most, boundBlocks, contracts.SearchKindDepth)
 				}
 			}
 		})

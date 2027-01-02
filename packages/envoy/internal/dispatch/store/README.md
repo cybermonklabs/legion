@@ -1435,6 +1435,51 @@ Before you drop the message tables:
   The second one gives an error's text in `events` the projects of whoever wrote it, and without it people read that text who may not read the delivery.
   The key fill of a server that goes back to this build stops there for the missing table and opens nothing.
 
+## Document words
+
+`document_words` holds a row for each word of a document's newest version, with the places of the word there.
+A search at a past time that needs the places of a few words in thousands of documents reads the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
+The index of `document_search` still finds the documents, for the whole question at once, and the rows give the places of its words in those documents only (`searchAsOfNewestDocuments`).
+A document that the search leaves out for its project, its author, its time or its issue's status is out before a row of it is read.
+Where every answer must hold a phrase, the rows of the phrase's words are read first, and those of the other words only for the documents that hold it.
+With several phrases it is the one with the fewest words, and a question with OR names none.
+A document whose rows do not count is answered with its own word list, so no answer waits for the background step.
+So is every document where the question also finds documents that hold none of its words, as `-quiet` and `keel OR -mast` do, because the rows name no document that lacks a word.
+
+The documents and the rows of their words come together in one aggregate by `no`, and not in a join.
+For words that often stand together, PostgreSQL expects one document where thousands hold them all.
+It would then join by reading the rows of all documents again for each one.
+
+- The rows of a document share a number, `no`, which `document_search.words_no` names.
+  `document_search.words_version` names the version that the rows were made from.
+  They count only while `words_version` is the document's newest version, `number`.
+  So a save needs to change nothing: it moves `number`, and the rows are out of use until the background step has made them those of the new version.
+
+- A document keeps its number, and the step writes only the rows of the words whose places or weights changed (`StoreDocumentWords`).
+  The index is sorted by word and then by number, so a new row takes the room of an old one.
+  With a new number for each version, every new row would go to the end of its word, and the room of the old rows would stay empty.
+
+- The table is closed to requests, because a row does not say whose document it belongs to.
+  A search at a past time reads it as the tables' owner, and reads only the rows of documents that its reader may see.
+
+- The step and the triggers find the rows of a version by its stored words (`versions.SearchOf`).
+  A row that they miss stays under the document's number, and a search finds the document by a word that it no longer has.
+  So where the stored words of a version change, the trigger `artifact_versions_changed_words` first deletes the rows by the old words.
+  A migration that makes the words of every stored version anew empties `document_words`, `words_no` and `words_version` first, in the same transaction, because the trigger would delete the rows one document at a time.
+  The first fill then starts again.
+
+- `StoreDocumentWords` and the function of the two triggers, `document_words_remove`, are the two writers.
+  Both hold the document's own advisory lock, `document-words`: the step tries it and stops where another transaction has it, and the trigger waits for it.
+  Without the lock, a step that is still open while the document is removed would leave rows that belong to no document.
+
+- The index `document_words_word` is not unique and holds `places`, because a search is fast only while it reads the index alone.
+  A row holds at most 64 places, and a word with more has several rows, so that an entry stays below the 2,704 bytes that a B-tree takes.
+  PostgreSQL reads the index alone only where the table was vacuumed since its last change, so the table is vacuumed after one row in a hundred was written or removed.
+
+- `words_no` and `words_version` have no index.
+  `words_version` changes with each version, and `words_no` with the first rows of a document.
+  An index would take each of these writes out of its page, and each would then write the document's whole word list into `document_search_vector` again.
+
 ## Meaning vectors
 
 Deleting, moving or re-embedding a vector can leave dead HNSW entries until vacuum index cleanup; PostgreSQL filters dead rows, but stale candidates can still reduce recall.

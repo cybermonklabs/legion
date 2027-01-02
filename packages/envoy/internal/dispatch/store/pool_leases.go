@@ -93,10 +93,10 @@ import (
 // (search.RunSearchIndexWriteOut) with the lease search-index-write-out, nor the count of the lengths of the
 // search items, each of which holds search-item-lengths so (CountSearchItemLengths), nor the builders
 // of the search words of document versions (search.RunVersionWords), each of whose transactions holds
-// a lease of one version's own (version-words:<id>) in the same way (FillVersionWords). Nor is the suggestion
-// outcome sweep: it takes no lease, since the
-// cursor row each of its pages holds for update serialises two processes by itself
-// (api/asks/suggestion_outcomes.go).
+// a lease of one version's own (version-words:<id>) in the same way (FillVersionWords), or, for a document
+// of the first fill of document_words, the lease document-words-fill (StoreDocumentWords). Nor is the
+// suggestion outcome sweep: it takes no lease, since the cursor row each of its pages holds for update
+// serialises two processes by itself (api/asks/suggestion_outcomes.go).
 //
 // The check states settler (delivery.(*Server).RunCheckStates) is one caller too, with leases of a name per
 // issue rather than one name: each settle of an issue holds that issue's lease

@@ -719,7 +719,7 @@ func TestASearchOfOneProjectAtACutSeeksItsPhraseInNoDocumentOfAnother(t *testing
 			return ""
 		})
 	everywhere := sent
-	everywhere.SQL = strings.ReplaceAll(sent.SQL, searchkit.SearchAsOfDocumentWordsForTest, "q.tsq")
+	everywhere.SQL = strings.ReplaceAll(sent.SQL, searchkit.SearchAsOfDocumentWordsForTest, "v.search @@ q.tsq")
 	blocksRead := func(statement explaintest.Statement) (blocks float64, scans []string) {
 		t.Helper()
 		plan := searchPlanAtTheCut(t, w.database, statement, *searchkit.SearchKeywordScanForTest, "analyze, buffers")
@@ -751,22 +751,29 @@ const documentsMostlyOfTheSameWords = `
 		select $1, 'note-' || n, 'note-' || n || '.md', 'doc', '{"kind":"user","id":"alice"}', $3 from generate_series(1, $2::int) n returning id, slug
 	)
 	insert into artifact_versions (artifact_id, number, markdown, created_at)
-	select document.id, 1, case when substr(document.slug, 6)::int % 4 = 0 then 'A quiet watch. ' else 'The locker holds a marlinspike. ' end || words.of_each, $3
+	select document.id, 1, case when substr(document.slug, 6)::int % 100 >= $4::int then 'A quiet watch. ' else 'The locker holds a marlinspike. ' end || words.of_each, $3
 	from document cross join (select string_agg(md5(g::text), ' ') as of_each from generate_series(1, 40) g) words`
 
 // TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex: Postgres counts no cost for reading the
 // words of a long document, which stand outside its row. So where many documents hold the words of a
 // search, it takes the whole table for cheaper than the word index, and reads the words of every
-// document. The statement gives each row that a scan reads a price, so that it takes the index.
+// document. The statement gives each row that a scan reads a price, and chooses the documents with the
+// words on its own, where no dearer join hides that price. So it takes the index, in a project with few
+// documents too, and then goes once to the table of documents. A search that only leaves a word out
+// finds nothing by the index, so no scan tests the words: the search tests them at its end, for the
+// documents of its project.
 func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWI", "Stow the rigging", "The stowage notes.")
+	apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The capstan lies aft.\n")
 	apitest.CreateTestProject(t, w.handler, "ASWO")
+	apitest.CreateTestProject(t, w.handler, "ASWS")
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
-	apitest.SeedExec(t, w.database, "documents of which three in four hold the words", documentsMostlyOfTheSameWords, "ASWO", 1500, cut.Time().Add(-10*time.Minute))
+	apitest.SeedExec(t, w.database, "documents of which most hold the words", documentsMostlyOfTheSameWords, "ASWO", 1500, cut.Time().Add(-10*time.Minute), 94)
+	apitest.SeedExec(t, w.database, "a few documents that all hold the words", documentsMostlyOfTheSameWords, "ASWS", 5, cut.Time().Add(-10*time.Minute), 100)
 	apitest.SeedExec(t, w.database, "the words of those documents", `
 		with made as (
 		  update artifact_versions set search = document_version_words(markdown)
@@ -775,19 +782,30 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatal(err)
 	}
-	waysToDocuments := func(statement explaintest.Statement) []string {
+	waysByWords := func(statement explaintest.Statement) []string {
 		t.Helper()
 		var ways []string
 		for _, scan := range explaintest.ScanReads(t, searchPlanAtTheCut(t, w.database, statement, nil, "costs off")) {
-			if scan.Relation == "document_search" && (scan.Node.Index != "" || strings.Contains(scan.Node.Filter+scan.Node.RecheckCond, "@@")) {
+			if scan.Relation == "document_search" && strings.Contains(scan.Node.IndexCond+scan.Node.Filter+scan.Node.RecheckCond, "@@") {
 				ways = append(ways, scan.Node.String())
 			}
 		}
 		return ways
 	}
-	for _, project := range []string{"", "ASWO"} {
-		query := meaning(`"locker holds"`)
-		query.Set("project", project)
+	const common, rare, without = `"locker holds"`, "capstan", "-quiet"
+	byWords := []string{"Bitmap Heap Scan on document_search", "Bitmap Index Scan using document_search_vector"}
+	for _, search := range []struct {
+		words, project string
+		ways           []string
+	}{
+		{common, "", byWords},
+		{common, "ASWO", byWords},
+		{rare, "", byWords},
+		{common, "ASWS", byWords},
+		{without, "ASWS", nil},
+	} {
+		query := meaning(search.words)
+		query.Set("project", search.project)
 		sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(), "statements that read the documents' words",
 			func(sql string) bool { return strings.Contains(sql, searchkit.SearchAsOfPriceOfWordsForTest) },
 			func(answer displaymodel.SearchResponse) string {
@@ -796,15 +814,65 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 				}
 				return ""
 			})
-		if ways := waysToDocuments(sent); !slices.Equal(ways, []string{"Bitmap Heap Scan on document_search", "Bitmap Index Scan using document_search_vector"}) {
-			t.Errorf("a search of project %q finds its documents by %q, want the word index", project, ways)
+		if ways := waysByWords(sent); !slices.Equal(ways, search.ways) {
+			t.Errorf("a search of project %q for %s finds its documents by %q, want %q", search.project, search.words, ways, search.ways)
+		}
+		var opened float64
+		var opens []string
+		tree := apitest.NewSearchPlanTree(t, searchPlanAtTheCut(t, w.database, sent, nil, "analyze"))
+		for at, node := range tree.Nodes {
+			if node.Relation == "artifacts" && tree.Above(at, func(above int) bool { return tree.Nodes[above].SubplanName == "CTE hits" }) {
+				opened += node.Loops
+				opens = append(opens, fmt.Sprintf("%s, %.0f times", node, node.Loops))
+			}
+		}
+		if opened == 0 || opened > 20 {
+			t.Errorf("a search of project %q for %s goes to the table of documents %.0f times to choose among those with its words, want 1 to 20:\n%s", search.project, search.words, opened, strings.Join(opens, "\n"))
+		}
+		if search.words != common {
+			continue
 		}
 		unpriced := sent
 		unpriced.SQL = strings.ReplaceAll(sent.SQL, searchkit.SearchAsOfPriceOfWordsForTest, "")
-		if ways := waysToDocuments(unpriced); !slices.Equal(ways, []string{"Seq Scan on document_search"}) {
-			t.Errorf("a search of project %q with no price for the words finds its documents by %q, want the whole table, or this test shows nothing", project, ways)
+		if ways := waysByWords(unpriced); slices.Equal(ways, byWords) {
+			t.Errorf("a search of project %q with no price for the words finds its documents by the word index too, so this test shows nothing", search.project)
 		}
 	}
+}
+
+// TestASearchAtACutTakesADocumentsProjectFromItsRow: a document's row says which project it is in, at a
+// past time too, because Dispatch moves no document to another project and records no such move. So a
+// document whose row was moved by hand after the cut is found in the project that its row names now,
+// by the view of documents at the cut as by the table that the search narrows with. A document that no
+// project holds, because a session owns it, is found by no reader, who sees every project here.
+func TestASearchAtACutTakesADocumentsProjectFromItsRow(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{CutStatementBound: cutRoutedStatementBound}, "ASMV", "Stow the rigging", "The stowage notes.")
+	apitest.CreateTestProject(t, w.handler, "ASMW")
+	document := apitest.AsOfUpload(t, w.handler, "/api/v1/projects/ASMV", "rigging.md", "The marlinspike lies aft.\n").ID
+	storetest.MakeVersionWords(t, w.database)
+	storeTheRowsOfEachDocument(t, w.database, func(string) {})
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	found := func(when, project string, want bool) {
+		t.Helper()
+		for name, query := range map[string]url.Values{"words": apitest.Keywords("marlinspike"), "meaning": meaning("marlinspike")} {
+			query.Set("project", project)
+			hit := w.searchAt(t, query, cut).hit("document", document) != nil
+			if hit != want {
+				t.Errorf("%s a search of %s by %s as of the cut finds the document: %v, want %v", when, project, name, hit, want)
+			}
+		}
+	}
+	found("before the move", "", true)
+	found("before the move", "ASMV", true)
+	found("before the move", "ASMW", false)
+	apitest.SeedExec(t, w.database, "move the document", `update artifacts set project_key = 'ASMW' where id = $1::uuid`, document)
+	found("after the move", "ASMV", false)
+	found("after the move", "ASMW", true)
+	apitest.SeedExec(t, w.database, "give the document to a session", `update artifacts set project_key = null, session_id = 'session-of-the-rigging' where id = $1::uuid`, document)
+	found("with a session as its owner", "", false)
 }
 
 const changedDocuments = `

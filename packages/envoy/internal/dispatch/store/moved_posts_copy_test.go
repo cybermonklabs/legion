@@ -492,46 +492,53 @@ func TestTheReleasePassLeavesNoRowOfAMessageInSearchItems(t *testing.T) {
 // queue, or the third of five moved posts'. In both a search finds every post by one row afterwards.
 func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 	t.Parallel()
+	ctx := testwait.Context(t)
+	migrated := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+	for _, sql := range []string{
+		`insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			values ('MOVED-1', 'MOVED', 1, 'A survey', '{"kind":"user","id":"alice"}', 'U0001')`,
+		`insert into messages (id, issue_key, author, body)
+			select ('00000000-0000-4000-8000-00000000000' || n)::uuid, 'MOVED-1', '{"kind":"user","id":"alice"}', body
+			from unnest(array['One.', 'Two.', 'The third reading.', 'Four.', 'Five.']) with ordinality posts(body, n)`,
+		`insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
+			select 'message', id::text, 'MOVED', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`,
+	} {
+		if _, err := migrated.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if first := queryOne[string](t, ctx, migrated, "the queue's first row", `select kind from search_items_queue order by id limit 1`); first != "issue" {
+		t.Fatalf("the queue begins with a row of kind %s, want the issue's", first)
+	}
+	if err := migrated.Migrate(ctx); err != nil {
+		t.Fatalf("apply this release's migrations: %v", err)
+	}
 	for _, row := range []struct {
-		name, title, body, rows string
-		fails                   bool
+		name, slow, rows string
+		fails            bool
 	}{
-		{"an issue", "A slow survey", "The third reading.", "comment 5", false},
-		{"a moved post", "A survey", "The slow reading.", "comment 2, message 3", true},
+		{"an issue", "survey", "comment 5", false},
+		{"a moved post", "third", "comment 2, message 3", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
-			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
-			exec := func(sql string, args ...any) {
-				t.Helper()
-				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
-					t.Fatal(err)
-				}
-			}
-			exec(`insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`)
-			exec(`insert into issues (key, project_key, number, title, created_by, rank)
-				values ('MOVED-1', 'MOVED', 1, $1, '{"kind":"user","id":"alice"}', 'U0001')`, row.title)
-			exec(`insert into messages (id, issue_key, author, body)
-				select ('00000000-0000-4000-8000-00000000000' || n)::uuid, 'MOVED-1', '{"kind":"user","id":"alice"}', body
-				from unnest(array['One.', 'Two.', $1, 'Four.', 'Five.']) with ordinality posts(body, n)`, row.body)
-			exec(`insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
-				select 'message', id::text, 'MOVED', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`)
-			if first := queryOne[string](t, ctx, database, "the queue's first row", `select kind from search_items_queue order by id limit 1`); first != "issue" {
-				t.Fatalf("the queue begins with a row of kind %s, want the issue's", first)
-			}
-			if err := database.Migrate(ctx); err != nil {
-				t.Fatalf("apply this release's migrations: %v", err)
-			}
-			exec(`
-				create function limit_ends_a_batch() returns trigger language plpgsql as $$
+			database := store.CopyOfTestStore(t, migrated)
+			for _, sql := range []string{
+				`create function limit_ends_a_batch() returns trigger language plpgsql as $$
 				begin
-					if exists (select from written where text like '%slow%') then
+					if exists (select from written where text like '%' || tg_argv[0] || '%') then
 						raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
 					end if;
 					return null;
-				end $$`)
-			exec(`create trigger limit_ends_a_batch after insert on search_items
-				referencing new table as written for each statement execute function limit_ends_a_batch()`)
+				end $$`,
+				`create trigger limit_ends_a_batch after insert on search_items
+				referencing new table as written for each statement execute function limit_ends_a_batch('` + row.slow + `')`,
+			} {
+				if _, err := database.Pool.Exec(ctx, sql); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{}); err != nil {
 				t.Fatalf("copy the moved posts: %v", err)
 			}

@@ -1705,6 +1705,14 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 
+// copyOfTestStore is a store on a copy of database as it stands. Postgres copies a database only while
+// no session is connected to it, so the pool of database closes its connections first.
+func copyOfTestStore(t *testing.T, database *Store) *Store {
+	t.Helper()
+	database.Pool.pool.Reset()
+	return openTemplateCopy(t, adminDatabaseURL(t), database.Pool.Config().ConnConfig.Database)
+}
+
 // copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
 // and returns its URL. testdb.DatabaseOn bounds its connections and cleanup as every test's are.
 func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
