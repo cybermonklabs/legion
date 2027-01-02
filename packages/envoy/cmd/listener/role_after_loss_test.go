@@ -195,7 +195,8 @@ func TestAReleaseWithAnEpochFromBeforeTheLossFreesTheRoleOfTheSameProcess(t *tes
 			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 			before := rig.takes(t, token, sidesHolder, sidesRole)
 			if row.noted {
-				rig.losesTheLease(t, time.Now().Add(-time.Minute))
+				rig.losesTheLease(t, time.Now().Add(time.Second))
+				rig.serviceOnAClock(t)(32 * time.Second)
 				requireNamesItsRole(t, rig.beats(t, token, before), "after the loss")
 			} else {
 				requireStatus(t, rig.release(t, token, sidesHolder, "epoch-1", sidesRole), http.StatusOK, "the first release")
