@@ -115,8 +115,16 @@ done < bazel/names.txt
 echo "test inventory: complete"
 exit "$status"
 SH
-printf 'stands on the base\nmust not come\n' > "$origin/bazel/refused_names.py"
+printf 'must not come\n' > "$origin/bazel/refused_names.py"
 printf 'stands on the base\n' > "$origin/bazel/names.txt"
+sound_base=$(commit 'a checker that accepts what stands on the base')
+
+git -C "$origin" checkout -q -b breaks-checker
+printf 'proposed source\n' > "$origin/proposed.txt"
+printf 'stands on the base\nmust not come\n' > "$origin/bazel/refused_names.py"
+break_merge=$(merge_of "$sound_base" "$(commit 'the checker refuses what stands on the base')" 16)
+
+printf 'stands on the base\nmust not come\n' > "$origin/bazel/refused_names.py"
 checker_base=$(commit 'a checker that refuses what stands on its own base')
 
 git -C "$origin" checkout -q -b repairs-checker
@@ -554,6 +562,12 @@ check "the compiler's bazel-bin comes from the server that built it" \
   "$(is "$(call_wrapper "$tree_b" true info bazel-bin)" "target|$wrapper_workspace|--output_base=$base_compiler info bazel-bin")"
 check "a caller that names an output base keeps it" \
   "$(is "$(call_wrapper "$tree_a" true --batch --output_base=/own query //...)" "inventory|$tree_a|--batch --output_base=/own query //...")"
+
+echo "case: the pull request breaks a checker, which then refuses what stands on the base"
+run_job breaks-checker 16 "$sound_base" "$break_merge" "${beside_build[@]}"
+check "the job fails" "$(is "$(<"$work/breaks-checker/status")" 1)"
+check "the pull request's own checker names what it refuses" \
+  "$(contains "$(<"$work/breaks-checker/output")" 'stands on the base is refused')"
 
 echo "case: the pull request repairs a checker that refuses what stands on the base"
 run_job repairs-checker 14 "$checker_base" "$repair_merge" "${beside_build[@]}"
