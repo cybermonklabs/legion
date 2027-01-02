@@ -15,14 +15,18 @@ import {
   patchIssue,
   putStep,
   recordCheckResult,
+  userHeaders,
 } from "./api";
+import { holdFirstRequest } from "./editor";
 import { recorderActor } from "./issue-page-g";
 import { daemonOf, putPlan, putStepExperiment, stepRun } from "./issue-page-m";
-import { expectView, openView, viewPanel } from "./issue-views";
+import { expectView, openView, planRows, viewPanel } from "./issue-views";
 import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
+import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, type Response, test } from "./test";
+import { centerOf, pressFinger } from "./touch";
 import { asUser } from "./users";
 
 const runDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -808,12 +812,44 @@ function isAccessSignal(frame: { type: string }): boolean {
   return frame.type === "ended";
 }
 
-async function historicalTask(steps = ["reviewer"]) {
+async function requirementInTree(key: string): Promise<string> {
+  const posted = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
+    body: JSON.stringify({ body: "Show me what is open.", under: `dispatch://${key}` }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(posted.ok, `a post: ${await posted.clone().text()}`).toBe(true);
+  const { id }: { readonly id: string } = await posted.json();
+  const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
+    body: JSON.stringify({
+      actor: { id: sessionIds.planner, kind: "session" },
+      ops: [
+        {
+          kind: "requirement",
+          op: "create",
+          text: "The page lists open asks.",
+          under: `dispatch://${key}/comment/${id}`,
+        },
+      ],
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.status, `a requirement: ${await response.clone().text()}`).toBe(200);
+  const { nodes }: { readonly nodes: readonly { readonly address: string }[] } =
+    await response.json();
+  return nodes[0]?.address ?? "";
+}
+
+async function historicalTask(steps = ["reviewer"], servesTheTree = false) {
   await createProject({ key: "HIST", name: "Historical runs" });
   const issue = await createIssue({ project: "HIST", title: "A task left the current Plan" });
+  const written = planCorpus.replaceAll("CORE-1", issue.key);
   const { artifact } = await createIssueArtifact(issue.key, {
     name: "plan.md",
-    content: planCorpus.replaceAll("CORE-1", issue.key),
+    content: servesTheTree
+      ? written.replace('{#t1 serves="', `{#t1 serves="${await requirementInTree(issue.key)} `)
+      : written,
   });
   await putPlan(issue.key, [{ id: "old-task", needs: [], steps: ["implementer"] }]);
   const run = {
@@ -975,6 +1011,95 @@ for (const [width, height] of [
           return (fold?.y ?? 0) - (words?.y ?? 0) - (words?.height ?? 0);
         }, `px from the experiment's line to the fold under it at ${width} px`)
         .toBeCloseTo(16, 1);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+const PLAN_FOLDS = [
+  "Referenced by",
+  "Steps and runs",
+  "Referenced by",
+  "Steps and runs",
+  "Other task runs",
+] as const;
+
+const isStepsRead = ({ pathname }: URL, key: string) => pathname === `/api/v1/issues/${key}/steps`;
+
+for (const { folds: words, isRead, loads, opened, tree, view } of [
+  { folds: PLAN_FOLDS, isRead: isStepsRead, loads: "steps", opened: 1, tree: false, view: "plan" },
+  { folds: PLAN_FOLDS, isRead: isStepsRead, loads: "steps", opened: 1, tree: true, view: "plan" },
+  {
+    folds: PLAN_FOLDS,
+    isRead: ({ pathname, searchParams }: URL) =>
+      pathname === "/api/v1/references" && searchParams.get("to")?.endsWith("#b-t1") === true,
+    loads: "references",
+    opened: 0,
+    tree: false,
+    view: "plan",
+  },
+  {
+    folds: ["References (1)", "Referenced by (1)"],
+    isRead: ({ pathname, searchParams }: URL, key: string) =>
+      pathname === `/api/v1/issues/${key}/references` && searchParams.get("direction") === "out",
+    loads: "references",
+    opened: 0,
+    tree: false,
+    view: "artifacts",
+  },
+] as const) {
+  const where = tree ? `${view} below the requirement tree` : view;
+  // SLOW(>=2s): a plan with runs and an issue linked both ways, one read held until a finger is down.
+  test(`on ${where}, a tap opens ${words[opened + 1]} although what ${words[opened]} loads arrives under the finger`, async ({
+    browser,
+  }) => {
+    const { issue, run } = await historicalTask(undefined, tree);
+    await putStep(issue.key, crypto.randomUUID(), {
+      ...run,
+      ended_at: at("10:50"),
+      started_at: at("10:45"),
+      task: "t1",
+    });
+    const linked = await createIssue({ project: issue.project, title: "Linked both ways" });
+    await createMessage(issue.key, { body: `Waits for dispatch://${linked.key}.` });
+    await createMessage(linked.key, { body: `Follows dispatch://${issue.key}.` });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: tree ? 2400 : 844, width: 390 },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto(`/issues/${issue.key}/${view}${tree ? "?conversation=tree" : ""}`);
+      const panel = page.locator(`#issue-${view}-panel`);
+      const folds = panel.getByRole("button", {
+        name: /^(Steps and runs|Other task runs|References \(|Referenced by)/,
+      });
+      await expect(folds).toHaveText([...words]);
+      const states = planRows(page).locator("[data-view-step-state]");
+      await expect(planRows(page)).toHaveCount(tree ? 1 : 0);
+      await expect(states).toHaveCount(0);
+      const [first, next] = [folds.nth(opened), folds.nth(opened + 1)];
+      const loading = panel.getByText(`Loading ${loads}…`, { exact: true });
+      const answer = await holdFirstRequest(page, (url) => isRead(url, issue.key));
+      await first.tap();
+      const route = await answer.held;
+      await expect(loading).toBeVisible();
+      if (tree) await expect(planRows(page)).toBeInViewport({ ratio: 1 });
+
+      const finger = await pressFinger(page, await centerOf(next));
+      const place = await next.boundingBox();
+      const arrived = page.waitForResponse((response) => response.request() === route.request());
+      await route.continue();
+      await (await arrived).finished();
+      await page.waitForTimeout(300);
+      expect(await next.boundingBox(), "the fold moved under the finger").toEqual(place);
+      await finger.lift();
+
+      await expect(next).toHaveAttribute("aria-expanded", "true");
+      await expect(first).toHaveAttribute("aria-expanded", "true");
+      await expect(loading).toHaveCount(0);
+      await expect(states).toHaveCount(tree ? 1 : 0);
     } finally {
       await context.close();
     }
