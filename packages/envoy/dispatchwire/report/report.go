@@ -254,6 +254,25 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 	return r.ID != "" && r.Issue == issue && r.Run == run && r.Launch == launch && r.Session == session
 }
 
+// Settlement says what became of an accepted report: applied, or returned to its worker with the reason.
+type Settlement struct {
+	State  string `json:"state" required:"true" enum:"applied,returned"`
+	Reason string `json:"reason,omitempty" description:"Why the report is returned, which its worker reads. A return needs it."`
+}
+
+// The states of LaunchStop, beside CheckoutMismatch.
+const (
+	LaunchRetired   = "retired"
+	LaunchCancelled = "cancelled"
+	LaunchSealed    = "sealed"
+)
+
+// LaunchStop ends the right of a launch to report, and says why.
+type LaunchStop struct {
+	State     string `json:"state" required:"true" enum:"retired,cancelled,checkout_mismatch,sealed"`
+	BindingID string `json:"binding_id,omitempty" description:"The binding of the launch. checkout_mismatch needs it, and no other state takes it."`
+}
+
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
 	Result  string   `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`

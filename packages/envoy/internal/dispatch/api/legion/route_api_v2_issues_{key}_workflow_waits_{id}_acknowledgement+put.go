@@ -3,6 +3,7 @@ package legion
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -20,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch, and say with end_reason how it ended. " +
 			"The first end of a task wait stands with its reason.",
 		Handler: (&Server{Server: s}).putWorkflowWaitAcknowledgement, Resource: "acknowledgement", Kind: routing.KindSingleton, Key: "{id}",
-		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: workflowWaitAcknowledgement{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: report.WaitEnd{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.WorkflowWait{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		NoCommand: "program-only:workflow-wait",

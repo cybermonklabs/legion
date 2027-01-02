@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -115,6 +116,9 @@ func fenceLaunchRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 		{route: "PUT " + launch, before: begin, request: bindStep, admitted: leaves(&step, `session = 'ses-a-deposed-implementer' and not retired`)},
 		{route: "PUT " + launch, also: "a launch that no durable report is bound to", before: begin, request: bindStepWithoutReports,
 			admitted: leaves(&step, `session = 'ses-a-deposed-implementer' and not retired`)},
+		{route: "POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end", before: bound, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, core.InternalPrefix+"/issues/"+issue+"/runs/"+step+"/launches/1/end", 2, report.LaunchStop{State: report.LaunchRetired})
+		}},
 		{route: "DELETE " + launch, before: bound, request: endStep(""), admitted: leaves(&step, `retired`)},
 		{route: "DELETE " + launch, also: "a cancel", before: bound, request: endStep("?cancel=true"), admitted: leaves(&step, `retired`)},
 		{route: "DELETE " + launch, also: "a downgrade's retirement", before: bound, request: endStep("?downgrade=true"), admitted: leaves(&step, `retired`)},
@@ -128,6 +132,10 @@ func fenceLaunchRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 			admitted: leaves(&attempt, `binding_id is not null and placement->>'repository_id' is not null and not retired`)},
 		{route: "PUT " + launch, also: "a task launch's worker", request: write(http.MethodPut, launchOf(own, attempt)+apitest.DurableReportBind, withWorker),
 			admitted: leaves(&attempt, `session = 'ses-a-deposed-task-worker' and not retired`)},
+		{route: "PUT /api/internal/issues/{key}/runs/{run}/launches/{number}/execution", request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPut, core.InternalPrefix+"/issues/"+own+"/runs/"+attempt+"/launches/1/execution", 2,
+				report.LaunchExecution{TeamRun: binding.TeamRun, BindingID: binding.BindingID, ExecutionModel: &model})
+		}},
 		{route: "PUT " + launch + "/execution", request: write(http.MethodPut, launchOf(own, attempt)+"/execution",
 			report.LaunchExecution{TeamRun: binding.TeamRun, BindingID: binding.BindingID, ExecutionModel: &model}),
 			admitted: leaves(&attempt, `execution_model = 'anthropic/claude-opus-5'`)},
