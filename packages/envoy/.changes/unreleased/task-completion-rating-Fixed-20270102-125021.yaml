@@ -1,0 +1,5 @@
+kind: Fixed
+body: >-
+  Dispatch accepts ordinary task completions that include a plan rating and discards the rating and its reason.
+custom:
+  Issue: INFRA-3570

@@ -1681,7 +1681,14 @@ func TestTheIssueReadTakesEachAttemptFromItsLaunchAndItsReport(t *testing.T) {
 	tested := report.Facts{Summary: "Tests pass", Verdict: "pass", Commit: pushed, Body: "{}"}
 	rated := tested
 	rated.Rating, rated.RatingReason = new(2), new("The tests came late.")
-	apitest.WantStatus(t, "refuse a rating from the tester", r.Submit(t, test, binding, worker, rated), http.StatusBadRequest)
+	receipt := r.ReportFor(t, test, binding, worker, rated)
+	if receipt.Rating != nil || receipt.RatingReason != nil {
+		t.Fatalf("the tester's receipt retained its rating: %+v", receipt.Facts)
+	}
+	replay := r.ReportFor(t, test, binding, worker, rated)
+	if replay.ID != receipt.ID || replay.Rating != nil || replay.RatingReason != nil {
+		t.Fatalf("the tester's replay gave %+v, want receipt %s without rating fields", replay, receipt.ID)
+	}
 	r.finish(t, test, binding, worker, tested)
 
 	review := r.take(t, "review")

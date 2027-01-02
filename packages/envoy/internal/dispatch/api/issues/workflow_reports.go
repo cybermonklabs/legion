@@ -561,6 +561,18 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, refusal
 		}
 	}
+	if launch.Placement != nil && (input.Rating != nil || input.RatingReason != nil) {
+		var role string
+		err := write.tx.QueryRow(ctx, `
+			select coalesce(task->>'role', '') from workflow_task_attempts
+			where issue_key = $1 and id = $2`, write.Issue, write.Run).Scan(&role)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("read the report's task role: %w", err)
+		}
+		if err == nil && role != contracts.StepKindRetro {
+			input.Rating, input.RatingReason = nil, nil
+		}
+	}
 	receipt, err := workflowstore.ReportBySubmission(ctx, write.tx, write.Issue, write.Run, launch.Number, afterReceipt)
 	if err == nil {
 		if !input.Facts.SameAs(receipt.Facts) {
