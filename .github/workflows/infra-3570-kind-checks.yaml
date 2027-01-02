@@ -7,6 +7,9 @@ on:
       - .github/workflows/infra-3570-kind-checks.yaml
       - packages/daemon/internal/daemon/project_release_*live_test.go
       - scripts/e2e/project-release-kind.sh
+      - scripts/e2e/project-release-preflight.sh
+      - scripts/e2e/lib/live-rig.sh
+      - scripts/e2e/lib/live-daemon-proof.sh
       - scripts/e2e/lib/project-release-controls.py
       - scripts/e2e/lib/project-release-placement-controls.py
   workflow_dispatch:
@@ -24,14 +27,83 @@ env:
   PROOF_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
+  case-l:
+    name: Start and cancel the Case L task on the host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Install the pinned Oh My Pi
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          test "$TESTED_SHA" = "$PROOF_HEAD"
+          omp_pin=$(<.omp-pin)
+          [[ $omp_pin =~ ^github:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)@([A-Za-z0-9._-]+)$ ]]
+          omp_repo=${BASH_REMATCH[1]}
+          omp_tag=v${BASH_REMATCH[2]}
+          archive="$RUNNER_TEMP/omp.tar.gz"
+          digest=$(awk -F= '$1 == "ARG OMP_SHA256" {print $2}' packages/daemon/docker/worker.Dockerfile)
+          [[ $digest =~ ^[a-f0-9]{64}$ ]]
+          curl --retry 2 --max-time 120 -fsSL \
+            "https://github.com/$omp_repo/releases/download/$omp_tag/omp-$omp_tag-linux-x64.tar.gz" -o "$archive"
+          printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/omp"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/omp" --strip-components=1 --no-same-owner
+          test -x "$RUNNER_TEMP/omp/bin/omp"
+      - name: Run the Case L preflight
+        env:
+          PROJECT_RELEASE_EVIDENCE_DIR: ${{ runner.temp }}/release-preflight
+          LEGION_E2E_TESTED_SHA: ${{ env.TESTED_SHA }}
+        run: |
+          set -euo pipefail
+          pg="case-l-postgres-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker run -d --init --name "$pg" -e POSTGRES_PASSWORD=pw -p 127.0.0.1::5432 \
+            ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
+            postgres -c max_connections=400
+          trap 'docker rm -fv "$pg" >/dev/null' EXIT
+          for _ in {1..60}; do
+            if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres
+          address=$(docker port "$pg" 5432/tcp)
+          export LEGION_TEST_PG_DSN="postgres://postgres:pw@$address/postgres?sslmode=disable"
+          export LEGION_OMP_PATH="$RUNNER_TEMP/omp/bin/omp"
+          bash scripts/e2e/project-release-preflight.sh
+          printf 'checkout=%s\nrun=%s\nattempt=%s\n' "$TESTED_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            > "$PROJECT_RELEASE_EVIDENCE_DIR/input.txt"
+          grep -Fx "project release daemon commit $PROOF_HEAD" "$PROJECT_RELEASE_EVIDENCE_DIR/proof.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: project-release-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/release-preflight/input.txt
+            ${{ runner.temp }}/release-preflight/proof.log
+          if-no-files-found: warn
+          retention-days: 14
+
   worker:
+    needs: case-l
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
       packages: write
     outputs:
-      image: ${{ format('{0}@{1}', steps.source.outputs.repository, steps.build.outputs.digest) }}
+      image: ${{ format('{0}@{1}', steps.source.outputs.repository, steps.reuse.outputs.digest || steps.build.outputs.digest) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -39,15 +111,6 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - name: Free disk space
-        run: |
-          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h /
-      - uses: ./.github/actions/worker-notice-sources
-        id: notices
-        with:
-          source-directory: .
-          save-repository-cache: 'false'
       - name: Read worker image inputs
         id: source
         run: |
@@ -69,8 +132,39 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - name: Resolve a verified worker image for this commit
+        id: reuse
+        env:
+          WORKER_REPOSITORY: ${{ steps.source.outputs.repository }}
+        run: |
+          set -euo pipefail
+          ref="$WORKER_REPOSITORY:kind-checks-$TESTED_SHA"
+          if ! digest=$(timeout 30s docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}') ||
+             [[ ! $digest =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo 'Build the worker because the registry did not resolve this commit to a digest.'
+            exit 0
+          fi
+          image="$WORKER_REPOSITORY@$digest"
+          if ! version=$(timeout 180s docker run --rm --network none --entrypoint /opt/legion/bin/legion "$image" version) ||
+             [[ ${version%%$'\n'*} != "legion "*" commit $PROOF_HEAD" ]]; then
+            echo 'Build the worker because the registered image did not run Legion at this commit.'
+            exit 0
+          fi
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - name: Free disk space for the worker build
+        if: steps.reuse.outputs.digest == ''
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: ./.github/actions/worker-notice-sources
+        if: steps.reuse.outputs.digest == ''
+        id: notices
+        with:
+          source-directory: .
+          save-repository-cache: 'false'
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         id: build
+        if: steps.reuse.outputs.digest == ''
         env:
           DOCKER_BUILD_SUMMARY: 'false'
         with:
@@ -182,7 +276,7 @@ jobs:
 
   count:
     name: infra-3570/v-project-release
-    needs: [worker, proof, bazel]
+    needs: [case-l, worker, proof, bazel]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -193,6 +287,7 @@ jobs:
     steps:
       - name: Require this attempt’s jobs
         env:
+          PREFLIGHT_RESULT: ${{ needs.case-l.result }}
           WORKER_RESULT: ${{ needs.worker.result }}
           KIND_RESULT: ${{ needs.proof.result }}
           BAZEL_RESULT: ${{ needs.bazel.result }}
@@ -200,9 +295,14 @@ jobs:
           set -euo pipefail
           test "$TESTED_SHA" = "$PROOF_HEAD"
           [[ $WORKER_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
+          test "$PREFLIGHT_RESULT" = success
           test "$WORKER_RESULT" = success
           test "$KIND_RESULT" = success
           test "$BAZEL_RESULT" = success
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: project-release-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preflight
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: project-release-kind-${{ github.run_id }}-${{ github.run_attempt }}-*
@@ -214,6 +314,10 @@ jobs:
       - name: Verify every receipt belongs to this run head and attempt
         run: |
           set -euo pipefail
+          cmp "$RUNNER_TEMP/preflight/input.txt" <(printf 'checkout=%s\nrun=%s\nattempt=%s\n' \
+            "$PROOF_HEAD" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")
+          grep -Fxq "project release daemon commit $PROOF_HEAD" "$RUNNER_TEMP/preflight/proof.log"
+          grep -qF -- '--- PASS: TestProjectReleaseCaseLSetupLive (' "$RUNNER_TEMP/preflight/proof.log"
           for arm in positive old-reads direct-reader fallback-reader drop-waiting-hold drop-between-turn-hold suppress-deletion \
             explicit-task-pods ignore-explicit-placement issue-wide-release; do
             at="$RUNNER_TEMP/kind/$KIND_ARTIFACT-$arm"

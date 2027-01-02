@@ -181,6 +181,36 @@ func TestInstalledProjectReleaseAuthority(t *testing.T) {
 	w.step("r36", w.backlogStop)
 }
 
+//nolint:paralleltest // The live fixture owns the operator environment for this run.
+func TestProjectReleaseCaseLSetupLive(t *testing.T) {
+	fixtureenv.Live(t)
+	requireProjectReleaseRevision(t)
+	r := startProjectReleaseRig(t, "scripts/e2e/project-release-preflight.sh")
+	repo := firstMessageLiveRepository
+	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": repo.name}, nil)
+	issue := firstMessageIssue(t, r, "Start the task that the release proof drops from its plan", false)
+	token := r.token(issue, claim.RoleImplementer)
+	c := &releaseCase{name: "L", issue: issue, token: token}
+	w := &releaseWorld{t: t, r: r, tasks: firstMessageTaskClient(t, r, r.scratch.base)}
+	w.seed(c, repo)
+	serveFirstMessageGitHub(t, r, issue, repo)
+	r.boot()
+	r.awaitReady(token)
+	attempt, launch := firstMessageTaskAttempt(t, r, w.tasks, issue, claim.RoleImplementer)
+	if attempt.Definition.ID != "implementer" || r.claim(token).Session != launch.Session {
+		t.Fatalf("case L: Dispatch confirmed task %s and session %s, want the implementer task in the registered session", attempt.Definition.ID, launch.Session)
+	}
+	assertOneFirstMessageProcess(t, r, token)
+	w.removeTask(c)
+}
+
+func startProjectReleaseRig(t *testing.T, script string) *rig {
+	t.Helper()
+	return startFirstMessageRig(t, script, "Project release proof", func(opts *rigOptions) {
+		opts.dispatchEnv = append(opts.dispatchEnv, "DISPATCH_CREATE_HELD_PLAN_FIELDS=on")
+	})
+}
+
 func (w *releaseWorld) step(name string, body func()) {
 	w.r.step(name, func() {
 		outer := w.t
@@ -190,9 +220,8 @@ func (w *releaseWorld) step(name string, body func()) {
 	})
 }
 
-func newProjectReleaseWorld(t *testing.T, setup func(*releaseWorld)) *releaseWorld {
+func requireProjectReleaseRevision(t *testing.T) {
 	t.Helper()
-	fixtureenv.Live(t)
 	if want := os.Getenv("LEGION_E2E_TESTED_SHA"); want != "" {
 		var revision string
 		if info, ok := debug.ReadBuildInfo(); ok {
@@ -207,6 +236,12 @@ func newProjectReleaseWorld(t *testing.T, setup func(*releaseWorld)) *releaseWor
 		}
 		fmt.Printf("project release daemon commit %s\n", revision)
 	}
+}
+
+func newProjectReleaseWorld(t *testing.T, setup func(*releaseWorld)) *releaseWorld {
+	t.Helper()
+	fixtureenv.Live(t)
+	requireProjectReleaseRevision(t)
 	needed := []string{"LEGION_E2E_STREAM_HOST", "LEGION_E2E_IMAGE", "LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT",
 		"LEGION_E2E_BROKER_URL", "LEGION_E2E_BROKER_TOKEN_FILE", liveOmpPathEnv, "LEGION_E2E_ENVOY_LISTENER", rigGrantsEnv, rigNATSBinEnv}
 	for _, name := range needed {
@@ -219,9 +254,7 @@ func newProjectReleaseWorld(t *testing.T, setup func(*releaseWorld)) *releaseWor
 	if !strings.Contains(image, "@sha256:") {
 		t.Fatalf("LEGION_E2E_IMAGE is %q; the proof runs the head worker image named by digest", image)
 	}
-	r := startFirstMessageRig(t, "scripts/e2e/project-release-kind.sh", "Project release proof", func(opts *rigOptions) {
-		opts.dispatchEnv = append(opts.dispatchEnv, "DISPATCH_CREATE_HELD_PLAN_FIELDS=on")
-	})
+	r := startProjectReleaseRig(t, "scripts/e2e/project-release-kind.sh")
 	w := &releaseWorld{t: t, r: r, kubeconfig: kubeconfig, kubecontext: kubecontext, host: host, image: image, cases: map[string]*releaseCase{},
 		wire: &releaseWire{t: t}, evidence: map[string]any{}}
 	t.Cleanup(w.writeEvidence)
@@ -277,7 +310,7 @@ func newProjectReleaseWorld(t *testing.T, setup func(*releaseWorld)) *releaseWor
 	configureKindPodModel(t, r, w.pods, podURLForward(t, host, w.model.url), "project-release")
 	leakAPI := serveLiveLeakCheck(t)
 	for _, name := range w.order {
-		w.seed(w.cases[name])
+		w.seed(w.cases[name], firstMessagePodRepository)
 	}
 	if len(w.order) > 0 {
 		serveFirstMessageGitHub(t, r, w.cases[w.order[0]].issue, firstMessagePodRepository)
@@ -333,7 +366,7 @@ func (w *releaseWorld) addCase(name, title string, acts ...func(issue string) re
 	w.r.note("case %s: issue %s, claim %s, child %s parked so the finished task does not close the issue", name, issue, c.token, child.Key)
 }
 
-func (w *releaseWorld) seed(c *releaseCase) {
+func (w *releaseWorld) seed(c *releaseCase, repo firstMessageRepository) {
 	t, r := w.t, w.r
 	t.Helper()
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+c.issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
@@ -352,7 +385,7 @@ func (w *releaseWorld) seed(c *releaseCase) {
 	}
 	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutStanding(ctx, tx, record.Issue{
-			Key: c.issue, Repo: firstMessagePodRepository.name, DefaultBranch: firstMessagePodRepository.branch, GitHubRepo: firstMessagePodRepository.name,
+			Key: c.issue, Repo: repo.name, DefaultBranch: repo.branch, GitHubRepo: repo.name,
 			Tree: c.issue, Project: r.cfg.Project, Title: "Project release proof", Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "U", HandedOver: true,
 		}, record.PhaseCopy{Phase: phase.Admitted}); err != nil {

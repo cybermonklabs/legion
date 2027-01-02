@@ -72,13 +72,14 @@ refuse() { echo "FAIL $check: $*" >&2; exit 2; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 build_daemon_driver() {
-  local api_package='' stamp=() race=()
+  local api_package='' stamp=() race=() vcs=()
   if [ -n "${2:-}" ]; then
     api_package=$(go -C "$root/packages/daemon" list -f '{{.ImportPath}}' ./internal/api) || return 1
   fi
   mapfile -t stamp < <(nats_server_stamp "$root/packages/envoy" ${2:+"-X $api_package.contractOrder=$2"})
   [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
-  go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${stamp[@]}" -o "$1" ./internal/daemon
+  [ -z "${LEGION_E2E_TESTED_SHA:-}" ] || vcs=(-buildvcs=true)
+  go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${stamp[@]}" "${vcs[@]}" -o "$1" ./internal/daemon
 }
 
 require_test_pg_dsn() {
