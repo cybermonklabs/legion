@@ -60,7 +60,7 @@ func (w *documentWords) look() {
 
 func (w *documentWords) storeOne(ctx context.Context, fills bool) (more bool, next time.Time) {
 	document, next, err := w.take(ctx, &w.saved, false)
-	if err == nil && document.ArtifactID == "" && fills {
+	if err == nil && document.ArtifactID == "" && fills && document.First {
 		var nextFirst time.Time
 		document, nextFirst, err = w.take(ctx, &w.first, true)
 		next = earliest(next, nextFirst)

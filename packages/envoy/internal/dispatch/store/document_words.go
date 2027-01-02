@@ -80,7 +80,7 @@ var (
 	delete from document_words w
 	 using (` + wordsOfTheirVersionQuery + `
 	           except` + wordsOfTheNewestVersionQuery + `) changed
-	 where w.word = changed.lexeme collate "C" and w.no = $3`
+	 where w.word || '' = changed.lexeme collate "C" and w.no + 0 = $3`
 
 	insertDocumentWordsQuery = `
 	insert into document_words (word, no, places)
