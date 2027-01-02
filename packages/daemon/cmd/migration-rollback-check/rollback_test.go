@@ -90,6 +90,11 @@ alter table pull_requests drop column if exists forward_read;`,
 			name: "ignores an unread column and an identically named column on another table",
 			sql:  `alter table claims drop unused, drop old_column; alter table other drop suspended_by;`,
 		},
+		{
+			name: "drops a table the old daemon reads, one it only writes and one it never names",
+			sql:  `drop table claims; drop table if exists public.inbox; drop table probe_unread;`,
+			want: []string{"public.claims", "public.inbox"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := classifyMigration(tc.sql, "")
@@ -128,7 +133,8 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		sql  string
 		want string
 	}{
-		{"drop table", "drop table claims cascade;", "drops public.claims"},
+		{"drop table", "drop table claims cascade;", "drops public.claims and dependent objects"},
+		{"plain drop table", "drop table if exists public.probe_unread;", "drops public.probe_unread"},
 		{"rename table", "alter table claims rename to old_claims;", `renames public.claims to "old_claims"`},
 		{"drop view", "drop view dashboard.open_claims;", "drops dashboard.open_claims"},
 		{"rename view", "alter view dashboard.open_claims rename to history;", `renames dashboard.open_claims to "history"`},
@@ -2885,6 +2891,120 @@ func TestARecordWhosePathTheCandidateHoldsAsADirectoryFailsOnlyAReleaseOfMain(t 
 	}
 	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want nil: the record is ignored", err)
+	}
+}
+
+// TestAPlainDropRefusesOnlyATableThePreviousReleaseUses runs check on candidates that drop a table or
+// a view, against a previous release whose Go source reads claims in SQL, names probe_commented only
+// in a comment and probe_tested only in the SQL of a test file, names probe_formatted, probe_summary,
+// probe_archived, "probe""quoted" and probe_split in string constants that previousReads does not
+// resolve to them, errors only in an import path and probe_tagged only in a struct tag, and whose
+// migrations leave the function probe_count, whose body reads probe_counted, and run a DO block that
+// creates probe_wrapped, whose body reads probe_wrapped_counted. A plain drop of a
+// relation that the previous release never uses passes, as a plain DROP COLUMN of such a column does.
+// A plain drop of a relation that it reads, or names in a string literal of its production code or in
+// the body of a function of its schema, refuses, and so does a drop with CASCADE.
+func TestAPlainDropRefusesOnlyATableThePreviousReleaseUses(t *testing.T) {
+	const dropped = daemon + "/internal/store/migrations/20990101000003_probe_drop.up.sql"
+	const formatted = daemon + "/store/formatted.go"
+	const function = daemon + "/internal/store/migrations/20990101000000_probe_count.up.sql"
+	const wrapped = daemon + "/internal/store/migrations/20990101000002_probe_wrapped.up.sql"
+	previous := map[string]string{
+		daemon + "/store/claims.go":     claimsReader[daemon+"/store/claims.go"],
+		daemon + "/store/probe.go":      "package store\n\n// An older release ran: select note from probe_commented;\n",
+		daemon + "/store/probe_test.go": "package store\n\nconst tested = `select note from probe_tested where note <> ''`\n",
+		formatted: "package store\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n)\n\nvar errMissing = errors.New(\"missing\")\n\n" +
+			"const countOf = \"select count(*) from %s\"\n\nvar formattedTable = \"probe_formatted\"\n\nvar countFormatted = fmt.Sprintf(countOf, formattedTable)\n\n" +
+			"const refresh = `refresh materialized view public.probe_summary`\n\nconst archived = `select note from probe_archived`\n\n" +
+			"const refreshQuoted = `refresh materialized view \"probe\"\"quoted\"`\n\nconst splitTable = \"probe_\" + \"split\"\n\n" +
+			"type tagged struct {\n\tNote string `json:\"probe_tagged\"`\n}\n",
+		function: "create function probe_count() returns bigint language sql as $$ select count(*) from probe_counted $$;\n",
+		wrapped:  "do $$ begin create function probe_wrapped() returns bigint language sql as 'select count(*) from probe_wrapped_counted'; end $$;\n",
+	}
+	// The control release names both tables in the SQL of its production code.
+	named := map[string]string{
+		daemon + "/store/claims.go": claimsReader[daemon+"/store/claims.go"],
+		daemon + "/store/probe.go":  "package store\n\nconst commented = `select note from probe_commented`\n\nconst tested = `select note from probe_tested where note <> ''`\n",
+	}
+	// The control release drops probe_count in a later migration.
+	withoutFunction := maps.Clone(previous)
+	withoutFunction[daemon+"/internal/store/migrations/20990101000001_probe_count_dropped.up.sql"] = "drop function probe_count();\n"
+	for _, tc := range []struct {
+		name, sql, want, also, unrefused string
+		previous, candidate              map[string]string
+	}{
+		{name: "a plain drop of a table the previous release never names", sql: "drop table if exists public.probe_unread;\n"},
+		{name: "a plain drop of a view and a materialized view the previous release never names",
+			sql: "drop view if exists probe_unread_view;\ndrop materialized view public.probe_unread_matview;\n"},
+		{name: "a plain drop of the migration's own temporary tables, created earlier in the same migration",
+			sql: "create temp table probe_scratch (n integer);\ncreate temporary table probe_scratch_qualified (n integer);\n" +
+				"drop table probe_scratch;\ndrop table pg_temp.probe_scratch_qualified;\n"},
+		{name: "a plain drop of tables the previous release names only in a comment and in a test file",
+			sql: "drop table if exists probe_commented;\ndrop table public.probe_tested;\n"},
+		{name: "control: the same drops against a release that names both tables in the SQL of its production code",
+			sql: "drop table if exists probe_commented;\ndrop table public.probe_tested;\n", previous: named,
+			want: dropped + ": drops public.probe_commented (previous release uses it at " + daemon + "/store/probe.go:3:",
+			also: dropped + ": drops public.probe_tested (previous release uses it at " + daemon + "/store/probe.go:5:"},
+		{name: "control: a plain drop of a table the previous release reads in the SQL of its production code",
+			sql:  "drop table if exists public.probe_unread;\ndrop table probe_commented;\ndrop table probe_tested;\ndrop table claims;\n",
+			want: dropped + ": drops public.claims (previous release uses it at " + daemon + "/store/claims.go:3:", unrefused: "drops public.probe_"},
+		{name: "control: the used table second in one drop list, after an unread one",
+			sql:  "drop table probe_unread, public.claims;\n",
+			want: dropped + ": drops public.claims (previous release uses it at " + daemon + "/store/claims.go:3:", unrefused: "drops public.probe_"},
+		{name: "control: a table named with the current database before its schema",
+			sql:  "drop table legion.public.probe_unread, legion.public.claims;\n",
+			want: dropped + ": drops public.claims (previous release uses it at " + daemon + "/store/claims.go:3:", unrefused: "drops public.probe_"},
+		{name: "control: the previous release reads the table, and the candidate no longer does",
+			sql: "drop table claims;\n", candidate: map[string]string{daemon + "/store/claims.go": "package store\n"},
+			want: dropped + ": drops public.claims (previous release uses it at " + daemon + "/store/claims.go:3:"},
+		{name: "control: a table whose name is a string literal that a query takes at run time",
+			sql:  "drop table probe_formatted;\n",
+			want: dropped + ": drops public.probe_formatted (previous release names it in " + formatted + ":12:"},
+		{name: "control: a materialized view that a REFRESH of the previous release names",
+			sql:  "drop materialized view probe_summary;\n",
+			want: dropped + ": drops public.probe_summary (previous release names it in " + formatted + ":16:"},
+		{name: "control: a table of another schema that an unqualified read of the previous release can reach",
+			sql:  "drop table archive.probe_archived;\n",
+			want: dropped + ": drops archive.probe_archived (previous release names it in " + formatted + ":18:"},
+		{name: "control: a materialized view whose quoted name a REFRESH of the previous release names",
+			sql:  "drop materialized view \"probe\"\"quoted\";\n",
+			want: dropped + ": drops public.probe\"quoted (previous release names it in " + formatted + ":20:"},
+		{name: "control: a table whose name Go folds from two string literals",
+			sql:  "drop table probe_split;\n",
+			want: dropped + ": drops public.probe_split (previous release names it in " + formatted + ":22:"},
+		{name: "a plain drop of tables named like an import path and a struct tag of the previous release",
+			sql: "drop table errors;\ndrop table probe_tagged;\n"},
+		{name: "control: a table that the body of a function of the previous release's schema reads",
+			sql:  "drop table probe_counted;\n",
+			want: dropped + ": drops public.probe_counted (previous release names it in the function probe_count())"},
+		{name: "control: a table that the body of a function a DO block of the previous release creates reads",
+			sql:  "drop table probe_wrapped_counted;\n",
+			want: dropped + ": drops public.probe_wrapped_counted (previous release names it in the DO block of 20990101000002_probe_wrapped.up.sql)"},
+		{name: "a table that only the body of a function the previous release dropped read",
+			sql: "drop table probe_counted;\n", previous: withoutFunction},
+		{name: "a drop with CASCADE of a table the previous release never names", sql: "drop table if exists probe_unread cascade;\n",
+			want: dropped + ": drops public.probe_unread and dependent objects"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := previous
+			if tc.previous != nil {
+				release = tc.previous
+			}
+			candidate := map[string]string{dropped: tc.sql}
+			maps.Copy(candidate, tc.candidate)
+			gitRepository(t, release, candidate)
+			useRecords(t)
+			err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("check = %v, want %q", err, tc.want)
+			}
+			if tc.also != "" && (err == nil || !strings.Contains(err.Error(), tc.also)) {
+				t.Errorf("check = %v, want the refusal %q too", err, tc.also)
+			}
+			if tc.unrefused != "" && err != nil && strings.Contains(err.Error(), tc.unrefused) {
+				t.Errorf("check = %v, want no refusal that holds %q: the previous release names no probe table in the SQL of its production code", err, tc.unrefused)
+			}
+		})
 	}
 }
 
