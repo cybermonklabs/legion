@@ -83,6 +83,7 @@ func openLog(ctx context.Context, stores *roleservice.Stores, conn, calls *nats.
 		return err
 	}
 	stores.GiveUpStop = groups.giveUpStop
+	stores.EndDeadMove = groups.endDeadMove
 	presence, err := openBucket(ctx, conn, native.PresenceBucket, signals, logger)
 	if err != nil {
 		return err

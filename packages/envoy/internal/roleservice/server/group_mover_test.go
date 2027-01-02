@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/rolemove/atleader"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore"
@@ -37,7 +38,6 @@ type groupMover struct {
 	agents    []*agent
 	away      []*agent
 	roles     []string
-	inFlight  func() int64
 	note      roles.Group
 	first     uint64
 }
@@ -71,11 +71,6 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 		holders = m.holdersToTheService(t)
 		m.note.Place = left[len(left)-1]
 	} else {
-		m.awaitEveryCallToWait(t)
-		testwait.Until(t, "the service to go by the note of the stop", func() (native.RoleLeaseRead, bool) {
-			read := m.p.daemon.asks(t, m.roles[0])
-			return read, read.Result == native.LeaseResultUnavailable
-		})
 		place := received[0]
 		mail, place.Void = m.mailToTheListeners(t)
 		holders = m.holdersToTheListeners(t)
@@ -117,10 +112,9 @@ func (m *groupMover) cutsOff(t *testing.T, side roles.GroupSide) []rolelease.Pla
 	value, key := contracts.CutoffValue(m.note.Number), contracts.CutoffKey(contracts.CutoffRest)
 	if side == roles.GroupService {
 		for stream := range topology.RoleMailStreams {
-			for number := range uint64(topology.RoleMailStreams) {
-				_, err := m.p.stream.Publish(contracts.RoleMailboxCutoffSubject(uint64(stream), contracts.CutoffRest, number, m.note.Number), value)
-				require.NoError(t, err)
-			}
+			number := uint64(stream)
+			m.writesCutoff(t, stream.Name(), contracts.RoleMailboxCutoffFilter(number, contracts.CutoffRest, number),
+				contracts.RoleMailboxCutoffSubject(number, contracts.CutoffRest, number, m.note.Number), value)
 		}
 		for range rolestore.KeptValues {
 			rolestoretest.Put(t, m.p.admin, bus.RoleLeasesBucket, key, value)
@@ -129,14 +123,34 @@ func (m *groupMover) cutsOff(t *testing.T, side roles.GroupSide) []rolelease.Pla
 	}
 	var places []rolelease.Place
 	for number := range uint64(topology.RoleMailStreams) {
-		stored, err := m.p.stream.Publish(contracts.KeptCutoffSubject(contracts.CutoffRest, number), value)
+		subject := contracts.KeptCutoffSubject(contracts.CutoffRest, number)
+		cutoff, err := m.p.stream.GetMsg(bus.Stream, m.writesCutoff(t, bus.Stream, subject, subject, value))
 		require.NoError(t, err)
-		cutoff, err := m.p.stream.GetMsg(bus.Stream, stored.Sequence)
-		require.NoError(t, err)
-		places = append(places, rolelease.Place{Number: stored.Sequence, At: cutoff.Time.Truncate(time.Millisecond)})
+		places = append(places, rolelease.Place{Number: cutoff.Sequence, At: cutoff.Time.Truncate(time.Millisecond)})
 	}
 	rolestoretest.Put(t, m.p.admin, bus.RoleClaimBucket, key, value)
 	return places
+}
+
+func (m *groupMover) writesCutoff(t *testing.T, stream, cutoff, subject string, value []byte) (sequence uint64) {
+	t.Helper()
+	testwait.Until(t, "the condition of the cutoff "+subject+" to hold", func() (string, bool) {
+		last := uint64(0)
+		switch newest, err := m.p.stream.GetLastMsg(stream, cutoff); {
+		case err == nil:
+			last = newest.Sequence
+		case !errors.Is(err, nats.ErrMsgNotFound):
+			require.NoError(t, err)
+		}
+		stored, err := m.p.stream.PublishMsg(atleader.Conditioned(&nats.Msg{Subject: subject, Data: value}, bus.LastOn{Subject: cutoff, Sequence: last}))
+		if refused := new(nats.APIError); errors.As(err, &refused) {
+			return refused.Error(), false
+		}
+		require.NoError(t, err)
+		sequence = stored.Sequence
+		return "", true
+	})
+	return sequence
 }
 
 const listenerLooks = 2 * time.Second
@@ -157,23 +171,6 @@ func (m *groupMover) awaitNoteRead(t *testing.T) {
 			return metrics, strings.Contains(metrics, series)
 		})
 	}
-}
-
-func (m *groupMover) awaitEveryCallToWait(t *testing.T) {
-	t.Helper()
-	m.awaitNoteRead(t)
-	testwait.Until(t, "every call for a role to wait for the end of the stop", func() (string, bool) {
-		open, waiting := m.inFlight(), int64(0)
-		for _, listener := range m.listeners {
-			_, after, found := strings.Cut(listener.metrics(t), "\nenvoy_listener_role_calls_waiting ")
-			require.True(t, found, "the listener does not say how many calls wait")
-			value, _, _ := strings.Cut(after, "\n")
-			count, err := strconv.ParseInt(value, 10, 64)
-			require.NoError(t, err)
-			waiting += count
-		}
-		return fmt.Sprintf("%d of %d calls wait", waiting, open), waiting == open
-	})
 }
 
 func (m *groupMover) role(t *testing.T, name string) rolelease.Role {

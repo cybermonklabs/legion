@@ -54,7 +54,7 @@ func cutoffIsRead(t *testing.T, r *rig) {
 		if other, err := stores.LeasesCutoff(t.Context(), contracts.CutoffSmall); err != nil || other != (rolelease.Cutoff{Known: true}) {
 			t.Errorf("%s: the cutoff of the other group is %+v (%v), want none", step.name, other, err)
 		}
-		if stored, err := kv.Get(key); last > 0 && (err != nil || stored.Revision() != last) {
+		if stored, err := r.js.GetLastMsg(leasesStream, "$KV."+bus.RoleLeasesBucket+"."+key); last > 0 && (err != nil || stored.Sequence != last) {
 			t.Errorf("%s: after the read the key is at %+v (%v), want it untouched at %d", step.name, stored, err, last)
 		}
 	}

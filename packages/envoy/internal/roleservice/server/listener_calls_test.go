@@ -1065,7 +1065,43 @@ func TestAListenerHearsThatTheSideHasChanged(t *testing.T) {
 		subject, err = native.RoleSendSubject(hub.kind, hub.identity, hub.contextID)
 		require.NoError(t, err)
 		require.Equal(t, want, asks(subject, nil, send), "a send to %s", name)
+
+		release, err := native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{
+			HeldRole: native.HeldRole{Role: name, Project: "ACME", HolderEpoch: 1}, Mode: native.RoleReleaseModeRelease,
+		})
+		require.NoError(t, err)
+		subject, err = native.RoleServiceSubject(native.RoleCallVerbRelease, hub.kind, hub.identity, hub.contextID)
+		require.NoError(t, err)
+		require.Equal(t, want, asks(subject, &behindIt.authority, release), "a release of %s", name)
+
+		question, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: name, Project: "ACME"})
+		require.NoError(t, err)
+		subject, err = native.RoleServiceSubject(native.RoleCallVerbRead, hub.kind, hub.identity, hub.contextID)
+		require.NoError(t, err)
+		require.Equal(t, want, asks(subject, &behindIt.authority, question), "a question who holds %s", name)
 	}
+}
+
+// The service has just read that it serves both groups. The cutoff among the leases is newer, so the service reads the
+// records again and answers with a page after all.
+func TestAPageOfHoldersDoesNotSayThatTheSideHasChanged(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	hub := s.listener(t, hubListener)
+	number := hub.holders(t).Small.Number + 1
+	rolestoretest.Serve(t, s.admin, roles.Group{Side: roles.GroupListener}, served())
+	rolestoretest.Put(t, s.admin, bus.RoleLeasesBucket, contracts.CutoffKey(contracts.CutoffSmall), contracts.CutoffValue(number))
+	request, err := native.EncodeRoleHoldersRequest(native.RoleHoldersRequest{})
+	require.NoError(t, err)
+	subject, err := native.RoleServiceSubject(native.RoleHoldersVerb, hub.kind, hub.identity, hub.contextID)
+	require.NoError(t, err)
+	answer, err := hub.conn.RequestMsgWithContext(testwait.Context(t), messageOf(t, subject, &hub.authority, request))
+	require.NoError(t, err)
+	page, err := native.DecodeRoleHoldersAnswer(answer.Data)
+	require.NoError(t, err)
+	require.Equal(t, native.RoleHoldersResultPage, page.Result)
+	require.Equal(t, native.RoleGroupState{Side: native.RoleGroupSideListener, Number: number}, page.Small)
+	require.Empty(t, answer.Header.Get(native.RoleSideChangedHeader))
 }
 
 func TestTheServiceEndsAStopWhoseMoverIsGone(t *testing.T) {

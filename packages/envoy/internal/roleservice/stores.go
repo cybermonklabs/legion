@@ -32,7 +32,9 @@ var ErrAway = errors.New("the servers of the store are away")
 // nothing is decided from it.
 //
 // GiveUpStop gives a group back to the side that it leaves, if its record still stops it under this number and
-// rolelease.GiveUpStop allows it. If another writer is first, it writes nothing, and that is no error.
+// rolelease.GiveUpStop allows it. EndDeadMove takes the start time and the goal out of a group's record if
+// rolelease.MoveDied says so of the record that stands then. If another writer is first, each of the two writes
+// nothing, and that is no error.
 type Stores struct {
 	Leases    Bucket
 	Links     Bucket
@@ -49,6 +51,7 @@ type Stores struct {
 	LeasesCutoff func(ctx context.Context, group contracts.CutoffGroup) (rolelease.Cutoff, error)
 	LeasesTime   func(ctx context.Context) (time.Time, error)
 	GiveUpStop   func(ctx context.Context, group contracts.CutoffGroup, number uint64, known time.Duration) error
+	EndDeadMove  func(ctx context.Context, group contracts.CutoffGroup) error
 }
 
 // Bucket holds one record for each key. The leader of its stream answers each read.
@@ -113,10 +116,11 @@ type Groups struct {
 
 // Group is the record of one group. From is the side that a group in SideMoving leaves, SideMissing for a
 // group that does not move. StartedAt is when a move that is not finished yet began, zero for none: the side
-// can have changed already. Number is higher at each write of the record, 0 for a record that states none.
+// can have changed already, and it has if Goal, to which the move goes, is the Side. Number is higher at each write of the record, 0 for a record that states none.
 type Group struct {
 	Side         Side
 	From         Side
+	Goal         Side
 	StartedAt    time.Time
 	LeasesLostAt time.Time
 	RestoredAt   time.Time

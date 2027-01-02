@@ -312,6 +312,51 @@ func TestAStopThatLastsTooLongIsGivenUp(t *testing.T) {
 	})
 }
 
+func TestTheStartTimeOfADeadMoveLeavesBothRecords(t *testing.T) {
+	r := start(t)
+	at := time.UnixMilli(1_798_000_000_000).UTC()
+	began := func(ago time.Duration) roles.Group {
+		return roles.Group{
+			Side: roles.GroupService, StartedAt: time.Now().Add(-ago).UTC().Truncate(time.Millisecond), LeasesLostAt: at, RestoredAt: at,
+			Number: 3, Goal: roles.GroupListener, Place: rolelease.Place{Number: 7, At: at},
+		}
+	}
+	dead, young, opened := began(61*time.Minute), began(59*time.Minute), began(61*time.Minute)
+	opened.Goal = opened.Side
+	ended := dead
+	ended.StartedAt, ended.Goal, ended.Number = time.Time{}, "", 4
+	for what, row := range map[string]struct{ move, want roles.Group }{
+		"it began more than an hour ago":   {dead, ended},
+		"it began less than an hour ago":   {young, young},
+		"it has opened its goal and waits": {opened, opened},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newGroupScene(t, r)
+			s.writesBoth(row.move)
+			s.opens()
+			if err := s.stores.EndDeadMove(testwait.Context(t), contracts.CutoffSmall); err != nil {
+				t.Fatal(err)
+			}
+			s.holdBoth(what, bus.RoleGroupSmall, text(t, bus.RoleGroupSmall, row.want))
+			s.holdBoth(what, bus.RoleGroupRest, text(t, bus.RoleGroupRest, row.move))
+		})
+	}
+	t.Run("the first store has lost the record", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		s.writesBoth(dead)
+		s.deletes(firstBucket, bus.RoleGroupSmall)
+		s.opens()
+		if err := s.stores.EndDeadMove(testwait.Context(t), contracts.CutoffSmall); err != nil {
+			t.Error(err)
+		}
+		for bucket, want := range map[string]string{firstBucket: "", copyBucket: text(t, bus.RoleGroupSmall, dead)} {
+			if got := s.stored(bucket, bus.RoleGroupSmall); got != want {
+				t.Errorf("bucket %s holds %q, want %q", bucket, got, want)
+			}
+		}
+	})
+}
+
 func onService(number uint64) roles.Group {
 	return roles.Group{Side: roles.GroupService, Number: number}
 }
