@@ -4,6 +4,7 @@ import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { issueAsksQuery } from "../../api/queries";
 import { AgentName } from "../refs/AgentName";
 import type { ConversationNode } from "./conversation-wire";
+import { usePublishTreeNames } from "./tree-published";
 
 const TreeTitles = createContext<ReadonlyMap<string, string>>(new Map());
 
@@ -12,10 +13,11 @@ function titleOf(actor: Actor | null | undefined): readonly [string, string] | u
   return actor == null || title === undefined || title === "" ? undefined : [actor.id, title];
 }
 
-export function useTreeTitles(
+export function useTreeNames(
   issueKey: string,
   nodes: readonly ConversationNode[]
 ): ReadonlyMap<string, string> {
+  usePublishTreeNames(issueKey, nodes);
   const asks = useQuery(issueAsksQuery(issueKey)).data;
   return useMemo(() => {
     const titles = new Map<string, string>();
