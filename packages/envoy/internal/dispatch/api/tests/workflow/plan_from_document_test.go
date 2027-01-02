@@ -229,7 +229,7 @@ func TestOnlyTheCurrentArchitectSelectsAnUntakenPlan(t *testing.T) {
 	apitest.WantStatus(t, "the current architect selects the plan", rig.register(t, current, uuid.NewString(), document, nil), http.StatusOK)
 }
 
-// The nearest architect above a child plans it until the child has an architect of its own.
+// The architect of the nearest running issue above a child plans it until the child runs with an architect of its own.
 func TestTheArchitectAbovePlansAChildWithoutItsOwnArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newPlanFromDocumentRig(t)
@@ -242,6 +242,8 @@ func TestTheArchitectAbovePlansAChildWithoutItsOwnArchitect(t *testing.T) {
 		map[string]any{"parent": parent.Issue.Key}), http.StatusOK)
 
 	plan := uuid.NewString()
+	apitest.WantStatus(t, "the architect of a parked parent plans the child", rig.register(t, above, plan, document, nil), http.StatusForbidden)
+	planFromDocumentRig{parent}.starts(t)
 	apitest.WantStatus(t, "the architect above plans the child", rig.register(t, above, plan, document, nil), http.StatusOK)
 	rig.starts(t)
 	apitest.WantStatus(t, "the architect above plans the running child",
