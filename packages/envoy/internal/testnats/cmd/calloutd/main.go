@@ -55,6 +55,7 @@ func run(args []string) error {
 	clickHouseGrant := flags.String("clickhouse-grant", "", "a JSON file of the grant ClickHouse's reader is answered with in place of its own, for a negative control")
 	serviceGrants := flags.String("service-grants", "", "a directory whose file <kind>.json holds the grant a user named <kind>/… is answered with in place of its own, read at each decision")
 	holdPhase := flags.String("hold-phase", "", "the phase of the writer hold row the service reads, released, prepare or held; without it the service reads no row")
+	wakeReaders := flags.String("wake-readers", "", "the wake readers the wake-advisories subscriber's grant enrolls, as BROKER_NATS_WAKE_READERS lists them")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -96,6 +97,10 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("-services protected consumers: %w", err)
 	}
+	readers, err := config.ParseNATSWakeReaders(*wakeReaders, protected.Projects(), services)
+	if err != nil {
+		return fmt.Errorf("-wake-readers: %w", err)
+	}
 	tokens := &serviceTokens{accounts: accounts, refuseFor: *refuseFor}
 	sessions := noIntrospection
 	if *introspect != "" {
@@ -123,6 +128,7 @@ func run(args []string) error {
 		Services:       services,
 		Account:        *account,
 		Protected:      protected,
+		WakeReaders:    readers,
 	}, natscallout.Deps{
 		Introspect:          sessions,
 		ServiceToken:        tokens.caller,
