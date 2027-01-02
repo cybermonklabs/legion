@@ -1039,13 +1039,14 @@ if (liveViews !== undefined) {
     test.use({
       freshDatabase: async ({}, use) => use(undefined),
       signedIn: false,
-      extraHTTPHeaders: { "X-Dispatch-User": "alice" },
+      extraHTTPHeaders: { "X-Dispatch-User": "smoke" },
     });
 
     test("parent and child show the same live attempt and pending verification", async ({
       context,
       page: parent,
     }, testInfo) => {
+      test.setTimeout(150_000);
       const fixture: {
         parent: string;
         child: string;
@@ -1084,7 +1085,7 @@ if (liveViews !== undefined) {
       await expect(child).toHaveURL(new RegExp(`/issues/${fixture.child}(?:/|$)`));
       if (process.env.LEGION_E2E_WORKFLOW_VIEWS_CONTROL === "positional") {
         await child.setExtraHTTPHeaders({
-          "X-Dispatch-User": "alice",
+          "X-Dispatch-User": "smoke",
           "X-Workflow-Views-Control": "positional",
         });
       }

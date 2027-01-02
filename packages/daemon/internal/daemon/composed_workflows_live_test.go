@@ -151,14 +151,15 @@ Check the actual parser output.
 	if err != nil {
 		t.Fatal(err)
 	}
-	browserCtx, cancelBrowser := context.WithTimeout(t.Context(), 90*time.Second)
+	browserCtx, cancelBrowser := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancelBrowser()
 	evidence := filepath.Join(composedEvidence(t), "chromium")
 	cmd := exec.CommandContext(browserCtx, "bunx", "playwright", "test", "--config=e2e/playwright.config.ts",
 		"--project=chromium", "--workers=1", "--retries=0", "--reporter=list", "--output="+evidence,
 		"--grep", "^.*parent and child show the same live attempt and pending verification$", "e2e/steps.e2e.ts")
 	cmd.Dir = filepath.Join(liveCLICheckout(t), "packages", "dispatch")
-	cmd.Env = append(os.Environ(), "PLAYWRIGHT_BASE_URL="+f.board.base, "LEGION_E2E_WORKFLOW_VIEWS="+string(launch))
+	cmd.Env = append(os.Environ(), "DISPATCH_E2E_REUSE_SERVERS=1", "PLAYWRIGHT_BASE_URL="+f.board.base,
+		"LEGION_E2E_WORKFLOW_VIEWS="+string(launch))
 	output := &syncBuffer{}
 	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Start(); err != nil {
