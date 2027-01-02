@@ -1,4 +1,4 @@
--- 20270102060001_artifact_version_sections.up.sql: the search words of 20 old versions of a document, each word once.
+-- 20270102122501_artifact_version_sections.up.sql: the search words of 20 old versions of a document, each word once.
 --
 -- Two neighbouring versions of a document share nearly all their words, and artifact_versions.search holds them whole for
 -- each. A section holds the words of the versions section to section + 19. It is written once, when all of them have come

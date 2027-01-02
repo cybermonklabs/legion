@@ -371,7 +371,7 @@ Two settings drive it, each read once at boot:
 
 - `DISPATCH_TEST_VERSION_PASS_INTERVAL`, which only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces its waits together with those of the version pass: 30 seconds before the first call, 2 seconds after a call that folded versions and 30 seconds after any other.
 
-Set `DISPATCH_VERSION_FOLD=on` only once every server process, and the release that a rollback would bring back, holds the migration `20270102060002_version_words_folded`.
+Set `DISPATCH_VERSION_FOLD=on` only once every server process, and the release that a rollback would bring back, holds the migration `20270102122502_version_words_folded`.
 An earlier release finds the same versions, because it reads them with the function `artifact_version_search`, which the database holds.
 But that function joins the whole list of each folded version that a search at a past time looks at, so such a search takes longer there.
 
@@ -393,7 +393,7 @@ Where a row of a section or a version's pieces are missing, a search at a past t
 The error names the document and the section.
 Run the same statement for that section: it then makes the words of its versions from their texts, and the search answers as before.
 
-The down files of `20270102060003_artifact_version_sections_keys`, `20270102060002_version_words_folded`, `20270102060001_artifact_version_sections` and `20270102060000_version_word_pieces` each refuse while a version is folded, and their message gives the statement that unfolds every section.
+The down files of `20270102122503_artifact_version_sections_keys`, `20270102122502_version_words_folded`, `20270102122501_artifact_version_sections` and `20270102122500_version_word_pieces` each refuse while a version is folded, and their message gives the statement that unfolds every section.
 To go back past these migrations, run them in this order.
 
 ### The search words of document versions

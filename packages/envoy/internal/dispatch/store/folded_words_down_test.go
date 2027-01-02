@@ -38,8 +38,8 @@ func TestTheWaysBackRefuseWhileAVersionIsFolded(t *testing.T) {
 	down := func(name string) error {
 		return runScript(t.Context(), database, heldMigration(t, "migrations/"+name+".down.sql"))
 	}
-	ways := []string{"20270102060003_artifact_version_sections_keys", "20270102060002_version_words_folded",
-		"20270102060001_artifact_version_sections", "20270102060000_version_word_pieces"}
+	ways := []string{"20270102122503_artifact_version_sections_keys", "20270102122502_version_words_folded",
+		"20270102122501_artifact_version_sections", "20270102122500_version_word_pieces"}
 	changeRow(t, database, `delete from artifact_version_sections where artifact_id = $1 and section in (21, 41)`, document)
 	changeRow(t, database, `update artifact_version_forms f set word_pieces = null, word_starts = null
 		from artifact_versions v where f.version_id = v.id and v.artifact_id = $1 and v.number between 41 and 60`, document)

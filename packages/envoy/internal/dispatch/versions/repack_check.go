@@ -242,7 +242,7 @@ func requireWholeRepackSource(ctx context.Context, source *repackSource) error {
 		case t.kind == nil && t.name == "artifact_version_forms":
 			return errors.New("the source has no table artifact_version_forms: run the check once the source has run migration 20261222010748_artifact_versions_text_form")
 		case t.kind == nil && t.name == "artifact_version_sections":
-			return errors.New("the source has no table artifact_version_sections: run the check once the source has run migration 20270102060001_artifact_version_sections")
+			return errors.New("the source has no table artifact_version_sections: run the check once the source has run migration 20270102122501_artifact_version_sections")
 		case t.kind == nil:
 			return fmt.Errorf("the source has no table public.%s", t.name)
 		case *t.kind != "r" && *t.kind != "p":

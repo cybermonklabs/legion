@@ -1,4 +1,4 @@
--- 20270102060002_version_words_folded.up.sql: each read of a version's search words gets them whole, folded or not.
+-- 20270102122502_version_words_folded.up.sql: each read of a version's search words gets them whole, folded or not.
 --
 -- A folded version holds a marker in artifact_versions.search: the one word 'folded <version id>'. The text parser makes no
 -- word with a space in it, so no text gives that word. Null still says that a version waits for its words, and an empty list
