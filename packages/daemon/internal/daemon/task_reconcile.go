@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -1633,7 +1634,7 @@ func (q *taskIssueQueue) readAndApplyTaskChildFold(ctx context.Context, snapshot
 	}
 	if !fold.Terminal && workflow.ClosedHere(local) {
 		if notice := labelStopAfterTodo(fold.Stops); notice != nil {
-			err := q.applyTodoBeforeLabelStop(ctx, fold.Reopen.Hint.Event, fold.Reopen.Issue, *notice)
+			err := q.applyTodoBeforeLabelStop(ctx, fold.Reopen.Hint.Event, fold.Reopen.Issue, *notice, snapshot)
 			return err == nil, false, err
 		}
 	}
@@ -1869,7 +1870,8 @@ func labelStopAfterTodo(later []intake.TaskMissedEvent) *intake.TaskStopNotice {
 
 // A descendant's committed label stop makes its earlier todo ineligible for admission.
 // Mirror the todo so the notice can see the child as open, without starting another run.
-func (q *taskIssueQueue) applyTodoBeforeLabelStop(ctx context.Context, event int64, todo intake.DispatchIssue, notice intake.TaskStopNotice) error {
+func (q *taskIssueQueue) applyTodoBeforeLabelStop(ctx context.Context, event int64, todo intake.DispatchIssue, notice intake.TaskStopNotice, shown dispatch.WorkflowSnapshot) error {
+	chain, chainErr := q.labelStopReplayChain(ctx, todo, notice.Fact, shown)
 	err := store.TransactScoped(ctx, q.work.pool, "settle a todo overtaken by its label stop", treelock.Exclusive(),
 		func(ctx context.Context, tx pgx.Tx) error {
 			if err := store.LockAdmission(ctx, tx); err != nil {
@@ -1878,6 +1880,20 @@ func (q *taskIssueQueue) applyTodoBeforeLabelStop(ctx context.Context, event int
 			mirror := blockers.NewMirror(q.work.records, q.work.dispatchProject)
 			if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(event), todo, mirror); err != nil {
 				return err
+			}
+			replay, err := q.canReplayLabelStop(ctx, tx, todo, notice, chain, chainErr)
+			if err != nil {
+				return err
+			}
+			if replay {
+				id := intake.DispatchEventID(notice.Event)
+				if err := q.work.records.ForgetProcessed(ctx, tx, "dispatch", id); err != nil {
+					return err
+				}
+				pg.OnCommit(ctx, func() {
+					q.work.log.Info("issue worker: a spent label stop is applied after its earlier todo",
+						"issue", todo.Key, "event_id", id, "seq", notice.Fact.Seq, "by", notice.Fact.By)
+				})
 			}
 			result, err := q.applyStopNoticeFact(ctx, notice.Event, notice.Fact)
 			if err == nil && result.Unspent {
@@ -1889,6 +1905,86 @@ func (q *taskIssueQueue) applyTodoBeforeLabelStop(ctx context.Context, event int
 		return err
 	}
 	return q.wakeUnheldBeneath(ctx, notice.Fact.Issue, notice.Fact.By)
+}
+
+func (q *taskIssueQueue) labelStopReplayChain(ctx context.Context, todo intake.DispatchIssue, stop intake.StopReached, shown dispatch.WorkflowSnapshot) (map[string]record.DispatchIssueRow, error) {
+	if stop.By == "" || stop.By == todo.Key || stop.Cause != record.StopLabelRemoved ||
+		shown.Issue != todo.Key || !shown.Open || shown.Revision < stop.Seq {
+		return nil, nil
+	}
+	chain := make(map[string]record.DispatchIssueRow)
+	for key := todo.Key; key != ""; {
+		if key == stop.By {
+			return chain, nil
+		}
+		if _, repeated := chain[key]; repeated {
+			return nil, fmt.Errorf("Dispatch parent cycle of %s at %s before replaying its label stop", todo.Key, key)
+		}
+		var parent string
+		var seq int64
+		if key == todo.Key && shown.Parent != nil {
+			parent, seq = shown.Parent.Issue, shown.Revision
+		} else {
+			row, err := q.work.dispatch.IssueRow(ctx, key)
+			if err != nil {
+				return nil, fmt.Errorf("read %s in the current parent chain of %s before replaying its label stop: %w", key, todo.Key, err)
+			}
+			if row.Key != key || key == todo.Key && row.LastSeq < stop.Seq {
+				return nil, fmt.Errorf("Dispatch did not return a current row of %s before replaying the label stop of %s", key, todo.Key)
+			}
+			parent, seq = intake.ParentKey(row.Parent), row.LastSeq
+		}
+		if key == todo.Key && parent != todo.Parent {
+			return nil, nil
+		}
+		chain[key] = record.DispatchIssueRow{Key: key, Parent: parent, Seq: seq}
+		key = parent
+	}
+	return nil, nil
+}
+
+func (q *taskIssueQueue) canReplayLabelStop(ctx context.Context, tx pgx.Tx, todo intake.DispatchIssue,
+	notice intake.TaskStopNotice, chain map[string]record.DispatchIssueRow, chainErr error,
+) (bool, error) {
+	stop := notice.Fact
+	if len(chain) == 0 && chainErr == nil || stop.Issue != todo.Key || stop.BySeq <= 0 || stop.Seq <= todo.Seq {
+		return false, nil
+	}
+	records := q.work.records
+	applied, err := records.Processed(ctx, tx, "dispatch", intake.DispatchEventID(notice.Event))
+	if err != nil || !applied {
+		return false, err
+	}
+	current, err := records.Issue(ctx, tx, todo.Key)
+	if err != nil || current == nil {
+		return false, err
+	}
+	if !claim.IsTreeRoot(current.Key, current.Tree) || current.Phase != phase.Done || current.Status != record.DoneStatus ||
+		current.StoppedBy != "" || current.StopSeq != 0 || !current.Behind(todo.Seq) || current.ReadmittedSeq > stop.Seq {
+		return false, nil
+	}
+	seen, err := records.StopsSeen(ctx, tx, stop.Issue)
+	if err != nil || seen[stop.By].BySeq >= stop.BySeq {
+		return false, err
+	}
+	appliedSeq, err := records.DispatchIssueApplied(ctx, tx, todo.Key)
+	if err != nil || appliedSeq > stop.Seq {
+		return false, err
+	}
+	if chainErr != nil {
+		return false, chainErr
+	}
+	keys := slices.Sorted(maps.Keys(chain))
+	rows, err := records.DispatchIssuesOf(ctx, tx, keys)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if shown, ok := chain[row.Key]; ok && row.Seq >= shown.Seq && row.Parent != shown.Parent {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (q *taskIssueQueue) childTodoSuperseded(ctx context.Context, snapshot dispatch.WorkflowSnapshot, todo intake.DispatchIssue,
@@ -2094,9 +2190,24 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		}
 		return nil
 	}
-	for i, event := range missed {
+	for i := 0; i < len(missed); i++ {
+		event := missed[i]
 		life := event.Lifecycle
 		if life != nil && life.Change.Reopened && life.Issue.Parent != "" && snapshot.Parent != nil && !held && !took {
+			if local.Phase == phase.Done && local.Status == record.DoneStatus && claim.IsTreeRoot(local.Key, local.Tree) &&
+				life.Issue.UnderParentOfItsProject() && snapshot.Parent.Issue == life.Issue.Parent &&
+				i+1 < len(missed) {
+				if notice := missed[i+1].Notice; notice != nil && notice.Fact.Cause == record.StopLabelRemoved && notice.Fact.By != local.Key {
+					if err := q.applyTodoBeforeLabelStop(ctx, life.Hint.Event, life.Issue, *notice, snapshot); err != nil {
+						return err
+					}
+					if err := settle(); err != nil {
+						return err
+					}
+					i++
+					continue
+				}
+			}
 			if workflow.ClosedHere(*local) && i+1 < len(missed) && missed[i+1].Notice != nil {
 				if err := take(missed[i+1]); err != nil {
 					return err
@@ -2231,7 +2342,7 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 			return false, err
 		}
 		if notice := labelStopAfterTodo(later); notice != nil {
-			return false, q.applyTodoBeforeLabelStop(ctx, hint.Event, fact, *notice)
+			return false, q.applyTodoBeforeLabelStop(ctx, hint.Event, fact, *notice, shown)
 		}
 	}
 	if reopen {
@@ -2358,7 +2469,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		}
 		if change.Reopened && fact.UnderParentOfItsProject() {
 			if notice := labelStopAfterTodo(later); notice != nil {
-				return false, q.applyTodoBeforeLabelStop(ctx, hint.Event, fact, *notice)
+				return false, q.applyTodoBeforeLabelStop(ctx, hint.Event, fact, *notice, snapshot)
 			}
 		}
 		if todoSuperseded, err = q.childTodoSuperseded(ctx, snapshot, fact, later); err != nil {

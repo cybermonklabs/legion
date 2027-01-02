@@ -471,7 +471,7 @@ func (w *workflowRuntime) takeListedTodoBeforeLabelStop(ctx context.Context, tod
 	if move == nil || notice == nil {
 		return false, nil
 	}
-	return true, w.taskIssues.applyTodoBeforeLabelStop(ctx, move.Hint.Event, move.Issue, *notice)
+	return true, w.taskIssues.applyTodoBeforeLabelStop(ctx, move.Hint.Event, move.Issue, *notice, snapshot)
 }
 
 func takesAncestorReopen(recorded *record.Issue, fact intake.DispatchIssue, project string) bool {
