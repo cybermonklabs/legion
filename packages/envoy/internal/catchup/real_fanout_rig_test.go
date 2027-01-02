@@ -219,7 +219,7 @@ func (f *realFanout) runs(ctx context.Context, number int) error {
 		StoredAt: func(ctx context.Context, seq uint64) (time.Time, error) {
 			return logread.StoredAt(ctx, f.readsLog, bus.Stream, seq)
 		},
-		Lists: records.Decoder{}, Visible: sees, History: history, Slice: run, RightsReadable: func() bool { return true }, Lost: run.Lost,
+		Lists: records.Decoder{}, Visible: sees, History: history, Own: run.OwnMail(), Slice: run, RightsReadable: func() bool { return true }, Lost: run.Lost,
 	})
 	both, ctx := errgroup.WithContext(ctx)
 	both.Go(func() error { return run.Run(ctx, start) })

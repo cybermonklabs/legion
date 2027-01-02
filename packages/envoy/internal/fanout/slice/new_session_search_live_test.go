@@ -425,23 +425,61 @@ func TestAMessageGoneFromTheMiddleIsToldByANewOwner(t *testing.T) {
 	rig.untilEntries(session, jsonNumber(mail[0]), native.FanoutGapStoodStill, jsonNumber(mail[2]), jsonNumber(after))
 }
 
+func TestABrokenHeaderHoldsUpNeitherTheSliceNorTheMailBesideIt(t *testing.T) {
+	rig := newRig(t)
+	above, below := rig.name(0), rig.name(1)
+	broken := func(session string) {
+		before := rig.lastOf(bus.Stream)
+		testnats.PublishHeaderBlock(t, rig.conn.ConnectedUrl(), "", contracts.LegacyAgentSubject(session), []byte("NATS/1.0\r\nno colon\r\n\r\n"), []byte("under a broken header"))
+		testwait.Until(t, "the message to be stored", func() (uint64, bool) { now := rig.lastOf(bus.Stream); return now, now > before })
+	}
+	good := map[string]string{above: jsonNumber(rig.mail(above, "below the broken one"))}
+	broken(above)
+	broken(below)
+	good[below] = jsonNumber(rig.mail(below, "above the broken one"))
+	rig.begins("first")
+	rig.list(above)
+	rig.list(below)
+	after := map[string]uint64{}
+	for _, session := range []string{above, below} {
+		after[session] = rig.mail(session, "after the list")
+	}
+	rig.untilEntries(above, good[above], native.FanoutGapCopyMissing, jsonNumber(after[above]))
+	rig.untilEntries(below, native.FanoutGapCopyMissing, good[below], jsonNumber(after[below]))
+	broken(rig.foreign())
+	last := rig.mail(below, "above another slice's broken one")
+	rig.untilEntries(below, native.FanoutGapCopyMissing, good[below], jsonNumber(after[below]), jsonNumber(last))
+	rig.passed(last)
+}
+
 type signAtTheMissing struct {
 	Look
 	due, given atomic.Bool
+	note       func()
 }
 
 func (s *signAtTheMissing) Place(ctx context.Context, place look.Place) (look.Look, error) {
 	if s.due.Load() && s.given.CompareAndSwap(false, true) {
-		return look.Look{Verdict: look.Sign}, nil
+		if s.note == nil {
+			return look.Look{Verdict: look.Sign}, nil
+		}
+		s.note()
 	}
 	return s.Look.Place(ctx, place)
 }
 
 func TestMailThatTheSearchMissesIsNotLostWhileTheLogShowsASign(t *testing.T) {
-	for name, aside := range map[string]int{"at the slice's own place": 0, "that another slice has noted": 1} {
+	for name, c := range map[string]struct {
+		aside      int
+		duringLook bool
+	}{
+		"at the slice's own place":                      {},
+		"that another slice has noted":                  {aside: 1},
+		"that another slice notes while this one looks": {aside: 1, duringLook: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			rig := newRig(t)
-			waiting, noted := rig.name(0), rig.slice+aside
+			waiting, noted := rig.name(0), rig.slice+c.aside
 			mail := []uint64{rig.mail(waiting, "one"), rig.mail(waiting, "two"), rig.mail(waiting, "three")}
 			var back atomic.Bool
 			sign := &signAtTheMissing{}
@@ -453,8 +491,11 @@ func TestMailThatTheSearchMissesIsNotLostWhileTheLogShowsASign(t *testing.T) {
 				rig.otherSign(noted, native.FanoutSign{Store: rig.logID, Seq: 1, PublicationDigest: messageID, StoredAt: 1})
 				run.untilSession(waiting, "the slice to know of the note", func(*session) bool { return run.core.signed })
 			})
+			if c.duringLook {
+				sign.note = noteOfAnother
+			}
 			run.holds.beforeCompare = func(string) {
-				if aside != 0 {
+				if c.aside != 0 && !c.duringLook {
 					noteOfAnother()
 					return
 				}

@@ -31,9 +31,8 @@ func (s *StreamLeader) AwaitInfo(ctx context.Context) (logread.Info, error) {
 // Get reads a message by its exact number at the leader, without a consumer. The message names no log. It
 // gives nats.ErrMsgNotFound only where the leader's state holds none at seq.
 func (s *StreamLeader) Get(ctx context.Context, seq uint64) (route.Message, error) {
-	return s.one(ctx, fmt.Sprintf("message %d", seq), func(ctx context.Context, reads nats.JetStreamContext) (*nats.RawStreamMsg, error) {
-		return reads.GetMsg(s.stream, seq, nats.Context(ctx))
-	}, func(m route.Message) bool { return m.Seq == seq }, func(ctx context.Context) (bool, error) { return bus.HoldsSequence(ctx, s.api(), s.stream, seq) })
+	return s.asked(ctx, fmt.Sprintf("message %d", seq), numbered{seq}, func(m route.Message) bool { return m.Seq == seq },
+		func(ctx context.Context) (bool, error) { return bus.HoldsSequence(ctx, s.api(), s.stream, seq) })
 }
 
 // Since reads at the leader the number and stored time of the first message stored at or after at. It gives
@@ -41,11 +40,9 @@ func (s *StreamLeader) Get(ctx context.Context, seq uint64) (route.Message, erro
 // before the one that it got is not older.
 func (s *StreamLeader) Since(ctx context.Context, at time.Time) (route.Message, error) {
 	what := "the first message from " + at.UTC().Format(time.RFC3339Nano)
-	found, err := asked(ctx, s, what, func(ctx context.Context) (route.Message, error) {
-		return s.stored(ctx, struct {
-			StartTime time.Time `json:"start_time"`
-		}{at})
-	}, func(m route.Message) bool { return m.StoredAt >= at.UnixNano() }, func(ctx context.Context) (bool, error) {
+	found, err := s.asked(ctx, what, struct {
+		StartTime time.Time `json:"start_time"`
+	}{at}, func(m route.Message) bool { return m.StoredAt >= at.UnixNano() }, func(ctx context.Context) (bool, error) {
 		info, err := s.Info(ctx)
 		if err != nil || info.Last == 0 {
 			return false, err
@@ -88,9 +85,7 @@ func (s *StreamLeader) before(ctx context.Context, seq uint64) (route.Message, e
 		return route.Message{}, err
 	}
 	for seq--; seq >= first.Seq; seq-- {
-		m, err := read(struct {
-			Seq uint64 `json:"seq"`
-		}{seq})
+		m, err := read(numbered{seq})
 		switch {
 		case err == nil && m.Seq != seq:
 			return route.Message{}, fmt.Errorf("look: %w: the read of message %d gave message %d", bus.ErrOtherAnswer, seq, m.Seq)
@@ -101,8 +96,10 @@ func (s *StreamLeader) before(ctx context.Context, seq uint64) (route.Message, e
 	return route.Message{}, nil
 }
 
-// stored is the number and stored time of the message that request asks the leader for. Nobody decodes the header, which
-// any client can write broken.
+type numbered struct {
+	Seq uint64 `json:"seq"`
+}
+
 func (s *StreamLeader) stored(ctx context.Context, request any) (route.Message, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -116,8 +113,11 @@ func (s *StreamLeader) stored(ctx context.Context, request any) (route.Message, 
 	var found struct {
 		Error   *jetstream.APIError `json:"error"`
 		Message struct {
-			Seq  uint64    `json:"seq"`
-			Time time.Time `json:"time"`
+			Subject string    `json:"subject"`
+			Seq     uint64    `json:"seq"`
+			Header  []byte    `json:"hdrs"`
+			Data    []byte    `json:"data"`
+			Time    time.Time `json:"time"`
 		} `json:"message"`
 	}
 	if err := json.Unmarshal(answer.Data, &found); err != nil {
@@ -126,8 +126,13 @@ func (s *StreamLeader) stored(ctx context.Context, request any) (route.Message, 
 	if found.Error != nil {
 		return route.Message{}, fmt.Errorf("look: read a message of %s: %w", s.stream, found.Error)
 	}
-	if found.Message.Seq == 0 {
+	m := found.Message
+	if m.Seq == 0 {
 		return route.Message{}, fmt.Errorf("look: %w: the answer about a message of %s names none", bus.ErrOtherAnswer, s.stream)
 	}
-	return route.Message{Seq: found.Message.Seq, StoredAt: found.Message.Time.UnixNano()}, nil
+	var header nats.Header
+	if len(m.Header) > 0 {
+		header, _ = nats.DecodeHeadersMsg(m.Header)
+	}
+	return route.Message{Seq: m.Seq, StoredAt: m.Time.UnixNano(), Subject: m.Subject, Header: header, Data: m.Data}, nil
 }

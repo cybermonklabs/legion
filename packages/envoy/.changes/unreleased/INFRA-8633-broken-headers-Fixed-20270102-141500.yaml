@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A message whose header no client can decode no longer stops the fan-out of a slice. A slice that
+  had to read such a message again, when it looked for lost mail or for the mail that waits for a
+  new session, tried it for good and passed no later message on. Now it takes the message without
+  its header, as any subscriber gets it, and its session is told that one message is missing.
+time: 2027-01-02T14:15:00Z
+custom:
+  Issue: INFRA-8633

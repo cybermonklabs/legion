@@ -119,6 +119,8 @@ A move starts at the number in its `from`, capped by the bound of each identity 
 The mark names the message after that number, or the log's first one if that is higher.
 The mark comes first, then the row's `from_change` with the list's own number as `from_list_log_seq`, then the first copy.
 Only `from_change` says that a start was taken, so a later list of the same stay starts nothing.
+A session that comes back later can name its move again.
+Its mail then starts as any returning session's, and the note of the move stays.
 If the log does not know the identity in `from`, the start is the log's first message, after the gap `before_first_copy`.
 
 A session has a first list also when it comes back after its last one has ended by age, whether or not it ever moved.
@@ -132,13 +134,16 @@ A session for which nothing waits gets no mark.
 
 The mark is stored before the slice searches for these messages, so the place goes on meanwhile.
 Until then the row names no later list: the next owner reads a start without a mark again, and the row has to tell it where the session's last list before this one had ended.
-Until the search has its answer, the age of what the slice owes counts from the list. The number in the mark is only the lowest one that can be owed, so it is as old as the log.
+Until the search has its answer, the age of what the slice owes counts from the list.
+The number in the mark is only the lowest one that can be owed, so it is as old as the log.
 A mark that stands already spares the count only where it owes the same stay's mail from below the list.
 Each owner that holds such a mark searches once, and compares what it finds with the counts before the pass hears of the mark.
+Until then nothing that a pass says of an older mark of the session counts: it neither ends this one nor gives it a new position.
 If it finds fewer, it first looks at its own place, since a leader that has lost messages finds fewer too, and another server can still hold them.
-A sign of loss stops the slice, and the search is made again once the sign is settled.
+A sign of loss stops the slice, and the search is made again once the sign is settled, also where another slice notes the sign while this one looks.
 Without one a gap goes before the next copy: `before_first_copy`, or `stood_still` where the session has copies already.
 It names the number below the next message that stands.
+The mark stands until the gap is stored, also where none of the counted messages stands any more.
 Then the mark rises to that one.
 Once the last of them is served, the mark is written without the counts, and the list counts from its own number.
 Where the log was recovered and the counts go past what it has kept, the gap is `stood_still`, since other messages can stand where counted ones were lost.
