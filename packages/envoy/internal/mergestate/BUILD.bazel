@@ -181,7 +181,7 @@ go_test(
     ],
     embed = [":mergestate"],
     shards = 1,  # keep
-    shared_inner = True,  # The model supplies its own selector.
+    shared_inner = True,
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
