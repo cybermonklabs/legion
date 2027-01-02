@@ -543,3 +543,19 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	}
 	return prompts[0].Message
 }
+
+func TestTaskLaunchBriefNamesTheRepositoryOfARequiredResult(t *testing.T) {
+	t.Parallel()
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	attempt := dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/use", Definition: dispatch.WorkflowTask{Role: "implementer",
+		DependencyInputs: []dispatch.WorkflowDependencyInput{{Issue: "LEGION-100", TaskKey: "default/build", Repository: "acme/contributor", Revision: revision}}}}
+	brief, err := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{Issue: "LEGION-209"}, attempt,
+		store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-209", Task: "use", Attempt: "a1", Launch: 1}},
+		report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: strings.Repeat("b", 40)}}, taskTextOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\n\nRequired result from LEGION-100 (default/build) in acme/contributor at " + revision + "."; !strings.Contains(brief, want) {
+		t.Fatalf("the brief of a consumer in acme/widgets omits %q, the repository of its required result:\n%s", want, brief)
+	}
+}

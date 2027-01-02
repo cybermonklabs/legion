@@ -149,7 +149,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		}
 	}
 	for _, input := range attempt.Definition.DependencyInputs {
-		if input.Revision != "" {
+		if input.Revision != "" && input.Repository != "" {
+			fmt.Fprintf(&text, "\n\nRequired result from %s (%s) in %s at %s.", input.Issue, input.TaskKey, input.Repository, input.Revision)
+		} else if input.Revision != "" {
 			fmt.Fprintf(&text, "\n\nRequired result from %s (%s) at %s.", input.Issue, input.TaskKey, input.Revision)
 		}
 	}
