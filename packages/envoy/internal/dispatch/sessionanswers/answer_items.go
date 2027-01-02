@@ -9,8 +9,26 @@ import (
 // ownsAsk is the SQL predicate, on the ask that the alias a names, that holds when the session $1
 // owns that ask: it wrote the ask (asks.author) or follows it. It is false, never null, where a is
 // null: a comment outside an ask's thread.
-const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from ` + askrows.FollowersUnchecked + ` f where f.ask_id = a.id and f.session_id = $1))`
+func ownsAsk(atCut bool) string {
+	follows := `a.id::text in (select id from followed_asks)`
+	if atCut {
+		follows = `exists (select 1 from ` + askrows.FollowersUnchecked + ` f where f.ask_id = a.id and f.session_id = $1)`
+	}
+	return `((a.author->>'kind' = 'session' and a.author->>'id' = $1 or ` + follows + `) is true)`
+}
+
+const followedAsks = `, followed_asks as materialized (
+		-- ask_follows reads the facts of each ask that the session follows, once for each arm of the list. This reads the
+		-- session's own facts alone, once. The shadow of graph_tuples holds no follow, so a list at a cut reads ask_follows.
+		select newest.id
+		from (
+			select distinct on (t.from_id) t.from_id as id, t.asserted
+			from graph_tuples t
+			where t.to_kind = 'session' and t.to_id = $1 and t.kind = 'followed_by' and t.from_kind = 'ask'
+			order by t.from_id, t.seq desc
+		) newest
+		where newest.asserted
+	)`
 
 const directCommandThread = `exists (
 		select from comments h
@@ -157,8 +175,11 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	if reader.targetedComments {
 		targeted = `coalesce(x.mentioned, false) or coalesce(s.id is not null and accepted.session_id = $1 and ` + failedCommand + `, false)`
 	}
-	asked := askedBy(viewer)
-	return `
+	asked, owns, followed := askedBy(viewer), ownsAsk(atCut), followedAsks
+	if atCut {
+		followed = ""
+	}
+	return followed + `
 	select 'answer' as kind, a.id::text as id, (a.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
 	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer,
@@ -168,7 +189,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	       i.key as issue_key, i.title as issue_title, ar.project_key, ar.slug, ar.name,
 	       false as mentioned, false as in_comment_thread, false as on_document,
 	       false as replies_to_session,
-	       ` + ownsAsk + ` as owns,
+	       ` + owns + ` as owns,
 	       ''::text as command_outcome,
 	       false as direct,
 	       false as targeted
@@ -187,7 +208,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	       (c.issue_key is null and c.artifact_id is null or post.kind = '` + model.SessionAnswerKindMessage + `')
 	       and exists (select 1 from comments p where p.id = c.answers
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
-	       ` + ownsAsk + `,
+	       ` + owns + `,
 	       case when accepted.session_id = $1 then
 			coalesce(accepted.command_outcome,
 				case when accepted.stopped then ` + notSent + ` end,
@@ -277,7 +298,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       false, false, false,
 	       false,
-	       ` + ownsAsk + `,
+	       ` + owns + `,
 	       '',
 	       false,
 	       false

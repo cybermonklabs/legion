@@ -1183,3 +1183,155 @@ func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) 
 			change.Removed, laterOutcome.ID)
 	}
 }
+
+func TestTheListReadsTheFollowsOfItsSessionOnce(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	ctx := context.Background()
+	analyze := func() {
+		t.Helper()
+		if err := testdb.ExecSetupMaintenance(ctx, f.database.Pool, `analyze asks, graph_tuples`); err != nil {
+			t.Fatalf("analyze: %v", err)
+		}
+	}
+	seed := func(statement string, args ...any) {
+		t.Helper()
+		if err := storetest.WithoutStatementTimeout(ctx, f.database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, statement, args...)
+			return err
+		}); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	const fact = `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) `
+	seed(`alter table graph_tuples set (autovacuum_enabled = false)`)
+	seed(fact + `
+		select 'comment', md5('comment ' || n)::uuid::text, 'authored_by', 'session', 'session-' || n % 3000, now(), '{}', 0, true
+		from generate_series(1, 20000) n`)
+	analyze()
+	seed(fact+`
+		select 'ask', followed.id, 'followed_by', 'session', $1::text, now(), '{}', 0, change <> 2
+		from (select id::text, row_number() over (order by id) as n from asks where issue_key = 'AN-3' order by id limit 600) followed,
+		     generate_series(1, 3) change
+		where change = 1 or change = 2 and n % 3 = 0 or change = 3 and n % 9 = 0
+		order by change`, answersReader)
+	var own float64
+	if err := f.database.Pool.QueryRow(ctx, `
+		select count(*)::float8 from graph_tuples where to_kind = 'session' and to_id = $1 and kind = 'followed_by' and from_kind = 'ask'
+	`, answersReader).Scan(&own); err != nil {
+		t.Fatal(err)
+	}
+
+	since := f.now.Add(-72 * time.Hour)
+	requireOneReadOfItsFollows := func(t testing.TB, subject string, plan json.RawMessage) {
+		t.Helper()
+		var facts float64
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			if scan.Node.Relation == "graph_tuples" && strings.Contains(scan.Node.IndexCond+scan.Node.RecheckCond+scan.Node.Filter, "'followed_by'") {
+				facts += scan.RowsRead
+			}
+		}
+		if facts == 0 || facts > own {
+			t.Errorf("%s reads %.0f facts of follows, want some and at most the %.0f of its session:\n%s", subject, facts, own, explaintest.Outline(t, plan))
+		}
+	}
+	for _, statistics := range []string{"stale", "fresh"} {
+		if statistics == "fresh" {
+			analyze()
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			for _, read := range []struct {
+				name      string
+				statement explaintest.Statement
+			}{
+				{"the list", explaintest.Statement{SQL: queries.of(commandReader), Args: []any{answersReader, since, serverVisibility}}},
+				{"the list as of a position", explaintest.Statement{SQL: asOfQueries.of(commandReader), Args: []any{answersReader, since, serverVisibility, f.newest(t), []string{}}}},
+			} {
+				subject := fmt.Sprintf("%s under %s with %s statistics", read.name, mode, statistics)
+				requireOneReadOfItsFollows(t, subject, explaintest.ExplainBuffered(t, ctx, f.database.Pool, read.statement, mode, "json"))
+				if statistics == "fresh" {
+					continue
+				}
+				throughTheView := read.statement
+				throughTheView.SQL = strings.ReplaceAll(read.statement.SQL, ownsAsk(false), ownsAsk(true))
+				control := explaintest.ExplainBuffered(t, ctx, f.database.Pool, throughTheView, mode, "json")
+				explaintest.RequireControlFails(t, subject, "through ask_follows", "one read of a session's follows from a read for each arm or ask", control, func(t testing.TB) {
+					requireOneReadOfItsFollows(t, "the control", control)
+				})
+			}
+		}
+	}
+}
+
+func TestASessionOwnsAnAskOnlyWhileItFollowsIt(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	const follower, left, stranger = "session-follower", "session-left", "session-stranger"
+	sessions := []string{answersAsker, follower, left, stranger}
+	var topics []string
+	for _, session := range sessions {
+		topics = append(topics, agentTopic(session))
+	}
+	at := f.now.Add(-time.Hour)
+	owner := issueOwner("AN-1")
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "Followed asks", nil, nil)
+	f.event(owner, "issue.created", alice, map[string]any{"title": "Followed asks", "status": "backlog"}, at.Add(-time.Second))
+	followChange := func(ask *fixtureAsk, session, change string, at time.Time) {
+		f.event(owner, change, alice, map[string]any{"ask_id": ask.ID, "session_id": session}, at)
+	}
+	opened := func(question string) *fixtureAsk {
+		ask := f.ask(owner, asker, question, at)
+		f.event(owner, "ask.opened", asker, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at)
+		for _, session := range []string{follower, left} {
+			f.follow(ask, session)
+			followChange(ask, session, "ask.follower_added", at.Add(time.Second))
+		}
+		return ask
+	}
+	answered, declined, discussed := opened("How large is the pool?"), opened("May I drop the cache?"), opened("Which queue waits?")
+	f.answer(answered, alice, "Eight connections.", at.Add(2*time.Second), topics...)
+	f.decline(declined, alice, "Not this week.", at.Add(3*time.Second), topics...)
+	reply := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The retry queue.", ask: discussed, at: at.Add(4 * time.Second)})
+	f.commentCreated(reply, topics...)
+	for _, ask := range []*fixtureAsk{answered, declined, discussed} {
+		f.exec(`select by_hand.unfollow($1, $2)`, ask.ID, left)
+		followChange(ask, left, "ask.follower_removed", at.Add(20*time.Second))
+	}
+	f.send()
+
+	owned := map[string]string{
+		answered.ID: model.SessionAnswerRelationAnsweredYourAsk, declined.ID: model.SessionAnswerRelationDeclinedYourAsk,
+		reply.ID: model.SessionAnswerRelationRepliedOnYourAsk,
+	}
+	heard := map[string]string{
+		answered.ID: model.SessionAnswerRelationAnsweredAnAsk, declined.ID: model.SessionAnswerRelationDeclinedAnAsk,
+		reply.ID: model.SessionAnswerRelationCommentedOnIssue,
+	}
+	for _, read := range []struct {
+		name string
+		ctx  context.Context
+		left map[string]string
+	}{
+		{"now", t.Context(), heard},
+		{"at a cut while it followed", asof.WithCut(t.Context(), asof.CutAt(at.Add(10*time.Second))), owned},
+		{"at a cut after it left", asof.WithCut(t.Context(), asof.CutAt(at.Add(30*time.Second))), heard},
+	} {
+		for session, want := range map[string]map[string]string{answersAsker: owned, follower: owned, left: read.left, stranger: heard} {
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, session, at.Add(-time.Hour), false, false)
+			if err != nil {
+				t.Fatalf("list %s %s: %v", session, read.name, err)
+			}
+			got := map[string]string{}
+			for _, item := range items {
+				got[item.ID] = item.Relation
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("the list of %s %s says %v, want %v", session, read.name, got, want)
+			}
+		}
+	}
+}

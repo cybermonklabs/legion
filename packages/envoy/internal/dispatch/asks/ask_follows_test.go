@@ -16,11 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func followsIn(t *testing.T, q store.Queryer, relation string) []string {
@@ -429,6 +432,140 @@ func TestOneSourceFactsAskFollowsPassOverAFactOfNoQuestion(t *testing.T) {
 			if err != nil || asks != ask {
 				t.Errorf("a read %s without %s lists %q, %v, want %q alone", read.name, path, asks, err, ask)
 			}
+		}
+	}
+}
+
+type recordedTx struct{ *explaintest.RecordedTx }
+
+func (t recordedTx) Unwrapped() pgx.Tx { return t.Tx }
+
+func TestTheReadOfOneFollowReadsTheFactsOfItsQuestionAlone(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	const factsOfOneQuestion = 5
+	firstFollow := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	analyze := func() {
+		t.Helper()
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze asks, graph_tuples`); err != nil {
+			t.Fatalf("analyze: %v", err)
+		}
+	}
+	seed := func(statement string, args ...any) {
+		t.Helper()
+		if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, statement, args...)
+			return err
+		}); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	const fact = `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) `
+	seed(`alter table asks set (autovacuum_enabled = false)`)
+	seed(`alter table graph_tuples set (autovacuum_enabled = false)`)
+	seed(`insert into asks (id, issue_key, author, question, project_key)
+		select md5('question ' || n)::uuid, 'FLOCK-1', '{"kind":"user","id":"alice"}', 'question ' || n, 'FLOCK' from generate_series(1, 3000) n`)
+	seed(fact + `
+		select 'ask', md5('question ' || 1 + n % 3000)::uuid::text, 'followed_by', 'session', 'session-' || n % 1000, now(), '{}', 0, true
+		from generate_series(1, 6000) n`)
+	seed(fact + `
+		select 'comment', md5('comment ' || n)::uuid::text, 'authored_by', 'session', 'session-' || n % 3000, now(), '{}', 0, true
+		from generate_series(1, 20000) n`)
+	analyze()
+	seed(fact+`
+		select 'ask', md5('question ' || n)::uuid::text, 'followed_by', 'session', 'busy', $1::timestamptz + change * interval '1 minute', '{}', 0, change <> 2
+		from generate_series(1, 600) n, generate_series(1, 3) change
+		where change = 1 or change = 2 and n % 3 = 0 or change = 3 and n % 9 = 0
+		order by change`, firstFollow)
+	seed(fact+`
+		values ('ask', md5('question 1')::uuid::text, 'followed_by', 'session', 'lone', $1::timestamptz + interval '1 minute', '{}', 0, true)`, firstFollow)
+
+	sent := recordedTx{&explaintest.RecordedTx{Tx: beginLocked(t, database)}}
+	lock := holdOwner(t, sent, store.IssueOwner("FLOCK-1"))
+	unsent := NewUnsent(writequeue.New(sent, writequeue.Hooks{}), text.Origins{})
+	type read struct {
+		name      string
+		statement explaintest.Statement
+	}
+	var reads []read
+	for _, follow := range []struct {
+		name, session string
+		question      int
+		held          bool
+	}{
+		{"one of hundreds of follows", "busy", 1, true},
+		{"one of hundreds that has ended", "busy", 3, false},
+		{"one of hundreds that began again", "busy", 9, true},
+		{"no follow of a session with hundreds", "busy", 2000, false},
+		{"the one follow of a session", "lone", 1, true},
+		{"no follow of a session with one", "lone", 2, false},
+	} {
+		var ask string
+		if err := sent.QueryRow(ctx, `select id::text from asks where question = 'question ' || $1::int`, follow.question).Scan(&ask); err != nil {
+			t.Fatal(err)
+		}
+		sent.Sent = nil
+		row, err := unsent.follower(ctx, lock, ask, follow.session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.held != follow.held {
+			t.Errorf("%s: the write reads that the session follows the question: %t, want %t", follow.name, row.held, follow.held)
+		}
+		follows, err := FollowsUnchecked(ctx, sent, ask, follow.session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if follows != follow.held {
+			t.Errorf("%s: the session follows the question: %t, want %t", follow.name, follows, follow.held)
+		}
+		if len(sent.Sent) != 2 {
+			t.Fatalf("%s: the two reads sent %d statements, want 2", follow.name, len(sent.Sent))
+		}
+		reads = append(reads, read{"the read before a write of " + follow.name, sent.Sent[0]}, read{"the read alone of " + follow.name, sent.Sent[1]})
+	}
+	question, session := reads[0].statement.Args[0], reads[0].statement.Args[1]
+	view := explaintest.Statement{SQL: `select from ask_follows where ask_id = $1::uuid and session_id = $2`, Args: []any{question, session}}
+
+	plan := func(statement explaintest.Statement, mode string) json.RawMessage {
+		t.Helper()
+		return explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
+	}
+	requireFactsOfOneQuestion := func(t testing.TB, subject string, plan json.RawMessage) {
+		t.Helper()
+		var facts float64
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			if scan.Node.Relation == "graph_tuples" {
+				facts += scan.RowsRead
+			}
+		}
+		if facts > factsOfOneQuestion {
+			t.Errorf("%s reads %.0f facts, and its question has at most %d:\n%s", subject, facts, factsOfOneQuestion, explaintest.Outline(t, plan))
+		}
+	}
+	for _, statistics := range []string{"stale", "fresh"} {
+		if statistics == "fresh" {
+			analyze()
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			for _, read := range reads {
+				subject := fmt.Sprintf("%s under %s with %s statistics", read.name, mode, statistics)
+				found := plan(read.statement, mode)
+				requireFactsOfOneQuestion(t, subject, found)
+				explaintest.LogPlan(t, subject, found)
+			}
+			if statistics == "fresh" {
+				continue
+			}
+			control := plan(view, mode)
+			explaintest.LogPlan(t, "ask_follows under "+mode, control)
+			explaintest.RequireControlFails(t, "the read of one follow under "+mode, "through ask_follows", "a read of one question from a read of a session", control, func(t testing.TB) {
+				requireFactsOfOneQuestion(t, "the control", control)
+			})
 		}
 	}
 }

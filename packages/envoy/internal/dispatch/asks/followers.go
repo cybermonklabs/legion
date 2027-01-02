@@ -100,6 +100,17 @@ func (r followerRow) following(u *Unsent, session string, who model.Actor, follo
 	return following
 }
 
+const followFromTheAsk = `lateral (
+			select newest.at as since
+			from (
+				select t.asserted, t.at from graph_tuples t
+				where t.from_kind = 'ask' and t.from_id = a.id::text and t.kind = 'followed_by'
+				  and t.to_kind = 'session' and t.to_id || '' = $2
+				order by t.seq desc limit 1
+			) newest
+			where newest.asserted
+		) f`
+
 func (u *Unsent) follower(ctx context.Context, lock store.OwnerLock, id, session string) (followerRow, error) {
 	if err := u.refusal(); err != nil {
 		return followerRow{}, err
@@ -107,10 +118,10 @@ func (u *Unsent) follower(ctx context.Context, lock store.OwnerLock, id, session
 	var row followerRow
 	if err := u.writes.Tx().QueryRow(ctx, `
 		select a.id::text, a.issue_key, a.artifact_id::text, `+refs.AskScopeColumn("a", "sp")+`::text,
-		       f.ask_id is not null, now()
+		       f.since is not null, now()
 		from asks a
 		`+refs.AskScopeJoin("a", "sp")+`
-		left join ask_follows f on f.ask_id = a.id and f.session_id = $2
+		left join `+followFromTheAsk+` on true
 		where a.id = $1::uuid
 	`, id, session).Scan(&row.ask.ID, &row.ask.IssueKey, &row.ask.ArtifactID, &row.scope, &row.held, &row.now); err != nil {
 		return followerRow{}, fmt.Errorf("read the follow of ask %q: %w", id, err)
@@ -190,9 +201,11 @@ func QueueFollowersUnchecked(b *pgx.Batch, askID string, followers *[]model.AskF
 	})
 }
 
-// FollowsUnchecked says whether the session follows the ask.
+// FollowsUnchecked says whether the session follows the ask. It compares the session as an
+// expression that no index holds, because a plan that starts at the session reads each ask that it
+// ever followed.
 func FollowsUnchecked(ctx context.Context, q store.Queryer, askID, session string) (follows bool, err error) {
-	err = q.QueryRow(ctx, `select exists(select from ask_follows where ask_id = $1::uuid and session_id = $2)`, askID, session).Scan(&follows)
+	err = q.QueryRow(ctx, `select exists(select from asks a cross join `+followFromTheAsk+` where a.id = $1::uuid)`, askID, session).Scan(&follows)
 	return follows, err
 }
 
