@@ -116,7 +116,7 @@ func TestTheClaimOfALapsedHolderStillNamesIt(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			l := &link{Settings: Settings{ListenerURL: server.URL}, session: "s1", http: server.Client()}
-			held, epoch, err := l.claim(t.Context(), "lead")
+			held, epoch, err := l.holds(t.Context(), "lead")
 			require.NoError(t, err)
 			require.Equal(t, tc.held, held)
 			require.Equal(t, tc.epoch, epoch)
@@ -125,6 +125,6 @@ func TestTheClaimOfALapsedHolderStillNamesIt(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
 	t.Cleanup(server.Close)
 	l := &link{Settings: Settings{ListenerURL: server.URL}, session: "s1", http: server.Client()}
-	_, _, err := l.claim(t.Context(), "lead")
+	_, _, err := l.holds(t.Context(), "lead")
 	require.Error(t, err)
 }

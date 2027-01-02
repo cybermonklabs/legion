@@ -112,5 +112,6 @@ func (c *client) leave() {
 	if h.roles == c {
 		h.roles = nil
 	}
-	close(c.left())
+	c.left()
+	close(c.done)
 }

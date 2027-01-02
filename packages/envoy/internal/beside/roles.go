@@ -76,7 +76,7 @@ func (c *Conversation) roleHeld(ctx context.Context, params json.RawMessage) (an
 	return legionacp.RoleHeldResult{Held: held && epoch == asked.HolderEpoch}, nil
 }
 
-func (l *link) claim(ctx context.Context, role string) (held bool, epoch uint64, err error) {
+func (l *link) holds(ctx context.Context, role string) (held bool, epoch uint64, err error) {
 	var holder listenerwire.RoleHolder
 	err = l.call(ctx, http.MethodGet, l.ListenerURL+"/v1/roles/"+url.PathEscape(role), nil, &holder)
 	var refused *refusal
