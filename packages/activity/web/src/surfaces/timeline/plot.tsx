@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import type { Window } from "../../../../shared/contract";
-import { type IssueRow, markerTone } from "../../../../shared/timeline";
+import { countLabel, type IssueRow, markerTone } from "../../../../shared/timeline";
 
 const clock = new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit",
@@ -13,25 +13,25 @@ const monthDay = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
-export function Ruler({ window }: { window: Window }) {
+export function Ruler({ window, now }: { window: Window; now: boolean }) {
   const from = Date.parse(window.from);
   const to = Date.parse(window.to);
   const formatter = to - from >= 48 * 3_600_000 ? monthDay : clock;
   return (
     <div className="ruler">
-      {[0, 1, 2, 3, 4].map((tick) => (
-        <span key={tick}>{formatter.format(from + ((to - from) * tick) / 4)}</span>
-      ))}
+      {[0, 1, 2, 3, 4].map((tick) => {
+        const at = formatter.format(to - ((to - from) * tick) / 4);
+        return tick === 0 && now ? (
+          <span key={tick} className="ruler-now" title={`${at} UTC`}>
+            Now
+          </span>
+        ) : (
+          <span key={tick}>{at}</span>
+        );
+      })}
     </div>
   );
 }
-
-const heat = [
-  "transparent",
-  "var(--activity-low)",
-  "var(--activity-medium)",
-  "var(--activity-high)",
-];
 
 export { markerTone };
 
@@ -43,17 +43,47 @@ export function coverageOffset(activityThrough: string | null, from: number, dur
 
 export const incompleteActivity = "Activity coverage incomplete in the shaded area.";
 
-export function ActivityCoverageTail({ start }: { start: number }) {
+export function ActivityCoverageTail({ width }: { width: number }) {
   return (
-    <span
-      className="activity-coverage-tail"
-      aria-hidden="true"
-      style={{ insetInlineStart: `${start}%` }}
-    />
+    <span className="activity-coverage-tail" aria-hidden="true" style={{ width: `${width}%` }} />
   );
 }
 
 export type BucketRange = { first: number; last: number };
+
+export interface AgentBar {
+  from: number;
+  to: number;
+  subagents: readonly number[] | null;
+  subagentsReason?: string;
+  subagentCeiling: number;
+  compactions: readonly number[];
+}
+
+const base = 24;
+const round = (value: number) => Math.round(value * 100) / 100;
+
+export function stepPath(
+  heights: readonly number[],
+  bucketMs: number,
+  duration: number,
+  keep: (bucket: number) => boolean = () => true
+) {
+  const denom = Math.max(1, duration);
+  let path = "";
+  let start = 0;
+  while (start < heights.length) {
+    const height = keep(start) ? (heights[start] ?? 0) : 0;
+    let end = start + 1;
+    while (end < heights.length && (keep(end) ? (heights[end] ?? 0) : 0) === height) end++;
+    const left = 1000 * (1 - Math.min(denom, end * bucketMs) / denom);
+    const right = 1000 * (1 - Math.min(denom, start * bucketMs) / denom);
+    if (height > 0 && left < right)
+      path += `M${round(left)} 100V${round(100 - height)}H${round(right)}V100Z`;
+    start = end;
+  }
+  return path;
+}
 
 export function Lane({
   buckets,
@@ -65,16 +95,26 @@ export function Lane({
   duration,
   activityFrom,
   activityThrough,
+  now = false,
+  tone,
+  unknown,
+  atLeast = false,
+  agent,
 }: {
   buckets: number[] | null;
   ceiling: number;
   marks?: IssueRow["marks"];
-  inspect: (button: HTMLButtonElement, range?: BucketRange) => void;
+  inspect?: (button: HTMLButtonElement, range?: BucketRange) => void;
   label: string;
   bucketMs: number;
   duration: number;
   activityFrom?: string;
   activityThrough?: string | null;
+  now?: boolean;
+  tone?: string;
+  unknown?: string;
+  atLeast?: boolean;
+  agent?: AgentBar;
 }) {
   const peak = buckets === null ? null : Math.max(0, ...buckets);
   const denom = Math.max(1, duration);
@@ -82,52 +122,95 @@ export function Lane({
     buckets !== null && activityFrom !== undefined
       ? coverageOffset(activityThrough ?? null, Date.parse(activityFrom), duration)
       : null;
-  const activityLabel =
-    peak === null
-      ? "Activity density unavailable"
-      : peak === 0 && uncovered !== null
-        ? "No activity recorded"
-        : `Peak ${peak} sessions with recorded activity per bucket`;
-  const shade = (count: number) =>
-    count === 0 ? 0 : count === 1 ? 1 : count >= ceiling / 2 ? 3 : 2;
-  const stops: string[] = [];
-  let start = 0;
-  for (let i = 1; buckets && i <= buckets.length; i++) {
-    const intensity = shade(buckets[start] ?? 0);
-    if (i < buckets.length && shade(buckets[i] ?? 0) === intensity) continue;
-    const color = heat[intensity];
-    stops.push(
-      `${color} ${(100 * start * bucketMs) / denom}% ${Math.min(100, (100 * i * bucketMs) / denom)}%`
-    );
-    start = i;
-  }
+  const compactions = agent?.compactions ?? [];
+  const drawn = agent
+    ? compactions.map((bucket) => ({ bucket, kind: "compaction" }))
+    : (marks ?? []);
   const priority = new Map<number, "alert" | "delivery">();
-  for (const { bucket, kind } of marks ?? []) {
+  for (const { bucket, kind } of drawn) {
     const tone = markerTone(kind);
     if (tone !== "other" && (tone === "delivery" || !priority.has(bucket)))
       priority.set(bucket, tone);
   }
   const offset = (bucket: number) => Math.min(duration, bucket * bucketMs + bucketMs / 2) / denom;
-  const density = (
-    <span
-      className="lane-heat"
-      style={{
-        backgroundImage:
-          stops.length > 0
-            ? `linear-gradient(to right, ${stops.join(",")}, transparent 100%)`
-            : undefined,
-      }}
-    />
+  let description: string;
+  let chart: string[] = [];
+  if (agent) {
+    const inSpan = (bucket: number) =>
+      bucket * bucketMs < agent.to && (bucket + 1) * bucketMs > agent.from;
+    const count = Array.from(buckets ?? [], (_, bucket) => agent.subagents?.[bucket] ?? 0);
+    const heights = count.map(
+      (value) =>
+        base + ((100 - base) * Math.min(value, agent.subagentCeiling)) / agent.subagentCeiling
+    );
+    const active = (bucket: number) => inSpan(bucket) && (buckets?.[bucket] ?? 0) > 0;
+    chart = [
+      stepPath(heights, bucketMs, duration, (bucket) => inSpan(bucket) && !active(bucket)),
+      stepPath(heights, bucketMs, duration, active),
+    ];
+    const most = Math.max(0, ...count);
+    const subagentWords =
+      agent.subagents === null
+        ? `Subagents not known${agent.subagentsReason ? `: ${agent.subagentsReason}` : ""}`
+        : most === 0
+          ? "No subagents"
+          : `Up to ${countLabel(most, "subagent")} at once`;
+    description = `${subagentWords}. ${countLabel(compactions.length, "compaction")}.`;
+  } else {
+    chart = [
+      "",
+      buckets === null
+        ? ""
+        : stepPath(
+            buckets.map((value) => (100 * value) / Math.max(1, ceiling)),
+            bucketMs,
+            duration
+          ),
+    ];
+    description =
+      unknown !== undefined
+        ? `Agents not known. ${unknown}`
+        : peak === null
+          ? "Activity density unavailable"
+          : peak === 0 && uncovered !== null
+            ? "No activity recorded"
+            : `${atLeast ? "At least" : "Up to"} ${countLabel(peak, "agent")} at once`;
+  }
+  if (uncovered !== null) description = `${description}. ${incompleteActivity}`;
+  const plot = (
+    <svg
+      className="lane-plot"
+      viewBox="0 0 1000 100"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      data-unknown={unknown === undefined ? undefined : ""}
+      style={tone ? ({ "--lane-tone": tone } as CSSProperties) : undefined}
+    >
+      {chart[0] && <path className="lane-idle" d={chart[0]} />}
+      {chart[1] && <path className="lane-fill" d={chart[1]} />}
+    </svg>
   );
-  const description =
-    uncovered === null ? activityLabel : `${activityLabel}. ${incompleteActivity}`;
   const coverage =
-    uncovered === null ? null : <ActivityCoverageTail start={(100 * uncovered) / denom} />;
-  if (!marks)
+    uncovered === null ? null : (
+      <ActivityCoverageTail width={(100 * (duration - uncovered)) / denom} />
+    );
+  const nowLine = now ? <span className="lane-now" aria-hidden="true" /> : null;
+  const ticks = [...priority].map(([bucket, tone]) => (
+    <span
+      className="marker-tick"
+      aria-hidden="true"
+      data-tone={tone}
+      key={bucket}
+      style={{ "--marker-x": `${round(100 * (1 - offset(bucket)))}%` } as CSSProperties}
+    />
+  ));
+  if (!inspect || (drawn.length === 0 && agent))
     return (
       <div className="lane" role="img" aria-label={description}>
-        {density}
+        {plot}
         {coverage}
+        {nowLine}
+        {ticks}
       </div>
     );
 
@@ -142,7 +225,7 @@ export function Lane({
         const box = button.getBoundingClientRect();
         // Keyboard activation opens all events. Pointer activation selects nearby milestones.
         if (event.detail === 0 || box.width === 0) return inspect(button);
-        const at = event.clientX - box.left;
+        const at = box.right - event.clientX;
         let first = Number.POSITIVE_INFINITY;
         let last = -1;
         for (const bucket of priority.keys()) {
@@ -155,17 +238,10 @@ export function Lane({
         inspect(button, first <= last ? { first, last } : undefined);
       }}
     >
-      {density}
+      {plot}
       {coverage}
-      {[...priority].map(([bucket, tone]) => (
-        <span
-          className="marker-tick"
-          aria-hidden="true"
-          data-tone={tone}
-          key={bucket}
-          style={{ "--marker-x": `${100 * offset(bucket)}%` } as CSSProperties}
-        />
-      ))}
+      {nowLine}
+      {ticks}
     </button>
   );
 }

@@ -289,7 +289,7 @@ button:disabled {
 .minimap-plot {
   width: 100%;
   height: 49px;
-  color: var(--activity-medium);
+  color: var(--color-page-step);
   background-color: var(--color-bg);
   border-radius: 5px 5px 0 0;
   cursor: crosshair;
@@ -347,6 +347,28 @@ button:disabled {
   width: 3px;
   height: 10px;
   border-radius: 2px;
+}
+.mark-legend .legend-count,
+.plot-legend .legend-agent {
+  width: 9px;
+  height: 9px;
+  border-radius: 1px;
+  background: var(--color-page-step);
+}
+.plot-legend .legend-idle {
+  width: 9px;
+  height: 5px;
+  border-radius: 1px;
+  background: color-mix(in oklab, var(--color-page-step) 30%, transparent);
+}
+.finished-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 44px;
+  padding-inline: 5px;
+  border-bottom: 1px solid var(--color-border);
 }
 .timeline-grid :is(.lane-head, .activity-lane) {
   display: grid;
@@ -529,16 +551,52 @@ button:disabled {
 .lane-events:focus-visible {
   outline-offset: -2px;
 }
-.lane-heat {
-  height: 13px;
-  border-radius: 3px;
+.lane-plot {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 3px;
+  width: 100%;
+  height: 26px;
+  pointer-events: none;
+}
+.lane-plot .lane-fill {
+  fill: var(--lane-tone, var(--color-page-step));
+}
+.lane-plot .lane-idle {
+  fill: color-mix(in oklab, var(--lane-tone, var(--color-page-step)) 30%, transparent);
+}
+.lane-plot[data-unknown] {
+  background: var(--activity-coverage-hatch);
+}
+@media (forced-colors: active) {
+  .lane-plot .lane-fill {
+    fill: CanvasText;
+  }
+  .lane-plot .lane-idle {
+    fill: GrayText;
+  }
+  .lane-now {
+    background: CanvasText;
+  }
+}
+.lane-now {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 2px;
+  background: var(--color-page-ink);
+  pointer-events: none;
+}
+.ruler-now {
+  font-weight: 700;
+  color: var(--color-page-ink);
 }
 .activity-coverage-tail {
   position: absolute;
   inset-block: 0;
-  inset-inline-end: 0;
+  inset-inline-start: 0;
   background: var(--activity-coverage-hatch);
-  border-inline-start: 1px solid var(--color-border-strong);
+  border-inline-end: 1px solid var(--color-border-strong);
   pointer-events: none;
 }
 /* A mark stands above the activity bar, never across it: at 7 days a lane holds a mark in most
@@ -549,7 +607,7 @@ button:disabled {
   left: clamp(6px, var(--marker-x), calc(100% - 6px));
   transform: translateX(-50%);
   top: 2px;
-  bottom: calc(50% + 8px);
+  bottom: 31px;
   width: 12px;
   display: grid;
   place-items: center;
@@ -565,10 +623,10 @@ button:disabled {
   border-radius: 1px;
 }
 [data-tone="alert"] {
-  --marker-ink: var(--color-danger);
+  --marker-ink: var(--color-page-failed);
 }
 [data-tone="delivery"] {
-  --marker-ink: var(--color-success);
+  --marker-ink: var(--color-page-decision);
 }
 [data-tone="other"] {
   --marker-ink: var(--color-text-muted);
@@ -601,17 +659,6 @@ button:disabled {
   width: 3px;
   height: 10px;
   border-radius: 2px;
-}
-.density-legend i {
-  width: 9px;
-  height: 7px;
-  background: var(--activity-low);
-}
-.density-legend i:nth-of-type(2) {
-  background: var(--activity-medium);
-}
-.density-legend i:nth-of-type(3) {
-  background: var(--activity-high);
 }
 .plot-legend .activity-coverage-key {
   width: 11px;
@@ -736,6 +783,21 @@ button:disabled {
   color: var(--color-text-muted);
   font-size: 11px;
 }
+.event-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 8px;
+}
+.event-filter .ins-note {
+  margin: 0;
+}
+.event-author {
+  display: block;
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
 .event-kind {
   display: block;
   color: var(--marker-ink);
@@ -843,7 +905,6 @@ button:disabled {
        at the far edge. A longer experiment ID ends in an ellipsis. */
     --lane-columns: minmax(176px, 38%) minmax(0, 1fr) 84px;
   }
-  .row-description,
   .row-label[data-level="session"] .session-suffix {
     display: none;
   }
@@ -866,6 +927,17 @@ button:disabled {
   }
   .row-title {
     min-height: 40px;
+  }
+  .row-label[data-level="issue"] .row-title {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 5px;
+    row-gap: 0;
+  }
+  .row-label[data-level="issue"] .row-title > .row-description {
+    grid-column: 1 / -1;
+    font-size: 10px;
+    line-height: 1.2;
   }
   .row-effort {
     font-size: 11px;

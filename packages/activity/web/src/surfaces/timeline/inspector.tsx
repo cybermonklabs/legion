@@ -1,5 +1,5 @@
 import { CardHeader, EmptyState, Row } from "@legion/design/compositions";
-import { Button, Chip, Tab, TabList, TabPanel, Tabs } from "@legion/design/ui";
+import { Button, Chip, SegmentedControl, Tab, TabList, TabPanel, Tabs } from "@legion/design/ui";
 import {
   type InfiniteData,
   type UseInfiniteQueryResult,
@@ -17,7 +17,10 @@ import { sessionMembershipGapReason } from "../../../../shared/session-membershi
 import {
   type ExperimentRow,
   type IssueRow,
+  type MarkerAuthor,
+  type MarkerFilter,
   type Markers,
+  markerFilterParam,
   markersSchema,
   type RoleRow,
   type SessionRow,
@@ -118,6 +121,16 @@ function TimeSplit({
   );
 }
 
+function EventAuthor({ author }: { author: MarkerAuthor }) {
+  if (author.kind === "person") return <span className="event-author">{author.name}</span>;
+  const session = `session …${author.sessionId.slice(-6)}`;
+  return (
+    <span className="event-author" title={author.sessionId}>
+      {author.role ? `Agent, ${words(author.role)}, ${session}` : `Agent, ${session}`}
+    </span>
+  );
+}
+
 function markerVisibilityNotice(page: Markers) {
   return page.receipt.coverage.find(
     ({ source, state }) => source === issueTimelineVisibilitySource && state === "unknown"
@@ -156,10 +169,12 @@ function Events({
   markerWindow?: Window;
   reload: () => void;
 }) {
+  const [filter, setFilter] = useState<MarkerFilter>("all");
   const params = {
     issue: issue.key,
     generation: receipt.generation,
     visibilityRevision: "1",
+    [markerFilterParam]: filter,
     ...(branch.kind === "session" && {
       host: branch.session.host,
       session: branch.session.sessionId,
@@ -196,6 +211,27 @@ function Events({
     chosen.size === 0 ? ordered : ordered.filter((row) => chosen.has(eventGroup(row.kind)));
   return (
     <>
+      <div className="event-filter">
+        <SegmentedControl
+          label="Show events"
+          narrow
+          size="compact"
+          value={filter}
+          onChange={setFilter}
+          parts={[
+            { value: "all", label: "All", short: "All", title: "All events" },
+            {
+              value: "comments",
+              label: "Comments by people",
+              short: "People",
+              title: "Comments by people",
+            },
+            { value: "status", label: "Status changes", short: "Status", title: "Status changes" },
+            { value: "asks", label: "Asks", short: "Asks", title: "Asks" },
+          ]}
+        />
+        <p className="ins-note">Newest first.</p>
+      </div>
       {window && (
         <p className="ins-note">
           {stamp(window.from)} – {stamp(window.to)} UTC.{" "}
@@ -256,7 +292,9 @@ function Events({
           message={
             visibilityNotice
               ? (visibilityNotice.detail ?? "Activity could not verify event coverage.")
-              : "No events were recorded in this window."
+              : filter === "all"
+                ? "No events were recorded in this window."
+                : "No events of this kind were recorded in this window."
           }
         />
       )}
@@ -277,6 +315,7 @@ function Events({
                   <span className="event-kind" data-tone={markerTone(event.kind)}>
                     {words(event.kind)}
                   </span>
+                  {event.author && <EventAuthor author={event.author} />}
                   {event.href ? (
                     <a className="text-link" href={event.href}>
                       {event.label}

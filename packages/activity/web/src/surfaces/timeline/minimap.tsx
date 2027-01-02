@@ -57,7 +57,7 @@ export default function Minimap({
     chart.setOption({
       animation: false,
       grid: { top: 4, bottom: 1, left: 0, right: 0 },
-      xAxis: { type: "category", data: range, show: false },
+      xAxis: { type: "category", data: range, show: false, inverse: true },
       yAxis: { type: "value", show: false },
       tooltip: { trigger: "axis", renderMode: "richText", confine: true },
       brush: {
@@ -140,7 +140,7 @@ export default function Minimap({
       className="minimap-frame"
     >
       <div className="minimap-plot" ref={element} />
-      {start !== null && <ActivityCoverageTail start={start} />}
+      {start !== null && <ActivityCoverageTail width={100 - start} />}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { EmptyState, Row } from "@legion/design/compositions";
 import { Status } from "@legion/design/forms";
 import { Button } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -32,18 +33,21 @@ import {
   type IssueHours,
   rolesSchema,
   sessionsSchema,
+  subagentsSchema,
   type Timeline,
   timelineCompactionsParam,
+  finishedIssueStatus,
+  timelineFinishedParam,
   timelinePageSchema,
 } from "../../../../shared/timeline";
-import { isStaleGeneration } from "../../api";
+import { isStaleGeneration, readActivity } from "../../api";
 import { detailOfTarget } from "../../detail/address";
 import { openDetail } from "../../detail/open";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { type Group, groupParam, sessionName, type Target, targetData } from "./inspector";
-import { Lane, Ruler } from "./plot";
+import { type BucketRange, Lane, Ruler } from "./plot";
 import {
   ActiveEffort,
   cellCount,
@@ -82,6 +86,7 @@ export function loadChart(): Promise<Pick<MinimapModule, "default">> {
 }
 const Minimap = lazy(loadChart);
 const timelinePath = "/api/timeline";
+const subagentsPath = `${timelinePath}/subagents`;
 const rowHeight = 44;
 
 function targetKey(target: Target) {
@@ -113,6 +118,19 @@ type Open = (
   markerWindow?: Window
 ) => void;
 
+const roleTones: readonly (readonly [RegExp, string])[] = [
+  [/^(plan|architect)/i, "var(--color-page-quiet)"],
+  [/^implement/i, "var(--color-page-question)"],
+  [/^test/i, "var(--color-page-statement)"],
+  [/^review/i, "var(--color-page-child)"],
+  [/^accept/i, "var(--color-page-passed)"],
+  [/^merg/i, "var(--color-page-lens)"],
+];
+
+function roleTone(role: string) {
+  return roleTones.find(([pattern]) => pattern.test(role))?.[1];
+}
+
 // A lane draws many marks, so it is drawn again only when its own inputs change.
 const TargetLane = memo(function TargetLane({
   target,
@@ -121,6 +139,10 @@ const TargetLane = memo(function TargetLane({
   duration,
   activityFrom,
   to,
+  now,
+  membershipReason,
+  selection,
+  generation,
   open,
 }: {
   target: Target;
@@ -129,53 +151,125 @@ const TargetLane = memo(function TargetLane({
   duration: number;
   activityFrom: string;
   to: number;
+  now: boolean;
+  membershipReason: string | undefined;
+  selection: Selection;
+  generation: string;
   open: Open;
 }) {
   const { group } = target;
   const data = targetData(target);
   const from = Date.parse(activityFrom);
+  const session = target.kind === "session" ? target.session : undefined;
+  const subagentParams = session && {
+    [groupParam(group)]: group.key,
+    host: session.host,
+    session: session.sessionId,
+    generation,
+  };
+  const subagents = useQuery({
+    queryKey: [subagentsPath, selection, subagentParams],
+    queryFn: ({ signal }) =>
+      readActivity(subagentsPath, subagentsSchema, selection, signal, subagentParams ?? {}),
+    enabled: subagentParams !== undefined,
+    retry: false,
+  });
+  const density = duration >= activityResolutionMs ? data.buckets : null;
+  const sessions = "sessions" in data ? data.sessions : undefined;
+  const unknown =
+    target.kind === "group" && sessions === 0 && membershipReason ? membershipReason : undefined;
+  const inspect = (button: HTMLButtonElement, range?: BucketRange) =>
+    open(
+      target,
+      "events",
+      button,
+      range && {
+        from: new Date(from + range.first * bucketMs).toISOString(),
+        to: new Date(Math.min(to, from + (range.last + 1) * bucketMs)).toISOString(),
+      }
+    );
+  const subagentBuckets = subagents.data?.buckets ?? null;
   return (
     <Lane
-      buckets={duration >= activityResolutionMs ? data.buckets : null}
+      buckets={density}
       ceiling={ceiling}
       marks={target.kind === "group" && group.kind === "issue" ? group.row.marks : undefined}
-      inspect={(button, range) =>
-        open(
-          target,
-          "events",
-          button,
-          range && {
-            from: new Date(from + range.first * bucketMs).toISOString(),
-            to: new Date(Math.min(to, from + (range.last + 1) * bucketMs)).toISOString(),
-          }
-        )
+      inspect={
+        group.kind === "issue" && (target.kind === "group" || session?.compactions !== undefined)
+          ? inspect
+          : undefined
       }
-      label={group.key}
+      label={session ? sessionName(session) : group.key}
       bucketMs={bucketMs}
       duration={duration}
       activityFrom={activityFrom}
       activityThrough={data.activityThrough}
+      now={now}
+      tone={target.kind === "group" ? undefined : roleTone(target.role.role)}
+      unknown={unknown}
+      atLeast={target.kind === "group" && unknown === undefined && membershipReason !== undefined}
+      agent={
+        session && {
+          from: Date.parse(session.startedAt) - from,
+          to: Date.parse(session.endedAt) - from,
+          subagents: subagentBuckets,
+          subagentsReason: subagents.isPending
+            ? "still loading"
+            : subagents.error
+              ? subagents.error.message
+              : subagents.data?.reason,
+          subagentCeiling: Math.max(4, ...(subagentBuckets ?? [])),
+          compactions: session.compactions ?? [],
+        }
+      }
     />
   );
 });
 
 function TimelineRows({
   first,
-  groups,
+  groups: openGroups,
   selection,
   reload,
+  ask,
+  now,
+  more,
 }: {
   first: Timeline;
   groups: Group[];
   selection: Selection;
   reload: () => void;
+  ask: SurfaceProps["ask"];
+  now: boolean;
+  more: { hasNext: boolean; pending: boolean; load: () => void };
 }) {
+  const finishedCount = first.finishedIssues ?? 0;
+  const [finishedOpen, setFinishedOpen] = useState(false);
+  const finished = useActivityPages(
+    timelinePath,
+    timelinePageSchema,
+    selection,
+    { [timelineFinishedParam]: "1", generation: first.receipt.generation },
+    (page) => page.issues,
+    finishedOpen && finishedCount > 0
+  );
+  const finishedGroups = useMemo(
+    () =>
+      (finishedOpen ? (finished.data?.pages ?? []) : []).flatMap((page): Group[] =>
+        page.issues.rows.map((row) => ({ kind: "issue", key: row.key, row }))
+      ),
+    [finishedOpen, finished.data]
+  );
+  const groups = useMemo(() => [...openGroups, ...finishedGroups], [openGroups, finishedGroups]);
   const [expandedGroup, setExpandedGroup] = useState<Group>();
   const [role, setRole] = useState<string>();
   const tree = useRef<HTMLDivElement>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
   const generation = first.receipt.generation;
-  const membershipReason = sessionMembershipGapReason(first.receipt);
+  const membershipReason =
+    first.receipt.coverage.find(
+      ({ source, state }) => source === "session membership proof" && state !== "complete"
+    )?.detail ?? sessionMembershipGapReason(first.receipt);
   const groupKind = groups[0]?.kind;
   const roles = useActivityPages(
     `${timelinePath}/roles`,
@@ -258,7 +352,7 @@ function TimelineRows({
     []
   );
 
-  const ceiling = Math.max(1, ...first.density);
+  const ceiling = useMemo(() => Math.max(1, ...groups.flatMap(({ row }) => row.buckets)), [groups]);
   const bucketMs = first.bucketMs;
   const activityFrom = first.receipt.window.from;
   const from = Date.parse(activityFrom);
@@ -351,6 +445,10 @@ function TimelineRows({
             duration={duration}
             activityFrom={activityFrom}
             to={to}
+            now={now}
+            membershipReason={membershipReason}
+            selection={selection}
+            generation={generation}
             open={open}
           />
         ),
@@ -429,6 +527,9 @@ function TimelineRows({
       duration,
       open,
       membershipReason,
+      now,
+      selection,
+      generation,
     ]
   );
   const table = useReactTable({
@@ -446,35 +547,68 @@ function TimelineRows({
   const roleTotal =
     roles.hasNextPage && !roles.isFetchNextPageError ? roles.data?.pages[0]?.total : undefined;
   const shownRoles = roleRows.length;
+  const finishedKeys = useMemo(
+    () => new Set(finishedGroups.map(({ key }) => key)),
+    [finishedGroups]
+  );
   const lanes = useMemo(() => {
     const result: (
       | { id: string; row: (typeof visible)[number] }
       | { id: string; moreRoles: { shown: number; total: number } }
       | { id: string; issueHours: IssueHours }
+      | { id: string; moreGroups: "open" | "finished" }
+      | { id: string; finished: number }
     )[] = visible.map((row) => ({ id: row.id, row }));
-    if (!expandedGroup) return result;
-    const { kind, key } = expandedGroup;
-    const last = visible.findLastIndex(
-      ({ original: { target } }) => target.group.kind === kind && target.group.key === key
+    if (expandedGroup) {
+      const { kind, key } = expandedGroup;
+      const last = visible.findLastIndex(
+        ({ original: { target } }) => target.group.kind === kind && target.group.key === key
+      );
+      if (last >= 0)
+        result.splice(
+          last + 1,
+          0,
+          ...(roleTotal === undefined
+            ? []
+            : [
+                {
+                  id: JSON.stringify(["more-roles", kind, key]),
+                  moreRoles: { shown: shownRoles, total: roleTotal },
+                },
+              ]),
+          ...(kind === "issue" && issueHours
+            ? [{ id: JSON.stringify(["issue-hours", key]), issueHours }]
+            : [])
+        );
+    }
+    const firstFinished = result.findIndex(
+      (lane) =>
+        "row" in lane &&
+        lane.row.original.target.kind === "group" &&
+        finishedKeys.has(lane.row.original.target.group.key)
     );
-    if (last < 0) return result;
     result.splice(
-      last + 1,
+      firstFinished < 0 ? result.length : firstFinished,
       0,
-      ...(roleTotal === undefined
-        ? []
-        : [
-            {
-              id: JSON.stringify(["more-roles", kind, key]),
-              moreRoles: { shown: shownRoles, total: roleTotal },
-            },
-          ]),
-      ...(kind === "issue" && issueHours
-        ? [{ id: JSON.stringify(["issue-hours", key]), issueHours }]
-        : [])
+      ...(more.hasNext ? [{ id: '["more-open"]', moreGroups: "open" as const }] : []),
+      ...(finishedCount > 0 ? [{ id: '["finished"]', finished: finishedCount }] : [])
     );
+    if (finishedOpen && finished.hasNextPage && !finished.isFetchNextPageError)
+      result.push({ id: '["more-finished"]', moreGroups: "finished" });
     return result;
-  }, [expandedGroup, issueHours, roleTotal, shownRoles, visible]);
+  }, [
+    expandedGroup,
+    issueHours,
+    roleTotal,
+    shownRoles,
+    visible,
+    finishedKeys,
+    more.hasNext,
+    finishedCount,
+    finishedOpen,
+    finished.hasNextPage,
+    finished.isFetchNextPageError,
+  ]);
   const virtualizer = useWindowVirtualizer({
     count: lanes.length,
     getItemKey: useCallback((index: number) => lanes[index]?.id ?? index, [lanes]),
@@ -511,26 +645,34 @@ function TimelineRows({
       <div className="timeline-grid">
         <div className="lane-order">
           <p>
-            {groupKind === "experiment" ? "Experiments" : "Issues"} are sorted by active effort in
-            this window, highest first.
+            {now ? "Now is on the left. " : "The window's end is on the left. "}
+            {groupKind === "experiment" ? "Experiments" : "Open issues"} are sorted by active effort
+            in this window, highest first
+            {finishedCount > 0 ? "; finished issues are folded into one row" : ""}.
           </p>
-          {groupKind === "issue" && (
-            <span className="mark-legend">
-              <span>
-                <i data-tone="alert" /> Compaction or failure
-              </span>
-              <span>
-                <i data-tone="delivery" /> Pull request
-              </span>
+          <span className="mark-legend">
+            <span>
+              <i className="legend-count" /> Agents running at once
+              {` (full height: ${countLabel(ceiling, "agent")})`}
             </span>
-          )}
+            {groupKind === "issue" && (
+              <>
+                <span>
+                  <i data-tone="alert" /> Compaction or failure
+                </span>
+                <span>
+                  <i data-tone="delivery" /> Pull request
+                </span>
+              </>
+            )}
+          </span>
         </div>
         <div className="lane-head">
           {table.getFlatHeaders().map((header) =>
             header.column.id === "activity" ? (
               <div key={header.id}>
-                <span className="sr-only">Activity (UTC)</span>
-                <Ruler window={first.receipt.window} />
+                <span className="sr-only">Activity (UTC), newest on the left</span>
+                <Ruler window={first.receipt.window} now={now} />
               </div>
             ) : (
               <div key={header.id}>
@@ -588,6 +730,81 @@ function TimelineRows({
                       </p>
                     )}
                   </section>
+                </div>
+              );
+            }
+            if ("finished" in lane) {
+              return (
+                <div
+                  key={lane.id}
+                  ref={virtualizer.measureElement}
+                  data-index={item.index}
+                  className="absolute inset-x-0 top-0"
+                  style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
+                >
+                  <div className="finished-row">
+                    <button
+                      className="fold"
+                      type="button"
+                      aria-expanded={finishedOpen}
+                      aria-label={`${finishedOpen ? "Collapse" : "Expand"} ${countLabel(lane.finished, "finished issue")}`}
+                      onClick={() => setFinishedOpen(!finishedOpen)}
+                    >
+                      <svg viewBox="0 0 12 12" aria-hidden="true">
+                        <path
+                          d="m4 2 4 4-4 4"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </button>
+                    <Status value={{ domain: "issue", state: finishedIssueStatus }} />
+                    <span className="row-key">{countLabel(lane.finished, "finished issue")}</span>
+                    <span className="row-description">Status done, in this scope</span>
+                    {finishedOpen && finished.isPending && (
+                      <span role="status" className="row-description">
+                        Loading…
+                      </span>
+                    )}
+                  </div>
+                  {finishedOpen && finished.error && (
+                    <LoadError
+                      error={finished.error}
+                      reload={() =>
+                        isStaleGeneration(finished.error)
+                          ? reload()
+                          : void (finished.isFetchNextPageError
+                              ? finished.fetchNextPage()
+                              : finished.refetch())
+                      }
+                      action={isStaleGeneration(finished.error) ? "Reload timeline" : "Retry"}
+                    />
+                  )}
+                </div>
+              );
+            }
+            if ("moreGroups" in lane) {
+              const open = lane.moreGroups === "open";
+              return (
+                <div
+                  key={lane.id}
+                  ref={virtualizer.measureElement}
+                  data-index={item.index}
+                  className="absolute inset-x-0 top-0"
+                  style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
+                >
+                  <div className="lane-message">
+                    <Button
+                      pending={open ? more.pending : finished.isFetchingNextPage}
+                      onClick={open ? more.load : () => void finished.fetchNextPage()}
+                    >
+                      {open
+                        ? `Load more ${groupKind === "experiment" ? "experiments" : "open issues"}`
+                        : "Load more finished issues"}
+                    </Button>
+                  </div>
                 </div>
               );
             }
@@ -1054,21 +1271,24 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
                   groups={groups}
                   selection={selection}
                   reload={reload}
+                  ask={ask}
+                  now={"hours" in selection.window}
+                  more={{
+                    hasNext: query.hasNextPage && !query.isFetchNextPageError,
+                    pending: query.isFetchingNextPage,
+                    load: () => void query.fetchNextPage(),
+                  }}
                 />
-                {query.hasNextPage && !query.isFetchNextPageError && (
-                  <div className="lane-message">
-                    <Button
-                      pending={query.isFetchingNextPage}
-                      onClick={() => void query.fetchNextPage()}
-                    >
-                      {`Load more ${groupNoun}s`}
-                    </Button>
-                  </div>
-                )}
                 <div className="plot-legend">
                   {densityAvailable && (
-                    <span className="density-legend">
-                      Fewer <i /> <i /> <i /> More sessions with recorded activity
+                    <span>
+                      <i className="legend-agent" /> An agent's row: solid while it works
+                    </span>
+                  )}
+                  {densityAvailable && (
+                    <span>
+                      <i className="legend-idle" /> Pale while it waits; taller while it runs
+                      subagents
                     </span>
                   )}
                   {densityAvailable && (

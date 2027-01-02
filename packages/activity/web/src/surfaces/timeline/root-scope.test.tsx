@@ -999,7 +999,7 @@ test.each([
     const { container, rerender } = render(view(client, firstScope));
     const screen = within(container);
     await screen.findByRole("button", { name: "Inspect SAMPLE-10" });
-    fireEvent.click(screen.getByRole("button", { name: /load more issues/i }));
+    fireEvent.click(screen.getByRole("button", { name: /load more open issues/i }));
     const signal = await pageRead.promise;
     expect(signal?.aborted).toBe(false);
     expect(screen.queryByRole("button", { name: "Inspect SAMPLE-11" })).toBeNull();
@@ -1019,7 +1019,7 @@ test.each([
       await screen.findByRole("button", { name: "Inspect SAMPLE-11" });
       expect(screen.getByRole("button", { name: "Inspect SAMPLE-10" })).toBeDefined();
     }
-    expect(screen.queryByRole("button", { name: /load more issues/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /load more open issues/i })).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(switchRoots ? 3 : 2);
   } finally {
     pending.resolve(Response.error());

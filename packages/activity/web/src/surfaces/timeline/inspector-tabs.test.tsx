@@ -119,7 +119,12 @@ function renderInspector(
       [
         "/api/timeline/markers",
         selection,
-        { issue: issue.key, generation: receipt.generation, visibilityRevision: "1" },
+        {
+          issue: issue.key,
+          generation: receipt.generation,
+          visibilityRevision: "1",
+          filter: "all",
+        },
       ],
       { pages: markerPages, pageParams: [null, { cursor: "next", generation: receipt.generation }] }
     );
@@ -188,6 +193,7 @@ test("the Events tab withholds earlier cached markers when a later page reports 
                   kind: "stage.review",
                   label: "Saved review",
                   href: null,
+                  author: null,
                 },
               ],
               next: "next",
@@ -215,6 +221,7 @@ const drawerMark = {
   kind: "stage.review",
   label: "Current project stage",
   href: null,
+  author: null,
 };
 const formerMark = {
   id: "pull-example/former-7-opened",
@@ -222,6 +229,7 @@ const formerMark = {
   kind: "pull.opened",
   label: "Former project pull",
   href: "https://github.com/example/former/pull/7",
+  author: null,
 };
 const drawerTarget = {
   kind: "group",
