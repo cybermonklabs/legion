@@ -431,7 +431,7 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		if !source.Open || attempt.Report != nil || len(attempt.Launches) != 0 {
 			return nil
 		}
-		return w.giveBackOutsideTask(ctx, client, source, slot, attempt, outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot))
+		return nil
 	}
 	team, err := snapshots.WorkflowSnapshot(ctx, attempt.TeamIssue)
 	if err != nil {
