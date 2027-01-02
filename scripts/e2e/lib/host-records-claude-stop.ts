@@ -84,7 +84,7 @@ export async function stopUnechoed(scenarios: Scenarios, host: Host): Promise<vo
       await relay.done(delivery);
       await idle();
       const seen = { words, outcome, rows: await rows(words), asked: asked(words), delivery };
-      const { deliveries } = (await relay.messageThread(sent.id)).message;
+      const { deliveries } = (await relay.messageThread(sent.id)).comment;
       const saysNotRun =
         stopped.withdrawn?.includes(sent.id) === true || deliveries.at(-1).withdrawn_at != null;
       record(join(host.dir, "unechoed.jsonl"), { thaw, id: sent.id, stopped, saysNotRun, ...seen });
