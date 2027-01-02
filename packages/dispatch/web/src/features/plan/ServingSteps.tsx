@@ -3,6 +3,7 @@ import { isRequirementNodeAddress } from "@legion/contracts/dispatch-block-ref";
 import { keepPreviousData, type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { artifactBlocksQuery, issueStepsQuery } from "../../api/queries";
+import { StillWhilePressed } from "../../components/StillWhilePressed";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import type { ViewStep } from "../conversation-tree/views/view-parts";
 import { blockExcerpt } from "../refs/block-reference";
@@ -70,5 +71,9 @@ export function ServingSteps({
     if (known) onKnown(artifact.id);
   }, [artifact.id, known, onKnown]);
 
-  return serving && !failed ? children(steps, () => setDrawn(true)) : null;
+  return (
+    <StillWhilePressed>
+      {serving && !failed ? children(steps, () => setDrawn(true)) : null}
+    </StillWhilePressed>
+  );
 }

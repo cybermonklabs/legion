@@ -13,6 +13,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { artifactBlocksQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
+import { StillWhilePressed } from "../../components/StillWhilePressed";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -380,12 +381,12 @@ function Tasks({
   }
 
   return (
-    <>
+    <StillWhilePressed>
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
       {awaitingTarget ? notice : null}
       {cards}
       {other}
-    </>
+    </StillWhilePressed>
   );
 }
 

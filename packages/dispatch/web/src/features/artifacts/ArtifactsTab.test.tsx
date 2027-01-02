@@ -33,6 +33,7 @@ import {
 import { accessChangeReads } from "../../api/event-refresh";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
+import { KeptPanel } from "../../components/KeptPanel";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -136,7 +137,9 @@ function renderTab(
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
-        <ArtifactsTab isClosed={isClosed} />
+        <KeptPanel shown>
+          <ArtifactsTab isClosed={isClosed} />
+        </KeptPanel>
         <Location />
       </QueryClientProvider>
     </MemoryRouter>,
@@ -215,6 +218,51 @@ test("opening References reads its first page and leaves Referenced by closed", 
       expect.any(AbortSignal)
     );
     expect(getIssueReferences).toHaveBeenCalledTimes(3);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test("references that arrive under a finger on the next fold wait for its tap, so that fold opens too", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<void>();
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], async (shape) => {
+    if (shape.counts === "only") {
+      return { references_count: 1, referenced_by_count: 1, truncated: false };
+    }
+    if (shape.direction === "out") await out.promise;
+    return {
+      items: [
+        {
+          also_references: false,
+          row: {
+            node: graphNode({ id: `link-${shape.direction}`, kind: "issue" }),
+            name: `Linked ${shape.direction}`,
+            kinds: ["mentions"],
+            via: { id: "CORE-1", kind: "issue" },
+          },
+        },
+      ],
+      limit: 50,
+      offset: 0,
+      total: 1,
+    };
+  });
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "References (1)" }));
+    await screen.findByText("Loading references…");
+    const next = screen.getByRole("button", { name: "Referenced by (1)" });
+    await user.pointer({ keys: "[TouchA>]", target: next });
+    await act(async () => out.resolve());
+    await afterFrameAndTasks();
+    expect(screen.queryByText("Linked out"), "the rows moved the next fold").toBeNull();
+    await user.pointer({ keys: "[/TouchA]", target: next });
+    await screen.findByText("Linked out");
+    await screen.findByText("Linked in");
+    expect(next).toHaveAttribute("aria-expanded", "true");
   } finally {
     view.unmount();
     listArtifacts.mockRestore();

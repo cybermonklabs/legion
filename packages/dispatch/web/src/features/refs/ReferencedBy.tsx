@@ -7,6 +7,7 @@ import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
+import { StillWhilePressed } from "../../components/StillWhilePressed";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -301,16 +302,18 @@ export function ReferencedBy({ reference, ...drawing }: ReferencedByProps): Reac
   const edges = query.data?.edges?.filter(drawsEdge);
   const failure = useReadFailure(read.queryKey, query);
   return (
-    <ListDrawing
-      {...drawing}
-      edges={edges}
-      empty={edges?.length === 0}
-      heading={edges?.length}
-      loading={query.isPending && failure === undefined}
-      page={false}
-      retry={() => query.refetch({ cancelRefetch: false }).then((answer) => !answer.isError)}
-      unavailable={failure && { error: failure.error, retrying: query.isFetching }}
-    />
+    <StillWhilePressed>
+      <ListDrawing
+        {...drawing}
+        edges={edges}
+        empty={edges?.length === 0}
+        heading={edges?.length}
+        loading={query.isPending && failure === undefined}
+        page={false}
+        retry={() => query.refetch({ cancelRefetch: false }).then((answer) => !answer.isError)}
+        unavailable={failure && { error: failure.error, retrying: query.isFetching }}
+      />
+    </StillWhilePressed>
   );
 }
 

@@ -407,27 +407,29 @@ test("a step that the plan comes to point at a second requirement stands under b
   expect(treeReads).toBe(1);
 });
 
+const FAILED_RUN = {
+  issue: KEY,
+  tasks: [
+    {
+      document: { artifact_id: PLAN.id, version: 1 },
+      needs: [],
+      planned: [],
+      steps: [
+        stepRecord({
+          id: "run-1",
+          plan_document: { artifact_id: PLAN.id, version: 1 },
+          result: "failed",
+          task: "t1",
+        }),
+      ],
+      task: "t1",
+    },
+  ],
+} as IssueSteps;
+
 test("a step's state comes with the runs that the reader opens below, and the view reads no runs for it before", async () => {
   blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
-  runs.mockResolvedValue({
-    issue: KEY,
-    tasks: [
-      {
-        document: { artifact_id: PLAN.id, version: 1 },
-        needs: [],
-        planned: [],
-        steps: [
-          stepRecord({
-            id: "run-1",
-            plan_document: { artifact_id: PLAN.id, version: 1 },
-            result: "failed",
-            task: "t1",
-          }),
-        ],
-        task: "t1",
-      },
-    ],
-  } as IssueSteps);
+  runs.mockResolvedValue(FAILED_RUN);
   const page = openPlan();
   const written = await planWords(page);
   await waitFor(() => expect(stepsUnder(VIEW_ROWS.r1)).toEqual(["t1"]));
@@ -436,6 +438,27 @@ test("a step's state comes with the runs that the reader opens below, and the vi
   expect(runs).not.toHaveBeenCalled();
   await userEvent.setup().click(within(written).getByText("Steps and runs"));
   await waitFor(() => expect(state()).toBe("failed"));
+});
+
+test("a step's state that arrives while a finger is on the next fold waits for its tap, so that fold opens too", async () => {
+  blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
+  const read = Promise.withResolvers<IssueSteps>();
+  runs.mockReturnValue(read.promise);
+  const page = openPlan();
+  const written = within(await planWords(page));
+  await waitFor(() => expect(stepsUnder(VIEW_ROWS.r1)).toEqual(["t1"]));
+  const state = () => part()?.querySelector("[data-view-step-state]")?.textContent;
+  const user = userEvent.setup();
+  await user.click(written.getByText("Steps and runs"));
+  await written.findByText("Loading steps…");
+  const next = written.getByRole("button", { name: "Other task runs" });
+  await user.pointer({ keys: "[TouchA>]", target: next });
+  await act(async () => read.resolve(FAILED_RUN));
+  await afterFrameAndTasks();
+  expect(state(), "the tree grew above the finger").toBeUndefined();
+  await user.pointer({ keys: "[/TouchA]", target: next });
+  await waitFor(() => expect(state()).toBe("failed"));
+  expect(next).toHaveAttribute("aria-expanded", "true");
 });
 
 test("a step's link opens the step in the written plan and is kept in the address, and a second press opens it again", async () => {

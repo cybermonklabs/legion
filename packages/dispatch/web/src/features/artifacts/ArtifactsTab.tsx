@@ -26,6 +26,7 @@ import { useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
+import { StillWhilePressed } from "../../components/StillWhilePressed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -365,36 +366,43 @@ function PagedReferences({
     return [...byKey.values()];
   }, [page.data]);
   return (
-    <section aria-label={label} className="mt-3 space-y-2">
-      {rows.length > 0 ? (
-        <ul className="space-y-2">
-          {rows.map(({ row, also_references }) => (
-            <ReferenceLinkRow
-              alsoReferences={also_references}
-              key={graphNodeKey(row.node)}
-              near={direction === "out" ? "via" : "to"}
-              row={row}
-            />
-          ))}
-        </ul>
-      ) : page.isPending ? (
-        <p className={textMutedOnSurface} role="status">
-          Loading references…
-        </p>
-      ) : null}
-      {page.isError ? (
-        <QueryError
-          error={page.error}
-          message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
-          onRetry={() => (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())}
-          retrying={page.isFetching}
-        />
-      ) : page.hasNextPage ? (
-        <Button onClick={morePress.onClick} pending={page.isFetching} type="button" variant="ghost">
-          Show more references
-        </Button>
-      ) : null}
-    </section>
+    <StillWhilePressed>
+      <section aria-label={label} className="mt-3 space-y-2">
+        {rows.length > 0 ? (
+          <ul className="space-y-2">
+            {rows.map(({ row, also_references }) => (
+              <ReferenceLinkRow
+                alsoReferences={also_references}
+                key={graphNodeKey(row.node)}
+                near={direction === "out" ? "via" : "to"}
+                row={row}
+              />
+            ))}
+          </ul>
+        ) : page.isPending ? (
+          <p className={textMutedOnSurface} role="status">
+            Loading references…
+          </p>
+        ) : null}
+        {page.isError ? (
+          <QueryError
+            error={page.error}
+            message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
+            onRetry={() => (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())}
+            retrying={page.isFetching}
+          />
+        ) : page.hasNextPage ? (
+          <Button
+            onClick={morePress.onClick}
+            pending={page.isFetching}
+            type="button"
+            variant="ghost"
+          >
+            Show more references
+          </Button>
+        ) : null}
+      </section>
+    </StillWhilePressed>
   );
 }
 
@@ -582,16 +590,18 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         </p>
       )}
       {}
-      {references.isError ? (
-        <QueryError
-          error={references.error}
-          message={`References unavailable: ${apiErrorMessage(references.error, "the read failed")}`}
-          onRetry={() => references.refetch()}
-          retrying={references.isFetching}
-        />
-      ) : references.data === undefined ? null : (
-        <References issueKey={issueKey} references={references.data} />
-      )}
+      <StillWhilePressed>
+        {references.isError ? (
+          <QueryError
+            error={references.error}
+            message={`References unavailable: ${apiErrorMessage(references.error, "the read failed")}`}
+            onRetry={() => references.refetch()}
+            retrying={references.isFetching}
+          />
+        ) : references.data === undefined ? null : (
+          <References issueKey={issueKey} references={references.data} />
+        )}
+      </StillWhilePressed>
       {artifacts.isError ? (
         <QueryError
           error={artifacts.error}

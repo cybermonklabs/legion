@@ -13,9 +13,11 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { displayTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueStepsQuery } from "../../api/queries";
+import { KeptPanel } from "../../components/KeptPanel";
 import { theReaderIsScrolling } from "../../lib/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
@@ -114,7 +116,9 @@ function renderTab(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
         {navigation ? <TestNavigation /> : null}
-        <PlanTab artifact={artifact} documentHasWords issueKey="CORE-1" />
+        <KeptPanel shown>
+          <PlanTab artifact={artifact} documentHasWords issueKey="CORE-1" />
+        </KeptPanel>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -690,6 +694,68 @@ test("Back from another page to a step's address opens the step's runs and does 
     scroll.mockRestore();
     listSteps.mockRestore();
     leave();
+  }
+});
+
+for (const pressed of ["Other task runs", "Referenced by"]) {
+  test(`runs that arrive under a finger on ${pressed} wait for its tap, so that fold opens too`, async () => {
+    const user = userEvent.setup();
+    const steps = Promise.withResolvers<IssueSteps>();
+    const listSteps = spyOn(api, "listSteps").mockReturnValue(steps.promise);
+    const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    try {
+      renderTab(publishedPlan, blocks, "/issues/CORE-1/plan");
+      const card = within(await screen.findByTestId("plan-task"));
+      await user.click(card.getByRole("button", { name: "Steps and runs" }));
+      await card.findByText("Loading steps…");
+      const next = screen.getByRole("button", { name: pressed });
+      await user.pointer({ keys: "[TouchA>]", target: next });
+      await act(async () =>
+        steps.resolve({
+          issue: "CORE-1",
+          tasks: [
+            {
+              ...defaultFlow,
+              document: currentDocument,
+              steps: [stepRecord({ id: "bound", plan_document: currentDocument, task: "t1" })],
+              task: "t1",
+            },
+          ],
+        })
+      );
+      await afterFrameAndTasks();
+      expect(card.getByText("Loading steps…")).toBeInTheDocument();
+      expect(scroll, "the page moved under the finger").not.toHaveBeenCalled();
+      await user.pointer({ keys: "[/TouchA]", target: next });
+      await card.findByRole("table", { name: "Steps of task t1" });
+      expect(next).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      scroll.mockRestore();
+      listSteps.mockRestore();
+    }
+  });
+}
+
+test("what Referenced by on a card loads waits for a tap on the fold below it, so that fold opens too", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<GraphReferences>();
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] });
+  try {
+    const { getReferences } = renderTab(publishedPlan, blocks, "/issues/CORE-1/plan");
+    getReferences.mockReturnValue(read.promise);
+    const card = within(await screen.findByTestId("plan-task"));
+    await user.click(card.getByRole("button", { name: "Referenced by" }));
+    await card.findByText("Loading references…");
+    const next = card.getByRole("button", { name: "Steps and runs" });
+    await user.pointer({ keys: "[TouchA>]", target: next });
+    await act(async () => read.resolve(references("dispatch://CORE-1/artifact/plan-md#b-t1")));
+    await afterFrameAndTasks();
+    expect(card.getByText("Loading references…")).toBeInTheDocument();
+    await user.pointer({ keys: "[/TouchA]", target: next });
+    await waitFor(() => expect(card.queryByText("Loading references…")).toBeNull());
+    expect(next).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    listSteps.mockRestore();
   }
 });
 
