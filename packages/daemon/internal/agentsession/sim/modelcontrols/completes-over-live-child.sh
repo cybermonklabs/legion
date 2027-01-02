@@ -23,10 +23,12 @@ jq=$2
 biome=$3
 commit=$4
 out=$5
+[[ ! -d $out ]] || { printf 'completes-over-live-child: %s is a directory\n' "$out" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+stage=
+trap 'rm -rf "$work"; [[ -z $stage ]] || rm -f -- "$stage"' EXIT
 
 git archive "$commit" tests/models/agentsession | tar -x -C "$work"
 (cd "$work" && patch -p1 --batch --forward --fuzz=0 <tests/models/agentsession/faults/complete-without-evidence.patch)
@@ -37,6 +39,10 @@ git archive "$commit" tests/models/agentsession | tar -x -C "$work"
 trace=$(ls "$work"/completesOverLiveChildRefusedTest_*.itf.json)
 "$jq" -c '.states |= map(select(has("log")) | . + {"mbt::actionTaken": "scripted", "mbt::nondetPicks": {}})' "$trace" |
   "$biome" format --stdin-file-path="$out" >"$work/out.itf.json"
-cp -- "$work/out.itf.json" "$out"
-printf 'completes-over-live-child: %s at %s -> %s (%s states)\n' completesOverLiveChildRefusedTest "$commit" "$out" \
-  "$("$jq" '.states|length' "$out")"
+states=$("$jq" -e '.states|length' "$work/out.itf.json")
+# Staged beside out and renamed over it, so a failed copy leaves the old trace whole.
+stage=$(mktemp "$(dirname -- "$out")/.completes-over-live-child.XXXXXXXX")
+cp -- "$work/out.itf.json" "$stage"
+mv -f -- "$stage" "$out"
+stage=
+printf 'completes-over-live-child: %s at %s -> %s (%s states)\n' completesOverLiveChildRefusedTest "$commit" "$out" "$states"
