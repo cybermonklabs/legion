@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 
+import { fileVersion } from "../__tests__/document-rows";
 import { type ComparedRead, comparedTexts } from "./artifact-version";
 
 const pending: ComparedRead = { data: undefined, isError: false, isSuccess: false };
@@ -21,17 +22,9 @@ function text(markdown: string): ComparedRead {
   };
 }
 
-const storedFile: ComparedRead = {
-  data: {
-    blob: new Blob(['{"markdown":"","number":1}'], { type: "application/json" }),
-    mime: "application/json",
-    version: 1,
-  },
-  isError: false,
-  isSuccess: true,
-};
+const storedFile: ComparedRead = { data: fileVersion(1), isError: false, isSuccess: true };
 
-test("a side that answered a stored file's bytes fails the compare, on either side", () => {
+test("a side that stores a file fails the compare, on either side", () => {
   expect(comparedTexts(storedFile, text("After\n"))).toBe("failed");
   expect(comparedTexts(text("Before\n"), storedFile)).toBe("failed");
 });
@@ -47,7 +40,7 @@ test("the compare is loading while a read is out and neither side has failed", (
   expect(comparedTexts(text("Before\n"), pending)).toBe("loading");
 });
 
-test("a failed read or a stored file's bytes fails the compare beside a read still out", () => {
+test("a failed read or a stored file fails the compare beside a read still out", () => {
   expect(comparedTexts(failed, pending)).toBe("failed");
   expect(comparedTexts(pending, failed)).toBe("failed");
   expect(comparedTexts(storedFile, pending)).toBe("failed");

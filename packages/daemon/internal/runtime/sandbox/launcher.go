@@ -454,8 +454,6 @@ func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
 		order.ModelGateway.TokenFile = runtime.CodexPodTokenFile
 	}
 	order.Conversation = cmp.Or(l.spec.ResumeSession, l.spec.ResumeSessionID)
-	order.ToolServers = []shimwire.LauncherToolServer{{Name: "envoy", Command: codexInstall.Bun,
-		Args: runtime.CodexRoleArgs(codexInstall.Plugin+"/dist/envoy-channel.js", "--host", "codex")}}
 }
 
 func takesEnvoyProgram(l launch, env []string) bool {
