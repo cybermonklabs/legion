@@ -1,0 +1,18 @@
+Fault: the daemon releases the open retros of the issue when the plan records a task that fixes a defect, so A's retro ends early while B runs
+Expect: after the next change was recorded while B runs: the next change did not start; A's retro ended: .*, [1-9][0-9]* process stops
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 0e6a7f21ca28..912245d5b3dd 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -3660,4 +3660,11 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
+ 		failures = append(failures, w.tellPassedOverPlans(ctx, snapshot.Issue, *held))
+ 	}
++	if snapshot.Plan != nil && slices.ContainsFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.FixesDefect != "" }) {
++		for _, retro := range snapshot.Tasks {
++			if held, found := taskAttemptOf(snapshot, retro.Attempt); found && retro.Role == "retro" && retro.ClosedAt == nil && held.Report == nil {
++				failures = append(failures, w.releaseSelectedTask(ctx, snapshot, retro))
++			}
++		}
++	}
+ 	closed := false
+ 	actions := taskgraph.Decide(facts)

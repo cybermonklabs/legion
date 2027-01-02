@@ -1,0 +1,31 @@
+Fault: the next-change hold is skipped while the issue records a task defect, and the daemon releases the open retros of the issue when it launches a task that fixes a defect, so the next change starts while B runs and A's retro ends
+Expect: after the next change was recorded while B runs: the next change started: .*A's retro ended: .*, [1-9][0-9]* process stops
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 0e6a7f21ca28..4f0b26a6c458 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -3673,4 +3673,11 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
+ 				err = w.launchSelectedTask(ctx, snapshot, slot)
+ 			}
++			if err == nil && snapshot.Plan != nil && slices.ContainsFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == slot.ID && task.FixesDefect != "" }) {
++				for _, retro := range snapshot.Tasks {
++					if held, found := taskAttemptOf(snapshot, retro.Attempt); found && retro.Role == "retro" && retro.ClosedAt == nil && held.Report == nil {
++						failures = append(failures, w.releaseSelectedTask(ctx, snapshot, retro))
++					}
++				}
++			}
+ 			if err != nil {
+ 				starts.fail(slot.Key)
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+index f041586c24a7..2bbef2487e4f 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -165,5 +165,7 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
+ 			return nil, err
+ 		}
+-		w.applyNextChangeHold()
++		if len(w.Defects) == 0 {
++			w.applyNextChangeHold()
++		}
+ 	}
+ 	if held := w.Attempt(w.PlanCustody.Attempt); held != nil {

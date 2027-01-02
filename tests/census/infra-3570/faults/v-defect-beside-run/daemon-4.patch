@@ -1,0 +1,45 @@
+Fault: the next change is held only while an agent of the current change takes a turn (a current attempt, not a fix, whose launch runs outside a declared wait), so the daemon starts its fix while Y waits and W needs Y
+Expect: while Y waits and W needs Y: the next change started: 
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -165,5 +165,11 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
+ 			return nil, err
+ 		}
+-		w.applyNextChangeHold()
++		turn, err := w.agentTakesATurn(ctx, q)
++		if err != nil {
++			return nil, err
++		}
++		if turn {
++			w.applyNextChangeHold()
++		}
+ 	}
+ 	if held := w.Attempt(w.PlanCustody.Attempt); held != nil {
+@@ -175,4 +181,26 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
+ }
+ 
++func (w *TaskWorkflow) agentTakesATurn(ctx context.Context, q store.Queryer) (bool, error) {
++	waits, err := w.TaskWaits(ctx, q)
++	if err != nil {
++		return false, err
++	}
++	for i := range w.Attempts {
++		a := &w.Attempts[i]
++		launch := a.LatestLaunch()
++		if PlanTask(a.Definition).FixesDefect != "" || !a.Current || a.Report != nil || launch == nil || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
++			continue
++		}
++		waiting := false
++		for _, wait := range waits {
++			waiting = waiting || wait.Attempt == a.ID && wait.Launch == uint64(launch.Number) && wait.EndedAt == nil
++		}
++		if !waiting {
++			return true, nil
++		}
++	}
++	return false, nil
++}
++
+ func (w *TaskWorkflow) deriveSelectedTaskStanding(ctx context.Context, q store.Queryer) error {
+ 	if err := w.readMergeInclusions(ctx, q); err != nil {

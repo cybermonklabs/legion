@@ -1,0 +1,37 @@
+Fault: a defect from the tester's report that a failed after-merge check decides is left out of each read of the issue while another task runs, so the record of the defect waits until no task runs
+Expect: the failed check after the merge is not on the issue at the first read after it came
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+index f041586c24a7..7896ac023be4 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -172,7 +172,30 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
+ 	}
+ 	w.PlanCustody.Ready = w.Open && w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled && w.PlanCustody.Attempt == ""
++	shown := w.Defects[:0]
++	for _, defect := range w.Defects {
++		if !w.defectWaitsForIdle(defect) {
++			shown = append(shown, defect)
++		}
++	}
++	w.Defects = shown
+ 	return w, nil
+ }
+ 
++func (w *TaskWorkflow) defectWaitsForIdle(defect TaskDefect) bool {
++	for i := range w.Attempts {
++		reporter := &w.Attempts[i]
++		if reporter.Report == nil || reporter.Report.ID != defect.Receipt || !PlanTask(reporter.Definition).Testing() {
++			continue
++		}
++		for _, other := range w.Attempts {
++			launch := other.LatestLaunch()
++			if other.ID != reporter.ID && other.Current && other.Report == nil && launch != nil && !launch.Retired && launch.EndedAt == nil {
++				return true
++			}
++		}
++	}
++	return false
++}
++
+ func (w *TaskWorkflow) deriveSelectedTaskStanding(ctx context.Context, q store.Queryer) error {
+ 	if err := w.readMergeInclusions(ctx, q); err != nil {

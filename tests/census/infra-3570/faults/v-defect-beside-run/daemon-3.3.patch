@@ -1,0 +1,14 @@
+Fault: a failed after-merge check of the deployed build counts as a defect of the issue only when no task runs, so its record waits until no task runs
+Expect: the architect's failed check of the deployed build is not on the issue at the first read after it came
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+index 32a15b7..3dafcbd 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+@@ -136,4 +136,7 @@ func OpenCheckDefects(
+ 			and (boundary.type is null or boundary.type = 'issue.updated')
+ 			and exists (select 1 from workflow_task_slots slot where slot.issue_key = result.check_issue_key)
++			and not exists (select 1 from workflow_run_launches launch where launch.issue_key = result.check_issue_key
++				and not launch.retired and launch.ended_at is null
++				and not exists (select 1 from workflow_run_reports report where report.run_id = launch.run_id))
+ 		order by result.event_seq, result.id`, issue, named, CheckWhenAfterMerge, includeRetracted, atBasis)
+ 	if err != nil {
