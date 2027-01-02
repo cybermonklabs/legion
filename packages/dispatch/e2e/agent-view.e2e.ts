@@ -974,6 +974,61 @@ test("the live view says a message that waits for a stopped session is queued", 
   }
 });
 
+const UNREAD_SENDS = [
+  { state: { name: "waiting" }, words: "The agent reads this at its next turn." },
+  {
+    state: { name: "dropped" },
+    words: "A stop came before the agent read this. It goes in again with the agent's next turn.",
+  },
+  {
+    state: { name: "refused", reason: "This agent has no plan mode." },
+    words: "Not sent. This agent has no plan mode.",
+  },
+] as const;
+
+for (const { state, words } of UNREAD_SENDS) {
+  // SLOW(>=2s): a stored message, its row before and after the agent has it, in a fresh live view
+  test(`the live view draws a message that is ${state.name} once, with "${words}", until its row says that it went in`, async ({
+    browser,
+  }) => {
+    await publishAgentStreamFrame(planner.session_id, replay, "replay");
+    const body = `Use the small model ${crypto.randomUUID()}`;
+    const stored = await createAgentMessage(
+      planner.session_id,
+      { body, delivery: "steer" },
+      { login: "alice" }
+    );
+    const at = Date.parse(stored.created_at) + 1_000;
+    const unread = turnFrame(4, "unread", at, "user", body, stored.id);
+    const context = await asUser(browser, "bob");
+    const page = await context.newPage();
+    try {
+      await page.goto(`/agents/${planner.session_id}/live`);
+      const row = sendRow(page, body);
+      await expect(row).toHaveCount(1);
+      await expect(row).not.toContainText(words);
+
+      await publishAgentStreamFrame(planner.session_id, {
+        ...unread,
+        message: { ...(unread.message as object), state: { at, ...state } },
+      });
+      await expect(row).toContainText(words);
+      await expect(row).toContainText("alice");
+      await expect(row).toHaveCount(1);
+      await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+
+      await publishAgentStreamFrame(
+        planner.session_id,
+        turnFrame(5, "read", at + 1_000, "user", body, stored.id)
+      );
+      await expect(row).not.toContainText(words);
+      await expect(row).toHaveCount(1);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 test("the page that sent a Send says after 30 seconds that the live session has not accepted it, offers no second Send, and says accepted once it does", async ({
   browser,
 }) => {
