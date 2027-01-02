@@ -83,8 +83,6 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 			t.Parallel()
 			w := rankReaderAtBoot(t)
 			const key, q = "RANK-1", "Q"
-			firstAt := time.Now().UTC().Truncate(time.Microsecond)
-			secondAt := firstAt.Add(time.Microsecond)
 			var calls []string
 			reads := 0
 			second := make(chan []string, 1)
@@ -100,13 +98,11 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 				calls = append(calls, "fetch")
 				reads++
 				decision := fixtureRank(project, returned, starting, holding, waiting, nil)
-				decision.ReadSet.Projects[q] = 1
-				decision.ReadAt = firstAt
+				decision.ReadSet.Projects[q] = int64(reads)
 				if reads <= 2 && (project != w.dispatchProject || len(returned) != 0 || !slices.Equal(starting, []string{key})) {
 					t.Errorf("read %d asks for %s, returned %v and starting %v, want RANK and only %s starting", reads, project, returned, starting, key)
 				}
 				if reads == 2 {
-					decision.ReadAt = secondAt
 					second <- slices.Clone(calls)
 					select {
 					case <-release:
@@ -151,7 +147,7 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 			close(release)
 			testwait.Eventually(t, "the second answer to be taken", func() bool {
 				id, decision := w.admission.RankDecision()
-				return id != 0 && decision.ReadAt.Equal(secondAt)
+				return id != 0 && decision.ReadSet.Projects[q] == 2
 			})
 		})
 	}
@@ -277,7 +273,6 @@ func TestDeliveryRankReaderAsksAgainWhenAHiddenAnswerExpires(t *testing.T) {
 func TestDeliveryRankStampsTheDecisionBeforeSendingTheRequest(t *testing.T) {
 	t.Parallel()
 	ask := intake.RankAsk{Project: "RANK", Starting: []string{"RANK-1"}, Holding: []string{"RANK-2"}, Waiting: []string{"RANK-1"}}
-	dispatchRead := time.Now().Add(-time.Hour)
 	var inRequest time.Time
 	w := &workflowRuntime{dispatch: rankReaderDispatch{read: func(_ context.Context, _ string, _, _, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 		inRequest = time.Now()
@@ -285,7 +280,7 @@ func TestDeliveryRankStampsTheDecisionBeforeSendingTheRequest(t *testing.T) {
 			t.Errorf("holding = %v and waiting = %v, want %v and %v", holding, waiting, ask.Holding, ask.Waiting)
 		}
 		return dispatch.DeliveryRankAnswer{Decision: &issues.DeliveryRankDecision{
-			Project: ask.Project, HiddenInputs: true, ReadAt: dispatchRead, First: new("RANK-1"),
+			Project: ask.Project, HiddenInputs: true, First: new("RANK-1"),
 			Holders: []issues.RankHolder{{Issue: "RANK-2", BelowFirst: true}},
 		}}, nil
 	}}}
@@ -301,8 +296,8 @@ func TestDeliveryRankStampsTheDecisionBeforeSendingTheRequest(t *testing.T) {
 	if d.RequestedAt.Before(before) || d.RequestedAt.After(inRequest) {
 		t.Fatalf("request stamp = %s, want a time between %s and %s", d.RequestedAt, before, inRequest)
 	}
-	if !d.ReadAt.Equal(dispatchRead) || d.Expired(inRequest) || !d.Deadline().Equal(d.RequestedAt.Add(record.HiddenRankTTL)) {
-		t.Fatalf("rank read at %s expires at %s, want Dispatch's read time %s and deadline from the request", d.ReadAt, d.Deadline(), dispatchRead)
+	if !d.ReadAt.Equal(d.RequestedAt) || d.Expired(inRequest) || !d.Deadline().Equal(d.RequestedAt.Add(record.HiddenRankTTL)) {
+		t.Fatalf("rank read at %s expires at %s, want both counted from the request at %s", d.ReadAt, d.Deadline(), d.RequestedAt)
 	}
 }
 

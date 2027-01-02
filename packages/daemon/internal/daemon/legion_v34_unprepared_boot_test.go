@@ -740,8 +740,8 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(openAPI)
 			return
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
-			writeOutsideTaskTestJSON(t, w, map[string][]dispatch.OutsideTaskGrant{"grants": {}})
+		case outsideTaskRosterRequest(r, project):
+			writeOutsideTaskTestJSON(t, w, map[string][]dispatch.OutsideTaskGrant{"held_tasks": {}})
 			return
 		case r.Method == http.MethodPut && r.URL.Path == path+"/workflow/import":
 			raw, err := io.ReadAll(r.Body)

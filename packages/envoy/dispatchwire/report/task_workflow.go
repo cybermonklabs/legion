@@ -277,7 +277,7 @@ type TaskSlot struct {
 	Cancellation           *TaskCancellation      `json:"cancellation,omitempty"`
 	Ready                  bool                   `json:"ready"`
 	LaunchReady            bool                   `json:"launch_ready"`
-	Child                  *TaskChild             `json:"child" nullable:"true"`
+	Child                  *TaskChild             `json:"child"`
 	ChildClosedSeq         *int64                 `json:"child_closed_seq,omitempty" description:"The sequence of the issue.closed event that closed the child to done, while the child is done. It names that one closure: a write that leaves the done child done keeps it, and a reopen and a second close give a new one. It is absent while the child is not done, and where no issue.closed event of the child is recorded."`
 	Archive                *TaskArchive           `json:"archive,omitempty"`
 	DependencyInputs       []TaskDependencyResult `json:"dependency_inputs,omitempty"`
@@ -637,4 +637,19 @@ type TaskCIFailure struct {
 	Current     *TaskCIResult `json:"current,omitempty"`
 	EventCursor int64         `json:"-"`
 	ResultID    string        `json:"-"`
+}
+
+// HeldTasks is the tasks of other projects' issues that the teams of one project hold.
+type HeldTasks struct {
+	HeldTasks []OutsideTaskGrant `json:"held_tasks" nullable:"false"`
+}
+
+// OutsideTaskGrant is one task of another project's issue that a team of the project holds.
+type OutsideTaskGrant struct {
+	Issue     string `json:"issue"`
+	Revision  int64  `json:"revision"`
+	Task      string `json:"task"`
+	Attempt   string `json:"attempt"`
+	TeamRun   string `json:"team_run"`
+	TeamIssue string `json:"team_issue"`
 }

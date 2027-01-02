@@ -21,6 +21,7 @@ go_library(
         "lists.go",
         "notice.go",
         "outage.go",
+        "project_work.go",
         "read_failure.go",
         "replies.go",
         "report.go",

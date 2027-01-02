@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,7 +57,7 @@ func TestOutsideTaskWakeSurvivesARestartBeforeDispatchCommitsTheTake(t *testing.
 		if !outsideTaskRosterRequest(req, r.cfg.Project) {
 			return false
 		}
-		writeOutsideTaskTestJSON(t, w, map[string]any{"grants": []any{}})
+		writeOutsideTaskTestJSON(t, w, map[string]any{"held_tasks": []any{}})
 		return true
 	})
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
@@ -74,6 +75,36 @@ func TestOutsideTaskWakeSurvivesARestartBeforeDispatchCommitsTheTake(t *testing.
 	through := r.publishForeign(grant)
 	assertOutsideTaskQueueSnapshot(t, testwait.ReceiveWithin(t, taskCutoverObservation, "grant after restart", "the boot roster did not contain the late grant", applied), run)
 	r.handled(through)
+}
+
+func TestAFailedReadOfTheHeldTasksKeepsTheKnownOnes(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	team, run := seedOutsideTaskQueueTeam(t, r)
+	var fail atomic.Pointer[http.HandlerFunc]
+	queue, _ := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true, func(w http.ResponseWriter, req *http.Request) bool {
+		serve := fail.Load()
+		if serve == nil || !outsideTaskRosterRequest(req, r.cfg.Project) {
+			return false
+		}
+		(*serve)(w, req)
+		return true
+	})
+	if err := queue.readRoster(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for name, serve := range map[string]http.HandlerFunc{
+		"Dispatch is out": func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "out", http.StatusServiceUnavailable) },
+		"no list":         func(w http.ResponseWriter, _ *http.Request) { writeOutsideTaskTestJSON(t, w, map[string]any{}) },
+	} {
+		fail.Store(&serve)
+		if err := queue.readRoster(t.Context()); err == nil {
+			t.Errorf("%s: the roster was read, want the error that makes the daemon read it again", name)
+		}
+		if kept, err := r.st.UnreleasedOutsideTaskSources(t.Context(), team, run); err != nil || !slices.Equal(kept, []string{"SOURCE-102"}) {
+			t.Errorf("%s: the daemon knows the held tasks of %v, %v; want SOURCE-102", name, kept, err)
+		}
+	}
 }
 
 func TestOutsideTaskWakeSurvivesTheTakeRequest(t *testing.T) {
@@ -260,7 +291,7 @@ func outsideTaskQueueFixture(t *testing.T, r *busRig, team, run, project string,
 			}
 			body = dispatchtest.Page(req.URL.Query(), []any{})
 		case outsideTaskRosterRequest(req, r.cfg.Project):
-			body = map[string]any{"grants": grants}
+			body = map[string]any{"held_tasks": grants}
 		case cutoverSnapshot(req, source):
 			body = map[string]any{
 				"issue": source, "project": "SOURCE", "revision": 8, "repository": liveRepo, "open": true,
@@ -312,7 +343,7 @@ func outsideTaskQueueFixture(t *testing.T, r *busRig, team, run, project string,
 }
 
 func outsideTaskRosterRequest(req *http.Request, project string) bool {
-	return req.Method == http.MethodGet && req.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants"
+	return req.Method == http.MethodGet && req.URL.Path == "/api/internal/projects/"+project+"/held-tasks"
 }
 
 const outsideQueuePlanAttempt = "c55609d2-96f0-4c51-8803-cbf2eaec74ea"

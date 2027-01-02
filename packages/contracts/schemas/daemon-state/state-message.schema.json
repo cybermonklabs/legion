@@ -1074,6 +1074,9 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "noOrder": {
+          "type": "string"
+        },
         "order": {
           "items": {
             "type": "string"

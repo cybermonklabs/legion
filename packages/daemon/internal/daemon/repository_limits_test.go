@@ -466,7 +466,7 @@ func liveBootDispatch(t *testing.T, project string, listed []map[string]any) str
 		case servedBootCall(t, w, r, project):
 			return
 		case outsideTaskRosterRequest(r, project):
-			body = map[string]any{"grants": []dispatch.OutsideTaskGrant{}}
+			body = map[string]any{"held_tasks": []dispatch.OutsideTaskGrant{}}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			body = dispatchtest.Page(r.URL.Query(), listed)
 		default:

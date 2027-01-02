@@ -82,10 +82,10 @@ func (b *relistBoard) serve(t *testing.T) string {
 			switch {
 			case path == "/api/v1/issues":
 				body = b.rows
-			case path == "/api/v2/projects/"+b.project+"/rank-order":
+			case asksForRanks(r, b.project):
 				body = map[string]any{"project": b.project, "revision": 1, "keys": []string{}}
-			case path == "/api/v2/projects/"+b.project+"/outside-task-grants":
-				body = map[string]any{"grants": []any{}}
+			case outsideTaskRosterRequest(r, b.project):
+				body = map[string]any{"held_tasks": []any{}}
 			case v1 != path && strings.HasSuffix(v1, "/events"):
 				if key := strings.TrimSuffix(v1, "/events"); b.row(key) != nil {
 					body = b.page(key, r.URL.Query())

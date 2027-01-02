@@ -11,6 +11,7 @@ type RankOrder struct {
 	Seq      int64
 	Revision int64
 	Keys     []string
+	Unread   string
 }
 
 func (RankOrder) namedIssue() (string, bool) { return "", false }
@@ -45,8 +46,11 @@ type RankAsk struct {
 	RecheckTaskAdmission bool
 }
 
+// RankDecisionRead answers Ask with the project's committed order, with a decision over the line of Ask, or
+// with the reason there is neither.
 type RankDecisionRead struct {
 	Ask    RankAsk
+	Order  *RankOrder
 	Answer *record.RankDecision
 	Unread string
 }

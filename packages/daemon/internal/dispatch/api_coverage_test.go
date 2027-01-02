@@ -276,8 +276,7 @@ func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
 }
 
 var pathsOutsideTheClient = map[string]string{
-	"cmd/legion/rank_readers.go /api/v2/legion/admission-blocks": "legion rank-readers reads the admission blocks with an HTTP client of its own",
-	"internal/daemon/daemon_credentials.go /api/v2/me":           "the text of a fault names the route of Whoami",
+	"internal/daemon/daemon_credentials.go /api/v2/me": "the text of a fault names the route of Whoami",
 }
 
 var dispatchPath = regexp.MustCompile("/api/v[12]/[^\\s\"'`?,;)]*")
