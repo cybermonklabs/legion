@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http";
 import { type FollowPayload, hostRecord } from "@legion/envoy-client/host/records";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
+import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -34,25 +35,27 @@ const EVENT = "dispatch-7";
 const OWN_ROW = `/v1/interests/${RECORDED_SESSION}`;
 const REGISTER = "/v1/interests/subscribe";
 const RELEASE = "/v1/interests/unsubscribe";
-const REQUEST: UnsubscribeRequest = {
+const requestNow = (): UnsubscribeRequest => ({
   event_id: EVENT,
   topics: [TOPIC],
-  requested_at: "2026-12-30T12:00:00Z",
-};
+  requested_at: new Date().toISOString(),
+});
 
 const by = { kind: "user", id: "alice" };
-const NOTICE = sessionMail("removal", {
-  controller_delivery: "deliberate",
-  event_id: EVENT,
-  source: "dispatch",
-  payload: JSON.stringify({
-    issue_key: "ACME-7",
-    type: "subscription.removed",
-    actor: by,
-    notify: true,
-    payload: { session_id: RECORDED_SESSION, by, topics: [TOPIC] },
-  }),
-});
+const removalNotice = () =>
+  sessionMail("removal", {
+    controller_delivery: "deliberate",
+    event_id: EVENT,
+    source: "dispatch",
+    payload: JSON.stringify({
+      issue_key: "ACME-7",
+      type: "subscription.removed",
+      created_at: new Date().toISOString(),
+      actor: by,
+      notify: true,
+      payload: { session_id: RECORDED_SESSION, by, topics: [TOPIC] },
+    }),
+  });
 
 type Host = Awaited<ReturnType<typeof bootRecordedHost>>;
 
@@ -138,7 +141,7 @@ async function cutOff(label: string, holds: (row: JournalRow) => boolean = () =>
   };
   const host = await following(label, options);
   host.journal().hold(holds);
-  host.relay(1, NOTICE);
+  host.relay(1, removalNotice());
   await until(
     "the save of the removal",
     rowProbe(() => isRemovalSaved(host))
@@ -171,7 +174,7 @@ async function listMadeBeforeTheClaim(label: string) {
     );
   const isClaim = (row: JournalRow) => removalsIn([row]).length > 0;
   journal.hold((row) => followChangesIn([row]).length > 0);
-  host.relay(1, NOTICE);
+  host.relay(1, removalNotice());
   const claim = await held("the save of the claim", isClaim);
   const other = host.follow(TEAM);
   await until(
@@ -188,11 +191,12 @@ async function listMadeBeforeTheClaim(label: string) {
   return { dispatch, host, journal, list, other };
 }
 
-async function whileTheStartReads(label: string) {
+async function whileTheStartReads(label: string, options: RecordedHostOptions = {}) {
   const requesting = requestingDispatch();
   const reading = gate();
   let isHeld = false;
   const host = await following(label, {
+    ...options,
     dispatch: requesting.dispatch,
     meets: (path) => (isHeld && path === OWN_ROW ? reading.pass() : undefined),
   });
@@ -215,10 +219,10 @@ describe("a person's unsubscribe", () => {
         const label = `before-${how.length}`;
         const { host, dispatch, open, lists, reports, reading, resume } =
           await whileTheStartReads(label);
-        if (how === "in Dispatch's list") open.push(REQUEST);
+        if (how === "in Dispatch's list") open.push(requestNow());
         const asked = lists.length;
         const { resuming } = await resume();
-        if (how === "as a message") host.relay(1, NOTICE);
+        if (how === "as a message") host.relay(1, removalNotice());
         else {
           await until(
             "the question for open requests",
@@ -241,7 +245,7 @@ describe("a person's unsubscribe", () => {
     inRow(async () => {
       const { host, reading, resume } = await whileTheStartReads("beside");
       const { resuming } = await resume();
-      const removal = host.relay(1, NOTICE);
+      const removal = host.relay(1, removalNotice());
       host.relay(2, sessionMail("beside"));
       const beside = () => host.shown("words beside").length;
       await until(
@@ -286,7 +290,7 @@ describe("a person's unsubscribe", () => {
       const host = await bootRecordedHost("spelling", new ConfirmedJournal(), { dispatch });
       await host.follow(OTHER_TOPIC);
       expect(topicsOf(host)).toContain(OTHER_TOPIC);
-      host.relay(1, NOTICE);
+      host.relay(1, removalNotice());
       await until(
         "the report",
         rowProbe(() => reports.length > 0)
@@ -308,7 +312,7 @@ describe("a person's unsubscribe", () => {
       const { dispatch, reports } = requestingDispatch();
       const host = await bootRecordedHost("asked-other", new ConfirmedJournal(), { dispatch });
       await host.follow([OTHER_ISSUE, OTHER_TOPIC]);
-      host.relay(1, NOTICE);
+      host.relay(1, removalNotice());
       await until(
         "the report",
         rowProbe(() => reports.length > 0)
@@ -352,7 +356,7 @@ describe("a person's unsubscribe", () => {
         rowProbe(() => host.registrations.length > before)
       );
       await settle();
-      host.relay(1, NOTICE);
+      host.relay(1, removalNotice());
       await settle();
       journal.release();
       await Promise.all([other, named]);
@@ -388,7 +392,7 @@ describe("a person's unsubscribe", () => {
         const isRemoval = (row: JournalRow) => removalsIn([row]).length > 0;
         if (when !== "before it") journal.hold(isRemoval);
         const before = when === "before it" ? await askAgain() : undefined;
-        host.relay(1, NOTICE);
+        host.relay(1, removalNotice());
         await until(
           "the save of the removal",
           rowProbe(() => isRemovalSaved(host) || journal.waiting().some(isRemoval))
@@ -441,7 +445,7 @@ describe("a person's unsubscribe", () => {
       const first = await following("refused", options);
       const journal = first.journal();
       journal.hold(isRefused);
-      first.relay(1, NOTICE);
+      first.relay(1, removalNotice());
       await until(
         "the save of the refusal",
         rowProbe(() => journal.waiting().some(isRefused))
@@ -529,7 +533,7 @@ describe("a person's unsubscribe", () => {
       const { dispatch, reports } = requestingDispatch();
       const parent = await following("parent", { dispatch });
       await parent.follow(TEAM);
-      parent.relay(1, NOTICE);
+      parent.relay(1, removalNotice());
       await until(
         "the report",
         rowProbe(() => reports.length > 0)
@@ -558,7 +562,7 @@ describe("a person's unsubscribe", () => {
     inRow(async () => {
       const listing = gate();
       const { dispatch, open, lists } = requestingDispatch(listing.pass);
-      open.push(REQUEST);
+      open.push(requestNow());
       const host = await bootRecordedHost("left", new ConfirmedJournal(), { dispatch });
       await until(
         "the question for open requests",
@@ -588,7 +592,7 @@ describe("a person's unsubscribe", () => {
       await child.use("envoy_subscribe", { topics: [TOPIC] });
       expect(FORMS.map(host.listed)).toEqual([true, true]);
 
-      host.relay(1, NOTICE);
+      host.relay(1, removalNotice());
       await reported(host, reports);
       expect(child.shown(ISSUE)).toHaveLength(1);
     })
@@ -606,7 +610,7 @@ describe("a person's unsubscribe", () => {
       });
       const child = await bootSubagent("asked-child", sessionDirectory);
       await child.use("envoy_subscribe", { topics: FORMS });
-      host.relay(1, NOTICE);
+      host.relay(1, removalNotice());
       await until(
         "the report",
         rowProbe(() => reports.length > 0)
@@ -644,7 +648,7 @@ describe("a person's unsubscribe", () => {
       const asked = child.use("envoy_subscribe", { topics: [ISSUE] });
       await until("the registration to be on its way", rowProbe(registering.isReached));
       isHeld = false;
-      host.relay(1, NOTICE);
+      host.relay(1, removalNotice());
       await until(
         "the notice to the subagent",
         rowProbe(() => child.shown(`ended your subscription to ${TOPIC}.`).length > 0)
@@ -674,7 +678,7 @@ describe("a person's unsubscribe", () => {
       isHeld = true;
       const other = host.follow(TEAM);
       await until("the registration to be on its way", rowProbe(registering.isReached));
-      host.relay(1, NOTICE);
+      host.relay(1, removalNotice());
       await until(
         "the save of the removal",
         rowProbe(() => isRemovalSaved(host))
@@ -702,7 +706,7 @@ describe("a person's unsubscribe", () => {
         dispatch,
         meets: (path) => (path === RELEASE ? releasing.pass() : undefined),
       });
-      host.relay(1, NOTICE);
+      host.relay(1, removalNotice());
       await until("the unfollow to be on its way", rowProbe(releasing.isReached));
       const again = host.follow(TOPIC);
       await settle();
@@ -722,14 +726,106 @@ describe("a person's unsubscribe", () => {
     inRow(async () => {
       const { dispatch, lists } = requestingDispatch();
       const host = await bootRecordedHost("gap", new ConfirmedJournal(), { dispatch });
+      const asked = (times: number) =>
+        until(
+          `the host to ask for the open requests, time ${times}`,
+          rowProbe(() => lists.length >= times)
+        );
       await settlement(host, host.relay(1, sessionMail("before the gap")));
+      await asked(1);
       await settle();
       expect(lists).toEqual([RECORDED_SESSION]);
 
       const after = host.relay(1, sessionMail("after the gap"), { stream: "stream-made-again" });
       await settlement(host, after);
+      await asked(2);
       await settle();
       expect(lists).toEqual([RECORDED_SESSION, RECORDED_SESSION]);
+    })
+  );
+
+  test(
+    "without a time that can be read ends the follow of the session and of its task subagent",
+    inRow(async () => {
+      const sessionDirectory = workDirectory();
+      await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+      const { dispatch, open, reports } = requestingDispatch();
+      const host = await following("no-time", { dispatch, sessionDirectory });
+      const child = await bootSubagent("no-time", sessionDirectory);
+      await child.use("envoy_subscribe", { topics: [TOPIC] });
+      await settlement(host, host.relay(1, sessionMail("before the gap")));
+
+      open.push({ ...requestNow(), requested_at: "no time" });
+      host.relay(1, sessionMail("after the gap"), { stream: "stream-made-again" });
+      await reported(host, reports);
+      expect(child.shown(`ended your subscription to ${TOPIC}.`)).toHaveLength(1);
+    })
+  );
+});
+
+test(
+  "a resume that is left while it reads the listener's row takes no topic out of it",
+  inRow(async () => {
+    const { host, reading, resume } = await whileTheStartReads("left-while-reading", {
+      followedAtListener: [TEAM],
+    });
+    const { resuming } = await resume();
+    const leaving = host.switchTo(new ConfirmedJournal([], "ses_third"), "new");
+    reading.open();
+    await Promise.all([resuming, leaving]);
+    await settle();
+    expect(host.releases).toEqual([]);
+  })
+);
+
+describe("a task subagent's topic", () => {
+  const subagentOf = async (label: string, options: RecordedHostOptions = {}) => {
+    const sessionDirectory = workDirectory();
+    await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+    const host = await bootRecordedHost(label, new ConfirmedJournal(), {
+      sessionDirectory,
+      ...options,
+    });
+    return { host, child: await bootSubagent(label, sessionDirectory) };
+  };
+  const owed = (host: Host) => followsIn(host.journal().reopened().rows)?.unfollowed;
+
+  test(
+    "is saved as one to take out while it is followed, and no longer once the subagent leaves it, beside an unfollow the session still owes",
+    inRow(async () => {
+      let refuses = false;
+      const { host, child } = await subagentOf("beside-owed", {
+        meets: (path) =>
+          refuses && path === RELEASE
+            ? Promise.resolve(new Response("{}", { status: 500 }))
+            : undefined,
+      });
+      await host.follow(TEAM);
+      refuses = true;
+      await host.unfollow(TEAM);
+      refuses = false;
+      await child.use("envoy_subscribe", { topics: [TOPIC] });
+      expect(owed(host)?.toSorted()).toEqual([...FORMS, TEAM]);
+
+      await child.use("envoy_unsubscribe", { topics: [TOPIC] });
+      expect(owed(host)).toEqual([TEAM]);
+    })
+  );
+
+  test(
+    "is not saved as one to take out once Envoy refused it for the session's projects",
+    inRow(async () => {
+      const refused = [TOPIC, ISSUE];
+      const { host, child } = await subagentOf("refused-topic", {
+        meets: (path, { topics = [] }) =>
+          path === REGISTER && topics.some((topic) => refused.includes(topic))
+            ? Promise.resolve(Response.json(projectRefusal(refused), { status: 403 }))
+            : undefined,
+      });
+      await child.use("envoy_subscribe", { topics: [TOPIC] });
+      expect(FORMS.map(host.listed)).toEqual([false, false]);
+      await settle();
+      expect(owed(host)).toBeUndefined();
     })
   );
 });

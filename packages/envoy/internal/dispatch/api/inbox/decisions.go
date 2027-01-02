@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
@@ -22,7 +23,7 @@ func (s *Server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	document, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	document, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -38,7 +39,7 @@ func (s *Server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	read.Version, read.ReadAt = version, at
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 type documentReadInput struct {
@@ -59,7 +60,7 @@ func (s *Server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidState, fmt.Sprintf("version must be a whole number from 0 to %d", core.MaxIntegerColumn))
 		return
 	}
-	document, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	document, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -72,7 +73,7 @@ func (s *Server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func writeDocumentRead(ctx context.Context, q core.Queryer, login, artifactID string, version int) (model.DocumentRead, error) {

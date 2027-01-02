@@ -98,7 +98,6 @@ type PlanRecord struct {
 	Generation          int64                `json:"generation"`
 	Source              string               `json:"source" enum:"default,owner"`
 	PlanGroup           string               `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
-	ProductionCheckRole string               `json:"production_check_role,omitempty"`
 	ArtifactID          *string              `json:"artifact_id"`
 	Version             *int                 `json:"version"`
 	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`

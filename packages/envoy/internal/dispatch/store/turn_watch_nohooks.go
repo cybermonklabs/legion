@@ -3,11 +3,14 @@
 package store
 
 import (
+	"context"
+
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
-func watchOpened(*pgconn.PgConn) (forget func()) { return nil }
+func watchOpened(context.Context, *pgx.Conn, bool) (forget func()) { return nil }
+
+func watchUnchecked(pgx.Tx) {}
 
 func watchOpening(pgx.Tx, bool) {}
 

@@ -39,6 +39,7 @@ func RunDeployFanOut(ctx context.Context, pool *store.Pool, broker *events.Broke
 }
 
 func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker) (int, error) {
+	ctx = store.WithBackgroundPass(ctx)
 	total := 0
 	for {
 		appended, worked, err := fanOutBatch(ctx, pool, broker)
@@ -113,9 +114,7 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	if err != nil {
 		return 0, false, err
 	}
-	for _, event := range recorded {
-		broker.Publish(event)
-	}
+	broker.Publish(recorded...)
 	return len(recorded), worked, nil
 }
 

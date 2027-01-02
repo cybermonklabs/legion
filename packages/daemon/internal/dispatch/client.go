@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -393,6 +394,38 @@ func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []R
 	}, nil)
 }
 
+// IssueStepEnds reads the workflow records that can prove an already delivered step end.
+func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]StepEnd, error) {
+	var response struct {
+		Issue string `json:"issue"`
+		Tasks []struct {
+			Steps []StepEnd `json:"steps"`
+		} `json:"tasks"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/steps", nil, &response); err != nil {
+		return nil, err
+	}
+	if response.Issue != key {
+		return nil, fmt.Errorf("read step ends of %s: Dispatch answered for %q", key, response.Issue)
+	}
+	if response.Tasks == nil {
+		return nil, fmt.Errorf("read step ends of %s: Dispatch returned no task list", key)
+	}
+	var ends []StepEnd
+	for i, task := range response.Tasks {
+		if task.Steps == nil {
+			return nil, fmt.Errorf("read step ends of %s: Dispatch returned no step list for task %d", key, i+1)
+		}
+		for j, step := range task.Steps {
+			if step.ID == "" {
+				return nil, fmt.Errorf("read step ends of %s: Dispatch returned step %d of task %d without an ID", key, j+1, i+1)
+			}
+			ends = append(ends, step)
+		}
+	}
+	return ends, nil
+}
+
 func stepPath(issue, id string) string {
 	return workflowIssuePath(issue) + "/steps/" + url.PathEscape(id)
 }
@@ -461,13 +494,13 @@ func (c *HTTPClient) Artifacts(ctx context.Context, key string) ([]Artifact, err
 	return wholeList(ctx, c, IssueArtifactsPath(key), func(artifact Artifact) string { return artifact.ID })
 }
 
-func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content string) (string, error) {
+func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (string, error) {
 	var response struct {
 		Artifact struct {
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	if err := c.request(ctx, http.MethodPost, IssueArtifactsPath(key), struct {
+	if err := c.requestKeyed(ctx, http.MethodPost, IssueArtifactsPath(key), idempotencyKey, struct {
 		documents.ArtifactUpload
 		Actor actor `json:"actor"`
 	}{documents.ArtifactUpload{Name: name, Content: &content}, c.actor(key)}, &response); err != nil {
@@ -519,6 +552,82 @@ func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (E
 		last = event.Seq
 	}
 	return EventPage{Events: events, Last: last, More: len(events) == eventPageLimit}, nil
+}
+
+// EachEventBetween calls visit with each event of an issue after one sequence and up to another, in
+// ascending order, until visit answers false or no event is left in that range; upTo below 1 sets no
+// upper bound. It asks Dispatch for one page of that range at a time, so it reads no event past upTo
+// and no page past the one where visit stops, and it decodes only an event's sequence before visit takes it.
+func (c *HTTPClient) EachEventBetween(ctx context.Context, key string, after, upTo int64, visit func(seq int64, event json.RawMessage) (bool, error)) error {
+	for read := 0; upTo < 1 || after < upTo; {
+		query := url.Values{"after": {strconv.FormatInt(after, 10)}, "limit": {strconv.Itoa(eventPageLimit)}}
+		// Dispatch keeps a sequence in a 32-bit column and refuses a before past it; no event is past that.
+		if upTo > 0 && upTo < math.MaxInt32 {
+			query.Set("before", strconv.FormatInt(upTo+1, 10))
+		}
+		events, err := issueEvents[json.RawMessage](ctx, c, c.httpClient, key, query)
+		if err != nil {
+			return err
+		}
+		for _, raw := range events {
+			read++
+			seq, err := eventSeq(raw)
+			if err != nil {
+				return &EventLogError{Event: read, Err: fmt.Errorf("page issue events for %s: %w", key, err)}
+			}
+			switch {
+			case seq <= after:
+				return &EventLogError{Event: read, Seq: seq, Err: fmt.Errorf("page issue events for %s: non-ascending sequence %d after %d", key, seq, after)}
+			case upTo > 0 && seq > upTo:
+				return &EventLogError{Event: read, Seq: seq, Err: fmt.Errorf("page issue events for %s: sequence %d is past %d, the end of the range asked for", key, seq, upTo)}
+			}
+			after = seq
+			if more, err := visit(seq, raw); err != nil || !more {
+				return err
+			}
+		}
+		if len(events) < eventPageLimit {
+			return nil
+		}
+	}
+	return nil
+}
+
+// EachEventBetween calls visit as HTTPClient.EachEventBetween does. Where client lacks that method, it
+// visits the events that client.EventsAfter answers, up to upTo.
+func EachEventBetween(ctx context.Context, client Client, key string, after, upTo int64, visit func(seq int64, event json.RawMessage) (bool, error)) error {
+	if paged, ok := client.(interface {
+		EachEventBetween(context.Context, string, int64, int64, func(int64, json.RawMessage) (bool, error)) error
+	}); ok {
+		return paged.EachEventBetween(ctx, key, after, upTo, visit)
+	}
+	events, err := client.EventsAfter(ctx, key, after)
+	if err != nil {
+		return err
+	}
+	for i, raw := range events {
+		seq, err := eventSeq(raw)
+		switch {
+		case err != nil:
+			return &EventLogError{Event: i + 1, Err: fmt.Errorf("page issue events for %s: %w", key, err)}
+		case seq <= after:
+			continue
+		case upTo > 0 && seq > upTo:
+			return nil
+		}
+		if more, err := visit(seq, raw); err != nil || !more {
+			return err
+		}
+	}
+	return nil
+}
+
+func eventSeq(raw json.RawMessage) (int64, error) {
+	var event struct {
+		Seq int64 `json:"seq"`
+	}
+	err := json.Unmarshal(raw, &event)
+	return event.Seq, err
 }
 
 type EventPage struct {
@@ -661,7 +770,6 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 				if err != nil {
 					return nil, err
 				}
-				// Only the original, unedited post can complete a cut creation event.
 				byWriter = byWriter && read.ID == post.ID && read.EditedAt == nil &&
 					strings.HasPrefix(read.Body, post.Body)
 				body = read.Body

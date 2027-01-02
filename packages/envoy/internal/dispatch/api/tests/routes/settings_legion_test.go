@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -112,7 +112,7 @@ func TestLegionDaemonDeletePreservesSessionBoundLegacyBodies(t *testing.T) {
 			{"user actor", "application/json", `{"actor":{"kind":"user","id":"legacy"}}`},
 			{"matching session", "application/json", `{"actor":{"kind":"session","id":"` + apitest.BrokerTestSession + `","origin":{"host":"forged-host"}}}`},
 			{"matching session unknown length", "application/json", `{"actor":{"kind":"session","id":"` + apitest.BrokerTestSession + `"}}`},
-			{"oversized legacy", "application/json", strings.Repeat("x", int(apiMoveCore.MaxJSONRequestBytesForTest)+1)},
+			{"oversized legacy", "application/json", strings.Repeat("x", int(apicore.MaxJSONRequestBytesForTest)+1)},
 			{"conflicting session", "application/json", `{"actor":{"kind":"session","id":"different-session"}}`},
 			{"no actor", "application/json", `{"legacy":"value"}`},
 			{"no body", "application/json", ""},
@@ -153,7 +153,7 @@ func TestLegionDaemonDeletePreservesSessionBoundLegacyBodies(t *testing.T) {
 
 func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 	t.Parallel()
-	server := &api.ServerForTest{Server: &apiMoveCore.Server{}}
+	server := &api.ServerForTest{Server: &apicore.Server{}}
 	for _, tc := range []struct {
 		name string
 		body string
@@ -167,7 +167,7 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 			req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			req.SetPathValue("key", "bad")
-			req = req.WithContext(context.WithValue(req.Context(), apiMoveCore.AdmittedCallerKeyForTest{}, *apiMoveCore.NewResolvedCallerForTest(apiMoveCore.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: apiMoveCore.ScopelessCredentialForTest}})))
+			req = req.WithContext(context.WithValue(req.Context(), apicore.AdmittedCallerKeyForTest{}, *apicore.NewResolvedCallerForTest(apicore.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: apicore.ScopelessCredentialForTest}})))
 			res := httptest.NewRecorder()
 			api.ServerDeleteLegionSettingForTest(server, res, req)
 			if res.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, res).Code != tc.code {
@@ -179,11 +179,11 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 
 func TestLegionDaemonDeleteUnboundBearerUsesBodyLimit(t *testing.T) {
 	t.Parallel()
-	server := &api.ServerForTest{Server: &apiMoveCore.Server{}}
-	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(strings.Repeat(" ", int(apiMoveCore.MaxJSONRequestBytesForTest)+1)))
+	server := &api.ServerForTest{Server: &apicore.Server{}}
+	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(strings.Repeat(" ", int(apicore.MaxJSONRequestBytesForTest)+1)))
 	request.Header.Set("Content-Type", "application/json")
 	request.SetPathValue("key", "bad")
-	request = request.WithContext(context.WithValue(request.Context(), apiMoveCore.AdmittedCallerKeyForTest{}, *apiMoveCore.NewResolvedCallerForTest(apiMoveCore.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: apiMoveCore.ScopelessCredentialForTest}})))
+	request = request.WithContext(context.WithValue(request.Context(), apicore.AdmittedCallerKeyForTest{}, *apicore.NewResolvedCallerForTest(apicore.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: apicore.ScopelessCredentialForTest}})))
 	answer := httptest.NewRecorder()
 	api.ServerDeleteLegionSettingForTest(server, answer, request)
 	if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; answer.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
@@ -277,7 +277,7 @@ func (*observedDeleteBody) Close() error { return nil }
 
 func TestLegionDaemonDeleteDoesNotReadPersonBody(t *testing.T) {
 	t.Parallel()
-	server := &api.ServerForTest{Server: &apiMoveCore.Server{}}
+	server := &api.ServerForTest{Server: &apicore.Server{}}
 	for _, contentType := range []string{"text/plain", "application/json"} {
 		t.Run(contentType, func(t *testing.T) {
 			body := &observedDeleteBody{}
@@ -285,7 +285,7 @@ func TestLegionDaemonDeleteDoesNotReadPersonBody(t *testing.T) {
 			request.Body, request.ContentLength = body, 1
 			request.Header.Set("Content-Type", contentType)
 			request.SetPathValue("key", "bad")
-			request = request.WithContext(context.WithValue(request.Context(), apiMoveCore.AdmittedCallerKeyForTest{}, *apiMoveCore.NewResolvedCallerForTest(apiMoveCore.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true})))
+			request = request.WithContext(context.WithValue(request.Context(), apicore.AdmittedCallerKeyForTest{}, *apicore.NewResolvedCallerForTest(apicore.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true})))
 			answer := httptest.NewRecorder()
 			api.ServerDeleteLegionSettingForTest(server, answer, request)
 			if body.read {
@@ -451,7 +451,7 @@ func TestALegionSettingIsRefusedToAProjectScopedToken(t *testing.T) {
 				write.method, path, refused.Code, refused.Body.String())
 		}
 		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused)
-		if refusal.Code != apicode.OAuthScopeRequired.V1Name() || refused.Header().Get("WWW-Authenticate") != apiMoveCore.InsufficientScopeChallengeForTest(model.ScopeSettings) {
+		if refusal.Code != apicode.OAuthScopeRequired.V1Name() || refused.Header().Get("WWW-Authenticate") != apicore.InsufficientScopeChallengeForTest(model.ScopeSettings) {
 			t.Errorf("%s %s refusal = %+v under %q, want %s naming settings", write.method, path, refusal,
 				refused.Header().Get("WWW-Authenticate"), apicode.OAuthScopeRequired.V1Name())
 		}

@@ -185,7 +185,7 @@ func TestAProjectDocumentsEventReachesNoRole(t *testing.T) {
 		t.Fatalf("role %s's kept lane holds %d copies, want the issue event's one and none of the project document's", role, len(lane))
 	}
 	var destinations []string
-	if err := rig.database.Pool.QueryRow(ctx, `select coalesce(published_destinations, '{}') from events where id = $1`, event.ID).Scan(&destinations); err != nil {
+	if err := rig.database.Pool.QueryRow(ctx, `select coalesce(published_destinations, '{}') from event_delivery where id = $1`, event.ID).Scan(&destinations); err != nil {
 		t.Fatalf("read event %d's destinations: %v", event.ID, err)
 	}
 	for _, destination := range destinations {

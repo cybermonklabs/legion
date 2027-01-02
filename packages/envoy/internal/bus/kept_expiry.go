@@ -19,6 +19,42 @@ import (
 
 const KeptRoleWindowMax = 3 * time.Hour
 
+// KeptCopyMargin is how much of its hour an event's old kept copy must have left to serve for the copy
+// that Dispatch's outbox keeps again. The notice of the copy's end is passed over while the event has no
+// record, so the copy must outlive the batch that writes the record: every send of a chain as long as a
+// batch, each answered at the end of its wait, and then the record.
+const KeptCopyMargin = 46 * time.Minute
+
+// KeptCopyStoreWait is the longest that one keep of Dispatch's outbox waits for the stream when it meets
+// one ended copy: the answer that names the copy, the read of it, and the answer to the next store.
+const KeptCopyStoreWait = 3 * publishAcknowledgementTimeout
+
+// KeptCopyStart is when the message of a kept copy was first kept, which a takeover's copy carries.
+func KeptCopyStart(stored StoredMessage) time.Time {
+	if !stored.Keep.Since.IsZero() {
+		return stored.Keep.Since
+	}
+	return stored.Time
+}
+
+// KeptCopyWindow is how long a copy is kept: the keep time that its sender asked for, else usual.
+func KeptCopyWindow(stored StoredMessage, usual time.Duration) time.Duration {
+	if stored.Keep.For > 0 {
+		return stored.Keep.For
+	}
+	return usual
+}
+
+// KeptCopyDeadline is the end of a copy's keep.
+func KeptCopyDeadline(stored StoredMessage, usual time.Duration) time.Time {
+	return KeptCopyStart(stored).Add(KeptCopyWindow(stored, usual))
+}
+
+// KeptCopyExpired reports whether a copy's keep has ended at now.
+func KeptCopyExpired(now time.Time, stored StoredMessage, usual time.Duration) bool {
+	return now.After(KeptCopyDeadline(stored, usual))
+}
+
 const KeptKeepForHeader = "Envoy-Keep-For"
 
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
@@ -172,6 +208,10 @@ func KeptExpiredSubject(role string) string {
 
 const PublishDedupePrefix = "publish."
 
+// DispatchTakeoverKeyPrefix opens the dedupe key of a takeover's copy of a Dispatch message that went out
+// under a PublishDedupePrefix key.
+const DispatchTakeoverKeyPrefix = PublishDedupePrefix + "takeover."
+
 type KeptCopyKind uint8
 
 const (
@@ -244,8 +284,16 @@ func dispatchCopyKind(dedupeKey, sourceEventID string) KeptCopyKind {
 		return KeptCopyDispatchDelivery
 	case !routeKey && !delivers:
 		return KeptCopyOutbox
+	case strings.HasPrefix(dedupeKey, DispatchTakeoverKeyPrefix) && NamesDispatchEvent(sourceEventID):
+		return KeptCopyOutbox
 	}
 	return KeptCopyUnanswered
+}
+
+// NamesDispatchEvent reports whether a source event id is the number of an event in Dispatch's store.
+func NamesDispatchEvent(sourceEventID string) bool {
+	_, err := strconv.ParseUint(sourceEventID, 10, 63)
+	return err == nil
 }
 
 const dispatchPostEventIDPrefix = "dispatch-post:"

@@ -44,9 +44,7 @@
     "in_reply_to": "3dd1d2eb-c975-43d1-ac37-cfa77bca1e42",
     "reply_block": null,
     "broadcast_id": null,
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "references_changed": [
       {
         "id": "ACME-2",

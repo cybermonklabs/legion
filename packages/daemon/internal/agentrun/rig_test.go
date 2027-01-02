@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -31,6 +33,8 @@ import (
 )
 
 type rig struct {
+	keepsLogin bool // As in a tmux pane, where the login lasts longer than a run.
+
 	t        *testing.T
 	dir      string
 	agent    *agentruntest.Agent
@@ -38,6 +42,8 @@ type rig struct {
 	host     *host
 	settings agentrun.Settings
 	runs     int
+	saves    atomic.Uint64
+	number   func() uint64 // Of each save. Without it the saves count up.
 	opened   string
 
 	listener *pipes
@@ -61,7 +67,7 @@ func newRig(t *testing.T) *rig {
 	}
 	agent := &agentruntest.Agent{ConfigDir: filepath.Join(dir, "config")}
 	r := &rig{t: t, dir: dir, agent: agent, daemon: &daemon{}, settings: agentrun.Settings{
-		Agent:          agentrun.Agent{Issue: "LEG-7", Role: "leg-7-implementer"},
+		Agent:          agentrun.Agent{Issue: "LEG-7", Role: "architect"},
 		Directory:      filepath.Join(dir, "work"),
 		Environment:    []string{"PATH=/usr/bin"},
 		SkillInstaller: "/opt/legion/bin/activate-role",
@@ -121,6 +127,9 @@ func (r *rig) launch() {
 	r.runs++
 	r.settings.Run = "g" + strconv.Itoa(r.runs)
 	r.settings.Conversation = r.opened
+	if !r.keepsLogin {
+		r.settings.LoginMade = time.Now().Truncate(time.Millisecond)
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	r.stop, r.listener, r.ended = stop, &pipes{open: make(chan net.Conn), closed: make(chan struct{}), watch: r.watch}, make(chan error, 1)
 	r.clients = &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
@@ -132,7 +141,9 @@ func (r *rig) launch() {
 			return time.Now()
 		}
 	}
-	go func() { ended <- agentrun.RunOn(ctx, settings, program, r.host, r.daemon, listener, clients, now) }()
+	go func() {
+		ended <- agentrun.RunOn(ctx, settings, program, r.host, r.daemon, r.daemon, listener, clients, now)
+	}()
 	synctest.Wait()
 	if state := r.daemon.last(); state.Conversation != "" {
 		r.opened = state.Conversation
@@ -273,9 +284,20 @@ func (r *rig) identity() launcherwire.AgentIdentity {
 	return identity
 }
 
-func (r *rig) startTask() launcherwire.StartTaskAnswer {
+// startTask writes what `dispatch task start` writes when it gives the agent a task.
+func (r *rig) startTask(launch journal.Launch) {
 	r.t.Helper()
-	return send(r, launcherwire.StartTaskRequest{ID: uuid.NewString()}, launcherwire.DecodeStartTaskAnswer).next()
+	r.taskState(launcherwire.TaskStarted{Issue: launch.Issue, TaskKey: launch.Task, Attempt: launch.Attempt, Launch: launch.Number,
+		BindingID: launch.BindingID, TeamRun: "t1", Session: "s1", At: time.Now().UTC().Truncate(time.Millisecond)})
+}
+
+func (r *rig) taskState(state launcherwire.TaskState) {
+	r.t.Helper()
+	data, err := json.Marshal(state)
+	path := filepath.Join(r.settings.Saved, launcherwire.TaskFile)
+	if err := errors.Join(err, os.WriteFile(path+".tmp", data, 0o600), os.Rename(path+".tmp", path)); err != nil {
+		r.t.Error(err)
+	}
 }
 
 func (r *rig) declareWait(key string) launcherwire.DeclareWaitAnswer {
@@ -291,13 +313,16 @@ func (r *rig) prompts() []string { return r.agent.Prompts() }
 
 func (r *rig) save(request launcherwire.SavedRequest) string {
 	r.t.Helper()
-	key := uuid.NewString()
+	key, number := uuid.NewString(), r.saves.Add(1)
+	if r.number != nil {
+		number = r.number()
+	}
 	switch saved := request.(type) {
 	case launcherwire.SavedReport:
-		saved.Key = key
+		saved.Key, saved.Number = key, number
 		request = saved
 	case launcherwire.SavedWait:
-		saved.Key = key
+		saved.Key, saved.Number = key, number
 		request = saved
 	}
 	data, err := json.Marshal(request)
@@ -318,14 +343,17 @@ func (r *rig) save(request launcherwire.SavedRequest) string {
 func report() launcherwire.SavedReport {
 	return launcherwire.SavedReport{
 		Method: "PUT", Path: "/api/v2/issues/LEG-7/runs/a1/reports", Body: "{}", Issue: "LEG-7", Attempt: "a1",
-		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Second),
+		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Millisecond),
 	}
 }
 
-func wait() launcherwire.SavedWait {
+func wait() launcherwire.SavedWait { return waitFor(7 * 24 * time.Hour) }
+
+func waitFor(d time.Duration) launcherwire.SavedWait {
 	return launcherwire.SavedWait{
-		Body: `{"waiting_on":"CI","wake_at":"2000-01-01T01:00:00Z","own_job":false}`, Issue: "LEG-7", Attempt: "a1",
-		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Second),
+		Body:  fmt.Sprintf(`{"task_wait":{"waiting_on":"CI","wake_at":%q}}`, time.Now().Add(d).UTC().Format(time.RFC3339Nano)),
+		Issue: "LEG-7", Attempt: "a1",
+		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Millisecond),
 	}
 }
 
@@ -621,27 +649,24 @@ type daemon struct {
 	got          []journal.End
 	waits        []launcherwire.SavedWait
 	reports      []string
-	asked        int
 	down         bool
-	noWaits      bool
-	noReport     bool
-	untaken      bool
+	away         error
 	receipt      string
 	refusal      string
-	answer       agentrun.StartAnswer
-	unsent       string
 	onEnd        func()
 	onReport     func()
 	onChange     func(agentrun.State)
-	answerReport func(json.RawMessage) (int, string, error)
+	answerReport func(launcherwire.SavedReport) (int, string, error)
+	answerWait   func(launcherwire.SavedWait) (int, string, error)
 	takes        agentrun.Orders
 
-	sendTakes, askTakes time.Duration
+	sendTakes, waitTakes time.Duration
 }
 
-var errDown = errors.New("the daemon is down")
-
-const notReadable = `{"code":"SAVED_REPORT_NOT_READABLE","error":"nobody can read it"}`
+var (
+	errDown = errors.New("the daemon is down")
+	errAway = errors.New("Dispatch is away")
+)
 
 const receipt = "{\"id\": \"r1\", \"status\": \"historical\"}\n"
 
@@ -652,7 +677,11 @@ func (d *daemon) set(change func(*daemon)) {
 }
 
 func (d *daemon) dispatchAway(away bool) {
-	d.set(func(d *daemon) { d.noReport = away })
+	d.set(func(d *daemon) {
+		if d.away = nil; away {
+			d.away = errAway
+		}
+	})
 }
 
 func (d *daemon) last() agentrun.State {
@@ -695,22 +724,6 @@ func after(ctx context.Context, takes time.Duration) error {
 	}
 }
 
-func (d *daemon) StartTask(ctx context.Context) (agentrun.StartAnswer, error) {
-	d.mu.Lock()
-	d.asked++
-	takes := d.askTakes
-	d.mu.Unlock()
-	if err := after(ctx, takes); err != nil {
-		return agentrun.StartAnswer{}, err
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.down {
-		return agentrun.StartAnswer{}, errDown
-	}
-	return d.answer, nil
-}
-
 func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -730,9 +743,19 @@ func (d *daemon) sent() int {
 	return len(d.reports)
 }
 
-func (d *daemon) SendReport(ctx context.Context, _ string, report json.RawMessage) (int, string, error) {
+func (d *daemon) Send(ctx context.Context, key string, request launcherwire.SavedRequest) (int, string, error) {
+	if wait, is := request.(launcherwire.SavedWait); is {
+		d.mu.Lock()
+		takes := d.waitTakes
+		d.mu.Unlock()
+		if err := after(ctx, takes); err != nil {
+			return 0, "", err
+		}
+		return d.takeWait(wait)
+	}
+	report := request.(launcherwire.SavedReport)
 	d.mu.Lock()
-	d.reports = append(d.reports, string(report))
+	d.reports = append(d.reports, key)
 	takes := d.sendTakes
 	d.mu.Unlock()
 	if err := after(ctx, takes); err != nil {
@@ -743,14 +766,11 @@ func (d *daemon) SendReport(ctx context.Context, _ string, report json.RawMessag
 	if d.onReport != nil {
 		d.onReport()
 	}
-	if d.down || d.noReport || d.unsent != "" && strings.Contains(string(report), d.unsent) {
-		return 0, "", errDown
+	if d.away != nil {
+		return 0, "", d.away
 	}
 	if d.answerReport != nil {
 		return d.answerReport(report)
-	}
-	if _, err := launcherwire.DecodeSavedRequest(report); err != nil {
-		return 400, notReadable, nil
 	}
 	if d.refusal != "" {
 		return 409, d.refusal, nil
@@ -758,17 +778,17 @@ func (d *daemon) SendReport(ctx context.Context, _ string, report json.RawMessag
 	return 200, cmp.Or(d.receipt, receipt), nil
 }
 
-func (d *daemon) DeclareWait(_ context.Context, wait launcherwire.SavedWait) (int, string, error) {
+func (d *daemon) takeWait(wait launcherwire.SavedWait) (int, string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.untaken {
-		return 0, "", agentrun.ErrWaitNotTaken
-	}
 	d.waits = append(d.waits, wait)
-	if d.down || d.noWaits {
-		return 0, "", errDown
+	if d.away != nil {
+		return 0, "", d.away
 	}
-	return 201, `{"declared":true}`, nil
+	if d.answerWait != nil {
+		return d.answerWait(wait)
+	}
+	return 200, `{"task_wait":{}}`, nil
 }
 
 func (d *daemon) Changed(state agentrun.State) {

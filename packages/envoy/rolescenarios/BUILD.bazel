@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 _PARTS = {
+    "rolescenarios_groups_test": ["TestARoleGoesOnWithOneStoreOfTheGroups"],
     "rolescenarios_loss_test": ["TestEachRoleStoreIsLostAlone"],
     "rolescenarios_order_test": [
         "TestARoleMailboxIsReadInOrder",
@@ -37,6 +38,7 @@ go_test(
         anchored([test for tests in _PARTS.values() for test in tests]),
     ],  # keep
     deadline = 60,  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["cpu:4"],  # keep
     deps = [

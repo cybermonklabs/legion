@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -155,7 +156,7 @@ func openHistoricalMailServices(ctx context.Context, env settingValues, name str
 		fmt.Fprintln(errOut, name, "could not load the Dispatch worker's broker credential")
 		return nil, nil, 1
 	}
-	database, err := store.Open(ctx, databaseURL, store.WithPoolSizes(store.PoolSizes{Shared: new(3 + store.IndexBuildConnections)}))
+	database, err := store.Open(ctx, databaseURL, store.WithPoolSizes(store.PoolSizes{Shared: new(smallestSharedPool())}))
 	if err != nil {
 		fmt.Fprintln(errOut, name, "could not open the Dispatch database")
 		return nil, nil, 1
@@ -168,4 +169,15 @@ func openHistoricalMailServices(ctx context.Context, env settingValues, name str
 		return nil, nil, 1
 	}
 	return database, client, 0
+}
+
+// smallestSharedPool is the floor of DISPATCH_POOL_SIZE_SHARED for a process of every role, the smallest shared pool
+// that store.Open accepts. It counts the connections of the background index builds.
+func smallestSharedPool() int {
+	for _, pool := range store.PoolTable() {
+		if pool.Setting == "DISPATCH_POOL_SIZE_SHARED" {
+			return pool.FloorFor(roles.All)
+		}
+	}
+	return 0
 }

@@ -14,7 +14,7 @@ import (
 
 var movedStores = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_ROLE_MAILBOXES", "ENVOY_HOLD_BARRIER", "KV_envoy_interests",
-	"KV_envoy_role_leases", "KV_envoy_role_outcomes", "KV_envoy_context_records", "ENVOY_CI_EVENTS",
+	"KV_envoy_role_leases", "KV_envoy_role_outcomes", "ENVOY_CI_EVENTS",
 }
 
 func moveSourceRows(store string) []string {
@@ -85,15 +85,15 @@ func TestGlobalSourceMoveRowsAreTheAdditions(t *testing.T) {
 // operator's released or prepared grant, nor a phase outside the three, nor any other grant of
 // the table, judged by nats-server's matcher on a subject each row matches. The one exception is the
 // delete of the role-lease bucket and that of the outcomes bucket, two of the role service's stores
-// (natsgrant.RoleServiceStores), which the operator's released and prepared grants hold too, and no
-// other grant.
+// (natsgrant.RoleServiceStores), which the operator's released and prepared grants hold too, that of
+// its user in a store account among them, and no other grant.
 func TestTheMovedStoreRowsAreHeldOnly(t *testing.T) {
 	t.Parallel()
 	grants := grantTable(t)
 	grants["Operator(paused)"] = natsgrant.Operator("paused")
 	outsideTheHold := map[string][]string{
-		"$JS.API.STREAM.DELETE.KV_envoy_role_leases":   {"Operator(released)", "Operator(prepare)"},
-		"$JS.API.STREAM.DELETE.KV_envoy_role_outcomes": {"Operator(released)", "Operator(prepare)"},
+		"$JS.API.STREAM.DELETE.KV_envoy_role_leases":   {"Operator(released)", "Operator(prepare)", "OperatorReleasedIn(released)"},
+		"$JS.API.STREAM.DELETE.KV_envoy_role_outcomes": {"Operator(released)", "Operator(prepare)", "OperatorReleasedIn(released)"},
 	}
 	for _, store := range movedStores {
 		t.Run(store, func(t *testing.T) {

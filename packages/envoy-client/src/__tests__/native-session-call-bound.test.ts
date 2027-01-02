@@ -38,7 +38,7 @@ function right(mail: (call: Call) => Answer = () => ({ result: page() })): Servi
       const { mailbox_id, log_id, places } = request.request;
       return { result: { mailbox_id, log_id, places } };
     }
-    if ("end" in request.request) return { result: { status: "ended" } };
+    if (request.verb !== "list" || "end" in request.request) return { result: { status: "ended" } };
     const { add, remove } = request.request;
     topics = [...topics.filter((topic) => !remove.includes(topic)), ...add];
     list_seq += 1n;
@@ -49,7 +49,8 @@ function right(mail: (call: Call) => Answer = () => ({ result: page() })): Servi
 function play(
   rig: Rig,
   service: Service,
-  until = Infinity
+  until = Infinity,
+  word: "handled" | "never" = "handled"
 ): { readonly calls: Call[]; readonly answered: number } {
   const open = new Set(rig.state.attempts.map(({ call }) => call));
   const calls = rig.acts.filter((act): act is Call => act.kind === "call" && open.has(act.call));
@@ -63,8 +64,7 @@ function play(
       if (act?.kind === "call") {
         calls.push(act);
         out.push({ at: rig.now + ANSWER_MS, call: act });
-      } else if (act?.kind === "give")
-        rig.event({ kind: "word", call: act.call, word: "handled" }).run();
+      } else if (act?.kind === "give") rig.event({ kind: "word", call: act.call, word }).run();
       else if (act?.kind === "whole")
         rig.event({ kind: "whole", words: [{ id: "host", topic: T, kind: "follow" }] }).run();
       saveAll(rig);
@@ -166,13 +166,13 @@ describe("calls whose answers settle nothing", () => {
     const rig = idle();
     saveAll(rig);
     takenOff(rig);
-    play(rig, twoAnswers(), 10 * MINUTE);
+    play(rig, otherTopicsLater(), 10 * MINUTE);
     const lines = () =>
       rig.acts.filter((act) => act.kind === "line" && act.what.includes("calls go slower"));
     expect(lines()).toHaveLength(1);
     reconnect(rig);
     takenOff(rig);
-    play(rig, twoAnswers(), rig.now + 10 * MINUTE);
+    play(rig, otherTopicsLater(), rig.now + 10 * MINUTE);
     expect(lines()).toHaveLength(2);
   });
 });
@@ -315,32 +315,35 @@ describe("a right service is never held back", () => {
       1,
       (n: number) => [copy(n, { message_id: "one" })],
     ],
-  ])("a message behind %s is read as fast as the pages come", (_name, before, step, copies) => {
-    const rig = idle();
-    saveAll(rig);
-    beat(rig, known(BigInt(before + 1)));
-    const played = play(
-      rig,
-      right(({ request }) => {
-        if (request.verb !== "mail") throw new Error("no read");
-        const next = Number(request.request.after.get(session) ?? 0n) + step;
-        return {
-          result:
-            next <= before
-              ? page(copies(next), BigInt(next), { more: true })
-              : page([copy(before + 1)]),
-        };
-      })
-    );
-    expect(messages(rig).filter((id) => id !== "one")).toEqual([`m${before + 1}`]);
-    expect(rig.state.mailbox.answered?.seq).toBe(BigInt(before + 1));
-    const count = (verb: string) =>
-      played.calls.filter(({ request }) => request.verb === verb).length;
-    expect(count("mail")).toBe(before / step + 1);
-    expect(count("receipt")).toBeGreaterThan(64);
-    expect(rig.acts.filter(({ kind }) => kind === "tell" || kind === "line")).toEqual([]);
-    expectFree(rig, 0, played);
-  });
+  ])(
+    "RD17: a message behind %s is read as fast as the pages come",
+    (_name, before, step, copies) => {
+      const rig = idle();
+      saveAll(rig);
+      beat(rig, known(BigInt(before + 1)));
+      const played = play(
+        rig,
+        right(({ request }) => {
+          if (request.verb !== "mail") throw new Error("no read");
+          const next = Number(request.request.after.get(session) ?? 0n) + step;
+          return {
+            result:
+              next <= before
+                ? page(copies(next), BigInt(next), { more: true })
+                : page([copy(before + 1)]),
+          };
+        })
+      );
+      expect(messages(rig).filter((id) => id !== "one")).toEqual([`m${before + 1}`]);
+      expect(rig.state.mailbox.answered?.seq).toBe(BigInt(before + 1));
+      const count = (verb: string) =>
+        played.calls.filter(({ request }) => request.verb === verb).length;
+      expect(count("mail")).toBe(before / step + 1);
+      expect(count("receipt")).toBeGreaterThan(64);
+      expect(rig.acts.filter(({ kind }) => kind === "tell" || kind === "line")).toEqual([]);
+      expectFree(rig, 0, played);
+    }
+  );
 
   test("256 messages in a mode that the host does not take are refused at once", () => {
     const rig = idle();
@@ -356,9 +359,30 @@ describe("a right service is never held back", () => {
         result: page(copies, BigInt(from + copies.length), { more: from + copies.length < 256 }),
       };
     });
-    const played = play(rig, pages);
+    const played = play(rig, pages, Infinity, "never");
     expect(played.calls.filter(({ request }) => request.verb === "refuse")).toHaveLength(256);
     expectFree(rig, 0, played);
+  });
+
+  test("256 messages that the host turns away beside lists that go round are refused at once, and the lists stay slow", () => {
+    const rig = idle();
+    saveAll(rig);
+    takenOff(rig);
+    play(rig, otherTopicsLater(), 2 * MINUTE);
+    expect(isHeld(rig)).toBe(true);
+    const from = rig.now;
+    beat(rig, known(256n));
+    const lists = otherTopicsLater();
+    const other = right(onePerPage(256));
+    const { calls } = play(
+      rig,
+      (call) => (call.request.verb === "list" ? lists(call) : other(call)),
+      from + MINUTE,
+      "never"
+    );
+    const count = (verb: string) => calls.filter(({ request }) => request.verb === verb).length;
+    expect(count("refuse")).toBe(256);
+    expect(count("list")).toBeLessThanOrEqual(25);
   });
 
   test("a new connection has the whole row again, for all that is owed after a round without an end", () => {

@@ -511,7 +511,6 @@ func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
 		batchWrite = iota
 		crowdedWrite
 		refusedWrite
-		releaseWrite
 	)
 	type owed struct {
 		reasons string
@@ -527,7 +526,6 @@ func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
 		{"the batch of a holder at its hand-back limit", batchWrite, stateMaxHolds},
 		{"the first message past the cap during a whole read", crowdedWrite, 2},
 		{"the read a refused message owes", refusedWrite, 2},
-		{"the release of the holder an earlier build blocks", releaseWrite, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -538,21 +536,8 @@ func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
 			seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 			gate := storetest.NewStatementGate()
 			traced := storetest.Traced(t, pool, gate, nil)
-			if tc.write == releaseWrite {
-				if _, err := pool.Exec(ctx, `
-					with earlier as (
-						insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
-						values (gen_random_uuid(), 'c0', 'build-c0', '{k0}', 1))
-					insert into legion_event_cursors (project, state_url) values ('INFRA', '')`); err != nil {
-					t.Fatalf("register an earlier build beside a cursor with no starting point: %v", err)
-				}
-			}
 			rig.startWith(func(in *Intake) { in.pool = traced })
-			if tc.write == releaseWrite {
-				rig.awaitLogRecords(earlierBuildLine, 1)
-			} else {
-				rig.awaitWholeReads(1)
-			}
+			rig.awaitWholeReads(1)
 			rig.drained("INFRA")
 
 			messageSeq := 11
@@ -572,14 +557,6 @@ func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
 				messageSeq = 31
 			}
 			streamSeq := int64(rig.lastStreamSeq() + 1)
-			if tc.write == releaseWrite {
-				if _, err := pool.Exec(ctx, `
-					update legion_event_cursors
-					set read_reasons = $1, read_holder = $2, read_holds = 1 where project = 'INFRA'`,
-					[]string{ReadReasonStart}, streamSeq); err != nil {
-					t.Fatalf("give the former holder's message the starting read: %v", err)
-				}
-			}
 
 			type pausedWrite struct {
 				handling context.Context
@@ -597,7 +574,7 @@ func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
 				}
 			}
 			beforeBegin := func(query pgx.TraceQueryStartData) bool { return query.SQL == "begin" }
-			if tc.write == refusedWrite || tc.write == releaseWrite {
+			if tc.write == refusedWrite {
 				gate.Arm(beforeBegin, func(context.Context, *pgx.Conn) {
 					gate.Arm(beforeBegin, pause)
 				})
@@ -613,7 +590,7 @@ func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
 			if stopped.txStatus != 'I' {
 				t.Fatalf("the write's boundary has transaction status %q, want idle with no generation share lock", stopped.txStatus)
 			}
-			if tc.write == refusedWrite || tc.write == releaseWrite {
+			if tc.write == refusedWrite {
 				if err := testwait.Receive(t, "the message's batch to finish rolling back", gate.RolledBack()); err != nil {
 					t.Fatalf("roll the message's batch back before the standalone write: %v", err)
 				}
@@ -640,16 +617,11 @@ func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
 			if tc.write == crowdedWrite {
 				kept.reasons, kept.holder = ReadReasonRetry, streamSeq-1
 			}
-			var started *time.Time
-			if tc.write != releaseWrite {
-				now := rig.clock.Now()
-				started = &now
-			}
 			if _, err := pool.Exec(ctx, `
 				update legion_event_cursors
 				set read_reasons = $1, read_holder = $2, read_holds = $3, last_read_started_at = $4
 				where project = 'INFRA'`,
-				[]string{kept.reasons}, kept.holder, kept.holds, started); err != nil {
+				[]string{kept.reasons}, kept.holder, kept.holds, rig.clock.Now()); err != nil {
 				t.Fatalf("write the successor's cursor: %v", err)
 			}
 			standing := func() owed {
@@ -737,9 +709,6 @@ func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
 				if holds := rig.heldValues(uint64(streamSeq), "handBack"); !slices.Equal(holds, []any{float64(3)}) {
 					t.Errorf("the returned message's hand-backs = %v, want its successor's third hand-back", holds)
 				}
-			case releaseWrite:
-				rig.settled()
-				then.holder, then.holds = 0, 0
 			case batchWrite:
 				if tc.holds == stateMaxHolds {
 					rig.settled()

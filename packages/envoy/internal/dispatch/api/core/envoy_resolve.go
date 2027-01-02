@@ -16,7 +16,10 @@ func ResolveThenLock[R, T any](
 	stale error,
 ) (T, error) {
 	var zero T
-	for range ResolutionAttempts {
+	for round := range ResolutionAttempts {
+		if round > 0 {
+			dropFirstAnswers(ctx)
+		}
 		resolved, err := resolve(ctx)
 		if err != nil {
 			return zero, err

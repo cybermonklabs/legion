@@ -65,7 +65,7 @@ func TakenFrameDedupeKey(key, source string, seq uint64) string {
 	if strings.HasPrefix(key, PublishDedupePrefix) {
 		prefix = PublishDedupePrefix
 		if source == "dispatch" {
-			prefix += "takeover."
+			prefix = DispatchTakeoverKeyPrefix
 		}
 	}
 	return prefix + hex.EncodeToString(sum[:16])

@@ -231,8 +231,7 @@ func retryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T, reopenOldTree 
 	h.recordIssue(record.Issue{Key: issue, Project: testDispatchProject, Tree: newTree, Parent: &parent,
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: issue,
 		Generation: 4, Phase: phase.Implementing, Status: "in_progress"})
-	opened, err := h.store.OpenTreeLifecycle(h.ctx, testProject, newTree, treelifecycle.AuthorityWorkflow)
-	if err != nil {
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, newTree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
 	linger := time.Now().Add(-time.Minute)
@@ -259,9 +258,9 @@ func retryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T, reopenOldTree 
 	}
 	startEnded(h, token)
 	after := h.stored(token)
-	if after.State != supervise.StateLaunching || after.Tree != newTree || after.TreeEpoch != opened.Epoch || after.Session != session {
-		t.Fatalf("after retry: state = %s, tree = %s/%d, session = %s; want launching in %s/%d on %s",
-			after.State, after.Tree, after.TreeEpoch, after.Session, newTree, opened.Epoch, session)
+	if after.State != supervise.StateLaunching || after.Tree != newTree || after.OperatorTree || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s (the operator's %t), session = %s; want launching in the workflow's %s on %s",
+			after.State, after.Tree, after.OperatorTree, after.Session, newTree, session)
 	}
 }
 
@@ -270,8 +269,7 @@ func TestRetryKeepsTheTreeAnOperatorStillHolds(t *testing.T) {
 	h, _ := freshSessionWorkflow(t)
 	const issue, operatorTree, workflowTree = "LEGION-209", "LEGION-208", "LEGION-210"
 	const session = "ses_reviewer"
-	operator, err := h.store.OpenTreeLifecycle(h.ctx, testProject, operatorTree, treelifecycle.AuthorityOperator)
-	if err != nil {
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, operatorTree, treelifecycle.AuthorityOperator); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, workflowTree, treelifecycle.AuthorityWorkflow); err != nil {
@@ -305,9 +303,9 @@ func TestRetryKeepsTheTreeAnOperatorStillHolds(t *testing.T) {
 	}
 	startEnded(h, token)
 	after := h.stored(token)
-	if after.State != supervise.StateLaunching || after.Tree != operatorTree || after.TreeEpoch != operator.Epoch || after.Session != session {
-		t.Fatalf("after retry: state = %s, tree = %s/%d, session = %s; want launching in the operator's %s/%d on %s",
-			after.State, after.Tree, after.TreeEpoch, after.Session, operatorTree, operator.Epoch, session)
+	if after.State != supervise.StateLaunching || after.Tree != operatorTree || !after.OperatorTree || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s (the operator's %t), session = %s; want launching in the operator's %s on %s",
+			after.State, after.Tree, after.OperatorTree, after.Session, operatorTree, session)
 	}
 }
 

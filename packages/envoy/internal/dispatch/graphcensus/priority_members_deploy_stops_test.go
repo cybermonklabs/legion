@@ -56,12 +56,25 @@ type deployStop struct {
 	triggers map[string]bool
 }
 
+var appendMigrations = []int{20261223090100, 20261229085819, 20270101082900}
+
 func openDeployStop(t *testing.T, stop int) deployStop {
 	t.Helper()
 	ctx := context.Background()
 	database := openBefore(t, firstPriorityMembersDeployMigration)
 	if err := storetest.MigrateThrough(ctx, database, stop); err != nil {
 		t.Fatalf("migrate through %d: %v", stop, err)
+	}
+	// The broker's append writes the recipient tables, the delivery state and who stands behind an event; the migrations
+	// that make them change none of this stop's constraint triggers and, of its tables, events alone.
+	for _, version := range appendMigrations {
+		text, err := store.MigrationText(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := storetest.RunScript(ctx, database.Pool, text); err != nil {
+			t.Fatalf("apply %d at the stop %d: %v", version, stop, err)
+		}
 	}
 	rows, err := database.Pool.Query(ctx, `
 		select t.tgname

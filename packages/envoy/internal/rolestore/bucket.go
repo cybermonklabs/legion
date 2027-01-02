@@ -59,7 +59,7 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
 	record, err := atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
 		for {
-			last, newest, err := b.kv.LastGood(ctx, key, func(value []byte) bool { return b.ours(key, value) })
+			last, newest, err := b.kv.LastGood(ctx, key, func(e bus.LeaderEntry) bool { return b.ours(key, e.Value) })
 			if err != nil {
 				return roleservice.Record{}, err
 			}

@@ -5,20 +5,21 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/credential-requests/machine-lookup",
-	Caller:      core.CallerRule{Kind: core.CallerPersonApproveForAPI},
-	Sight:       core.SightOpenOnlyForAPI,
+	Caller:      routing.Caller{Kind: routing.CallerPersonApprove},
+	Sight:       routing.SightOpenOnly,
 	Description: "Resolve a pending machine login by its typed confirmation code, returning its facts.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).lookupMachineCredential(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).lookupMachineCredential(arg0, arg1)
 	},
 	GoingExempt:       core.GoingWriteNoToolYet,
 	Successor:         core.SuccessorIs(http.MethodPost, "/machine-login-lookups"),
-	WriteClass:        core.ScopeDeploymentForAPI,
+	WriteClass:        routing.ScopeDeployment,
 	ApproveOnly:       true,
 	CreatesCredential: true,
 	Shape: core.RouteShape{

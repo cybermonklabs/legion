@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/history.go b/packages/envoy/internal/fanout/oldlog/history.go
+--- a/packages/envoy/internal/fanout/oldlog/history.go
++++ b/packages/envoy/internal/fanout/oldlog/history.go
+@@ -258,7 +258,7 @@
+ 	return &before, nil
+ }
+ 
+-func first(e Listed) uint64 { return cmp.Or(e.Entry.FirstSeq, e.Entry.Seq) }
++func first(e Listed) uint64 { return cmp.Or(e.Entry.Seq, e.Entry.FirstSeq) }
+ 
+ func inForce(e Listed, from uint64) *route.ListEntry {
+ 	entry := e.Entry

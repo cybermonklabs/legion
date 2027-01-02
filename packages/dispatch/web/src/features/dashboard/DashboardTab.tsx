@@ -18,7 +18,7 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { CachedNaming } from "../refs/agent-registry";
 import { PublishedReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { buildDispatchReference } from "../refs/routes";
 import { Agents } from "./Agents";
 import { PhaseTrack } from "./PhaseTrack";

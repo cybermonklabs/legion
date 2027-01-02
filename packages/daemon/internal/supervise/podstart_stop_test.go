@@ -355,7 +355,7 @@ func pausedPodWithAWaitingStart(t *testing.T, secondWorker func(context.Context)
 	return h, first, second, flag
 }
 
-func pauseStopPosted(r *podRole) bool {
+func pauseCheckPosted(r *podRole) bool {
 	r.m.mu.Lock()
 	defer r.m.mu.Unlock()
 	_, posted := r.m.timers[TimerPause]
@@ -366,8 +366,8 @@ func grantedDuringAPause(t *testing.T) (h *harness, second *podRole, flag *pause
 	t.Helper()
 	h, first, second, flag := pausedPodWithAWaitingStart(t, nil)
 	h.loadEnds(first)
-	testwait.Eventually(t, "the second's grant, during the pause, to start its process or to post the end of its session for the pause", func() bool {
-		return h.starts(second.token) > 0 || pauseStopPosted(second)
+	testwait.Eventually(t, "the second's grant, during the pause, to start its process or to post a check of the pause", func() bool {
+		return h.starts(second.token) > 0 || pauseCheckPosted(second)
 	})
 	testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 	if n := h.starts(second.token); n != 0 {
@@ -389,8 +389,8 @@ func aGrantWhileTheProjectIsPaused(t *testing.T) {
 
 	h.clock.Advance(0)
 	testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
-	if c := second.m.View().Claim; c.State != StateQueued || c.Locator != nil {
-		t.Fatalf("the second is %s recording %+v, want it queued for the pause with no process", c.State, c.Locator)
+	if c := second.m.View().Claim; c.State != StateLaunching || c.Locator != nil {
+		t.Fatalf("the second is %s recording %+v, want its launch held by the pause with no process", c.State, c.Locator)
 	}
 	h.wantStarts(second.token, 0)
 	if waiting := h.podWaiting(); len(waiting) != 0 {

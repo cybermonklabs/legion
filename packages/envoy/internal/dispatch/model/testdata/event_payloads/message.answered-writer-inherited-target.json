@@ -9,6 +9,7 @@
     },
     "body": "The widget rollout is ready for review.",
     "target": "session:session-review",
+    "inherited_target": true,
     "in_reply_to": "ffffffff-ffff-4fff-8fff-ffffffffffff",
     "broadcast_id": null,
     "created_at": "2026-12-01T10:00:00Z",
@@ -43,11 +44,9 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ],
+    "references_changed_truncated_kinds": ["block"],
     "thread_target": "session:session-review",
-    "inherited_target": true,
+    "thread_logins": ["alice@example.com"],
     "reply_body": "Please review the widget rollout."
   }
 }

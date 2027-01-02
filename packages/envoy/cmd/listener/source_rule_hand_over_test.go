@@ -81,7 +81,7 @@ func TestEveryReaderTakesDispatchsHandOverWithTheSourceCheckOn(t *testing.T) {
 				t.Fatalf("keep the message beside its forward: %v", err)
 			}
 			cfg := *rig.deps.delivery
-			cfg.dedupeCache, cfg.attemptCache = dedupe.New[bus.MsgKey](time.Minute), dedupe.New[bus.MsgKey](time.Minute)
+			cfg.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 			rig.requireDrained(t, cfg)
 			rig.requireOneFromDispatch(t, agent)
 		}},
@@ -384,6 +384,30 @@ func TestASendToALiveHolderGoesPastAPlantedCopy(t *testing.T) {
 			t.Fatalf("the holder has %d copies, want the other session's alone", len(stored))
 		}
 	})
+}
+
+func TestALateFrameWhoseSourceIsRefusedPutsNoCopyOnAKeptLane(t *testing.T) {
+	t.Parallel()
+	rig := newSourceRulePassRig(t, true)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	agent := contracts.LegacyAgentSubject(passHolder)
+	item := passEvent(passRole)
+	forward := roleForward{item: item, sessionID: passHolder}
+	first := forward.msgID(agent)
+	_, late := plantLateFrame(t, rig.harness.client, passHolder, forward.forwarded(), first,
+		bus.Keep{For: time.Hour, Since: time.Now().Add(-2 * lateFrameAge)})
+	for try := range 3 {
+		rig.send(t, passOf(t, passDispatch(), item)).require(t, "the send", http.StatusOK)
+		for _, lane := range []string{bus.KeptRoleSubject(passRole), bus.KeptRoleForSubject(time.Hour, passRole)} {
+			if kept := rig.stored(t, lane); len(kept) != 0 {
+				t.Fatalf("after try %d %s holds %d copies, want none of a frame whose source is refused", try, lane, len(kept))
+			}
+		}
+		if stored := rig.stored(t, agent); len(stored) != 2 || stored[1].MsgID != pastOtherMsgID(first, late) {
+			t.Fatalf("after try %d the holder has %+v, want the message once past the late frame", try, stored)
+		}
+		rig.deps.confirmed = newConfirmedRecord(t)
+	}
 }
 
 func TestARepeatOfDispatchsKnowsTheCopyThatTheDrainHandedOver(t *testing.T) {

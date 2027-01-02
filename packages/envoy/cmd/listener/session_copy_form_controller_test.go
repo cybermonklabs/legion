@@ -138,7 +138,7 @@ func TestAnArchitectCopyOnDispatchsSessionFormIsAcceptedOnItsStoredSubject(t *te
 	stored, err := client.PublishAutomaticEnvelope(ctx, recipient, subject, item, item.EventID, bus.Keep{})
 	require.NoError(t, err)
 	markArchitectFixturePublished(t, database, fact, subject)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frame := receiver.receive(t, 1)[0]
 	require.Equal(t, stored.Sequence, frame.seq)
 	ack := proxy.Withhold("", "+ACK")

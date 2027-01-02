@@ -3,13 +3,13 @@
 # must fail: TestAReadThatWasSentAgainDoesNotPrintTheAddress
 --- a/packages/envoy/infra/internal/kubeclient/client.go
 +++ b/packages/envoy/infra/internal/kubeclient/client.go
-@@ -28,8 +28,7 @@
- 
- // WithoutAddress is err without the address of its request, which can hold a credential.
- func WithoutAddress(err error) error {
+@@ -43,8 +43,7 @@
+ 	if err == nil || errors.As(err, new(apierrors.APIStatus)) {
+ 		return err
+ 	}
 -	var request *url.Error
 -	if errors.As(err, &request) {
 +	if request, plain := err.(*url.Error); plain {
- 		return request.Err
+ 		err = request.Err
  	}
- 	return err
+ 	return unanswered{err}

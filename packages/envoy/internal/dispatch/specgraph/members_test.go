@@ -12,6 +12,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type memberMark struct {
@@ -25,13 +27,13 @@ func markOf(f reflect.StructField) (memberMark, error) {
 		return memberMark{kind: tag}, nil
 	}
 	head, reason, _ := strings.Cut(tag, ": ")
-	if !hasWord(reason) {
+	if !text.HasWordRune(reason) {
 		return memberMark{}, fmt.Errorf("member %s has the mark %q, not nonzero or a mark with its reason", f.Name, tag)
 	}
 	switch {
 	case head == "present" || head == "zero":
 		return memberMark{kind: head}, nil
-	case strings.HasPrefix(head, "one of ") && hasWord(strings.TrimPrefix(head, "one of ")):
+	case strings.HasPrefix(head, "one of ") && text.HasWordRune(strings.TrimPrefix(head, "one of ")):
 		return memberMark{kind: "one of", other: strings.TrimPrefix(head, "one of ")}, nil
 	}
 	return memberMark{}, fmt.Errorf("member %s has the mark %q, not nonzero, present, zero or one of", f.Name, tag)

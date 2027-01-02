@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -453,12 +453,12 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		name, markdown string
 		blocks         []pmdoc.BlockOffset
 	}{
-		{"a document's windows inserted (refs.WriteDocumentWindows)", twoSections, twoSectionsBlocks},
-		{"a document's window rewritten (refs.WriteDocumentWindows)", rewritten, rewrittenBlocks},
-		{"a document's window dropped (refs.WriteDocumentWindows)", oneSection, oneSectionBlocks},
+		{"a document's windows inserted (refsindex.WriteDocumentWindows)", twoSections, twoSectionsBlocks},
+		{"a document's window rewritten (refsindex.WriteDocumentWindows)", rewritten, rewrittenBlocks},
+		{"a document's window dropped (refsindex.WriteDocumentWindows)", oneSection, oneSectionBlocks},
 	} {
 		checkWrite(write.name, func(tx pgx.Tx) int64 {
-			if err := refs.WriteDocumentWindows(ctx, tx, notes, write.markdown, write.blocks); err != nil {
+			if err := refsindex.WriteDocumentWindows(ctx, tx, notes, write.markdown, write.blocks); err != nil {
 				t.Fatalf("%s: %v", write.name, err)
 			}
 			return 0
@@ -587,14 +587,21 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		}
 		return 0
 	})
-	checkWrite("a title edit three hours old, of the one issue that waits", func(tx pgx.Tx) int64 {
-		mustExec(t, tx, `update issues set title = 'The one issue that waits', created_at = now() - interval '5 hours' where key = 'EVRY-2'`)
-		mustExec(t, tx, `update search_upkeep_marks set written_at = now() - interval '3 hours' where source = 'issue_text' and key = 'EVRY-2'`)
+	var edited time.Time
+	checkWrite("two title edits, four and three hours old, of the one issue that waits", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update issues set title = 'The first new title', created_at = now() - interval '5 hours' where key = 'EVRY-2'`)
+		mustExec(t, tx, `update issues set title = 'The one issue that waits' where key = 'EVRY-2'`)
+		mustExec(t, tx, `update search_upkeep_marks set written_at = now() - interval '4 hours' where source = 'issue_text' and key = 'EVRY-2'`)
+		if err := tx.QueryRow(ctx, `update search_upkeep_marks set written_at = now() - interval '3 hours'
+			where id = (select max(id) from search_upkeep_marks where source = 'issue_text' and key = 'EVRY-2') returning written_at`).Scan(&edited); err != nil {
+			t.Fatalf("give the newest edit its age: %v", err)
+		}
 		return 0
 	})
-	if age := readHeadCoverage(t, database, configuredIdentity).Kinds.Issue; age.Lacking != 1 || age.OldestLackingSeconds == nil || *age.OldestLackingSeconds < 3*60*60 {
-		t.Errorf("one issue waits since an edit three hours ago, and the report says %+v", age)
+	if waiting := readHeadCoverage(t, database, configuredIdentity).Kinds.Issue; waiting.Lacking != 1 {
+		t.Errorf("one issue waits, and the report says %+v", waiting)
 	}
+	requireHeadAge(t, database, edited, configuredIdentity, func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.Issue })
 
 	checkWrite("a stored window old enough to win the age probe before truncation", func(tx pgx.Tx) int64 {
 		headWindowVector(t, tx, "before-truncate#1", configuredIdentity, "very old stored text", "2025-01-01")

@@ -160,7 +160,7 @@ func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 func TestALaterPageWithoutItsListsFilterTellsNoLength(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	corpus := newContinuationCorpus(t, database)
+	corpus := newContinuationCorpus(t, database, issuelistseed.AccessTree)
 	handler := newContinuationRig(t, database, testserver.RosterListenerURL(t, &apitest.FakeRoster{})).handler
 	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "a reader without the person scope", "scopes": []string{},

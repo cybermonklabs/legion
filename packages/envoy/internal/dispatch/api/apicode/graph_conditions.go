@@ -1,10 +1,12 @@
 package apicode
 
 var (
-	// ReferenceNodeMissing is a reference read of a node nothing holds.
+	// ReferenceNodeMissing is a node named by its address, under which an issue, an ask, a comment, a
+	// document's block or a lens can stand, that nothing holds or that the caller may not see.
 	ReferenceNodeMissing = Condition{"reference node missing"}
-	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, or a pinned
-	// result request whose check cannot yet be stamped with its current words.
+	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, a document write
+	// whose new pointer needs a target or type an owed index may provide, or a pinned result request
+	// whose check cannot yet be stamped with its current words.
 	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
 )
 
@@ -30,6 +32,8 @@ var (
 	// /api/v2/artifacts/{id}/comments), since not every read of a comment binds the visibility
 	// predicate.
 	VisibilityNotAdmittedForKind = Condition{"visibility not admitted for the kind"}
+	// CommentVisibilityInvalid is a comment whose visibility is a word outside project and author.
+	CommentVisibilityInvalid = Condition{"comment visibility invalid"}
 	// AuthorProvedByNobody is a write that keeps a node for its author, from a credential that
 	// proves no author: the deployment's shared agent bearer.
 	AuthorProvedByNobody = Condition{"author proved by nobody"}
@@ -53,6 +57,7 @@ var (
 	NodeOperationInvalid      = Condition{"node operation input invalid"}
 	NodeSourceIneligible      = Condition{"node source ineligible"}
 	NodeRevisionMoved         = Condition{"node revision moved"}
+	NodeHeadSuperseded        = Condition{"second supersession of a head"}
 	NodeMissing               = Condition{"requirement or check missing"}
 	NodeHeldGone              = Condition{"requirement or check gone"}
 	NodeHeldNotProposed       = Condition{"requirement or check not proposed"}
@@ -64,11 +69,12 @@ var (
 	NodeCheckControlMissing   = Condition{"before_merge check without negative control"}
 	RequirementChecksStranded = Condition{"checks left serving no requirement"}
 	NodeUnderItsOwnTree       = Condition{"move under the node itself or a node beneath it"}
-	NodePostMissing           = Condition{"ask or comment missing"}
-	NodePostDeleted           = Condition{"comment deleted"}
-	NodePostNotMovable        = Condition{"op other than move on an ask or a comment, or a move of a reply or of a post on a document's text"}
-	NodeCommentUnderMessage   = Condition{"comment moved under a message"}
-	NodeInformedByUnreadable  = Condition{"informed_by names no node of the issue the writer reads"}
+	// NodePostMissing is the ask or the comment that a move places, named by its address.
+	NodePostMissing          = Condition{"ask or comment missing"}
+	NodePostDeleted          = Condition{"comment deleted"}
+	NodePostNotMovable       = Condition{"op other than move on an ask or a comment, or a move of a reply or of a post on a document's text"}
+	NodeCommentUnderMessage  = Condition{"comment moved under a message"}
+	NodeInformedByUnreadable = Condition{"informed_by names no node of the issue the writer reads"}
 )
 
 // Conditions specific to the writes of an issue's constraints, risks, findings, pointers and node

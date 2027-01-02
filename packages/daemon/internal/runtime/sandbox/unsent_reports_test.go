@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
@@ -17,6 +18,18 @@ import (
 )
 
 func takesReports(o *Options) { o.AgentRuns = struct{ launcherconn.AgentRuns }{} }
+
+// marksRoles has Kubernetes say that the pod's container runs, or that it has ended.
+func marksRoles(g *rig, pod string, runs bool) {
+	g.t.Helper()
+	state := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}
+	if runs {
+		state = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	}
+	g.editPod(pod, "the store to see the mark of the container", func(p *corev1.Pod) {
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: runtime.IssuePodContainer, State: state}}
+	})
+}
 
 func TestAPodTellsOfTheReportsThatEndWithItsDisk(t *testing.T) {
 	t.Parallel()
@@ -115,6 +128,20 @@ func TestAPodTellsOfTheReportsThatEndWithItsDisk(t *testing.T) {
 	}
 }
 
+func TestAPodStillTellsOfItsReportsWhenNoRoleRunsAnAgentProgramAnyMore(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	pod := g.spawn(workerSpec(t)).Sandbox
+	g.reportLauncher(workerToken, shimwire.LauncherState{UnsentReports: 2})
+	if held := g.r.UnsentReports(testTree, pod.PodUID); held.Count != 2 || len(held.Unknown) != 0 {
+		t.Errorf("the pod holds %+v, want the 2 reports of the tester and nothing that nobody knows", held)
+	}
+	dropLauncher(t, g, workerToken)
+	if held := g.r.UnsentReports(testTree, pod.PodUID); held.Count != 0 || len(held.Unknown) != 0 {
+		t.Errorf("the pod holds %+v, want nothing: a launcher that is away holds no pod without agent programs", held)
+	}
+}
+
 func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 	t.Parallel()
 	unbound := func(t *testing.T) (*rig, runtime.Locator, runtime.SpawnSpec) {
@@ -174,6 +201,7 @@ func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			g, old, spec := tc.pod(t)
+			marksRoles(g, old.Sandbox.Name, true)
 			g.launcher(spec.Claim)
 			roles := templateRoles(g.sandbox(old.Sandbox.Name))
 			tell := func(tester shimwire.LauncherState) {
@@ -201,7 +229,7 @@ func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 				}
 			}
 			waits()
-			g.advance(unknownReportsBound - time.Second)
+			g.advance(runtime.UnknownReportsBound - time.Second)
 			waits()
 			g.advance(time.Second)
 			if tc.stays {
@@ -232,6 +260,7 @@ func TestAKnownReportEndsTheTimeInWhichNobodyKnew(t *testing.T) {
 	log := &logBuffer{}
 	g := newRig(t, nil, withOptions(takesReports), withLog(log))
 	pod := g.spawn(workerSpec(t)).Sandbox
+	marksRoles(g, pod.Name, false)
 	roles := templateRoles(g.sandbox(pod.Name))
 	tell := func(tester shimwire.LauncherState) {
 		for _, role := range roles {
@@ -254,7 +283,7 @@ func TestAKnownReportEndsTheTimeInWhichNobodyKnew(t *testing.T) {
 	keeps(time.Minute, "1 unsent report")
 	dropLauncher(t, g, workerToken)
 	keeps(time.Hour, away)
-	keeps(unknownReportsBound-time.Second, away)
+	keeps(runtime.UnknownReportsBound-time.Second, away)
 	const warning = "a pod may be replaced although it is not known"
 	if strings.Contains(log.String(), warning) {
 		t.Error("the pod stays, and the log says that it may go")
@@ -272,4 +301,119 @@ func TestAKnownReportEndsTheTimeInWhichNobodyKnew(t *testing.T) {
 	keeps(time.Minute, "")
 	dropLauncher(t, g, workerToken)
 	keeps(time.Minute, away)
+}
+
+func TestAPodUpdateWaitsAsLongAsALauncherMayStillTell(t *testing.T) {
+	t.Parallel()
+	silentNode := func(p *corev1.Pod) {
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse, Reason: "NodeNotReady"}}
+	}
+	for name, tc := range map[string]struct {
+		edit  func(*corev1.Pod)
+		stays bool
+	}{
+		"the launcher lost its connection": {stays: true},
+		"the node is silent":               {edit: silentNode, stays: true},
+		"the container has ended": {edit: func(p *corev1.Pod) {
+			p.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}
+		}},
+		"the pod has ended":         {edit: func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed }},
+		"the pod is on its way out": {edit: func(p *corev1.Pod) { p.DeletionTimestamp = new(metav1.Now()) }},
+	} {
+		for report, told := range map[string]shimwire.LauncherState{"a report waits": {UnsentReports: 1}, "no report waits": {}} {
+			t.Run(name+", and at the last look "+report, func(t *testing.T) {
+				t.Parallel()
+				g := newRig(t, nil, withOptions(takesReports))
+				pod := g.spawn(workerSpec(t)).Sandbox
+				for _, role := range templateRoles(g.sandbox(pod.Name)) {
+					g.reportLauncher(mustToken(t, testProject, testTree, role), shimwire.LauncherState{})
+				}
+				g.reportLauncher(workerToken, told)
+				marksRoles(g, pod.Name, true)
+				keeps := func() bool { return g.r.UnsentReports(testTree, pod.PodUID).Keeps(pod.PodUID) != "" }
+				if keeps() != (told.UnsentReports > 0) {
+					t.Fatalf("the launcher is there and tells of %d reports, and the pod stays: %t", told.UnsentReports, keeps())
+				}
+
+				dropLauncher(t, g, workerToken)
+				if tc.edit != nil {
+					g.editPod(pod.Name, "the store to see the pod as "+name, tc.edit)
+				}
+				for waited := time.Duration(0); waited < 10*time.Minute; waited += time.Minute {
+					if want := tc.stays || waited < runtime.UnknownReportsBound; keeps() != want {
+						t.Fatalf("nobody has known for %s if a report waits, and the pod stays: %t, want %t", waited, !want, want)
+					}
+					g.advance(time.Minute)
+				}
+			})
+		}
+	}
+}
+
+func TestTheFiveMinutesOfAnUpdateBeginWhenNoLauncherCanTellAnyMore(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(takesReports))
+	pod := g.spawn(workerSpec(t)).Sandbox
+	marksRoles(g, pod.Name, true)
+	holds := func(start bool) bool {
+		return g.r.unsentReports(testTree, pod.PodUID, start).Keeps(pod.PodUID) != ""
+	}
+	for waited := time.Duration(0); waited < 10*time.Minute; waited += time.Minute {
+		if !holds(false) {
+			t.Fatalf("the launchers have been away for %s, they may still tell, and the update takes their pod", waited)
+		}
+		if want := waited < runtime.UnknownReportsBound; holds(true) != want {
+			t.Fatalf("the launchers have been away for %s, and a start waits for them: %t, want %t", waited, !want, want)
+		}
+		g.advance(time.Minute)
+	}
+	holds(false)
+	marksRoles(g, pod.Name, false)
+	for waited := time.Duration(0); waited < 10*time.Minute; waited += time.Minute {
+		if want := waited < runtime.UnknownReportsBound; holds(false) != want {
+			t.Fatalf("the container ended %s ago, and the update waits: %t, want %t", waited, !want, want)
+		}
+		g.advance(time.Minute)
+	}
+}
+
+func TestALauncherTellsIfAnEndedProcessLeftAReportWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	waits := shimwire.LauncherState{UnsentReports: 2, UnansweredReports: 1}
+	for name, tc := range map[string]struct {
+		told  *shimwire.LauncherState
+		edit  func(*corev1.Pod)
+		pod   string
+		count int
+		known bool
+	}{
+		"a report has no answer":                              {told: &waits, count: 1, known: true},
+		"each report has an answer":                           {told: &shimwire.LauncherState{UnsentReports: 1}, known: true},
+		"the launcher cannot list its reports":                {told: &shimwire.LauncherState{UnsentReportsUnknown: true}},
+		"the launcher is away":                                {},
+		"the launcher is away, and the pod has ended":         {edit: func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed }, known: true},
+		"the launcher is away, and the pod is on its way out": {edit: func(p *corev1.Pod) { p.DeletionTimestamp = new(metav1.Now()) }, known: true},
+		"the pod of the process is gone":                      {pod: "another-pod", known: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(takesReports))
+			loc := g.spawn(workerSpec(t))
+			g.reportLauncher(workerToken, waits)
+			if tc.told != nil {
+				g.reportLauncher(workerToken, *tc.told)
+			} else {
+				dropLauncher(t, g, workerToken)
+			}
+			if tc.edit != nil {
+				g.editPod(loc.Sandbox.Name, "the store to see the pod: "+name, tc.edit)
+			}
+			if tc.pod != "" {
+				loc.Sandbox.PodUID = tc.pod
+			}
+			if count, known := g.r.UnansweredReports(loc); count != tc.count || known != tc.known {
+				t.Fatalf("the process left %d reports without an answer, known: %t; want %d, %t", count, known, tc.count, tc.known)
+			}
+		})
+	}
 }

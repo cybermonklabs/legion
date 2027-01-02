@@ -1,0 +1,18 @@
+# nats-lists-new-log-keeps-the-noted-numbers: a record keeps the numbers of its noted losses under a new identity of the log, where they hide each loss up to them.
+# package: ./internal/catchup/lists/
+# must fail: TestANewIdentityOfTheLogStartsTheNotedNumbersAnew/the_call_stops_once_the_identity_is_written
+# must fail: TestANewIdentityOfTheLogStartsTheNotedNumbersAnew/fan-out_has_read_a_list_that_both_stores_lost
+# must fail: TestANewIdentityOfTheLogStartsTheNotedNumbersAnew/the_list_stands_again_in_the_log_at_a_higher_number
+# must fail: TestANewIdentityOfTheLogStartsTheNotedNumbersAnew/the_list_left_the_log_by_its_age
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -191,9 +191,6 @@
+ 	}
+ 	next := old
+ 	next.LogID, next.RecordsID, next.FanoutID = r.Log.Name, r.RecordAt.StoreID, r.FanoutID
+-	if log {
+-		next.NotedListLost, next.NotedListAgain = 0, 0
+-	}
+ 	if err := forms.PutNumbers(&next, numbers); err != nil {
+ 		return old, nil, k.failed(r.Session, "the session's record was not changed", err)
+ 	}

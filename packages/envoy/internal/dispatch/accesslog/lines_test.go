@@ -757,7 +757,7 @@ func TestAMemberLineIsOneJSONObjectThroughTheWriter(t *testing.T) {
 		t.Fatalf("stderr was given %d request lines, want the member's and the request's: %q", len(got), writes)
 	}
 	member, own := got[0], got[1]
-	carries(t, member, "severity=INFO", "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/busy",
+	carries(t, member, "severity=INFO", "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/{id}",
 		"caller_kind=session", "caller=session-of-the-reads", "user_agent=reference-reads/1", "status=503",
 		"elapsed_ms=4", "bytes=10", "member_of=/api/v2/reference-reads", "credential=token:alice@example.com")
 	want := []string{"time", "severity", "message", "method", "route", "path", "caller_kind", "caller", "host",

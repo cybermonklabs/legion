@@ -28,81 +28,21 @@ import (
 var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
 
 var sightBlindExempt = map[string]string{
-	"GET /api/v1":               "the list of the server's routes, no project's row",
-	"GET /api/v2":               "the list of the server's routes, no project's row",
-	"GET /api/v1/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
-	"GET /api/v2/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
-	"GET /api/v2/access/projects/{key}/repositories":           "a listed reader's alone: every person, the control viewer among them, is refused 403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
-	"GET /api/v2/agents/{session_id}/unsubscribe-requests":     "the session itself alone reads it: every person and every other session is refused 403 SESSION_SCOPE before anything is read",
-	"GET /api/v1/asks/{id}/rewrites/stream":                    "it says something only while a model rewords a question; TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk shows that a hidden question's stream answers as a missing one then",
-	"GET /api/v2/asks/{id}/rewrites/stream":                    "it says something only while a model rewords a question; TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk shows that a hidden question's stream answers as a missing one then",
-	"GET /api/v2/block-schema":                                 "the kinds of block a document may hold, no project's row",
-	"GET /api/v2/ci-reconcile-passes":                          "what each pass over GitHub's CI counted, over all repositories: numbers and no project's row",
-	"GET /api/v2/ci-verification":                              "it repeats the commit that the call names; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as a missing one, with a naming token as its control",
-	"GET /api/v2/controller-feeds/{id}/parts/{offset}":         "the session that holds the project's Envoy controller role alone: every person, the control viewer among them, gets the one 404 before any row is read",
-	"GET /api/v2/covered-repositories":                         "a service caller's alone: every person, the control viewer among them, is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
-	"GET /api/v1/credential-grants":                            "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
-	"GET /api/v2/credential-grants":                            "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
-	"GET /api/v1/credential-requests":                          "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
-	"GET /api/v2/credential-requests":                          "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
-	"GET /api/v1/credentials/capabilities":                     "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v2/dashboard-builds":                             "the builds of the page that the server hands out, no project's row",
-	"GET /api/v1/dashboard/builds":                             "the builds of the page that the server hands out, no project's row",
-	"GET /api/v2/definitions/{id}/stream":                      "it says something only while a model looks up a word of the caller's own; its definitions stand in /me/definitions, which this walk reads",
-	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
-	"GET /api/v2/going-actions":                                "the tools of the command bar, no project's row",
-	"GET /api/v1/going/capability":                             "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/issues/{key}/legion":                          "the state that the project's daemon gives the issue, which the walk's daemon gives none; TestTheLegionReadOfASeenIssueNamesNoHiddenIssue holds it",
-	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}":    "whether a launch may go on, without a text; the walk reads it as HIDDEN's proven worker and as a proven outsider (WitnessRunReportRead)",
-	"GET /api/v2/lens-kinds":                                   "the kinds of lens, no project's row",
-	"GET /api/v2/limit-set":                                    "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/limits":                                       "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
-	"GET /api/v2/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
-	"GET /api/v1/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
-	"GET /api/v2/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
-	"GET /api/v2/me/asks/waiting-count":                        "the number of entries of the caller's Inbox, which this walk reads; TestTheCountReadsAgreeWithTheInbox holds the two together",
-	"GET /api/v1/me/documents/{id}/read":                       "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
-	"GET /api/v1/me/github-account":                            "the caller's own GitHub account, no project's row",
-	"GET /api/v2/me/github-account":                            "the caller's own GitHub account, no project's row",
-	"GET /api/v2/me/invocations/{id}":                          "whether the caller's own earlier call ran and with what status, no project's row",
-	"GET /api/v2/me/push":                                      "whether the caller's own browser takes pushes, no project's row",
-	"GET /api/v2/me/signins":                                   "the caller's own sign-ins and devices, no project's row",
-	"GET /api/v2/members":                                      "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED before anything is read, and a member is a person, no project's row",
-	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
-	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
-	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
-	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
-	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
-	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label: numbers and heads of pull requests, no issue and no title",
-	"GET /api/v2/openapi":                                      "the description of the server's routes, no project's row",
-	"GET /api/v1/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
-	"GET /api/v2/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
-	"GET /api/v2/projects/{key}/exclusion-roster":              "read by the one service DISPATCH_EXCLUSION_ROSTER_READERS names for the project: the control viewer is refused 403 SERVICE_CALLER_REQUIRED; TestProjectExclusionRosterAdmitsOnlyTheProjectReader reads it as that service while the project is private",
-	"GET /api/v1/projects/{key}/membership":                    "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
-	"GET /api/v2/projects/{key}/membership":                    "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
-	"GET /api/v2/projects/{key}/outside-task-grants":           "the path project's own proven daemon's alone: every person, the control viewer among them, is refused 403 RUN_REPORT_FORBIDDEN before anything is read (gateRunReport); TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants uses that daemon as the control and holds a grant withheld from it once the grant's source project is private",
-	"GET /api/v2/projects/{key}/privacy-state":                 "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v2/reference-row-count":                          "the number of rows of /reference-rows, which this walk reads; TestReferencedByRouteAnswersEachSurfacesPages holds the two together",
-	"GET /api/v2/related-check-stats":                          "how often the search for near work ran for the one project that the call names, in numbers",
-	"GET /api/v1/related-checks":                               "how often the search for near work ran for the one project that the call names, in numbers",
-	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
-	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
-	"GET /api/v1/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
-	"GET /api/v2/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
-	"GET /api/v2/search-coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
-	"GET /api/v1/search/coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
-	"GET /api/v2/server-processes":                             "the processes that serve Dispatch, no project's row",
-	"GET /api/v2/settings/credential-broker":                   "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
-	"GET /api/v2/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
-	"GET /api/v2/settings/text-model": "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/signins":             "the caller's own sign-ins and devices, no project's row",
-	"GET /api/v2/source-maps/{file}":  "a source map of the page that the server hands out, no project's row",
+	"GET /api/v1":                                        "the list of the server's routes, no project's row",
+	"GET /api/v1/credential-grants":                      "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
+	"GET /api/v1/credential-requests":                    "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
+	"GET /api/v1/credentials/capabilities":               "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v1/dashboard/builds":                       "the builds of the page that the server hands out, no project's row",
+	"GET /api/v1/github/app-installation/{owner}/{repo}": "the GitHub App's installation on a repository, no project's row",
+	"GET /api/v1/going/capability":                       "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v1/limits":                                 "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v1/me/agent-tokens":                        "the caller's own tokens alone, which name a project by its key",
+	"GET /api/v1/me/documents/{id}/read":                 "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
+	"GET /api/v1/me/github-account":                      "the caller's own GitHub account, no project's row",
+	"GET /api/v1/projects/{key}/asks/waiting-count":      "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
+	"GET /api/v1/related-checks":                         "how often the search for near work ran for the one project that the call names, in numbers",
+	"GET /api/v1/request-keys/{key}/received":            "how many bytes of the caller's own upload have arrived, no project's row",
+	"GET /api/v2/controller-feeds/{id}/parts/{offset}":   "the session that holds the project's Envoy controller role alone: every person, the control viewer among them, gets the one 404 before any row is read",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {
@@ -174,7 +114,8 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //   - a key that the reader has already, on the rows that sightEchoes names: the issue's key or the
 //     document's address that this very request held, in the words of its refusal, and the project,
 //     topic or agent that stands in the reader's own token, session, mark or question. What an
-//     earlier request of the same reader held passes nothing;
+//     earlier request of the same reader held passes nothing, but at the two steps that are marked
+//     again: a run stopped and a document renamed give the caller's own words back;
 //   - what is decided: testdata/sight_decided.tsv names a kind, a route and a field in each line,
 //     and sightDecisions what each kind lets through and where that was decided. Only a value of
 //     the kind passes, so a title, a text or an issue's key in the same field is a leak. A field
@@ -292,7 +233,11 @@ func holdSightWalkPart(t *testing.T) {
 	w.listSessions()
 	logRowSecurity(t, tour)
 	routes := testserver.ServedRoutes(f.Rig.Served)
-	mounted := len(api.ServerRouteIndexForTest(f.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(f.Rig.Served))
+	mounted := api.ServerMountedRoutesForTest(f.Rig.Served)
+	if len(routes) != mounted {
+		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
+	}
+	routes = slices.DeleteFunc(routes, core.ApiRouteForTest.AtSecondAddress)
 	names := make([]string, len(routes))
 	for at, route := range routes {
 		names[at] = sightRouteName(route)
@@ -302,13 +247,10 @@ func holdSightWalkPart(t *testing.T) {
 	w.mine = mine
 	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		name := apptest.RouteName(route)
-		return (mine[name] || !slices.Contains(names, name)) &&
+		return !route.AtSecondAddress() && (mine[name] || !slices.Contains(names, name)) &&
 			(route.Method == http.MethodGet || answersEveryBrowserItsRule(route) ||
 				sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true))
 	})
-	if len(routes) != mounted {
-		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
-	}
 	dealt := sightWalkDeal(names, routes)
 	if problems := dealProblems(names, dealt, sightWalkParts, sightPartName); len(problems) != 0 {
 		t.Fatalf("the deal of the %d rows the server lists to the %d parts: %s", len(names), sightWalkParts, strings.Join(problems, "; "))

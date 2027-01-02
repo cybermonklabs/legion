@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -15,8 +16,12 @@ import (
 var errIndexSchemaOvertaken = errors.New("a block schema install overtook the index, which wrote nothing")
 
 func underIndexSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
-	made, err := underTransactionSchema(ctx, 1, step)
-	if errors.Is(err, ErrSchemaChangedDuringWrite) {
+	if transactionSchemaOf(ctx) != nil {
+		return step(ctx)
+	}
+	state := &transactionSchema{schema: pmdoc.ServedSchema()}
+	made, err := step(context.WithValue(ctx, transactionSchemaKey{}, state))
+	if state.overtaken() {
 		var zero T
 		return zero, errIndexSchemaOvertaken
 	}
@@ -57,8 +62,8 @@ func (s *Service) seedOneSourceBatch(ctx context.Context, limit int) (refs.OneSo
 	})
 }
 
-func (s *Service) reindexScopeSource(ctx context.Context, kind, id string) (bool, error) {
+func (s *Service) reindexScopeSource(ctx context.Context, kind, id string, change refs.ScopeChange) (bool, error) {
 	return underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
-		return refs.ReindexScopeSource(ctx, s.store.Pool, s.beginIndexTransaction, kind, id, s.origins)
+		return refs.ReindexScopeSource(ctx, s.store.Pool, s.beginIndexTransaction, kind, id, s.origins, change)
 	})
 }

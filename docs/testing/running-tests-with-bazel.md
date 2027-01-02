@@ -3,13 +3,26 @@
 Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 
 ```sh
-bazel test //packages/daemon/internal/api:api_test                 # one Go test target
-bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, serverchange, smoke, twobuild)
+bazel test //packages/daemon/internal/api:api_test                 # one Go test, every part of it
+bazel test --config=race //packages/envoy/internal/bus:bus_test_shard_1  # its first shard alone, under the race detector (also --config=e2e, memory, multiprocess, natslive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its four parts
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
+
+A Go test with `shards` is the suite of everything made from it: its shards `<test>_shard_1` to `<test>_shard_<n>`, each `go_test_part` and `go_tagged_test` of it, and the other targets that run tests which it skips.
+So a pass of `<test>` is a pass of the whole test.
+The suite leaves out a `manual` part, which runs only by its own name: `gcp_hubkind_test` in `packages/envoy/infra/gcp`, and each `on_request_test` under `packages/envoy/internal/dispatch/api/tests`.
+A part is in the suite by its tag `part-of:<test>`.
+`go_test_part` and `go_tagged_test` give it, and another rule takes it from `part_of("<test>")` of `bazel/go/test_pipeline.bzl`.
+
+To run one test by its name, give the filter to one shard, such as `<test>_shard_1`: with a filter, each shard selects from the whole test binary.
+The suite would start each of its parts for that one test.
+
+A Go test that other targets are made from has `shards`, with `shards = 1` where one target runs its own tests.
+A part that other parts are made from, such as `gcp_natslive_test`, needs no `shards`: its parts are in the suite of the Go test that it is made from, here `gcp_test`.
+So the name of a part is that part's own tests alone.
 
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
@@ -19,7 +32,11 @@ The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 On a pull request it tests the head merged into its base branch, and runs the small, non-manual tests of each changed Bazel package that the comparison base's `.github/scripts/ci-required.py` selects.
 On a staging push it builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 On a pull request, the selector also lists the checks that `CONTRIBUTING.md`, under "Pull requests and merging", says it adds to every pull request.
-Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
+The `Main cache` workflow runs on pushes to `main`, where a newer push can replace a run that waits.
+It builds the targets that the changes reach since the newest passing run on its first-parent history that has the test inventory's inputs, and runs their small tests.
+It selects all targets instead when it finds no such run, when that run's commit has no `MODULE.bazel` or another Bazel version, or when the changes touch shared Bazel configuration.
+The shards of the tests in the runner-bound list of `.github/scripts/ci-larger-parts.py` run at every size.
+Separately, the deployment runs [the full suite](../deployment.md#the-full-run-of-main) on `main`.
 Bazel reuses results where every declared input matches.
 By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
 With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
@@ -91,8 +108,7 @@ A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`packages/daemon/internal/prompts/roles/pod.md`).
 
-The deployment runs all tests of `main` without a cached test result at least once in each seven days, and alerts if a week had no complete run.
-That run leaves out the targets tagged `ci-excluded`; its records are in the deployment's private storage.
+[The deployment's full run](../deployment.md#the-full-run-of-main) says when it runs `main` with no cached test results.
 To run the suite without cached results by hand on a native build pod, use `legion-remote-test.sh --ref <commit> --class build-nosandbox --cpus <n> --mem <limit> --artifacts /work/mainwatch --keep-job --script bazel/full-suite.sh`.
 The script passes the pod's cgroup CPU quota and 67% of its memory limit to Bazel.
 It stops if the limits are missing or unlimited.
@@ -129,10 +145,6 @@ The case can be in another shard at the other commit: "A case can be in another 
 A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone, apart from `ci`'s `//docs/site:build` on a pull request when the step has the `BUILD_SERVICE` secret and an OIDC token.
 `main-cache` has an exception too: the daemon test's shards (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`), which it runs, caps included, in its `runner-bound-K` jobs.
 A missing or incomplete runner report fails instead of appearing as a fast test.
-
-Judge a test that asserts a time of its own by repeated runs of its target alone: eight at the head and eight at `main`, on the same Job class and CPU count, with every value reported.
-If both are fast, run the set of targets beside which it was red once on `main` too, since a run alone hides a slowdown that needs load.
-
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.
 For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.
@@ -140,7 +152,7 @@ For a rename or move, remove the old row and use `from` to name `[old_public_tar
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 Work done by a Go subtest counts toward its parent.
 After the top-level test function returns, the check excludes waits for a `-test.parallel` slot when it can tell that no subtest is running.
-For a Dispatch test process slot, the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), and names that wait with the seconds left.
+For a Dispatch test process slot, and for a template that `storetest` makes beside the tests (`storetest.RunBesideFrom`), the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests, `storetest` and the case-cap fixture), and names that wait with the seconds left.
 A parent outside `slotwait.ForSlot` counts as waiting only after a parallel subtest that the converter can identify as its child starts.
 The check can still charge some queue time when Go's reported duration does not show which part was process waiting and which part was work.
 Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.
@@ -165,16 +177,17 @@ The exception's `from` field records where its cap came from, not where the case
 To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
 The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
 Each shard receives the full list of `Fuzz…` and `Example…` functions.
-Shard 1 uses the suite's base label, such as `dispatch_test`.
-Shard N uses `<target>_shard_N`.
+Shard N is the target `<target>_shard_N`, such as `dispatch_test_shard_1`.
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
 `declared-tests.txt` includes cases the wrapper excludes with `-test.skip`.
 Where a `go_test_part` takes those cases, run them under that part instead.
-For example, `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+For example, the shards of `sandbox_test` skip the cases that `sandbox_postgres_test` runs.
 `bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists the shards and the package's other tests, such as `dispatch_memory_test`.
 
 A case can be in another shard at another commit.
 The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
+Two tests that share a fixture of their process, such as a stored copy of `memorySnapshot`, therefore share it only while they fall in the same shard.
+Name both in one target of their own, so that the fixture is made once whatever tests come before them.
 To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
 
 Remove stale rows when deleting statically enumerated cases.

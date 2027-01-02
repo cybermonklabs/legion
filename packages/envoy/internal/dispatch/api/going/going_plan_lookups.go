@@ -144,8 +144,8 @@ func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			return err
 		}
 		if change.Tool == "dispatch_claim" {
-			err := b.claimPermitted(ctx, issue, args.Release)
-			if errors.Is(err, issuekit.ErrHolderUnjudged) && b.Holders != nil {
+			err := b.claimPermitted(issue, args.Release)
+			if errors.Is(err, issuekit.ErrHolderUnjudged) {
 				if !slices.ContainsFunc(b.Unjudged, func(claim PlanClaim) bool { return claim.issue == issue.Key }) {
 					b.Unjudged = append(b.Unjudged, PlanClaim{issue: issue.Key, holder: *issue.Claim, viewer: b.viewer})
 				}
@@ -217,7 +217,7 @@ func (b *PlanBackend) priorityParent(ctx context.Context, parent string, earlier
 	return issue.Key, err
 }
 
-func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, release bool) error {
+func (b *PlanBackend) claimPermitted(issue model.Issue, release bool) error {
 	if !release && issue.ClosedAt != nil {
 		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
 	}
@@ -225,9 +225,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	judge := issuekit.Judgement{Holder: issue.Claim}
 	err := issuekit.ClaimBlockedBy(issue.Claim, b.writer.Actor, rule, judge, time.Now())
 	if errors.Is(err, issuekit.ErrHolderUnjudged) {
-		if b.Holders == nil {
-			judge.Live, err = issuekit.Of(b.server).FetchHolderLiveness(ctx, b.Q, *issue.Claim, b.viewer)
-		} else if held, read := b.Holders[issue.Key]; read && issuekit.SameHolder(held.judged.Holder, issue.Claim) {
+		if held, read := b.Holders[issue.Key]; read && issuekit.SameHolder(held.judged.Holder, issue.Claim) {
 			judge, err = held.judged, held.err
 		}
 		if err == nil {
@@ -253,11 +251,11 @@ func (b *PlanBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 	if change.Tool == "dispatch_doc_edit" || change.Tool == "dispatch_suggest" {
 		return b.observeDocument(ctx, change)
 	}
-	shown, err := goingplan.Observe(ctx, b.Lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs}, nil)
+	shown, err := goingplan.Observe(ctx, b.Lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs})
 	if err != nil {
 		return goingplan.Observation{}, err
 	}
-	if err := shown.FilterRelationships(ctx, b.VisibleIssues); err != nil {
+	if err := b.withholdUnseen(ctx, &shown); err != nil {
 		return goingplan.Observation{}, err
 	}
 	return shown, nil
@@ -378,17 +376,30 @@ func (b *PlanBackend) ReleaseForAPI(ctx context.Context, plan *goingplan.Plan) e
 }
 
 func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error {
-	stop := core.AuthTimeOf(ctx).Span()
-	err := goingplan.CheckVisibility(ctx, b.Lookups, *row)
-	stop()
-	if err != nil {
-		var refused goingplan.Refusal
-		if errors.As(err, &refused) {
-			return PlanTargetRefusal()
-		}
+	if err := b.CheckRowTarget(ctx, *row); err != nil {
 		return err
 	}
-	return row.FilterRelationships(ctx, b.VisibleIssues)
+	return b.withholdUnseen(ctx, &row.Observation)
+}
+
+func (b *PlanBackend) withholdUnseen(ctx context.Context, shown *goingplan.Observation) error {
+	if err := shown.FilterRelationships(ctx, b.VisibleIssues); err != nil || b.viewer.Open {
+		return err
+	}
+	return shown.WithholdAdvances()
+}
+
+// CheckRowTarget refuses a row whose target the backend's person no longer sees, as ReleaseRow does, and leaves what
+// the row shows as it is.
+func (b *PlanBackend) CheckRowTarget(ctx context.Context, row goingplan.Row) error {
+	stop := core.AuthTimeOf(ctx).Span()
+	err := goingplan.CheckVisibility(ctx, b.Lookups, row)
+	stop()
+	var refused goingplan.Refusal
+	if errors.As(err, &refused) {
+		return PlanTargetRefusal()
+	}
+	return err
 }
 
 func (b *PlanBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {

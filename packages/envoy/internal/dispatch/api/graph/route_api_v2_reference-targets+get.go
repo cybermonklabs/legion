@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/reference-targets", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/reference-targets", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/reference-targets"),
 		Description: fmt.Sprintf("What many dispatch:// references point at, in one read: ref=<dispatch ref> once per "+
 			"reference, at most %d of them; more than that is 400 CAP_EXCEEDED naming the cap. One member per ref in "+
@@ -47,12 +48,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"true, which no other member carries, and every other member is answered; this read refuses no prefix. limit 1 "+
 			"to %d (default %d, so one read of at most the cap is one page) and offset page the members; "+
 			"total the count of refs named. The answer carries an ETag over the page, each tree, each ambiguous, each "+
-			"issue's status, author, ask_part and document_name included; If-None-Match answers 304. This answers no "+
-			"edges: GET /api/v2/references reads one node's edges.", graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax),
+			"issue's status, author, ask_part and document_name included; If-None-Match answers 304. "+
+			"A member naming a block of a document whose newest version the block index does not hold yet also carries "+
+			"index_owed: true. Its name and its text_tree can then be of an earlier text, and a block that the index does "+
+			"not hold is not gone and has the name \"\", whether the newest version holds it or not. "+
+			"This answers no edges: GET /api/v2/references reads one node's edges.", graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax),
 		Handler:  (&Server{Server: s}).listReferenceTargetsV2,
-		Resource: "reference-targets", Kind: core.KindCollectionForAPI,
+		Resource: "reference-targets", Kind: routing.KindCollection,
 		Query:    referenceTargetsV2Query{},
-		List:     core.ListBoundsForAPI{Default: graphkit.ReferenceTargetsMax, Max: graphkit.ReferenceTargetsMax},
+		List:     routing.ListBounds{Default: graphkit.ReferenceTargetsMax, Max: graphkit.ReferenceTargetsMax},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ReferenceTarget]{}},
 		Refusals: core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal, core.DocumentServiceDownRefusal),
 	}

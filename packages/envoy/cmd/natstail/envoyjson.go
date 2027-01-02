@@ -58,7 +58,7 @@ func (e *invalidFileError) Error() string {
 	return fmt.Sprintf("invalid config %s: %s", e.path, strings.Join(e.issues, "; "))
 }
 
-var envoyKeys = []string{"enabled", "url", "natsUrls", "token", "natsSeed", "natsAuth", "inbound"}
+var envoyKeys = []string{"enabled", "url", "natsUrls", "nativeNatsUrls", "token", "natsSeed", "natsAuth", "inbound"}
 
 func readEnvoyKey(data []byte) ([]string, []string) {
 	var raw map[string]json.RawMessage
@@ -92,15 +92,21 @@ func readEnvoyKey(data []byte) ([]string, []string) {
 	if v, ok := envoy["url"]; ok {
 		issues = append(issues, checkURL("envoy.url", v)...)
 	}
-	var urls []string
-	if v, ok := envoy["natsUrls"]; ok {
-		issues = append(issues, checkType("envoy.natsUrls", "string array", v, &urls)...)
+	servers := map[string][]string{}
+	for _, key := range []string{"natsUrls", "nativeNatsUrls"} {
+		v, ok := envoy[key]
+		if !ok {
+			continue
+		}
+		var urls []string
+		issues = append(issues, checkType("envoy."+key, "string array", v, &urls)...)
 		for i, natsURL := range urls {
 			urls[i] = strings.TrimSpace(natsURL)
 			if urls[i] == "" {
-				issues = append(issues, fmt.Sprintf("envoy.natsUrls.%d: must not be empty", i))
+				issues = append(issues, fmt.Sprintf("envoy.%s.%d: must not be empty", key, i))
 			}
 		}
+		servers[key] = urls
 	}
 	for _, key := range []string{"token", "natsSeed", "natsAuth", "inbound"} {
 		if v, ok := envoy[key]; ok {
@@ -111,7 +117,7 @@ func readEnvoyKey(data []byte) ([]string, []string) {
 	if len(issues) > 0 {
 		return nil, issues
 	}
-	return urls, nil
+	return servers["natsUrls"], nil
 }
 
 func isNull(raw json.RawMessage) bool {

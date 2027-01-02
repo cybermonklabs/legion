@@ -45,14 +45,15 @@
 set -Eeuo pipefail
 
 
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
+. "$e2e_script_dir/lib/subreaper.sh"
 
 
 
 role_issue=${LEGION_ISSUE:-}
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-deployment.sh
-. "$(dirname "$0")/lib/tmux-deployment.sh"
+. "$e2e_script_dir/lib/tmux-deployment.sh"
 drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -107,7 +108,7 @@ Its one repository is \`$repo\`, whose default branch is \`main\`.
 Work as your role says, with these facts of this deployment:
 
 - A person wrote each issue's spec and approved it as it stands.
-  An architect registers the gate on the issue's primary document unchanged, and writes no spec of its own.
+  An architect changes no issue's primary document and writes no spec of its own. Dispatch reads that approval itself, so there is nothing to register for it.
 
 - Each issue's spec gives its plan as \`plan_task\` blocks in a fenced block.
   A root's architect registers its own issue's plan.
@@ -540,11 +541,11 @@ person_issue() {
   local payload
   payload=$(jq -cn --arg project "$project" --arg title "$1" --arg spec "$2" --arg parent "${3:-}" \
     '{project:$project,title:$title,spec:$spec,force:true} + (if $parent == "" then {} else {parent:$parent} end)')
-  dispatch_human POST issues "$payload" | jq -er .key
+  dispatch_human POST /api/v2/issues "$payload" | jq -er .key
 }
 hand_to_legion() {
   set_status "$1" todo
-  dispatch_human PATCH "issues/$1" '{"labels":["legion"]}' >/dev/null
+  dispatch_human PATCH "/api/v2/issues/$1" '{"labels":["legion"]}' >/dev/null
 }
 
 proof_prerequisites

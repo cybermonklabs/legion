@@ -84,6 +84,12 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 				t.Error("an Actions listing did not use the read token")
 			}
 			_, _ = fmt.Fprint(w, `{"total_count":0}`)
+		case "GET /rate_limit":
+			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
+				t.Error("the rate_limit read did not use the read token")
+			}
+			reset := time.Now().Add(time.Hour).Unix()
+			fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":1,"remaining":14999,"reset":%d},"graphql":{"limit":12500,"used":0,"remaining":12500,"reset":%d}}}`, reset, reset)
 		case "GET /repos/acme/web/pulls/1/files", "GET /repos/acme/web/commits/c0ffee/pulls":
 			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
 				t.Error("a pull request listing did not use the read token")
@@ -261,7 +267,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			return err
 		}},
 		{"ListWorkflowRuns", "", "", func(ctx context.Context, c *Client) error {
-			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, 0, -1, nil, nil, noActionsItems)
+			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, 0, -1, nil, noActionsItems)
 			return err
 		}},
 		{"ListWorkflowRunsAtHead", "", "", func(ctx context.Context, c *Client) error {
@@ -281,6 +287,10 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"ListCommitPullRequests", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListCommitPullRequests(ctx, "acme", "web", "c0ffee", 1, nil, func([]byte) error { return nil })
+		}},
+		{"ReadRateLimit", "", "", func(ctx context.Context, c *Client) error {
+			_, _, err := c.ReadRateLimit(ctx, closeTestInstallationID)
+			return err
 		}},
 	}
 	cancelRead := closeMintBody{Repositories: []string{"web"}, Permissions: map[string]string{"actions": "read", "contents": "read"}}

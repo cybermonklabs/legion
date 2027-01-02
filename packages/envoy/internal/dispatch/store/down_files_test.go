@@ -203,26 +203,36 @@ func runDownFile(ctx context.Context, conn *pgx.Conn, name, text string) error {
 			return errors.Join(ran, fmt.Errorf("roll back %s: %w", name, err))
 		}
 	}
+	if ran == nil && changesRights.MatchString(text) {
+		if _, err := conn.Exec(ctx, equalRequestRolesSQL); err != nil {
+			return fmt.Errorf("give %s the rights of %s after %s, as the next run of the runner does: %w", OpenRole, RequestRole, name, err)
+		}
+	}
 	return ran
 }
 
 type downRange struct{ start, last, end int }
 
-func downRanges(migrations []pgmigrate.Migration, parts int) []downRange {
+func downRanges(migrations []pgmigrate.Migration, count int) []downRange {
 	var down []int
 	for i, migration := range migrations {
 		if migration.DownName != "" {
 			down = append(down, i)
 		}
 	}
-	size := (len(down) + parts - 1) / parts
+	count = min(count, len(down))
 	var ranges []downRange
-	for first := 0; first < len(down); first += size {
-		r := downRange{start: down[first], last: down[min(first+size, len(down))-1], end: len(migrations)}
-		if next := first + size; next < len(down) {
+	for k, first := 0, 0; k < count; k++ {
+		next := first + len(down)/count
+		if k < len(down)%count {
+			next++
+		}
+		r := downRange{start: down[first], last: down[next-1], end: len(migrations)}
+		if next < len(down) {
 			r.end = down[next]
 		}
 		ranges = append(ranges, r)
+		first = next
 	}
 	return ranges
 }
@@ -277,6 +287,11 @@ func applyOutsideTheRunner(store *Store, ctx context.Context, migrations []pgmig
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return fmt.Errorf("execute migration %s: %w", migration.Name, err)
 		}
+		if changesRights.MatchString(migration.SQL) {
+			if err := equalRequestRoles(ctx, tx); err != nil {
+				return err
+			}
+		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	}); err != nil {
 		return err
@@ -285,7 +300,12 @@ func applyOutsideTheRunner(store *Store, ctx context.Context, migrations []pgmig
 	return pgmigrate.ResetSession(ctx, conn.Conn())
 }
 
-func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []downRange) [][]string {
+type downWalk struct {
+	ran          []string
+	began, ended time.Time
+}
+
+func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []downRange) []downWalk {
 	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
@@ -299,23 +319,34 @@ func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []dow
 		}
 		ladder.template(t, admin, predecessor)
 	}
-	results := make([][]string, len(ranges))
+	walks := make([]downWalk, len(ranges))
 	t.Run("migration ranges", func(t *testing.T) {
 		for part, r := range ranges {
 			t.Run(fmt.Sprintf("%d–%d", migrations[r.start].Version, migrations[r.last].Version), func(t *testing.T) {
 				t.Parallel()
+				began := time.Now()
 				ran, failures := checkDownFiles(t, t.Context(), migrations, ladder, r.start, r.end)
-				results[part] = ran
+				walks[part] = downWalk{ran: ran, began: began, ended: time.Now()}
 				for _, failure := range failures {
 					t.Error(failure)
 				}
 			})
 		}
 	})
-	return results
+	return walks
 }
 
-const downFileRanges = 24
+const downRangesPerPart = 2
+
+func downRangesOfPart(ranges []downRange, index, count int) []downRange {
+	var part []downRange
+	for i, r := range ranges {
+		if i%count == index {
+			part = append(part, r)
+		}
+	}
+	return part
+}
 
 var (
 	downFilePartIndex = flag.Int("down-file-part-index", 0, "zero-based part of the down-file walk")
@@ -342,27 +373,27 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
 	}
-	var ranges []downRange
-	var walked, want []string
-	for i, r := range downRanges(migrations, downFileRanges) {
-		names := downNames(migrations[r.start:r.end])
-		walked = append(walked, names...)
-		if i%count == index {
-			ranges = append(ranges, r)
-			want = append(want, names...)
-		}
+	all := downRanges(migrations, downRangesPerPart*count)
+	var walked []string
+	for _, r := range all {
+		walked = append(walked, downNames(migrations[r.start:r.end])...)
 	}
 	requireEveryDownFile(t, walked)
-	if len(ranges) == 0 {
-		t.Fatalf("part %d of %d of the walk holds no down file", index, count)
+	ranges := downRangesOfPart(all, index, count)
+	if len(ranges) != downRangesPerPart {
+		t.Fatalf("part %d of %d of the walk holds %d ranges of down files, want %d", index, count, len(ranges), downRangesPerPart)
 	}
-	results := walkDownRanges(t, migrations, ranges)
-	for _, ran := range results {
-		if ran == nil {
+	var want []string
+	for _, r := range ranges {
+		want = append(want, downNames(migrations[r.start:r.end])...)
+	}
+	var ran []string
+	for _, walk := range walkDownRanges(t, migrations, ranges) {
+		if walk.ran == nil {
 			t.Fatal("a range stopped before its last down file, as its failure above says, so the files that ran are not checked")
 		}
+		ran = append(ran, walk.ran...)
 	}
-	ran := slices.Concat(results...)
 	for _, name := range ran {
 		t.Logf("ran %s", name)
 	}
@@ -573,7 +604,6 @@ func TestDownFilesRefuseIncompleteTransactionBoundaries(t *testing.T) {
 }
 
 func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
-	t.Parallel()
 	migrations, err := pgmigrate.LoadBuilt(fstest.MapFS{
 		"migrations/0001_t.up.sql":             {Data: []byte("create table down_ranges_probe (a integer)")},
 		"migrations/0002_b.up.sql":             {Data: []byte("alter table down_ranges_probe add column b integer")},
@@ -609,7 +639,101 @@ func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 		t.Fatalf("the crafted files whose index build waits are %v, want %v", waiting, want)
 	}
 	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql", "0004_c.down.sql"}, {"20261221100612_w.down.sql", downCommitsInItsDo}}
-	if ran := walkDownRanges(t, migrations, downRanges(migrations, len(want))); !slices.EqualFunc(ran, want, slices.Equal) {
+	walks := walkDownRanges(t, migrations, downRanges(migrations, len(want)))
+	var ran [][]string
+	for _, walk := range walks {
+		ran = append(ran, walk.ran)
+	}
+	if !slices.EqualFunc(ran, want, slices.Equal) {
 		t.Fatalf("the ranges ran %v, want %v", ran, want)
 	}
+	if first, second := walks[0], walks[1]; !first.began.Before(second.ended) || !second.began.Before(first.ended) {
+		t.Fatalf("one range ran from %s to %s and the other from %s to %s, want the two to overlap",
+			first.began, first.ended, second.began, second.ended)
+	}
+}
+
+// TestTheDownFileWalkGivesEveryPartAsManyRanges checks that the walk splits its down files into
+// exactly the ranges it asks for (one for each down file when there are fewer), consecutive, with
+// each down file in one range and sizes that differ by at most one, the older ranges the larger,
+// and that the deal gives each range to one part and every part as many ranges.
+func TestTheDownFileWalkGivesEveryPartAsManyRanges(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ down, parts, perPart int }{
+		{436, 8, 3},
+		{430, 10, 3},
+		{439, 8, 3},
+		{439, 20, 2},
+		{4, 3, 1},
+		{5, 2, 1},
+		{2, 5, 1},
+		{1, 1, 3},
+		{0, 1, 3},
+	} {
+		count := tc.parts * tc.perPart
+		t.Run(fmt.Sprintf("%d down files in %d ranges", tc.down, count), func(t *testing.T) {
+			t.Parallel()
+			migrations := migrationsWithDownFiles(tc.down)
+			ranges := downRanges(migrations, count)
+			if want := min(count, tc.down); len(ranges) != want {
+				t.Fatalf("the split made %d ranges, want %d", len(ranges), want)
+			}
+			if len(ranges) == 0 {
+				return
+			}
+			var walked []string
+			var sizes []int
+			for k, r := range ranges {
+				if k == 0 && r.start != slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.DownName != "" }) {
+					t.Errorf("the first range starts at migration %d, not at the first down file", r.start)
+				}
+				if k > 0 && r.start != ranges[k-1].end {
+					t.Errorf("range %d starts at migration %d, not at %d, where range %d ends", k, r.start, ranges[k-1].end, k-1)
+				}
+				if migrations[r.start].DownName == "" || migrations[r.last].DownName == "" || r.last < r.start || r.end <= r.last {
+					t.Errorf("range %d is %+v, want a down file at its start and at its last migration, and its end after its last", k, r)
+				} else if after := downNames(migrations[r.last+1 : r.end]); len(after) != 0 {
+					t.Errorf("range %d holds the down files %v after its last migration", k, after)
+				}
+				names := downNames(migrations[r.start:r.end])
+				walked = append(walked, names...)
+				sizes = append(sizes, len(names))
+			}
+			if end := ranges[len(ranges)-1].end; end != len(migrations) {
+				t.Errorf("the last range ends at migration %d, want %d, after the last migration", end, len(migrations))
+			}
+			if want := downNames(migrations); !slices.Equal(walked, want) {
+				t.Errorf("the ranges hold the down files %v, want each of %v once, in order", walked, want)
+			}
+			if slices.Max(sizes)-slices.Min(sizes) > 1 || !slices.IsSortedFunc(sizes, func(a, b int) int { return b - a }) {
+				t.Errorf("the ranges hold %v down files, want sizes that differ by at most one, the larger first", sizes)
+			}
+			var dealt []downRange
+			for part := range tc.parts {
+				held := downRangesOfPart(ranges, part, tc.parts)
+				if len(held) != tc.perPart && tc.down >= count {
+					t.Errorf("part %d of %d holds %d ranges, want %d", part, tc.parts, len(held), tc.perPart)
+				}
+				dealt = append(dealt, held...)
+			}
+			slices.SortFunc(dealt, func(a, b downRange) int { return a.start - b.start })
+			if !slices.Equal(dealt, ranges) {
+				t.Errorf("the parts hold the ranges %v, want each of %v once", dealt, ranges)
+			}
+		})
+	}
+}
+
+func migrationsWithDownFiles(down int) []pgmigrate.Migration {
+	var migrations []pgmigrate.Migration
+	for version := 1; down > 0; version++ {
+		migration := pgmigrate.Migration{Version: version, Name: fmt.Sprintf("%04d_m.up.sql", version)}
+		if version%3 != 1 {
+			migration.DownName = fmt.Sprintf("%04d_m.down.sql", version)
+			down--
+		}
+		migrations = append(migrations, migration)
+	}
+	version := len(migrations) + 1
+	return append(migrations, pgmigrate.Migration{Version: version, Name: fmt.Sprintf("%04d_m.up.sql", version)})
 }

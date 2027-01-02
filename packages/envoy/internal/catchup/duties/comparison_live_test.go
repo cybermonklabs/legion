@@ -287,7 +287,7 @@ func TestARunSaysThatItHasBegunBeforeItListsTheSessions(t *testing.T) {
 	hub.list(t, "ses_a")
 	hub.ask(t, "ses_a")
 	network := testnats.StartProxy(t, hub.cluster.URLs()[0])
-	store, err := stores.New(hub.connect(t, network.URL()), stores.NewPlaces(), stores.Duties, new(bus.LeaderAsks))
+	store, err := stores.New(oneSet(hub.connect(t, network.URL())), stores.NewPlaces(), stores.Duties, new(bus.LeaderAsks))
 	require.NoError(t, err)
 	index := network.Withhold("", `"subjects_filter":"`+recordsPrefix+`list.*"`)
 	only, keeper := hub.replica(t, "a"), &seenLists{}
@@ -411,14 +411,7 @@ func TestANewSessionWaitsOnlyForTheSessionsWithoutACopy(t *testing.T) {
 	hub.row(t, "ses_lost", lost)
 	hub.put(t, native.SessionListPrefix+"ses_bad", []byte("no list"))
 	hub.places(t, "1")
-	copies := make(chan struct{}, 1024)
-	_, err := hub.admin.Subscribe("$JS.API.STREAM.MSG.GET."+recordsStream, func(message *nats.Msg) {
-		if strings.Contains(string(message.Data), recordsPrefix+"list.ses_a") {
-			copies <- struct{}{}
-		}
-	})
-	require.NoError(t, err)
-	require.NoError(t, hub.admin.FlushWithContext(testnats.Context(t)))
+	questions := hub.questions(t)
 	asks := hub.replica(t, "c").keeper()
 	settle := func(session string) (lists.State, error) {
 		return asks.Settle(testnats.Context(t), hub.store, session, lists.Ask{AllSlices: true})
@@ -454,7 +447,7 @@ func TestANewSessionWaitsOnlyForTheSessionsWithoutACopy(t *testing.T) {
 	testwait.Receive(t, "another one to have its turn beside it", gates["ses_bad"].reached)
 	_, duty := hub.duty(t, "lists")
 	require.Nil(t, duty.UncopiedFor, "a session without a copy has not had its turn yet")
-	require.Empty(t, copies, "the copies are read before those without one are through")
+	require.NotContains(t, questions(), "MSG.GET list.ses_a", "the copies are read before those without one are through")
 	waits("ses_new")
 	waits("ses_lost")
 

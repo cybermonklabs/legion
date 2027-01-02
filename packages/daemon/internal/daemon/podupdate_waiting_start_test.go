@@ -157,6 +157,8 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOn(t *testing.T) {
 	image := driftOf(runtime.DriftImage)
 	rig.driftsBy(image)
 	rig.startWaits(checkerRole, checkerWaits, true)
+	// A running subagent holds the pod, so the round stays open through the sweeps.
+	rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 	rig.sweepsSettled(2)
 
 	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(claim.Agent(checkerRole), checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
@@ -207,14 +209,29 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 					t.Errorf("the launch kept the pod %q, want no keep for drift that drains: a start waits on the pod", kept)
 				}
 			}
+			if tc.byIssue {
+				wantReplacedByIssueUnder(t, rig, want)
+				return
+			}
 			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
 				t.Errorf("the implementer records round %q for %q, want its reasons written again as %q, with no mark of a drift that breaks",
 					c.UpdateRound, c.UpdateReasons, want)
 			}
-			if asked := rig.byIssueAsks(); tc.byIssue && len(asked) != 0 {
-				t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing: the round's member holds an unanswered ask", asked)
-			}
 		})
+	}
+}
+
+// wantReplacedByIssueUnder waits for the replacement by issue of a round whose pod no claim records, and checks that
+// the replacement's line names the reasons want. In these tests nothing holds that pod: a due pod update asks no
+// role, and no claim records a process in the pod or a launch that waits on it. A sweep skips the replacement only
+// while a member's machine is in a decision, as it may be while it takes the reasons that the same sweep wrote again.
+// So the round ends with the replacement, and the reasons are read from the replacement's line, not from the claim.
+func wantReplacedByIssueUnder(t *testing.T, rig *podUpdateRig, want string) {
+	t.Helper()
+	rig.awaitIssueReplacement("under the round's reasons written again")
+	lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
+	if len(lines) != 1 || lines[0]["byIssue"] != true || lines[0]["reasons"] != want {
+		t.Errorf("the replacement was logged as %+v, want one replacement by issue under the reasons %q", lines, want)
 	}
 }
 
@@ -365,14 +382,17 @@ func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 
 func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testing.T) {
 	t.Parallel()
-	member := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
+	member := releasedUnasked(claim.RoleImplementer)
 	member.round, member.reasons = podUpdateRound, "slots architect, now architect"
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
 	slot := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{
-		lacks:      map[claim.Role]string{"implementer-2": podUpdatePod},
-		slotsDrift: func(string, string) (runtime.DriftReasons, error) { return runtime.DriftReasons{slot}, nil },
-	}}, member)
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{
+		paused: func() (int64, bool) { return 1, true },
+		pod: podFacts{
+			lacks:      map[claim.Role]string{"implementer-2": podUpdatePod},
+			slotsDrift: func(string, string) (runtime.DriftReasons, error) { return runtime.DriftReasons{slot}, nil },
+		},
+	}, member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.startWaitsClaim(claim.RoleImplementer, second, implementerWaits, true)
 	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
@@ -389,7 +409,7 @@ func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testi
 		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over drift that only drains", c.UpdateRound, c.UpdateReasons, podUpdateRound)
 	}
 	if asked := rig.byIssueAsks(); len(asked) != 0 {
-		t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing: the round's member holds an unanswered ask", asked)
+		t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing while the project is paused", asked)
 	}
 }
 

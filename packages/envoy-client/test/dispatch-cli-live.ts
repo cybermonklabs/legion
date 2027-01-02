@@ -94,14 +94,14 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     title: string,
     parent?: string
   ): Promise<CreatedIssue> => {
-    const issue = await asPerson<CreatedIssue>("POST", "/api/v1/issues", {
+    const issue = await asPerson<CreatedIssue>("POST", "/api/v2/issues", {
       project,
       title,
       force: true,
       spec: options.spec,
       ...(parent === undefined ? {} : { parent }),
     });
-    await asPerson("PATCH", `/api/v1/issues/${issue.key}`, { status: "in_progress" });
+    await asPerson("PATCH", `/api/v2/issues/${issue.key}`, { status: "in_progress" });
     return issue;
   };
 
@@ -154,7 +154,7 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     holders: Readonly<Record<string, string>>
   ): Promise<void> => {
     const project = issue.split("-", 1)[0];
-    await asMachine("PUT", `/api/v1/issues/${issue}/role-holders`, {
+    await asMachine("PUT", `/api/v2/issues/${issue}/role-holder-set`, {
       holders: Object.entries(holders).map(([role, holder]) => ({ role, session: holder })),
       actor: { kind: "session", id: `legion-daemon:${project}` },
     });

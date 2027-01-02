@@ -1,15 +1,16 @@
 package apicode
 
 var (
-	HandoffMissing          = Condition{"handoff missing"}
+	HandoffMissing          = shared("handoff missing", HandoffNotFound)
 	RunReportInputInvalid   = Condition{"run report input invalid"}
 	RunReportCallerWrong    = Condition{"caller is not the issue daemon or the launch's worker as required"}
-	RunReportAbsent         = Condition{"run, launch binding, or report receipt missing"}
+	RunReportAbsent         = shared("run, launch binding, or report receipt missing", RunReportMissing)
 	RunReportDoesNotStand   = Condition{"launch is stale or the receipt state does not permit this write"}
 	RunReportPullUnproved   = Condition{"Dispatch lacks the required pull request observation or evidence establishing the repository ID"}
-	TaskTextAbsent          = Condition{"the launch has no saved task text"}
+	NoTaskIsReady           = Condition{"the session has no open launch that is ready"}
+	NewestLaunchTaken       = Condition{"the session's newest launch was taken from it"}
 	TaskNeedsFleetUnshared  = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
-	WorkflowWaitAbsent      = Condition{"this issue does not hold the wait"}
+	WorkflowWaitAbsent      = shared("this issue does not hold the wait", WorkflowWaitMissing)
 	WorkflowWaitCallerWrong = Condition{"caller is not the issue's current proven architect"}
 	WorkflowWaitChanged     = Condition{"request does not match the recorded wait or its answer"}
 	WorkflowWaitNotOnPerson = Condition{"declared ask is not with a person and holds no matching person answer"}
@@ -18,6 +19,7 @@ var (
 // The conditions of the plan version an issue's workflow selected, which a close, a check read and
 // an approval each read.
 var (
+	// SelectedPlanVersionMissing is that version with no row: the workflow names it, not the request.
 	SelectedPlanVersionMissing = Condition{"the selected plan version has no row"}
 	SelectedPlanMalformed      = Condition{"the selected plan version is no valid document"}
 )
@@ -27,7 +29,7 @@ var (
 	// its /experiment) that no record holds, under a write that does not name the run's identity:
 	// the first write of a run makes its record, so only a write that cannot make it meets a
 	// missing step.
-	StepMissing = Condition{"step missing"}
+	StepMissing = shared("step missing", StepNotFound)
 )
 
 // The conditions of a project's pod view.
@@ -115,13 +117,4 @@ var (
 	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
 	// date, YYYY-MM-DD.
 	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
-)
-
-var (
-	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
-	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
-)
-
-var (
-	ControllerFeedPartUnavailable = Condition{"controller feed part absent or requested by a different session"}
 )

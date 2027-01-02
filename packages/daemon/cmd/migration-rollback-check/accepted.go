@@ -54,6 +54,25 @@ var acceptedMigrations = []acceptedMigration{{
 		"INFRA-8609 no longer changes this migration's SQL; #19038 (INFRA-6759) changed only the comment on line 10. " +
 		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270101090740,
+	path:       daemon + "/internal/store/migrations/20270101090740_actor_owners.up.sql",
+	fileSHA256: "077fded30b490706a10f4dacaa684a96a046e3b1b556e8a6c15907473c5f1959",
+	previous: []string{"a4c3b9e628300a1794e1cf9e77d8766c781050b2", "0e0422dc4ed3b80670c5fdd4ed6e8e78ec32b370", "bb164fe089367e6ca7c188526caecd7e3d9907af", "73a2d3cac01f197d0b068a5dd17f817c20b49628", "fa79dfd4a4ebb066d4d73f4550288e935d950b5a",
+		"7bc5c6d528985d376b1b0535a88af174beedda98", "95f8f398165e3f6d269a1c041680f5a8faa83c88", "c17e150292ed69ec65047984001a967a535c8553",
+		"455f47731aee9c9fc04869f7570f4304b194dfd0", "2f7abf5fe083924b508b13a51b4e4392a1405da6", "6b009096ed4b6ceae2502091229418c93ac04b50", "8651a9fd6b8ba39c8c5bde552dbc90fc5be9337a",
+		"449952897e16e199f5dc5ea06790f256d186247c", "64bb9e74b18d6e52b5e54c3374b09b44f3a76cf4", "d140d9d61d699fd7f801128eda33e4a1bdd046e8", "37919afe5d8bc2f142ae78a543e264f6226e3494",
+		"ef966fb4f49c6481cbb8c228252e28d68a1d8bd6", "fba5237a987ba2ac8db29c7d1d4f5bd16c2907ff", "4f379cece97a052efffb896fd667cc54f8d84016", "a2ce8e9a73cfafd1d0c033bc0190cd841fd06939",
+		"c9cbaba8667c190af0f686ff1338d479b91ae654", "712f0b70d2f5163b016e99a09138731380f24da5", "9ecc572bde9258c9fee60d950b83428654b2832a", "b19cafb0efc1408ad8b55dd855766b1476be6487",
+		"ed34e573a04cd4d054c51a5ad5283a12a921811c", "fd8c21f7ec494d3e95d784ea8d138657f97b9641", "d490047bd509af1c1ba9a036add27aef3b77eb49", "77cf3658d222a6a944a965239ebac14d02eff711",
+		"466738af8418ef7d1be0e881b60fdba6ba3a5255", "2f1a6c395d2bca0947b7140fa8536d0899f9278d"},
+	findings: []string{
+		"CREATE TRIGGER actor_owners_tree_fence ON public.actor_owners",
+		"CREATE TRIGGER actor_owners_truncate_fence ON public.actor_owners",
+	},
+	reason: "the two triggers are on actor_owners, a table that this migration makes, and run legion_tree_fence, which writes no row. " +
+		"No earlier release knows the table: none of 43.3.0 (a4c3b9e6), 44.0.0 (0e0422dc), 45.0.0 (bb164fe0), 45.1.0 (73a2d3ca), 45.2.0 (fa79dfd4), 45.3.0 (7bc5c6d5), 45.4.0 (95f8f398), 45.5.0 (c17e1502), 46.0.0 (455f4773), 47.0.0 (2f7abf5f), 47.1.0 (6b009096), 47.2.0 (8651a9fd), 47.3.0 (44995289), 47.4.0 (64bb9e74), 47.5.0 (d140d9d6), 48.0.0 (37919afe), 48.1.0 (ef966fb4), 48.2.0 (fba5237a), 49.0.0 (4f379cec), 49.1.0 (a2ce8e9a), 49.1.1 (c9cbaba8), 49.1.2 (712f0b70), 49.1.3 (9ecc572b), 49.2.0 (b19cafb0), 50.0.0 (ed34e573), 50.0.1 (fd8c21f7), 50.0.2 (d490047b), 50.0.3 (77cf3658), 50.0.4 (466738af) and 51.0.0 (2f1a6c39) names actor_owners, so no write of theirs reaches the triggers. " +
+		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
 }}
 
 type recordMatch struct {

@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -91,7 +91,7 @@
+@@ -101,7 +101,7 @@
  			FirstAt:           uint64(message.StoredAt / 1e6),
  			PublicationDigest: digest.String(),
  			Publisher:         publisherOf(message.Frame.Subject()),
 -			OriginSubject:     message.Frame.Subject(),
 +			OriginSubject:     contracts.PublicForm(message.Frame.Subject()),
  			OriginProject:     project,
+ 			ProtectedProjects: protected,
  		},
- 	}, nil

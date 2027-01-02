@@ -20,8 +20,16 @@ type LaunchKey struct {
 }
 
 type LaunchRead struct {
-	Totals shimwire.Totals `json:"totals"`
-	At     time.Time       `json:"at"`
+	Totals      shimwire.Totals `json:"totals"`
+	At          time.Time       `json:"at"`
+	StableSince time.Time       `json:"stableSince,omitzero"`
+}
+
+// FinalCovers reports whether a terminal read gives the totals at the boundary.
+// A later final requires observation of the same stream through that boundary.
+func (r LaunchRead) FinalCovers(boundary time.Time) bool {
+	return !r.At.IsZero() && (!r.At.After(boundary) ||
+		!r.StableSince.IsZero() && !r.StableSince.After(boundary))
 }
 
 type StartTotals struct {
@@ -148,7 +156,12 @@ func (s *Postgres) KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, pro
 }
 
 func (s *Postgres) KeepRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead) error {
-	return keepLaunchRead(ctx, tx, key, read, "", "newest", `on conflict (claim, generation) do update set newest = excluded.newest
+	return KeepLaunchRead(ctx, tx, key, read, "")
+}
+
+// KeepLaunchRead keeps a nonfinal sample and uses profile only when it creates the launch row.
+func KeepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead, profile string) error {
+	return keepLaunchRead(ctx, tx, key, read, profile, "newest", `on conflict (claim, generation) do update set newest = excluded.newest
 		where claim_launches.newest is null
 		or (claim_launches.newest->'totals'->>'read')::numeric < (excluded.newest->'totals'->>'read')::numeric`)
 }

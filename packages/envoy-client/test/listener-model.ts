@@ -1,6 +1,8 @@
 import {
+  AGENT_TOPIC_PREFIX,
   BUS_UNANSWERED_PREFIX,
   canonicalRole,
+  canonicalTopic,
   claimProject,
   legacyAgentSubject,
   legacyTwin,
@@ -9,6 +11,7 @@ import {
   roleProject,
 } from "@legion/contracts";
 import { z } from "zod";
+import { taskSubagentOwner } from "../src/task-subagent-address";
 import { consumerDelivery } from "./subscribe-answer";
 
 export type HoldPoint = "before-apply" | "after-apply";
@@ -77,7 +80,49 @@ export interface ListenerModel {
   readonly roleClaim: (role: string) => RoleClaimRow | undefined;
 }
 
-export const UNFOLLOW_APPLIED_WITHIN_MS = 12_000;
+export interface RelayedMail<Message extends { readonly reply: string }> {
+  readonly send: (subject: string, message: Message, push: RelayPush<Message>) => void;
+  readonly subscribed: (subject: string, push: RelayPush<Message>) => void;
+  readonly answered: (reply: string, answer: string) => void;
+}
+
+type RelayPush<Message> = (message: Message, delivered: number) => void;
+
+export function createRelayedMail<
+  Message extends { readonly reply: string },
+>(): RelayedMail<Message> {
+  const open = new Map<
+    string,
+    { readonly subject: string; readonly message: Message; delivered: number }
+  >();
+  return {
+    send(subject, message, push) {
+      open.set(message.reply, { subject, message, delivered: 1 });
+      push(message, 1);
+    },
+    subscribed(subject, push) {
+      for (const sent of open.values()) {
+        if (sent.subject !== subject) continue;
+        sent.delivered += 1;
+        push(sent.message, sent.delivered);
+      }
+    },
+    answered(reply, answer) {
+      if (answer === "done") open.delete(reply);
+    },
+  };
+}
+
+/**
+ * What an unfollow that names an ordinary topic outlives. The `older` listener applies it for 12
+ * seconds, also after its caller hung up; the `newer` one for 3.5 seconds, and not after a hang-up.
+ */
+export type ListenerAge = "newer" | "older";
+
+export const UNFOLLOW_APPLIED_WITHIN_MS: Readonly<Record<ListenerAge, number>> = {
+  newer: 3_500,
+  older: 12_000,
+};
 
 export const HAND_BACK_APPLIED_WITHIN_MS = 12_000;
 
@@ -94,6 +139,7 @@ const InterestCallSchema = z.object({
   dir: z.string().nullish(),
   topics: z.array(z.string()).nullish(),
   client_instance_id: z.string().nullish(),
+  holder_epochs: z.record(z.string(), z.number()).nullish(),
 });
 
 const RoleSetSchema = z.object({
@@ -119,6 +165,7 @@ type Parsed = {
   readonly topics: readonly string[];
   readonly dir: string;
   readonly instance: string;
+  readonly epochs: ReadonlyMap<string, number>;
   readonly role: RoleCall | undefined;
   readonly refusal: Decision | undefined;
 };
@@ -201,6 +248,7 @@ function parse(method: string, path: string, text: string): Parsed {
     topics: [],
     dir: "",
     instance: "",
+    epochs: new Map<string, number>(),
     role: undefined,
     refusal: undefined,
   };
@@ -246,6 +294,12 @@ function parse(method: string, path: string, text: string): Parsed {
     topics: body.data.topics ?? [],
     dir: body.data.dir ?? "",
     instance: (body.data.client_instance_id ?? "").trim(),
+    epochs: new Map(
+      Object.entries(body.data.holder_epochs ?? {}).map(([role, epoch]) => [
+        roleClaimKeyOf(role),
+        epoch,
+      ])
+    ),
   };
   if (call.session === "") {
     return {
@@ -275,16 +329,51 @@ function roleOfTopic(topic: string): string | undefined {
   return role === "" || /[*>]/.test(role) ? undefined : role;
 }
 
+function isOtherInbox(session: string, topic: string): boolean {
+  if (!topic.startsWith(AGENT_TOPIC_PREFIX)) return false;
+  const named = legacyTwin(topic) ?? topic;
+  if (named === legacyAgentSubject(session)) return false;
+  const owner = taskSubagentOwner(named.slice(AGENT_TOPIC_PREFIX.length));
+  return owner !== session || /[*>]/.test(topic);
+}
+
+function followWarnings(session: string, topics: readonly string[]): readonly string[] {
+  const own = legacyAgentSubject(session);
+  const refused = topics
+    .filter((topic) => isOtherInbox(session, topic))
+    .map(
+      (topic) =>
+        `${topic} was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, the record of a refused message, or a Legion controller notice lane), and of those a session registers only its own agent subject, ${own}, and the notice lane of a project whose controller role it holds`
+    );
+  const old = topics.flatMap((topic) => {
+    const { canonical, legacy } = canonicalTopic(topic);
+    if (!legacy || topic === own || isOtherInbox(session, topic)) return [];
+    const advice = canonical.startsWith(ROLE_TOPIC_PREFIX)
+      ? `; a role's lane delivers nothing to an interest: claim ${canonical.slice(ROLE_TOPIC_PREFIX.length)} through POST /v1/roles/set`
+      : `; register ${canonical}`;
+    return [`${topic} is the old form of ${canonical}${advice}`];
+  });
+  const short = [...new Set(topics)]
+    .sort()
+    .filter((topic) => !topic.startsWith(NOTIFICATION_PREFIX))
+    .map(
+      (topic) =>
+        `${topic} was not registered: the consumer filter of ${session} carries only topics that begin with the literal notifications., since every topic a session follows has its canonical name there and a topic with a wildcard first token could widen the filter through its reduction; follow a topic that begins with notifications. instead`
+    );
+  return [...refused, ...short, ...old];
+}
+
 function oneInterest(topic: string): string {
   const role = roleOfTopic(topic);
   return role === undefined ? (legacyTwin(topic) ?? topic) : `${ROLE_TOPIC_PREFIX}${role}`;
 }
 
-function appliedWithinMs({ op, topics }: Pick<Arrival, "op" | "topics">): number {
-  if (op !== "unsubscribe") return Number.POSITIVE_INFINITY;
-  return topics.some((topic) => roleOfTopic(topic) === undefined)
-    ? UNFOLLOW_APPLIED_WITHIN_MS
-    : HAND_BACK_APPLIED_WITHIN_MS;
+const isUnfollow = ({ op, topics }: Pick<Arrival, "op" | "topics">): boolean =>
+  op === "unsubscribe" && topics.some((topic) => roleOfTopic(topic) === undefined);
+
+function appliedWithinMs(arrival: Arrival, age: ListenerAge): number {
+  if (isUnfollow(arrival)) return UNFOLLOW_APPLIED_WITHIN_MS[age];
+  return arrival.op === "unsubscribe" ? HAND_BACK_APPLIED_WITHIN_MS : Number.POSITIVE_INFINITY;
 }
 
 function interestWire(session: string, row: StoredRow) {
@@ -312,7 +401,12 @@ function connectionReset(): Error {
   );
 }
 
-export function createListenerModel(): ListenerModel {
+/** `HARNESS_LISTENER=older` in the environment gives every model that names no age the older rule. */
+export function createListenerModel({
+  age = process.env["HARNESS_LISTENER"] === "older" ? "older" : "newer",
+}: {
+  readonly age?: ListenerAge;
+} = {}): ListenerModel {
   const rows = new Map<string, StoredRow>();
   const arrivals: Mutable<Arrival>[] = [];
   const holds: PendingHold[] = [];
@@ -323,6 +417,7 @@ export function createListenerModel(): ListenerModel {
   }[] = [];
   const killed = new Set<string>();
   const claims = new Map<string, RoleClaimRow>();
+  const claimEpochs = new Map<string, number>();
   let claimRevision = 0;
   let applies = 0;
 
@@ -338,18 +433,25 @@ export function createListenerModel(): ListenerModel {
       ...new Set([...(stored?.topics ?? []), ...call.topics, legacyAgentSubject(call.session)]),
     ]
       .sort()
-      .filter((topic) => topic.startsWith(NOTIFICATION_PREFIX));
+      .filter(
+        (topic) => topic.startsWith(NOTIFICATION_PREFIX) && !isOtherInbox(call.session, topic)
+      );
     const row = write(call.session, topics, call.dir === "" ? (stored?.dir ?? "") : call.dir);
+    const warnings = followWarnings(call.session, call.topics);
     return {
       applied: true,
       status: 200,
       body: {
         ...interestWire(call.session, row),
+        ...(warnings.length === 0 ? {} : { warnings }),
         delivery: consumerDelivery(call.session),
         subagent_direct: true,
       },
     };
   };
+
+  const isSuperseded = (role: string, call: Parsed): boolean =>
+    (call.epochs.get(role) ?? Number.POSITIVE_INFINITY) < (claimEpochs.get(role) ?? 0);
 
   const freed = (role: string, claim: RoleClaimRow, call: Parsed): boolean => {
     const isOwn = claim.holder === call.session && call.instance !== "";
@@ -367,6 +469,10 @@ export function createListenerModel(): ListenerModel {
       if (role === undefined || standing === undefined || standing.holder !== call.session) {
         continue;
       }
+      if (isSuperseded(role, call)) {
+        kept.add(topic);
+        continue;
+      }
       if (freed(role, standing, call)) continue;
       kept.add(topic);
       if (call.instance === "" && !standing.handedBack) {
@@ -379,26 +485,32 @@ export function createListenerModel(): ListenerModel {
 
   const unsubscribeRow = (call: Parsed): Decision => {
     const stored = rows.get(call.session);
-    const removed = (topics: readonly string[]): Decision => ({
+    const removed = (
+      topics: readonly string[],
+      refusals: readonly { readonly role: string; readonly reason: string }[] = []
+    ): Decision => ({
       applied: true,
       status: 200,
-      body: { removed: topics },
+      body: { removed: topics, ...(refusals.length === 0 ? {} : { role_refusals: refusals }) },
     });
     if (call.topics.length === 0) {
       for (const [role, claim] of claims) freed(role, claim, call);
       if (stored !== undefined) write(call.session, [], stored.dir);
       return removed([]);
     }
+    const refusals = [...call.epochs.keys()]
+      .filter((role) => claims.get(role)?.holder === call.session && isSuperseded(role, call))
+      .map((role) => ({ role, reason: "superseded" }));
     const kept = releaseRoleClaims(call);
     const taken = call.topics.filter((topic) => !kept.has(topic));
-    if (stored === undefined || taken.length === 0) return removed([]);
+    if (stored === undefined || taken.length === 0) return removed([], refusals);
     const cut = new Set(taken.map(oneInterest));
     const others = stored.topics.filter(
       (topic) => cut.has(oneInterest(topic)) && !taken.includes(topic)
     );
     const left = stored.topics.filter((topic) => !cut.has(oneInterest(topic)));
     write(call.session, left, stored.dir);
-    return removed([...taken, ...others]);
+    return removed([...taken, ...others], refusals);
   };
 
   const claimRole = (call: Parsed, { role, soft, previous, warning }: RoleCall): Decision => {
@@ -422,6 +534,9 @@ export function createListenerModel(): ListenerModel {
     const topics = [...new Set([...claimant.topics, topic])].sort();
     const row = write(call.session, topics, claimant.dir);
     claimRevision += 1;
+    if (standing?.holder !== call.session || standing.clientInstanceID !== call.instance) {
+      claimEpochs.set(role, (claimEpochs.get(role) ?? 0) + 1);
+    }
     claims.set(role, {
       holder: call.session,
       clientInstanceID: call.instance,
@@ -441,6 +556,7 @@ export function createListenerModel(): ListenerModel {
       status: 200,
       body: {
         ...interestWire(call.session, row),
+        holder_epoch: claimEpochs.get(role),
         ...(warning === undefined ? {} : { warnings: [warning] }),
       },
     };
@@ -463,6 +579,7 @@ export function createListenerModel(): ListenerModel {
         ? {}
         : { client_instance_id: standing.clientInstanceID }),
       dir: holder.dir,
+      holder_epoch: claimEpochs.get(role),
       ...(standing.handedBack ? { handed_back: true } : {}),
       holder: standing.holder,
       holder_state: "live",
@@ -495,6 +612,8 @@ export function createListenerModel(): ListenerModel {
         return unapplied(404, { error: "not found" });
     }
   };
+
+  const hangUps: { readonly process: string; readonly end: () => void }[] = [];
 
   const endHold = (hold: PendingHold, ending: Ending): void => {
     if (hold.caught === undefined || hold.done) return;
@@ -557,7 +676,7 @@ export function createListenerModel(): ListenerModel {
       arrival: { ...arrival },
       open: () => !hold.done,
       waits: () => arrival.end === undefined && !killed.has(arrival.process),
-      appliedWithinMs: appliedWithinMs(arrival),
+      appliedWithinMs: appliedWithinMs(arrival, age),
       ...actionsOf(hold),
     });
     return hold;
@@ -565,16 +684,22 @@ export function createListenerModel(): ListenerModel {
 
   const waitOn = async (
     hold: PendingHold,
-    { op, process }: Arrival,
+    arrival: Arrival,
     signal: AbortSignal | undefined
   ): Promise<Ending> => {
+    const { op, process } = arrival;
     const gaveUp = Promise.withResolvers<Ending>();
+    const isBeforeApply = hold.where === "before-apply";
+    const endsWithItsCaller = age === "newer" && isUnfollow(arrival) && isBeforeApply;
     const onAbort = () => {
       if (killed.has(process)) return;
       const ending: Ending = { kind: "abort", reason: signal?.reason };
-      if (op === "unsubscribe" && hold.where === "before-apply") gaveUp.resolve(ending);
+      if (op === "unsubscribe" && isBeforeApply && !endsWithItsCaller) gaveUp.resolve(ending);
       else endHold(hold, ending);
     };
+    if (endsWithItsCaller) {
+      hangUps.push({ process, end: () => endHold(hold, { kind: "abort", reason: undefined }) });
+    }
     signal?.addEventListener("abort", onAbort);
     if (signal?.aborted) onAbort();
     try {
@@ -689,6 +814,7 @@ export function createListenerModel(): ListenerModel {
     },
     kill: (process) => {
       killed.add(process);
+      for (const hangUp of hangUps) if (hangUp.process === process) hangUp.end();
     },
     roleClaim: (role) => {
       const standing = claims.get(roleClaimKeyOf(role));

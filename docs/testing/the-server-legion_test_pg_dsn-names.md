@@ -5,7 +5,7 @@ In CI, a test target that names `services = ["postgres"]` starts its own server,
 The load tool's Postgres tests (`//packages/envoy/loadtest:loadtest_postgres_test`) name `services = ["postgres_commit_ts"]` instead:
 the same server with `track_commit_timestamp=on` (`//bazel/postgres:server_commit_ts`), which the editors' durable probe reads each marker's store commit through.
 That target sets `LOADTEST_PG_TESTS=required`, so a test of it fails rather than skips when the server is missing or keeps no commit times;
-the package's own `loadtest_test` skips those tests, saying why.
+`loadtest_test_shard_1` of the same package skips those tests, saying why.
 The tests of Dispatch's store and API on a database without `pg_textsearch` name `services = ["postgres17"]`, whose variables name a PostgreSQL 17 without it ([Optional servers for a target](bazel-test-services.md)).
 For a plain `go test`, use a PostgreSQL 18 test server with pgvector and `pg_textsearch`.
 The daemon's skip message (`testdb.SkipMessage`) gives a pinned image and its startup command when `LEGION_TEST_PG_DSN` is unset.
@@ -13,8 +13,7 @@ Under Bazel (`TEST_SRCDIR` is set) or on GitHub Actions (`GITHUB_ACTIONS=true`),
 The broker contract tests also fail if `BROKER_TEST_DATABASE_URL` is unset in either environment.
 Otherwise a missing server could make the test pass without running, and Bazel could cache that result.
 
-In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` 0.8.7 and `pg_textsearch` 1.5.1
-([A test database in the pod](../kubernetes/a-test-database-in-the-pod.md#a-test-database-in-the-pod)).
+In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` 0.8.7 and `pg_textsearch` 1.5.1.
 The launcher preloads `pg_textsearch` and installs both extensions in `template1`, so new test databases already have them.
 
 A server of another major is not the same test: it can plan a statement another way.

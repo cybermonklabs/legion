@@ -605,7 +605,8 @@ func variantText(drawn *StepExperiment) string {
 // names an experiment, so each issue reads none. An issue still open, an issue done with no close,
 // an issue closed that is not done, an issue of another project, LEGX's among them though its key
 // starts with LEG, and a record of another issue are not read into it; a finished issue Legion
-// never ran is listed with no plan, no rating, no time and no failed step.
+// never ran is listed with no plan, no rating, no time and no failed step. A read by key answers the
+// issues it names, of any project and any status, each finished one as the read of its project does.
 func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	closedFirst, closedSecond, closedThird := t0.Add(time.Hour), t0.Add(2*time.Hour), t0.Add(3*time.Hour)
@@ -635,9 +636,10 @@ func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 	retroTwo := ratedRetro(t, pool, "LEG-2", 1, minute(71), minute(72), 5, "The plan fit the work.")
 	stepRun(t, pool, "LEG-2", StepKindMerge, "merger", 0, 1, nil, new(minute(75)), ResultPassed)
 
-	putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-3", 1), minute(80))
+	planOpen, planOther := uuid.NewString(), uuid.NewString()
+	putPlan(t, pool, defaultPlan(planOpen, "LEG-3", 1), minute(80))
 	stepRun(t, pool, "LEG-3", StepKindStep, "planner", 1, 1, new(minute(80)), new(minute(85)), ResultFailed)
-	putPlan(t, pool, defaultPlan(uuid.NewString(), "OTH-1", 1), minute(80))
+	putPlan(t, pool, defaultPlan(planOther, "OTH-1", 1), minute(80))
 	stepRun(t, pool, "OTH-1", StepKindStep, "reviewer", 4, 1, new(minute(80)), new(minute(85)), ResultFailed)
 	putPlan(t, pool, defaultPlan(uuid.NewString(), "LEGX-1", 1), minute(90))
 	stepRun(t, pool, "LEGX-1", StepKindStep, "reviewer", 4, 1, new(minute(90)), new(minute(95)), ResultFailed)
@@ -679,6 +681,31 @@ func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 	}
 	if len(other.Issues) != 1 || other.Issues[0].Issue != "LEGX-1" || other.Issues[0].FailedSteps != 1 {
 		t.Fatalf("the read of LEGX lists %+v, want LEGX-1 alone with its failed step", other.Issues)
+	}
+
+	byKey, err := PlansOfIssues(context.Background(), storetest.Traced(t, pool, counter, nil), []string{"LEG-3", "LEG-4", "OTH-1", "LEG-1", "LEG-2"}, nil)
+	if err != nil {
+		t.Fatalf("read the plans of five issues by key: %v", err)
+	}
+	if sent := counter.Count(); sent != 2 {
+		t.Fatalf("the read by key sent %d statements, want one for every issue", sent-1)
+	}
+	got = got[:0]
+	for _, issue := range byKey {
+		got = append(got, issuePlanText(issue))
+		if at := slices.IndexFunc(read.Issues, func(listed IssuePlan) bool { return listed.Issue == issue.Issue }); at >= 0 && !reflect.DeepEqual(issue, read.Issues[at]) {
+			t.Errorf("the read by key answers %s as %+v, and the read of its project as %+v", issue.Issue, issue, read.Issues[at])
+		}
+	}
+	slices.Sort(got)
+	wanted = append(wanted,
+		issuePlanText(IssuePlan{Issue: "LEG-3", Title: "Title of LEG-3", Plan: new(defaultPlanRead(planOpen, "LEG-3", 1)),
+			StartedAt: new(minute(80)), EndedAt: new(minute(85)), FailedSteps: 1}),
+		issuePlanText(IssuePlan{Issue: "OTH-1", Title: "Title of OTH-1", ClosedAt: closedThird, Plan: new(defaultPlanRead(planOther, "OTH-1", 1)),
+			StartedAt: new(minute(80)), EndedAt: new(minute(85)), FailedSteps: 1}))
+	slices.Sort(wanted)
+	if !slices.Equal(got, wanted) {
+		t.Fatalf("the read by key answers\n%s\nwant each issue once, whatever its project and its status\n%s", strings.Join(got, "\n"), strings.Join(wanted, "\n"))
 	}
 }
 
@@ -914,8 +941,7 @@ func TestAFinishedIssueNamesItsVariant(t *testing.T) {
 }
 
 // The read of some issues' plans answers each issue's plans with the moment each node was made,
-// oldest first, and nothing for an issue Legion never ran or one it was not asked about. It counts
-// every tuple of the issue's plan nodes, the two plans of LEG-1 and none of LEG-2's.
+// oldest first, and nothing for an issue Legion never ran or one it was not asked about.
 func TestIssuesPlansAnswersEachIssuesPlansOldestFirst(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	second := putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-1", 2), minute(10))
@@ -934,17 +960,11 @@ func TestIssuesPlansAnswersEachIssuesPlansOldestFirst(t *testing.T) {
 		t.Fatalf("the plans of LEG-1 are %s made %s, then %s made %s, want generation 1's, then generation 2's",
 			planText(older.Plan), older.Made, planText(newer.Plan), newer.Made)
 	}
-	if want := int64(len(planLog(t, pool, first.ID)) + len(planLog(t, pool, second.ID))); got["LEG-1"].Tuples != want {
-		t.Fatalf("the read counts %d tuples of the plans of LEG-1, and the log holds %d", got["LEG-1"].Tuples, want)
-	}
 }
 
 // One run keeps one plan node, whose made_at is its first write's, and a later version replaces the
 // node's tasks whole, with a value tuple of the new tasks at the moment of its write. So the read
-// answers each version of the run's plan at the moment its own write made it, oldest first: the
-// metrics' fallback timeline then reads each mark by the version in force at its time, not the
-// whole run by the newest. The count of the node's tuples rises with the second version's value
-// tuples, and equals what the log holds of the node.
+// answers each version of the run's plan at the moment its own write made it, oldest first.
 func TestIssuesPlansAnswersEachVersionOfARunsPlanAtItsOwnTime(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id, document := uuid.NewString(), uuid.NewString()
@@ -953,18 +973,10 @@ func TestIssuesPlansAnswersEachVersionOfARunsPlanAtItsOwnTime(t *testing.T) {
 			Document: PlanDocument{ArtifactID: document, Version: n}, Tasks: []PlanTask{{ID: "a", Steps: steps}}}
 	}
 	putPlan(t, pool, version(1, "implementer", "tester", "reviewer"), minute(10))
-	afterFirst, err := IssuesPlans(context.Background(), pool, []string{"LEG-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	putPlan(t, pool, version(2, "implementer", "reviewer", "tester"), minute(30))
 	got, err := IssuesPlans(context.Background(), pool, []string{"LEG-1"})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if want := int64(len(planLog(t, pool, id))); got["LEG-1"].Tuples != want || afterFirst["LEG-1"].Tuples >= want {
-		t.Fatalf("the read counts %d tuples of the plan of LEG-1 after its first version and %d after its second, and the log holds %d: the second version's tuples count",
-			afterFirst["LEG-1"].Tuples, got["LEG-1"].Tuples, want)
 	}
 	plans := got["LEG-1"].Versions
 	if len(plans) != 2 {
@@ -1348,8 +1360,8 @@ func selectionText(plan Plan) string {
 	for index, task := range plan.Tasks {
 		tasks[index] = task.ID
 	}
-	return fmt.Sprintf("%s gen %d version %d %s group %q production check %q edit of %s tasks %v", plan.ID, plan.Generation, version,
-		plan.Source, plan.Group, plan.ProductionCheckRole, base, tasks)
+	return fmt.Sprintf("%s gen %d version %d %s group %q edit of %s tasks %v", plan.ID, plan.Generation, version,
+		plan.Source, plan.Group, base, tasks)
 }
 
 // taskPlanVersion is a task plan's write of version of document under id, of generation, with
@@ -1380,36 +1392,31 @@ func readSelections(t *testing.T, pool *store.Pool) []string {
 	return got
 }
 
-// Each older version of a plan is listed with its own production check role and text edit base,
-// not the newest version's. Version 1 names the tester as its production check, version 2 is a
-// text edit of version 1 that names none, and version 3 is no text edit and states no role, so the
-// node keeps version 2's role and a receipt of version 2's edit, which version 3 does not answer.
+// The edit receipt belongs to version 2. Earlier and later versions have no edit base.
 func TestProjectPlansListsEachVersionWithItsOwnFields(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", new(t0.Add(5 * time.Hour))})
 	id, document := uuid.NewString(), uuid.NewString()
 	first := taskPlanVersion(id, document, 1, 1, "work")
-	first.Group, first.ProductionCheckRole = "owner", new("tester")
+	first.Group = "owner"
 	putPlan(t, pool, first, minute(0))
 	edit := taskPlanVersion(id, document, 1, 2, "work", "docs")
-	edit.ProductionCheckRole, edit.TextEditBaseVersion = new(""), new(1)
+	edit.TextEditBaseVersion = new(1)
 	putPlan(t, pool, edit, minute(1))
 	putPlan(t, pool, taskPlanVersion(id, document, 1, 3, "work", "docs", "tests"), minute(2))
 
 	want := []string{
-		id + ` gen 1 version 3 owner group "owner" production check "" edit of none tasks [work docs tests]`,
-		id + ` gen 1 version 2 owner group "owner" production check "" edit of 1 tasks [work docs]`,
-		id + ` gen 1 version 1 owner group "owner" production check "tester" edit of none tasks [work]`,
+		id + ` gen 1 version 3 owner group "owner" edit of none tasks [work docs tests]`,
+		id + ` gen 1 version 2 owner group "owner" edit of 1 tasks [work docs]`,
+		id + ` gen 1 version 1 owner group "owner" edit of none tasks [work]`,
 	}
 	if got := readSelections(t, pool); !slices.Equal(got, want) {
 		t.Fatalf("the selections of LEG-1 are\n%s\nwant each version with its own fields\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-// A second write of one version that sets a field the node did not hold sets it on that version,
-// and is no selection of its own: version 1 is written with no group and no production check
-// role, then again with the group owner and the tester, and version 2 names no production check.
+// A group set by a second write of one version belongs to that version's selection.
 func TestProjectPlansKeepsWhatASecondWriteOfOneVersionSets(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -1417,43 +1424,38 @@ func TestProjectPlansKeepsWhatASecondWriteOfOneVersionSets(t *testing.T) {
 	id, document := uuid.NewString(), uuid.NewString()
 	putPlan(t, pool, taskPlanVersion(id, document, 1, 1, "work"), minute(0))
 	again := taskPlanVersion(id, document, 1, 1, "work")
-	again.Group, again.ProductionCheckRole = "owner", new("tester")
+	again.Group = "owner"
 	putPlan(t, pool, again, minute(1))
 	second := taskPlanVersion(id, document, 1, 2, "work", "docs")
-	second.ProductionCheckRole = new("")
 	putPlan(t, pool, second, minute(2))
 
 	want := []string{
-		id + ` gen 1 version 2 owner group "owner" production check "" edit of none tasks [work docs]`,
-		id + ` gen 1 version 1 owner group "owner" production check "tester" edit of none tasks [work]`,
+		id + ` gen 1 version 2 owner group "owner" edit of none tasks [work docs]`,
+		id + ` gen 1 version 1 owner group "owner" edit of none tasks [work]`,
 	}
 	if got := readSelections(t, pool); !slices.Equal(got, want) {
 		t.Fatalf("the selections of LEG-1 are\n%s\nwant version 1 once, with what its second write set\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-// The selections of two runs' plans are listed newest run first, each run's newest version first,
-// each with its own fields: generation 1's version 1 names the tester and its version 2 none, and
-// generation 2's one version names the tester in the group default.
+// The selections of two runs' plans are listed newest run first, each run's newest version first.
 func TestProjectPlansListsTheSelectionsOfTwoGenerations(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", new(t0.Add(5 * time.Hour))})
 	older, newer, document := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	first := taskPlanVersion(older, document, 1, 1, "work")
-	first.ProductionCheckRole = new("tester")
 	putPlan(t, pool, first, minute(0))
 	second := taskPlanVersion(older, document, 1, 2, "work", "docs")
-	second.ProductionCheckRole = new("")
 	putPlan(t, pool, second, minute(1))
 	rerun := taskPlanVersion(newer, document, 2, 2, "rework")
-	rerun.Group, rerun.ProductionCheckRole = "default", new("tester")
+	rerun.Group = "default"
 	putPlan(t, pool, rerun, minute(2))
 
 	want := []string{
-		newer + ` gen 2 version 2 owner group "default" production check "tester" edit of none tasks [rework]`,
-		older + ` gen 1 version 2 owner group "" production check "" edit of none tasks [work docs]`,
-		older + ` gen 1 version 1 owner group "" production check "tester" edit of none tasks [work]`,
+		newer + ` gen 2 version 2 owner group "default" edit of none tasks [rework]`,
+		older + ` gen 1 version 2 owner group "" edit of none tasks [work docs]`,
+		older + ` gen 1 version 1 owner group "" edit of none tasks [work]`,
 	}
 	if got := readSelections(t, pool); !slices.Equal(got, want) {
 		t.Fatalf("the selections of LEG-1 are\n%s\nwant generation 2's, then generation 1's newest first\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

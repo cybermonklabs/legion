@@ -588,6 +588,31 @@ func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	}
 }
 
+func TestTheDaemonsOutboxRunsARowItsClockStampedWhenThatClockRunsADayAhead(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	ahead := &leftClock{}
+	ahead.advance(24 * time.Hour)
+	client := &postingDispatch{}
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: ahead.Now}
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		runner.Run(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the outbox's Run to return", done)
+	})
+
+	commitRows(t, pool, wakingRecords(runner), "ahead", mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "due by the daemon's clock"}, ahead.Now()))
+	testwait.Eventually(t, "the row due by the daemon's clock, a day ahead of the wall clock, was posted", func() bool {
+		return client.postsTo("LEGION-208") == 1 && outboxRowsOf(t, pool, "LEGION-208") == 0
+	})
+}
+
 func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1080,7 +1105,10 @@ func TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong(t *testi
 	}
 }
 
-func TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWallClock(t *testing.T) {
+// TestTheDaemonsOutboxListsCorePointsOnItsClockAndNoticesOnWallTimeWhenItsClockRunsBehind
+// uses a daemon clock behind wall time. Core points always use the daemon clock, while
+// other lanes use the later of the two clocks.
+func TestTheDaemonsOutboxListsCorePointsOnItsClockAndNoticesOnWallTimeWhenItsClockRunsBehind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -1118,7 +1146,7 @@ func TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWa
 		return rows
 	}
 	if rows := due(record.LaneOf(record.OutboxKindNotice)); len(rows) != 1 || rows[0].ID != noticeID {
-		t.Fatalf("the notice lane lists %+v, want the notice %d written due at the database's now(): the lane reads the wall clock", rows, noticeID)
+		t.Fatalf("the notice lane lists %+v, want the notice %d due at the database's now(): the daemon's clock is behind wall time", rows, noticeID)
 	}
 	rows := due(record.LaneCorePoint)
 	if len(rows) != 1 {

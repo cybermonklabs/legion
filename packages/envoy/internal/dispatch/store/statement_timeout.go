@@ -131,13 +131,22 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // (RestoreStatementTimeout) after sql runs. A lock keeps the function names that earlier builds
 // write, such as hashtext with no schema: search_path resolves them, so the same call pinned to
 // pg_catalog can take another key while two builds run. The lock's holder may
-// rightly hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
-// document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
+// rightly hold it past the role's default (RoleStatementTimeout) - a statement that writes a whole
+// document version has a longer bound of its own - and a wait that default cut would fail a
 // write that succeeds once the holder lets go. The holder's own statements keep their bounds. A
 // transaction that set a bound of its own keeps it for the wait, which that bound ends with
 // SQLSTATE 57014 as it ends any of the transaction's statements. The wait still ends with ctx,
 // whose end cancels the statement, and under any lock_timeout in force. The statements after it in
 // tx run under the statement_timeout in force before it.
+//
+// In a transaction, send a statement whose only work is to take a lock through a lock-wait helper
+// such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
+// An advisory lock whose key has a row in the registry goes through its take in `advisorystore`
+// instead, on a transaction and on a session alike, except the callers that still take through
+// store's helpers until they move to the registry: the take lifts the default by itself.
+// Send any other lock of a session, on a connection that holds no transaction, through
+// `ExecSessionLockWait`.
+// No lint finds a new lock wait that misses this rule, so a review has to.
 func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
 	_, err := ExecLockWaitTag(ctx, tx, sql, args...)
 	return err
@@ -163,6 +172,7 @@ func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (p
 // and its SQL is not known to be relation-free. pgx prepares a part before running any of it.
 type LockBatch struct {
 	batch pgx.Batch
+	locks advisorystore.Batch
 }
 
 // Queue queues sql with args on b, as pgx.Batch.Queue does.
@@ -173,6 +183,35 @@ func (b *LockBatch) Queue(sql string, args ...any) *pgx.QueuedQuery {
 // QueueExec queues sql with args on b, as QueueExec queues it on a pgx.Batch.
 func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 	QueueExec(&b.batch, what, sql, args...)
+}
+
+// QueueKeys queues on b the lock registry's statement s over keys of takes of one row, or of the
+// three owner rows together (advisorystore.TryKeys, advisorystore.WaitKeys), and answers what it
+// takes, which its callback fills as SendBatch reads it, before the callback of the statement b
+// queues after it: a read that the keys guard reads the answer in its own callback. A callback
+// queued before s that fails on the client after it read its result cleanly, such as one that
+// answers pgx.ErrNoRows, does not keep s from being read, as it does not keep the registry's own
+// takes (advisorystore.Batch.Send), and SendBatch answers the first failure, s's own where s failed
+// first; the answer's Err is then s's own. The registry sends one probe statement of its own right
+// before s, in the same pipeline, so in the same round trip save where pgx first prepares the probe
+// on its own; as advisorystore.Batch.QueueKeys says, the answer's Err is advisorystore.ErrNotRun
+// where the registry knows s holds no key, and advisorystore.ErrNotRead, after which the
+// transaction must roll back, where the registry cannot read s's answer and cannot tell that s did
+// not run. A wait, and the probe before it, run under the statement_timeout in force, which the
+// caller sets around it (QueueStatementTimeout, or a lift and its restore). Where that bound ends
+// during the probe and no callback queued before s met a failure, the answer's Err is
+// advisorystore.ErrNotRun and SendBatch answers the SQLSTATE 57014; behind a callback that met one,
+// such as pgx.ErrNoRows, the answer's Err is advisorystore.ErrNotRead and SendBatch answers the
+// first failure, that callback's own where it answered it.
+// Where SendBatch's context ends before s answers, in s's part or an earlier one, the registry
+// counts s as cancelled.
+func (b *LockBatch) QueueKeys(s advisorystore.KeyStatement) *advisorystore.KeyAnswer {
+	return b.locks.QueueKeys(&b.batch, s)
+}
+
+// QueueReadAsOwner queues the reads that queue puts on b to run as the tables' owner, as the function QueueReadAsOwner does.
+func (b *LockBatch) QueueReadAsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, queue func(*pgx.Batch)) error {
+	return QueueReadAsOwner(ctx, tx, &b.batch, rule, queue)
 }
 
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
@@ -212,7 +251,7 @@ func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	lifted := false
 	for start := 0; start < len(queued); {
 		end, nextLifted, _ := partEnd(queued, start, sendBound, size, lifted)
-		if err := tx.SendBatch(ctx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
+		if err := b.locks.Send(ctx, tx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
 			return err
 		}
 		start, lifted = end, nextLifted

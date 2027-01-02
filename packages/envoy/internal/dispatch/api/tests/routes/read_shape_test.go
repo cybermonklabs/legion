@@ -133,9 +133,10 @@ func TestTheInboxReadNotesItsShape(t *testing.T) {
 // The issue backlinks reads name on their access line the form each parsed its query into, with
 // the values a replay sends to make the same read: /api/v1 names counts=only, or direction with
 // the page's limit and offset, each beside versions=latest, and nothing for a whole read of every
-// version; /api/v2 names its relation and its page's limit and offset, defaults included, and its summary
-// names itself. A read
-// of an issue that does not exist still names its form, and a query the route refuses names none.
+// version; /api/v2 names its relation and its page's limit and offset, defaults included, and its
+// summary names itself. A read of an issue that does not exist still names its form for a reader
+// who sees every row, and a query the route refuses names none. Any other reader is answered 404
+// before the handler runs.
 //
 // If this test fails because it is brittle, delete it.
 //
@@ -184,6 +185,11 @@ func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
 		{name: "a v2 page of the newest mentions out", route: v2, key: issue.Key, query: "relation=mentions_out",
 			status: http.StatusOK, shape: "limit=50;offset=0;relation=mentions_out"},
 		{name: "a summary", route: summary, key: issue.Key, status: http.StatusOK, shape: "relation=summary"},
+		{name: "a summary that says it wants the mentions", route: summary, key: issue.Key, query: "mentions=true", status: http.StatusOK, shape: "relation=summary"},
+		{name: "a summary without the mentions", route: summary, key: issue.Key, query: "mentions=false", status: http.StatusOK, shape: "mentions=false;relation=summary"},
+		{name: "a summary without the mentions, of an issue that does not exist", route: summary, key: missing, query: "mentions=false",
+			status: http.StatusNotFound, shape: "mentions=false;relation=summary"},
+		{name: "a summary whose mentions are neither true nor false", route: summary, key: issue.Key, query: "mentions=none", status: http.StatusBadRequest},
 		{name: "a summary of an issue that does not exist", route: summary, key: missing, status: http.StatusNotFound, shape: "relation=summary"},
 		{name: "a v2 page of an issue that does not exist", route: v2, key: missing,
 			status: http.StatusNotFound, shape: "limit=50;offset=0;relation=members"},
@@ -203,5 +209,39 @@ func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
 				t.Errorf("GET %s wrote read_shape %q (named %t), want %q: %s", target, shape, noted, row.shape, line)
 			}
 		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestTheAgentsListNotesWhatItWasAskedForAndNoID(t *testing.T) {
+	listenerURL, _ := testserver.NewFakeListener(t, nil, []map[string]any{apitest.StatesSession("ses-shape-a", apitest.StatesSeen, "role-shape")})
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL})
+	logged := apitest.CaptureLog(t)
+	for query, want := range map[string]string{
+		"ids=ses-shape-a":                  "ids=set",
+		"ids=ses-shape-a,ses-shape-b":      "ids=set",
+		"role=role-shape":                  "role=set",
+		"include=asks":                     "include=asks",
+		"include=pod&ids=ses-shape-a":      "ids=set;include=pod",
+		"include=pod,asks&ids=ses-shape-a": "ids=set;include=asks,pod",
+		"include=asks&include=pod&ids=ses-shape-a&role=role-shape": "ids=set;include=asks,pod;role=set",
+	} {
+		if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?"+query, nil, "alice"); response.Code != http.StatusOK {
+			t.Errorf("GET /api/v2/agents?%s: status=%d body=%s", query, response.Code, response.Body.String())
+			continue
+		}
+		line := lastAccessLine(t, logged, "/api/v2/agents")
+		if shape, _ := readShapeOf(t, line); shape != want {
+			t.Errorf("GET /api/v2/agents?%s notes the shape %q, want %q", query, shape, want)
+		}
+		if strings.Contains(line, "ses-shape") || strings.Contains(line, "role-shape") {
+			t.Errorf("GET /api/v2/agents?%s writes a name that it was asked for: %s", query, line)
+		}
+	}
+	apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=7", nil, "alice")
+	if shape, noted := readShapeOf(t, lastAccessLine(t, logged, "/api/v2/agents")); noted {
+		t.Errorf("a plain read notes the shape %q, want none", shape)
 	}
 }
