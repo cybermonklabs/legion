@@ -44,7 +44,7 @@ func (w *workflowRuntime) endTaskLaunch(ctx context.Context, launch store.SavedT
 	}
 	var retirement report.Retirement
 	var err error
-	unstarted := !isOutsideTaskLaunch(launch) && launch.ScopeEnd != nil && launch.ScopeEnd.Kind == report.TaskScopeNotStarted
+	unstarted := false
 	checkoutMismatch := launch.ProcessGeneration == 0 && launch.Session == "" && !unstarted
 	if checkoutMismatch {
 		retirement, err = w.endTaskCheckoutMismatch(ctx, launch)
