@@ -189,12 +189,14 @@ func TestIssueTimelineOutsideWritesShowNoHiddenIssuesWritesAndNoHiddenSessionsTi
 			"want no row, an empty list, a complete answer and no trace of that writer",
 			len(answer.ChildIssues), answer.FoldedOutsideWrites, answer.SignsIncomplete, strings.Contains(body, secret))
 	}
-	if got := answer.OutsideWrites; len(got) != 1 || got[0].Session != crossing || got[0].Title != nil || strings.Contains(body, "Crossing helper") ||
-		strings.Contains(body, recorder) {
-		t.Errorf("bob reads the issue's spans %+v, the crossing session's title in the answer: %t, and the session that recorded the "+
-			"private child's result: %t; want the crossing session's span on the issue he sees, without the title of a session he does not "+
-			"see, and no span of an event that names a child he does not see", got, strings.Contains(body, "Crossing helper"),
-			strings.Contains(body, recorder))
+	feed := apitest.WantStatus(t, "read the issue's event feed as bob", apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
+		"/api/v2/issues/"+root.Key+"/events", nil, "bob"), http.StatusOK).Body.String()
+	if got := answer.OutsideWrites; len(got) != 2 || got[0].Session != crossing || got[0].Title != nil || strings.Contains(body, "Crossing helper") ||
+		got[1].Session != recorder || got[1].Title != nil || !strings.Contains(feed, recorder) {
+		t.Errorf("bob reads the issue's spans %+v and the crossing session's title in the answer: %t, and his feed names the session "+
+			"that recorded the private child's result: %t; want the crossing session's span without the title of a session he does "+
+			"not see, and the recorder's span, as his feed shows that result with its actor", got,
+			strings.Contains(body, "Crossing helper"), strings.Contains(feed, recorder))
 	}
 }
 
@@ -326,6 +328,33 @@ func TestIssueTimelineOutsideWritesLeaveOutALegionTitledSessionOnlyWhereTheReade
 		t.Errorf("bob's feed names the session: %t, and is the same under either title: %t; his timeline under the title in "+
 			"Legion's form is %s and under an ordinary one %s; want %s under both", strings.Contains(legionFeed, session),
 			legionFeed == ordinaryFeed, legion, ordinary, want)
+	}
+}
+
+// A session's reply to a resolved thread appends comment.created and comment.reopened, both writes
+// of their own elsewhere, in one transaction: one write.
+func TestIssueTimelineOutsideWritesCountAReplyThatReopensAThreadOnce(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reply reopens its thread", "before")
+	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "root"}, "alice")
+	apitest.WantStatus(t, "resolve the thread", apitest.PutCommentState(t, handler, root.ID, "resolved", "alice"), http.StatusOK)
+	apitest.WantStatus(t, "reply as a session", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "a reply", "reply_to": root.ID, "actor": apitest.SessionActor()}), http.StatusCreated)
+	session := apitest.SessionActor()["id"].(string)
+	created, reopened := apitest.EventWriters(t, handler, issue.Key, "comment.created"), apitest.EventWriters(t, handler, issue.Key, "comment.reopened")
+	answer := timelineOf[timelineOutsideAnswer](t, apitest.WantStatus(t, "read the timeline", apitest.DispatchRequest(t, handler,
+		http.MethodGet, "/api/v2/issues/"+issue.Key+"?include=timeline", nil, "alice"), http.StatusOK))
+	var writes []int
+	for _, span := range answer.OutsideWrites {
+		if span.Session == session {
+			writes = append(writes, span.Writes)
+		}
+	}
+	if !slices.Contains(created, "session/"+session) || !slices.Equal(reopened, []string{"session/" + session}) ||
+		answer.SignsIncomplete || !slices.Equal(writes, []int{1}) {
+		t.Errorf("comment.created by %q and comment.reopened by %q; the session's spans count %v writes (signs_incomplete %t); "+
+			"want both events by session/%s and one span of 1 write", created, reopened, writes, answer.SignsIncomplete, session)
 	}
 }
 
