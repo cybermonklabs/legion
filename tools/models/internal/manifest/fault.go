@@ -102,6 +102,11 @@ var GitApply = []string{"-c", "apply.ignoreWhitespace=no", "-c", "apply.whitespa
 func gitApply(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(GitApply), args...)...)
 	cmd.Dir = dir
+	// Stop git's repository discovery at the tree's parent, so a tree under another checkout is
+	// patched as plain files rather than from that checkout's root.
+	if abs, err := filepath.Abs(dir); err == nil {
+		cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(abs))
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git apply %s: %s", strings.Join(args, " "), OneLine(string(out)))

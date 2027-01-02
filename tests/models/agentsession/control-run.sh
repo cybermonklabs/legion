@@ -6,37 +6,75 @@ model=tests/models/agentsession
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?the test must provide an output directory}
 [[ $PWD == "${LEGION_TEST_CHECKOUT:?apply controls only in a private checkout}" ]]
 export LC_ALL=C NO_COLOR=1 FORCE_COLOR=0
-# apply_patch PATCH applies PATCH as proof-controls-applies.sh checked it: to copies of the files it
-# names, outside any git repository, with whitespace matched exactly, so neither git's settings nor
-# the checkout's attributes (such as `text` or core.autocrlf) can change where a hunk lands. Each file
-# must be a regular file, since git patches a symlink as a link and the check reads file content.
-# The patched copies replace the checkout's files, and restore_files puts the first originals back
-# byte for byte: the check proves only where PATCH lands going forward, and a reverse apply could
-# match another module.
+# apply_patch PATCH applies PATCH as proof-controls-applies.sh checked it: to copies of the model
+# files it names, outside any git repository, with whitespace matched exactly, so neither git's
+# settings nor the checkout's attributes (such as `text` or core.autocrlf) can change where a hunk
+# lands. PATCH may name only regular model files, reached through real directories, before anything
+# is copied. Each result replaces its file by a rename, as git does, so a hard link to the file keeps
+# its content, and all results are staged before the first rename. The first original of each file is
+# kept, and restore_files, which also runs on exit, puts it back the same way: the check places PATCH
+# only going forward, and a reverse apply could match another module.
 tmp=${TEST_TMPDIR:-${TMPDIR:-/tmp}}
 saved=$(mktemp -d "$tmp/control-saved.XXXXXXXX")
+saved_files=()
+staged=()
+refuse() {
+  printf 'control: %s\n' "$1" >&2
+  exit 1
+}
 apply_patch() {
-  local work file files=()
-  work=$(mktemp -d "$tmp/control-apply.XXXXXXXX")
+  local work file dir files=()
+  dir=.
+  for file in ${model//\// }; do
+    dir=$dir/$file
+    [[ -d $dir && ! -L $dir ]] || refuse "$dir is not a directory"
+  done
   while IFS=$'\t' read -r _ _ file; do
-    if [[ ! -f $file || -L $file ]]; then
-      printf 'control: %s patches %s, which is not a regular file\n' "$1" "$file" >&2
-      exit 1
-    fi
-    mkdir -p -- "$work/${file%/*}" "$saved/${file%/*}"
-    cp -p -- "$file" "$work/$file"
-    [[ -e $saved/$file ]] || cp -p -- "$file" "$saved/$file"
+    [[ $file == "$model"/* && ${file#"$model"/} =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.qnt$ ]] ||
+      refuse "$1 names $file, which is not a model file"
+    [[ -f $file && ! -L $file ]] || refuse "$1 patches $file, which is not a regular file"
     files+=("$file")
   done < <(git apply --numstat -- "$1")
+  (( ${#files[@]} > 0 )) || refuse "$1 names no file"
+  work=$(mktemp -d "$tmp/control-apply.XXXXXXXX")
+  mkdir -p -- "$work/$model" "$saved/$model"
+  for file in "${files[@]}"; do
+    cp -p -- "$file" "$work/$file"
+    if [[ ! -e $saved/$file ]]; then
+      cp -p -- "$file" "$saved/$file"
+      saved_files+=("$file")
+    fi
+  done
   GIT_CEILING_DIRECTORIES=${work%/*} git -C "$work" -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn \
     apply -- "$PWD/$1"
-  for file in "${files[@]}"; do
-    cp -p -- "$work/$file" "$file"
+  replace "$work" "${files[@]}"
+}
+# replace FROM FILE... stages FROM/FILE beside each FILE, then renames each over its FILE.
+replace() {
+  local from=$1 file
+  shift
+  for file in "$@"; do
+    staged+=("$file.control-run")
+    cp -p -- "$from/$file" "$file.control-run"
   done
+  for file in "$@"; do
+    mv -f -- "$file.control-run" "$file"
+  done
+  staged=()
 }
 restore_files() {
-  cp -pR -- "$saved/." .
+  (( ${#saved_files[@]} == 0 )) || replace "$saved" "${saved_files[@]}"
 }
+cleanup() {
+  local status=$? file
+  for file in "${staged[@]}"; do
+    rm -f -- "$file"
+  done
+  staged=()
+  restore_files || status=1
+  exit "$status"
+}
+trap cleanup EXIT
 
 case ${1:-} in
   proof)

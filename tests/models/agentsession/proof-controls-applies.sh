@@ -37,6 +37,14 @@ export GIT_CEILING_DIRECTORIES=$scratch_root
 # with `cp -RL` (bazel/tools/with-tools.sh), so git there patches the file's content, as it does in
 # the copies below. Run anywhere else, git would patch a tracked symlink as a link, so refuse one.
 if [[ -z ${TEST_SRCDIR:-} ]]; then
+  dir=.
+  for file in ${model//\// }; do
+    dir=$dir/$file
+    if [[ -L $dir ]]; then
+      printf 'proof-controls: %s is a symlink, and git refuses a path beyond one\n' "$dir" >&2
+      exit 1
+    fi
+  done
   for file in "$model"/*.qnt; do
     if [[ -L $file ]]; then
       printf 'proof-controls: %s is a symlink, which git patches as a link, not as the module file this check reads\n' "$file" >&2
