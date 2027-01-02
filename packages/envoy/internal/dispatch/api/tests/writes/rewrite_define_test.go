@@ -40,6 +40,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -330,7 +331,7 @@ func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
 	rig := testserver.NewRewriteRigWith(t, []string{"btw", "steer"}, apitest.RewriteRigOptions{Clock: clocktest.New(time.Now()), Logger: logger})
-	rig.Listener.SetState("unresponsive")
+	rig.Listener.Set(envoytest.Away(apitest.AskWriter, "", time.Now().Add(-10*time.Minute), "btw", "steer"))
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
 	rig.WaitRewrite(id, model.RewriteRewritten)

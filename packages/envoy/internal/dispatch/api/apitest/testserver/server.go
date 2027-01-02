@@ -189,13 +189,15 @@ type TestServerOptions struct {
 	Telemetry           *telemetry.Reader
 	Settle              time.Duration
 	// RecipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
-	RecipientsAtCommit     bool
-	DocumentClock          clock.Clock
-	Identity               identity.Identity
-	IdentityCache          *identity.Cache
-	IdentityCacheOff       bool
-	EnvoyURL               string
-	EnvoyDirectory         func(*envoy.Client) envoy.Directory
+	RecipientsAtCommit bool
+	DocumentClock      clock.Clock
+	Identity           identity.Identity
+	IdentityCache      *identity.Cache
+	IdentityCacheOff   bool
+	EnvoyURL           string
+	EnvoyDirectory     func(*envoy.Client) envoy.Directory
+	// SessionsAtListener is a server at DISPATCH_SESSION_DELIVERY=listener, which asks EnvoyURL of sessions.
+	SessionsAtListener     bool
 	EnvoyTimeout           time.Duration
 	Logger                 *slog.Logger
 	Files                  files.Store

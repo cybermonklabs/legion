@@ -16,9 +16,9 @@ import (
 
 func heldRosterMux(t *testing.T, mux *http.ServeMux, deps core.Deps) (served *api.ServerForTest, calls *atomic.Int32, release func()) {
 	t.Helper()
-	listenerURL, calls, release := apitest.HeldRosterListener(t)
+	listener, calls, release := apitest.HeldRosterListener(t)
 	deps.Clock = clocktest.Held()
-	deps.Envoy = envoy.New(listenerURL, envoy.WithClock(deps.Clock))
+	deps.Envoy = listener.Direct(envoy.WithClock(deps.Clock))
 	served = api.RegisterForTest(mux, t.Context(), deps)
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 	return served, calls, release

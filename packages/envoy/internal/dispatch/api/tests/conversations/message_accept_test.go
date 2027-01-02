@@ -131,10 +131,10 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("the %s direct Send answered %d, want 201", apiVersion, response.Code)
 		}
-		root := apitest.DecodeBody[model.Message](t, response)
+		root, sends := apitest.DecodeBody[model.Message](t, response), listener.Sends()
 		if len(root.Deliveries) != 1 || root.Deliveries[0].Attempt != 1 ||
-			core.DerefForTest(root.Deliveries[0].EnvelopeID) != "envelope-1" {
-			t.Fatalf("the %s Send must return attempt 1 with the listener's envelope ID", apiVersion)
+			core.DerefForTest(root.Deliveries[0].EnvelopeID) != sends[len(sends)-1].EventID {
+			t.Fatalf("the %s Send must return attempt 1 with the ID of the envelope that the stream holds", apiVersion)
 		}
 
 		path := "/api/" + apiVersion + "/messages/" + root.ID + "/deliveries/1/"
@@ -213,11 +213,13 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 			}
 			original := apitest.DecodeBody[model.Message](t, first)
 			replay := apitest.DecodeBody[model.Message](t, again)
+			sends := listener.Sends()
+			envelope := sends[len(sends)-1].EventID
 			if original.ID == "" || replay.ID != original.ID ||
 				len(original.Deliveries) != 1 || len(replay.Deliveries) != 1 ||
-				core.DerefForTest(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
-				core.DerefForTest(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
-				t.Fatal("the repeat must return the original message and listener envelope")
+				core.DerefForTest(original.Deliveries[0].EnvelopeID) != envelope ||
+				core.DerefForTest(replay.Deliveries[0].EnvelopeID) != envelope {
+				t.Fatal("the repeat must return the original message and its envelope")
 			}
 			timingID := first.Header().Get(contracts.DispatchTimingIDHeader)
 			if version == "v1" {

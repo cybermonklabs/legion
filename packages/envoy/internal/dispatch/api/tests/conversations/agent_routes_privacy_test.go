@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -20,13 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -49,23 +49,12 @@ type agentRoutesFixture struct {
 
 func newAgentRoutesFixture(t *testing.T) *agentRoutesFixture {
 	t.Helper()
-	roster := fmt.Sprintf(`[
-		{"session_id":%q,"title":"%s title","dir":"/w/%[2]s","machine_id":"example-listener","host":"private-pod","machine_label":"example-devpods","roles":[],"capabilities":[],"last_seen":300},
-		{"session_id":%q,"title":"%s title","dir":"/w/public","machine_id":"example-listener","host":"public-pod","machine_label":"example-devpods","roles":["legion-hidden-tester","legion-seen-tester"],"capabilities":["aside","btw","steer"],"last_seen":200}
-	]`, privateAgent, plantedWord, publicAgent, openWord)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(roster))
-		case strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			apitest.WriteSessionRecord(t, w, roster, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-		case r.URL.Path == "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"` + publicAgent + `"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
+	private := envoytest.Live(privateAgent, plantedWord+" title")
+	private.Dir, private.MachineID, private.Host, private.MachineLabel = "/w/"+plantedWord, "example-listener", "private-pod", "example-devpods"
+	public := envoytest.Live(publicAgent, openWord+" title", "aside", "btw", "steer").SeenAt(time.Now().Add(-time.Second))
+	public.Dir, public.MachineID, public.Host, public.MachineLabel = "/w/public", "example-listener", "public-pod", "example-devpods"
+	public.Roles = []string{"legion-hidden-tester", "legion-seen-tester"}
+	listener := envoytest.New(t, private, public)
 	fixture := &agentRoutesFixture{stream: agentstream.NewMemory(), files: map[string]string{}}
 	fixture.stream.SetInterrupt(privateAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+plantedWord+` reason"}`))
 	for agent, word := range map[string]string{privateAgent: plantedWord, publicAgent: openWord} {

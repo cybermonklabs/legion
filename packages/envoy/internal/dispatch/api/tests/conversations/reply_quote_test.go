@@ -46,19 +46,16 @@ func newQuoteHandler(t *testing.T) (http.Handler, *store.Store, *quoteListener) 
 
 func (l *quoteListener) Frames(t *testing.T) []apitest.ReviewEvent {
 	t.Helper()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	frames := make([]apitest.ReviewEvent, 0, len(l.sends))
-	for _, send := range l.sends {
-		payload, _ := send["payload"].(string)
-		if payload == "" {
+	var frames []apitest.ReviewEvent
+	for _, send := range l.Sends() {
+		if send.Payload == "" {
 			continue
 		}
 		var frame struct {
 			Event apitest.ReviewEvent `json:"event"`
 		}
-		if err := json.Unmarshal([]byte(payload), &frame); err != nil {
-			t.Fatalf("decode delivery frame %q: %v", payload, err)
+		if err := json.Unmarshal([]byte(send.Payload), &frame); err != nil {
+			t.Fatalf("decode delivery frame %q: %v", send.Payload, err)
 		}
 		frames = append(frames, frame.Event)
 	}

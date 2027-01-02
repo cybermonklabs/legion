@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -55,12 +56,8 @@ func eventReplyBlock(t *testing.T, handler http.Handler, issueKey, eventType, id
 	return nil, ""
 }
 
-func sendFrame(t *testing.T, send map[string]any) (string, *model.ReplyBlock) {
+func sendFrame(t *testing.T, send envoytest.Send) (string, *model.ReplyBlock) {
 	t.Helper()
-	payload, ok := send["payload"].(string)
-	if !ok {
-		t.Fatalf("listener payload = %#v, want a JSON string", send)
-	}
 	var frame struct {
 		Event struct {
 			Payload struct {
@@ -69,8 +66,8 @@ func sendFrame(t *testing.T, send map[string]any) (string, *model.ReplyBlock) {
 			} `json:"payload"`
 		} `json:"event"`
 	}
-	if err := json.Unmarshal([]byte(payload), &frame); err != nil {
-		t.Fatalf("decode delivery frame %s: %v", payload, err)
+	if err := json.Unmarshal([]byte(send.Payload), &frame); err != nil {
+		t.Fatalf("decode delivery frame %s: %v", send.Payload, err)
 	}
 	return frame.Event.Payload.ReplyBody, frame.Event.Payload.ReplyBlock
 }
@@ -333,7 +330,7 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	apitest.RequireReplyBlock(t, "the session's reply to a direct message", sessionAnswer.ReplyBlock,
 		&model.ReplyBlock{Node: "message/" + direct.ID + "#b2", BlockID: "b2", Text: "Direct two."})
 	more := &model.ReplyBlock{Node: "message/" + sessionAnswer.ID + "#b2", BlockID: "b2", Text: "And more."}
-	sendsBefore := len(sent)
+	sendsBefore := len(listener.Sends())
 	personReplied := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
 		"body": "Which more?", "delivery": "btw", "in_reply_to": sessionAnswer.ID, "in_reply_to_block": "b2",
 	}, "alice")
@@ -344,8 +341,9 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	apitest.RequireReplyBlock(t, "the agent route's answer", personReply.ReplyBlock, more)
 	requireFrame := func(step string, sendsBefore int) {
 		t.Helper()
+		sent := listener.Sends()
 		if len(sent) != sendsBefore+1 {
-			t.Fatalf("%s: listener sends = %d, want %d", step, len(sent), sendsBefore+1)
+			t.Fatalf("%s: Envoy took %d sends, want %d", step, len(sent), sendsBefore+1)
 		}
 		body, block := sendFrame(t, sent[sendsBefore])
 		if body != "And more." {
@@ -354,7 +352,7 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 		apitest.RequireReplyBlock(t, step, block, more)
 	}
 	requireFrame("the person's reply's frame", sendsBefore)
-	sendsBefore = len(sent)
+	sendsBefore = len(listener.Sends())
 	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+personReply.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the person's reply: status=%d body=%s", retry.Code, retry.Body.String())

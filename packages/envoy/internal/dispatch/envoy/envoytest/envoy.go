@@ -272,16 +272,46 @@ func (e *Envoy) Forget(ids ...string) {
 	}
 }
 
-// Anyone has the Envoy know every session that it is asked about by id. The list of sessions leaves those out.
+// SetLiveMove has the Envoy answer registration for a move of session, which it may know nothing else of.
+func (e *Envoy) SetLiveMove(session string, registration listenerwire.LiveMoveRegistration) {
+	held, known := e.session(session)
+	if !known {
+		held = Session{ID: session, Unrecorded: true, Probe: listenerwire.ResolvedUnknown}
+	}
+	held.LiveMove = &registration
+	e.Set(held)
+}
+
+// Anyone has the Envoy know each session that it is asked about by id and that session makes. An empty one
+// stays unknown. The list of sessions leaves those out.
 func (e *Envoy) Anyone(session func(id string) Session) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.anyone = session
 }
 
+// FollowedAt is when what Follow and FollowEach set was written last, in milliseconds.
+const FollowedAt int64 = 1700000000000
+
 // Follow sets what session follows. With no topics its row stays, as Envoy keeps it.
 func (e *Envoy) Follow(session string, topics ...string) {
-	e.SetFollow(session, Follow{Topics: topics})
+	e.SetFollow(session, Follow{Topics: topics, UpdatedAt: FollowedAt})
+}
+
+// FollowEach is Follow for each session of topics.
+func (e *Envoy) FollowEach(topics map[string][]string) {
+	for session, followed := range topics {
+		e.Follow(session, followed...)
+	}
+}
+
+// DropFollows removes the row of what each session follows.
+func (e *Envoy) DropFollows(sessions ...string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, session := range sessions {
+		delete(e.follows, session)
+	}
 }
 
 func (e *Envoy) SetFollow(session string, follow Follow) {
@@ -357,17 +387,16 @@ func (e *Envoy) Asked() []string {
 	return asked
 }
 
-// Calls is how many calls so far asked ask, of session where it is not empty.
-func (e *Envoy) Calls(ask, session string) int {
+// Each is each call so far that asked ask, in order, also one that failed.
+func (e *Envoy) Each(ask string) []Call {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	count := 0
-	for _, call := range e.calls {
-		if call.Ask == ask && (session == "" || call.About(session)) {
-			count++
-		}
-	}
-	return count
+	return slices.DeleteFunc(slices.Clone(e.calls), func(call Call) bool { return call.Ask != ask })
+}
+
+// Calls is how many calls so far asked ask, of session where it is not empty.
+func (e *Envoy) Calls(ask, session string) int {
+	return len(slices.DeleteFunc(e.Each(ask), func(call Call) bool { return session != "" && !call.About(session) }))
 }
 
 func (e *Envoy) begin(ctx context.Context, call Call) error {
@@ -403,7 +432,8 @@ func (e *Envoy) session(id string) (Session, bool) {
 		return held, true
 	}
 	if e.anyone != nil {
-		return e.anyone(id), true
+		made := e.anyone(id)
+		return made, made.ID != ""
 	}
 	return Session{}, false
 }

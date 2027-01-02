@@ -6,7 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 
@@ -53,13 +53,11 @@ func CommitKeyedDelivery(t *testing.T, database *store.Store, messageID, deliver
 	}
 }
 
-func KeysOf(l *BroadcastListener) []string {
-	l.Lock()
-	defer l.Unlock()
-	keys := make([]string, 0, len(l.Sends))
-	for _, send := range l.Sends {
-		keys = append(keys, send.key)
+func KeysOf(listener *envoytest.Envoy) []string {
+	keys := []string{}
+	for _, send := range listener.Sends() {
+		keys = append(keys, send.Key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }

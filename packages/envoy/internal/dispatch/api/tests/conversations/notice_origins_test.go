@@ -54,7 +54,7 @@ func TestADeliveryLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T)
 			t.Parallel()
 			listener := apitest.StoppedAndLive(t)
 			questions := &relayOriginQuestions{fail: test.fail}
-			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url, Tracer: questions})
+			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: questions})
 			issue := "/api/v1/issues/" + testserver.CreateTestIssue(t, handler, "OPEN", "Rebuild the quay")
 			for _, statement := range []string{
 				`insert into projects (key, name, default_assignee, visibility) values ('OTHER', 'Other', 'alice', '` + test.visibility + `')`,
@@ -101,13 +101,12 @@ func TestADeliveryLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T)
 				testserver.AwaitIntentsSettled(t, database, comment)
 				message := post(author, "/messages", map[string]any{"body": "Please answer.", "target": "session:s2", "delivery": "steer"})
 				testserver.AwaitIntentsSettled(t, database, message)
-				sent := listener.SentTo("s2")
+				sent := listener.SendsTo("s2")
 				if len(sent) != 2*(turn+1) {
-					t.Fatalf("the listener took %d sends for s2 after %s's two posts, want %d", len(sent), author, 2*(turn+1))
+					t.Fatalf("Envoy took %d sends for s2 after %s's two posts, want %d", len(sent), author, 2*(turn+1))
 				}
 				for index, way := range []string{"the mention", "the message"} {
-					frame, _ := sent[2*turn+index]["payload"].(string)
-					check(way, author, frame)
+					check(way, author, sent[2*turn+index].Payload)
 				}
 
 				queued := post(author, "/messages", map[string]any{"body": "Anyone there?", "target": "session:ghost", "delivery": "steer"})

@@ -89,7 +89,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			noSend: true,
 		},
 		{
-			name:     "its write fails once a live session's listener answered its send",
+			name:     "its write fails once Envoy answered a live session's send",
 			target:   "s2",
 			relay:    cancelledOnceAnswered,
 			answered: cancelled,
@@ -105,7 +105,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			tried:    true,
 		},
 		{
-			name:     "it settles once a live session's listener answered its send",
+			name:     "it settles once Envoy answered a live session's send",
 			target:   "s2",
 			relay:    relayed,
 			answered: settledSent,
@@ -118,7 +118,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			listener := apitest.StoppedAndLive(t)
 			listener.AddSession("dropping", apitest.FakeSession{Title: "dropping", Capabilities: []string{"steer"}, DropsSends: true})
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.Url, Clock: clocktest.Held(), TakeoverWindow: cmp.Or(row.takeover, shortTakeoverWindow),
+				EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: cmp.Or(row.takeover, shortTakeoverWindow),
 			})
 			message := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, row.target, map[string]any{
 				"body": "Can you pick up the deploy?", "delivery": "steer",
@@ -143,8 +143,8 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			if row.noSend {
 				wantSends = 0
 			}
-			if sends := listener.SentTo(row.target); len(sends) != wantSends {
-				t.Fatalf("the listener took %d sends for %s, want %d", len(sends), row.target, wantSends)
+			if sends := listener.SendsTo(row.target); len(sends) != wantSends {
+				t.Fatalf("Envoy took %d sends for %s, want %d", len(sends), row.target, wantSends)
 			}
 			if kept := testserver.IntentOfPost(t, database, message.ID).FirstTriedAt; (kept != nil) != row.tried {
 				t.Fatalf("the relay answered %+v, %v, leaving the first try %v; want one kept: %t", outcome, err, kept, row.tried)
@@ -186,7 +186,7 @@ func TestATriedIntentWhoseAttemptRowIsGoneEndsRefused(t *testing.T) {
 				session: {Title: "deployer", Capabilities: []string{"steer"}, DropsSends: true},
 			})
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.Url, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow,
+				EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow,
 			})
 			post := row.post(t, handler)
 			if err := testserver.RelayOnce(t, served, database, post); err != nil {
@@ -206,8 +206,8 @@ func TestATriedIntentWhoseAttemptRowIsGoneEndsRefused(t *testing.T) {
 			if ended := testserver.IntentOfPost(t, database, post); ended.State != model.IntentRefused {
 				t.Fatalf("the tried intent whose attempt row is gone = %+v, want it refused", ended)
 			}
-			if sends := listener.SentTo(session); len(sends) != 1 {
-				t.Fatalf("the listener took %d sends, want the first try's one", len(sends))
+			if sends := listener.SendsTo(session); len(sends) != 1 {
+				t.Fatalf("Envoy took %d sends, want the first try's one", len(sends))
 			}
 		})
 	}

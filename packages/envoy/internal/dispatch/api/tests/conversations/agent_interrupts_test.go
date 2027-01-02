@@ -7,12 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -38,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -106,7 +104,7 @@ func withdrawalListenerURL(t *testing.T) string {
 	return apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 		apitest.InterruptTestSession:      {Title: "stop target", Capabilities: []string{"steer"}},
 		apitest.OtherInterruptTestSession: {Title: "other session", Capabilities: []string{"steer"}},
-	}).Url
+	}).URL
 }
 
 type observedControlCheck struct {
@@ -1493,36 +1491,27 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	var holdRegistry, registryDown, stopping atomic.Bool
 	registryStarted, releaseRegistry := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseRegistry) })
-	delivering, err := url.Parse(withdrawalListenerURL(t))
-	if err != nil {
-		t.Fatalf("parse the delivering listener's URL: %v", err)
-	}
-	relayed := httputil.NewSingleHostReverseProxy(delivering)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !stopping.Load() {
-			relayed.ServeHTTP(w, r)
-			return
-		}
-		if r.URL.Path != "/v1/registry/"+apitest.InterruptTestSession {
-			http.NotFound(w, r)
-			return
+	target := envoytest.Live(apitest.InterruptTestSession, "stop target", "steer")
+	target.Plugin, target.PluginVersion = "@legion/stand-in", "123.4.5"
+	listener := envoytest.New(t, target)
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if !stopping.Load() || call.Ask != envoytest.AskPresent {
+			return nil
 		}
 		fake.Set(fake.Now().Add(time.Second))
 		if holdRegistry.Swap(false) {
 			close(registryStarted)
 			select {
 			case <-releaseRegistry:
-			case <-r.Context().Done():
-				return
+			case <-ctx.Done():
+				return ctx.Err()
 			}
 		}
 		if registryDown.Load() {
-			http.Error(w, "private registry diagnostic", http.StatusServiceUnavailable)
-			return
+			return envoytest.Unavailable("private registry diagnostic")
 		}
-		_, _ = io.WriteString(w, `{"plugin":"@legion/stand-in","plugin_version":"123.4.5"}`)
-	}))
-	defer listener.Close()
+		return nil
+	})
 	defer release()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake, EnvoyURL: listener.URL})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
@@ -1541,8 +1530,8 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		defer close(returned)
 		handler.ServeHTTP(personResponse, personRequest)
 	}()
-	testwait.Receive(t, "the registry lookup to enter the held GET", registryStarted)
-	testwait.Receive(t, "the Stop handler to return while the registry GET is held", returned)
+	testwait.Receive(t, "the lookup of the session to be held", registryStarted)
+	testwait.Receive(t, "the Stop handler to return while the lookup is held", returned)
 	expectInterrupt(t, personResponse, "person-turn", agentstream.Stopped, []string{message.ID}, "")
 	release()
 	api.ServerDetachedForTest(served).Wait()

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,9 @@ import (
 // says is not.
 type RoleRouteListener struct {
 	*envoytest.Envoy
-	silent atomic.Bool
+	silent     atomic.Bool
+	mu         sync.Mutex
+	successors map[string][]string
 }
 
 func roleRouteSession(id string) envoytest.Session {
@@ -28,7 +31,7 @@ func roleRouteSession(id string) envoytest.Session {
 
 func NewRoleRouteListener(t *testing.T) *RoleRouteListener {
 	t.Helper()
-	listener := &RoleRouteListener{Envoy: envoytest.New(t)}
+	listener := &RoleRouteListener{Envoy: envoytest.New(t), successors: map[string][]string{}}
 	listener.Anyone(roleRouteSession)
 	listener.Before(func(_ context.Context, call envoytest.Call) error {
 		if listener.silent.Load() && (call.Ask == envoytest.AskRole || call.Ask == envoytest.AskSuccessors) {
@@ -46,6 +49,17 @@ func (l *RoleRouteListener) Claim(role, session string, live bool) {
 	}
 	l.Set(row)
 	l.Hold(role, session)
+}
+
+// Replace names successor as one more session that replaced previous.
+func (l *RoleRouteListener) Replace(previous, successor string) { l.ReplaceAs(previous, successor, "") }
+
+// ReplaceAs is Replace where the last registration of previous was principal's.
+func (l *RoleRouteListener) ReplaceAs(previous, successor, principal string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.successors[previous] = append(l.successors[previous], successor)
+	l.Envoy.Replace(previous, principal, l.successors[previous]...)
 }
 
 // Silence ends each answer about who holds a role and who replaced a session.

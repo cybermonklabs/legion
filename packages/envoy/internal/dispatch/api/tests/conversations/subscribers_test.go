@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -43,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,12 +59,8 @@ import (
 )
 
 // An issue's subscribers include the sessions that follow it in its stored project's form, and
-// every issue of that project, as well as the old form, on both versions, through a listener that
-// serves the filters. A session that follows two broader topics and no topic of the issue is
-// listed via the first of them in the listener's order. A listener that answers each read whole
-// answers the session read with a registered session that no interest names, so the list is
-// refused 503 ENVOY_UNAVAILABLE rather than answered; the removals still answer as through the
-// other.
+// every issue of that project, as well as the old form, on both versions. A session that follows two
+// broader topics and no topic of the issue is listed via the first of them in Envoy's order.
 // If this test fails because it is brittle, delete it.
 func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 	t.Parallel()
@@ -87,89 +83,72 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 			project := "notifications.dispatch.issue." + owner.project + "." + owner.key + ".>"
 			broad := "notifications.dispatch.issue." + owner.project + ".>"
 			oneToken := strings.TrimSuffix(legacy, ">") + "*"
-			for _, listener := range []struct {
-				name    string
-				filters bool
-			}{{"whole", false}, {"filtered", true}} {
-				t.Run(listener.name, func(t *testing.T) {
-					envoyURL, state := testserver.NewFakeListener(t, map[string][]string{
-						"project-only":  {broad},
-						"project-exact": {project},
-						"legacy-only":   {legacy},
-						"both":          {legacy, project},
-						"wide":          {"notifications.dispatch.>"},
-						"two-broad":     {"notifications.dispatch.>", broad},
-						"one-token":     {oneToken},
-						"exact-and-one": {oneToken, legacy},
-						"wrong-project": {"notifications.dispatch.issue." + owner.wrongProject + ".>"},
-					}, []map[string]any{{"session_id": "idle", "title": "follows nothing", "state": envoy.StateLive, "last_seen": 1800000000000}})
-					state.Mu.Lock()
-					state.Filters = listener.filters
-					state.Mu.Unlock()
-					handler := testserver.NewSubscribersHandler(t, database, envoyURL)
-					for _, version := range []string{"v1", "v2"} {
-						t.Run(version, func(t *testing.T) {
-							target := "/api/" + version + "/issues/" + owner.key + "/subscribers"
-							response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-							if !listener.filters {
-								if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
-									t.Fatalf("a listener that ignores ids: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
-								}
-							} else if response.Code != http.StatusOK {
-								t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-							}
-							var rows []conversationkit.SubscriberForTest
-							switch {
-							case !listener.filters:
-							case version == "v2":
-								rows = apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, response).Items
-							default:
-								rows = apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response)
-							}
-							counts := map[string]int{}
-							for _, row := range rows {
-								counts[row.SessionID]++
-							}
-							if listener.filters && (len(rows) != 8 || counts["project-only"] != 1 || counts["project-exact"] != 1 ||
-								counts["legacy-only"] != 1 || counts["both"] != 1 || counts["wide"] != 1 || counts["two-broad"] != 1 ||
-								counts["one-token"] != 1 || counts["exact-and-one"] != 1) {
-								t.Fatalf("public subscriber audience = %#v", rows)
-							}
-							for _, row := range rows {
-								switch row.SessionID {
-								case "project-only", "wide", "two-broad", "one-token":
-									via := map[string]string{
-										"project-only": broad, "wide": "notifications.dispatch.>", "two-broad": "notifications.dispatch.>", "one-token": oneToken,
-									}[row.SessionID]
-									if row.Removable || row.Via != via {
-										t.Errorf("subscriber with no exact topic = %#v, want non-removable via %q", row, via)
-									}
-								case "project-exact", "legacy-only", "both", "exact-and-one":
-									if !row.Removable || row.Via != "" {
-										t.Errorf("issue-specific subscriber = %#v, want removable", row)
-									}
-								}
-								if row.SessionID == "both" && !slices.Equal(row.Topics, []string{legacy, project}) {
-									t.Errorf("dual-form subscriber topics = %v, want both registered forms", row.Topics)
-								}
-							}
-							refused := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/issues/"+owner.key+"/subscribers/project-only", nil, "alice")
-							if refused.Code != http.StatusConflict {
-								t.Fatalf("remove project-wide subscription: status=%d body=%s", refused.Code, refused.Body.String())
-							}
-							removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/issues/"+owner.key+"/subscribers/project-exact", nil, "alice")
-							if removed.Code != http.StatusAccepted {
-								t.Fatalf("remove exact project subscription: status=%d body=%s", removed.Code, removed.Body.String())
-							}
-							calls := state.UnsubscribeCalls()
-							if len(calls) == 0 || calls[len(calls)-1].SessionID != "project-exact" || !slices.Equal(calls[len(calls)-1].Topics, []string{project}) {
-								t.Fatalf("exact project unsubscribe calls = %#v", calls)
-							}
-							state.Mu.Lock()
-							state.Interests["project-exact"] = []string{project}
-							state.Mu.Unlock()
-						})
+			listener := envoytest.New(t, envoytest.Live("idle", "follows nothing"))
+			listener.FollowEach(map[string][]string{
+				"project-only":  {broad},
+				"project-exact": {project},
+				"legacy-only":   {legacy},
+				"both":          {legacy, project},
+				"wide":          {"notifications.dispatch.>"},
+				"two-broad":     {"notifications.dispatch.>", broad},
+				"one-token":     {oneToken},
+				"exact-and-one": {oneToken, legacy},
+				"wrong-project": {"notifications.dispatch.issue." + owner.wrongProject + ".>"},
+			})
+			handler := testserver.NewSubscribersHandler(t, database, listener.URL)
+			for _, version := range []string{"v1", "v2"} {
+				t.Run(version, func(t *testing.T) {
+					target := "/api/" + version + "/issues/" + owner.key + "/subscribers"
+					response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+					if response.Code != http.StatusOK {
+						t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 					}
+					var rows []conversationkit.SubscriberForTest
+					if version == "v2" {
+						rows = apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, response).Items
+					} else {
+						rows = apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response)
+					}
+					counts := map[string]int{}
+					for _, row := range rows {
+						counts[row.SessionID]++
+					}
+					if len(rows) != 8 || counts["project-only"] != 1 || counts["project-exact"] != 1 ||
+						counts["legacy-only"] != 1 || counts["both"] != 1 || counts["wide"] != 1 || counts["two-broad"] != 1 ||
+						counts["one-token"] != 1 || counts["exact-and-one"] != 1 {
+						t.Fatalf("public subscriber audience = %#v", rows)
+					}
+					for _, row := range rows {
+						switch row.SessionID {
+						case "project-only", "wide", "two-broad", "one-token":
+							via := map[string]string{
+								"project-only": broad, "wide": "notifications.dispatch.>", "two-broad": "notifications.dispatch.>", "one-token": oneToken,
+							}[row.SessionID]
+							if row.Removable || row.Via != via {
+								t.Errorf("subscriber with no exact topic = %#v, want non-removable via %q", row, via)
+							}
+						case "project-exact", "legacy-only", "both", "exact-and-one":
+							if !row.Removable || row.Via != "" {
+								t.Errorf("issue-specific subscriber = %#v, want removable", row)
+							}
+						}
+						if row.SessionID == "both" && !slices.Equal(row.Topics, []string{legacy, project}) {
+							t.Errorf("dual-form subscriber topics = %v, want both registered forms", row.Topics)
+						}
+					}
+					refused := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/issues/"+owner.key+"/subscribers/project-only", nil, "alice")
+					if refused.Code != http.StatusConflict {
+						t.Fatalf("remove project-wide subscription: status=%d body=%s", refused.Code, refused.Body.String())
+					}
+					removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/issues/"+owner.key+"/subscribers/project-exact", nil, "alice")
+					if removed.Code != http.StatusAccepted {
+						t.Fatalf("remove exact project subscription: status=%d body=%s", removed.Code, removed.Body.String())
+					}
+					calls := listener.Each(envoytest.AskUnfollow)
+					if len(calls) == 0 || !calls[len(calls)-1].About("project-exact") || !slices.Equal(calls[len(calls)-1].Topics, []string{project}) {
+						t.Fatalf("exact project unsubscribe calls = %#v", calls)
+					}
+					listener.Follow("project-exact", project)
 				})
 			}
 		})
@@ -179,15 +158,12 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.TEST-1.>"
-	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
-		"live":       {topic},
-		"known_dead": {topic},
-		"lost_dead":  {topic},
-	}, []map[string]any{
-		{"session_id": "live", "title": "planner", "last_seen": 1800000000000},
-	})
-	listener.LastSeen = map[string]int64{"live": 1700000100000, "known_dead": 1700000200000}
-	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(envoyURL)}})
+	seen := time.Now().Add(-time.Minute)
+	listener := envoytest.New(t, envoytest.Live("live", "planner").SeenAt(seen))
+	listener.SetFollow("live", envoytest.Follow{Topics: []string{topic}, UpdatedAt: envoytest.FollowedAt, LastSeen: 1700000100000})
+	listener.SetFollow("known_dead", envoytest.Follow{Topics: []string{topic}, UpdatedAt: envoytest.FollowedAt, LastSeen: 1700000200000})
+	listener.Follow("lost_dead", topic)
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: listener.Direct()}})
 
 	response := httptest.NewRecorder()
 	rows, ok := api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issues.IssueSubjectsForTest("", "TEST-1")...)
@@ -202,9 +178,9 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 		live     bool
 		lastSeen int64
 	}{
-		"live":       {live: true, lastSeen: 1800000000000},
+		"live":       {live: true, lastSeen: seen.UnixMilli()},
 		"known_dead": {live: false, lastSeen: 1700000200000},
-		"lost_dead":  {live: false, lastSeen: 1700000000000},
+		"lost_dead":  {live: false, lastSeen: envoytest.FollowedAt},
 	} {
 		if row, ok := got[id]; !ok || row.Live != want.live || row.LastSeen != want.lastSeen {
 			t.Fatalf("subscriber %s = %+v (listed %v), want live %v and last_seen %d; all rows %+v", id, row, ok, want.live, want.lastSeen, rows)
@@ -225,13 +201,10 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
 	`)
 	apitest.SeedSession(t, database, "planner", "TEST")
-	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
-		"planner": {
-			contracts.LegacyDispatchIssueSubject(key, ">"), contracts.LegacyDispatchIssueSubject(hiddenKey, ">"),
-			contracts.DispatchDocumentSubject(hiddenDocument.Project, hiddenDocument.Slug, ">"),
-		},
-	}, nil)
-	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
+	listener := envoytest.New(t)
+	listener.Follow("planner", contracts.LegacyDispatchIssueSubject(key, ">"), contracts.LegacyDispatchIssueSubject(hiddenKey, ">"),
+		contracts.DispatchDocumentSubject(hiddenDocument.Project, hiddenDocument.Slug, ">"))
+	handler := testserver.NewSubscribersHandler(t, database, listener.URL)
 	contract := testserver.NewTourContract(t)
 	issueList := testserver.TableRoute(t, "GET /api/v2/issues/{key}/subscribers")
 	documentList := testserver.TableRoute(t, "GET /api/v2/artifacts/{id}/subscribers")
@@ -278,18 +251,6 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 		}
 	}
 
-	listReads := 0
-	listener.Mu.Lock()
-	listener.RefuseList = func(http.ResponseWriter, string) bool {
-		listReads++
-		return false
-	}
-	listener.Mu.Unlock()
-	readsSoFar := func() int {
-		listener.Mu.Lock()
-		defer listener.Mu.Unlock()
-		return listReads
-	}
 	for _, hidden := range []struct {
 		target, missing string
 		code            apicode.Code
@@ -312,15 +273,15 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 			t.Fatalf("the shared token reads %s: status=%d body=%s, want 404 %s", hidden.missing, missing.Code, missing.Body.String(), code)
 		}
 		for name, token := range map[string]string{"the shared token": "agent-token", "a personal token listing no project": scopeless} {
-			before := readsSoFar()
+			before := len(listener.Asked())
 			refused := apitest.AgentRequest(t, handler, http.MethodGet, hidden.target, nil, token)
 			hold(hidden.target, refused)
 			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != http.StatusNotFound || refusal.Code != code {
 				t.Fatalf("%s reads %s: status=%d body=%s, want 404 %s, the answer of an object that does not exist",
 					name, hidden.target, refused.Code, refused.Body.String(), code)
 			}
-			if asked := readsSoFar() - before; asked != 0 {
-				t.Fatalf("%s reads %s: the listener was asked %d times, want none before the refusal", name, hidden.target, asked)
+			if asked := listener.Asked()[before:]; len(asked) != 0 {
+				t.Fatalf("%s reads %s: Envoy was asked %q, want nothing before the refusal", name, hidden.target, asked)
 			}
 		}
 	}
@@ -364,52 +325,46 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 	bootstrap := testserver.NewSubscribersHandler(t, database, "")
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
 	document := testserver.CreateProjectDocument(t, bootstrap, "TEST", "Design notes", "# Design notes\n")
-	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
-		"planner": {"notifications.dispatch.issue." + key + ".>"},
-		"writer":  {"notifications.dispatch.document." + document.Project + "." + document.Slug + ".>"},
-	}, []map[string]any{{"session_id": "planner", "title": "planner", "last_seen": 200}})
-	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
-	refuse := func(path string, answer func(http.ResponseWriter)) {
-		listener.Mu.Lock()
-		defer listener.Mu.Unlock()
-		listener.RefuseList = func(w http.ResponseWriter, read string) bool {
-			if read != path {
-				return false
-			}
-			answer(w)
-			return true
+	listener := envoytest.New(t, envoytest.Live("planner", "planner"))
+	listener.Follow("planner", "notifications.dispatch.issue."+key+".>")
+	listener.Follow("writer", "notifications.dispatch.document."+document.Project+"."+document.Slug+".>")
+	var refused string
+	var refusal error
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask == refused {
+			return refusal
 		}
-	}
-	refilling := func(w http.ResponseWriter) { testserver.AnswerListRefilling(w, "7") }
-	plain := func(w http.ResponseWriter) { http.Error(w, "listener restarting", http.StatusServiceUnavailable) }
+		return nil
+	})
+	handler := testserver.NewSubscribersHandler(t, database, listener.URL)
 	read := func(route string) (*httptest.ResponseRecorder, []string) {
-		before := len(listener.RequestLines())
+		before := len(listener.Asked())
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
-		return response, listener.RequestLines()[before:]
+		return response, listener.Asked()[before:]
 	}
 
 	for _, route := range []string{
 		"/api/v1/issues/" + key + "/subscribers", "/api/v2/issues/" + key + "/subscribers",
 		"/api/v1/artifacts/" + document.ID + "/subscribers", "/api/v2/artifacts/" + document.ID + "/subscribers",
 	} {
-		for _, path := range []string{"/v1/interests/", "/v1/sessions"} {
-			refuse(path, refilling)
-			response, refillingLines := read(route)
+		for _, ask := range []string{envoytest.AskFollows, envoytest.AskPresent} {
+			refused, refusal = ask, envoytest.Refilling(7*time.Second)
+			response, refillingAsks := read(route)
 			pattern := strings.ReplaceAll(strings.ReplaceAll(route, key, "{key}"), document.ID, "{id}")
 			testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), pattern, response, "7")
 
-			refuse(path, plain)
-			response, plainLines := read(route)
+			refusal = envoytest.Unavailable("listener restarting")
+			response, plainAsks := read(route)
 			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
-				t.Fatalf("GET %s with %s refused plainly: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", route, path, response.Code, response.Body.String())
+				t.Fatalf("GET %s where %q gets no answer: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", route, ask, response.Code, response.Body.String())
 			}
-			if path != "/v1/sessions" {
+			if ask != envoytest.AskPresent {
 				continue
 			}
-			for _, lines := range [][]string{refillingLines, plainLines} {
-				if len(lines) < 2 || !strings.HasPrefix(lines[0], "GET /v1/interests/?subject=") ||
-					!strings.HasPrefix(lines[len(lines)-1], "GET /v1/sessions?ids=") {
-					t.Fatalf("GET %s with the sessions read refused sent the listener %q, want the interests read and then the sessions read by ids", route, lines)
+			for _, asks := range [][]string{refillingAsks, plainAsks} {
+				if len(asks) < 2 || !strings.HasPrefix(asks[0], envoytest.AskFollows+" notifications.") ||
+					!strings.HasPrefix(asks[len(asks)-1], envoytest.AskPresent+" ") {
+					t.Fatalf("GET %s where the sessions' read fails asked Envoy %q, want the follows and then the sessions by their ids", route, asks)
 				}
 			}
 		}
@@ -436,16 +391,20 @@ func TestASubscribersListIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 			t.Parallel()
 			var calls atomic.Int32
 			held, release := apitest.HeldUntilReleased(t)
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			listener := envoytest.New(t)
+			listener.Before(func(ctx context.Context, _ envoytest.Call) error {
 				calls.Add(1)
-				<-held
-				http.Error(w, "listener restarting", http.StatusServiceUnavailable)
-			}))
-			testcleanup.Add(t, listener.Close)
+				select {
+				case <-held:
+					return envoytest.Unavailable("listener restarting")
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
 			testcleanup.Add(t, release)
 			var logs logtest.Buffer
 			mux := http.NewServeMux()
-			api.RegisterForTest(mux, t.Context(), core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listener.URL),
+			api.RegisterForTest(mux, t.Context(), core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: listener.Direct(),
 				Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})
 			ctx, leave := context.WithCancel(t.Context())
 			defer leave()
@@ -488,16 +447,32 @@ type unsubscribeRig struct {
 	handler  http.Handler
 	database *store.Store
 	deps     core.Deps
-	listener *apitest.FakeListener
+	listener *envoytest.Envoy
+	follows  *followReads
+	start    time.Time
 	contract *testserver.TourContract
 	places   []unsubscribePlace
 	removals []unsubscribePlace
 }
 
+// followReads gives each read of follows the failure that next returns.
+type followReads struct {
+	mu   sync.Mutex
+	next func() error
+}
+
 func newUnsubscribeRig(t *testing.T, options testserver.TestServerOptions) unsubscribeRig {
 	t.Helper()
-	var rig unsubscribeRig
-	options.EnvoyURL, rig.listener = testserver.NewFakeListener(t, nil, nil)
+	rig := unsubscribeRig{listener: envoytest.New(t), follows: &followReads{}, start: time.Now().Add(-time.Minute)}
+	rig.listener.Before(func(_ context.Context, call envoytest.Call) error {
+		rig.follows.mu.Lock()
+		defer rig.follows.mu.Unlock()
+		if call.Ask != envoytest.AskFollows || rig.follows.next == nil {
+			return nil
+		}
+		return rig.follows.next()
+	})
+	options.EnvoyURL = rig.listener.URL
 	rig.handler, rig.database, rig.deps = testserver.NewTestServer(t, options)
 	key := testserver.CreateTestIssue(t, rig.handler, "TEST", "Issue")
 	rig.contract = testserver.NewTourContract(t)
@@ -536,33 +511,23 @@ func unsubscribePlaces(t *testing.T, key string, document model.Artifact) []unsu
 }
 
 func (rig unsubscribeRig) Follow(session string, topics ...string) {
-	rig.listener.Mu.Lock()
-	defer rig.listener.Mu.Unlock()
-	rig.listener.Interests[session] = topics
+	rig.listener.Follow(session, topics...)
 }
 
-func (rig unsubscribeRig) follows(session string) []string {
-	rig.listener.Mu.Lock()
-	defer rig.listener.Mu.Unlock()
-	return slices.Clone(rig.listener.Interests[session])
+func (rig unsubscribeRig) at(heartbeat int64) time.Time {
+	return rig.start.Add(time.Duration(heartbeat) * time.Millisecond)
 }
 
-func (rig unsubscribeRig) register(session, title string, lastSeen int64) {
-	rig.listener.Mu.Lock()
-	defer rig.listener.Mu.Unlock()
-	rig.listener.Sessions = append(rig.listener.Sessions, map[string]any{
-		"session_id": session, "title": title, "state": envoy.StateLive, "last_seen": lastSeen,
-	})
+func (rig unsubscribeRig) seen(heartbeat int64) int64 { return rig.at(heartbeat).UnixMilli() }
+
+func (rig unsubscribeRig) register(session, title string, heartbeat int64) {
+	rig.listener.Set(envoytest.Live(session, title).SeenAt(rig.at(heartbeat)))
 }
 
-func (rig unsubscribeRig) attempts() int {
-	rig.listener.Mu.Lock()
-	defer rig.listener.Mu.Unlock()
-	return rig.listener.Attempts
-}
+func (rig unsubscribeRig) attempts() int { return rig.listener.Calls(envoytest.AskUnfollow, "") }
 
 func (rig unsubscribeRig) Asked() int {
-	return rig.attempts() + len(rig.listener.IDsReadUnder("/v1/interests/"))
+	return rig.attempts() + rig.listener.Calls(envoytest.AskFollows, "")
 }
 
 func (rig unsubscribeRig) press(t *testing.T, place unsubscribePlace, session string) *httptest.ResponseRecorder {
@@ -669,15 +634,15 @@ func TestAnUnsubscribeStoresOneRequestAndTheListKeepsTheSessionMarked(t *testing
 			rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, rig.press(t, place, session))
 
 			request := rig.requireRequests(t, place, session, []string{place.topic})[0]
-			calls := rig.listener.UnsubscribeCalls()
-			if len(calls) != index+1 || calls[index].SessionID != session || !slices.Equal(calls[index].Topics, []string{place.topic}) {
-				t.Fatalf("listener unsubscribe calls = %#v, want one more, of %s from %s", calls, session, place.topic)
+			calls := rig.listener.Each(envoytest.AskUnfollow)
+			if len(calls) != index+1 || !calls[index].About(session) || !slices.Equal(calls[index].Topics, []string{place.topic}) {
+				t.Fatalf("the ends of follows at Envoy = %v, want one more, of %s from %s", calls, session, place.topic)
 			}
-			if left := rig.follows(session); !slices.Equal(left, []string{"notifications.agent." + session}) {
-				t.Fatalf("the listener's record holds %v, want only the session's own subject", left)
+			if left := rig.listener.Following(session); !slices.Equal(left, []string{"notifications.agent." + session}) {
+				t.Fatalf("Envoy holds the follows %v, want only the session's own subject", left)
 			}
 			want := []conversationkit.SubscriberForTest{{
-				SessionID: session, Title: "planner", Live: true, State: envoy.StateLive, LastSeen: 200,
+				SessionID: session, Title: "planner", Live: true, State: envoy.StateLive, LastSeen: rig.seen(200),
 				Topics: []string{place.topic}, Removable: true, UnsubscribeRequested: true,
 			}}
 			if rows := rig.rowsOf(t, place, session); !reflect.DeepEqual(rows, want) {
@@ -701,9 +666,7 @@ func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
 	rig.register("ses_leaving", "Private notes", 950)
 	rig.register("ses_registered", "Private plan", 900)
 	rig.register("ses_seen", "Public plan", 700)
-	rig.listener.StoppedSessions = map[string]listenerwire.StoppedSessionInfo{
-		"ses_stopped": {SessionID: "ses_stopped", State: envoy.StateStopped, Title: "Private report", LastSeen: 800},
-	}
+	rig.listener.Set(envoytest.Stopped("ses_stopped", "Private report", rig.at(800)))
 	if created := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "HIDDEN", "name": "Hidden"}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create the private project: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -733,15 +696,15 @@ func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
 	rig.Follow("ses_leaving", topics...)
 	for _, place := range rig.places {
 		t.Run(place.name, func(t *testing.T) {
-			row := func(session string, lastSeen int64) conversationkit.SubscriberForTest {
+			row := func(session string, heartbeat int64) conversationkit.SubscriberForTest {
 				return conversationkit.SubscriberForTest{
-					SessionID: session, Topics: []string{place.topic, place.second}, LastSeen: lastSeen,
+					SessionID: session, Topics: []string{place.topic, place.second}, LastSeen: rig.seen(heartbeat),
 					Removable: true, UnsubscribeRequested: true,
 				}
 			}
-			listed := func(session string, lastSeen int64, requested bool) conversationkit.SubscriberForTest {
+			listed := func(session string, heartbeat int64, requested bool) conversationkit.SubscriberForTest {
 				return conversationkit.SubscriberForTest{
-					SessionID: session, Topics: []string{place.topic}, LastSeen: lastSeen, Removable: true, UnsubscribeRequested: requested,
+					SessionID: session, Topics: []string{place.topic}, LastSeen: rig.seen(heartbeat), Removable: true, UnsubscribeRequested: requested,
 				}
 			}
 			following, leaving := listed("ses_following", 1000, false), listed("ses_leaving", 950, true)
@@ -783,18 +746,16 @@ func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
 		rig.Follow("ses_wider", place.broader)
 		for _, state := range []struct {
 			name    string
-			refuse  func(w http.ResponseWriter)
+			refuse  func() error
 			refusal apicode.Code
 		}{
-			{"a listener that answers", nil, apicode.SubscriberNotFound},
-			{"a listener that is unavailable", func(w http.ResponseWriter) {
-				http.Error(w, "listener restarting", http.StatusServiceUnavailable)
-			}, apicode.EnvoyUnavailable},
+			{"Envoy answers", nil, apicode.SubscriberNotFound},
+			{"Envoy is unavailable", func() error { return envoytest.Unavailable("listener restarting") }, apicode.EnvoyUnavailable},
 		} {
 			for _, caller := range callers {
 				t.Run(place.name+"/"+state.name+"/"+caller.name, func(t *testing.T) {
-					rig.answerInterest(state.refuse)
-					defer rig.answerInterest(nil)
+					rig.answerFollows(state.refuse)
+					defer rig.answerFollows(nil)
 					unknown := caller.send(t, place.removePath+"/ses_unknown")
 					if refused := apitest.DecodeBody[apitest.RefusalAnswer](t, unknown); unknown.Code != state.refusal.Status() || refused.Code != state.refusal.Name() {
 						t.Fatalf("the end of an unknown session's subscription: status=%d body=%s, want %d %s",
@@ -809,7 +770,7 @@ func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
 						}
 					}
 					if written, calls := stored(t)-events, rig.attempts()-asked; written != 0 || calls != 0 {
-						t.Errorf("the refused requests wrote %d events and asked the listener to end %d subscriptions, want none", written, calls)
+						t.Errorf("the refused requests wrote %d events and asked Envoy to end %d subscriptions, want none", written, calls)
 					}
 				})
 			}
@@ -837,7 +798,7 @@ func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
 }
 
 // The subscriber list reads each session that has an open unsubscribe request and no registration, and
-// the listener's read of one that keeps silent takes its probe's second. 33 such sessions read eight at
+// Envoy's read of one that keeps silent takes its probe's second. 33 such sessions read eight at
 // a time would take the five seconds that the list gives its reads, and the list would be refused. The
 // stand-in holds each read until all of them have arrived, then answers each a stopped session. The
 // server runs on a held clock, so the reads' order alone decides the answer.
@@ -845,13 +806,8 @@ func TestTheListReadsEverySilentSessionWithAnOpenRequestAtOnce(t *testing.T) {
 	t.Parallel()
 	ids, rows := silentSessions(33)
 	hold, arrived := heldUntilEveryReadArrives(t, len(ids))
-	listener, _ := apitest.NewBroadcastListener(t, rows, hold, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/v1/interests/" && r.URL.Path != "/v1/sessions" {
-			return false
-		}
-		_, _ = w.Write([]byte(`[]`))
-		return true
-	})
+	listener := envoytest.New(t, rows...)
+	listener.Before(hold)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 	key := testserver.CreateTestIssue(t, handler, "TEST", "Issue")
 	user, topics := model.Actor{Kind: "user", ID: "alice"}, []string{contracts.LegacyDispatchIssueSubject(key, ">")}
@@ -880,7 +836,12 @@ func TestAnUnsubscribeStandsWhereTheListenerRefusesTheChange(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}
 	rig := newUnsubscribeRig(t, testserver.TestServerOptions{Logger: slog.New(slog.NewTextHandler(logs, nil))})
-	rig.listener.FailUnsubscribe = true
+	rig.listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask == envoytest.AskUnfollow {
+			return envoytest.BadRequest("the endpoint refuses the change")
+		}
+		return nil
+	})
 	for index, place := range rig.places {
 		t.Run(place.name, func(t *testing.T) {
 			session := fmt.Sprintf("ses_refused_%d", index)
@@ -890,7 +851,7 @@ func TestAnUnsubscribeStandsWhereTheListenerRefusesTheChange(t *testing.T) {
 
 			rig.requireRequests(t, place, session, []string{place.topic})
 			if attempts := rig.attempts(); attempts != index+1 {
-				t.Fatalf("the listener was asked %d times, want %d", attempts, index+1)
+				t.Fatalf("Envoy was asked %d times, want %d", attempts, index+1)
 			}
 			if rows := rig.rowsOf(t, place, session); len(rows) != 1 || !rows[0].UnsubscribeRequested || !rows[0].Removable {
 				t.Fatalf("rows of %s = %+v, want one, marked and removable", session, rows)
@@ -922,8 +883,8 @@ func TestAnUnsubscribeThatDispatchCannotRecordChangesNothing(t *testing.T) {
 			t.Fatalf("%s: a press whose commit fails: status=%d body=%s, want 500", place.name, response.Code, response.Body.String())
 		}
 		rig.requireRequests(t, place, session(index))
-		if left := rig.follows(session(index)); rig.attempts() != 0 || !slices.Equal(left, []string{place.topic}) {
-			t.Fatalf("%s: the listener was asked %d times and holds %v, want it never asked", place.name, rig.attempts(), left)
+		if left := rig.listener.Following(session(index)); rig.attempts() != 0 || !slices.Equal(left, []string{place.topic}) {
+			t.Fatalf("%s: Envoy was asked %d times and holds %v, want it never asked", place.name, rig.attempts(), left)
 		}
 	}
 	apitest.SeedExec(t, rig.database, "commits that take an unsubscribe request", `drop trigger refuse_unsubscribe_request on events`)
@@ -933,9 +894,9 @@ func TestAnUnsubscribeThatDispatchCannotRecordChangesNothing(t *testing.T) {
 	}
 }
 
-var unsubscribeListenerStates = []struct {
+var unsubscribeEnvoyStates = []struct {
 	name    string
-	refuse  func(w http.ResponseWriter)
+	refuse  func() error
 	topics  func(place unsubscribePlace) []string
 	refusal apicode.Code
 }{
@@ -949,32 +910,31 @@ var unsubscribeListenerStates = []struct {
 		topics: func(place unsubscribePlace) []string { return []string{place.broader} },
 	},
 	{
-		name: "a listener that is unavailable", refusal: apicode.EnvoyUnavailable,
-		refuse: func(w http.ResponseWriter) {
-			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
-		},
+		name: "Envoy is unavailable", refusal: apicode.EnvoyUnavailable,
+		refuse: func() error { return envoytest.Unavailable("listener restarting") },
 	},
 	{
-		name: "a listener that is refilling", refusal: apicode.EnvoyUnavailable,
-		refuse: func(w http.ResponseWriter) { testserver.AnswerListRefilling(w, "7") },
+		name: "Envoy is refilling", refusal: apicode.EnvoyUnavailable,
+		refuse: func() error { return envoytest.Refilling(7 * time.Second) },
 	},
 	{
-		name: "a listener that does not answer", refusal: apicode.EnvoyUnavailable,
-		refuse: func(http.ResponseWriter) { panic(http.ErrAbortHandler) },
+		name: "Envoy refuses the question", refusal: apicode.EnvoyUnavailable,
+		refuse: func() error { return envoytest.BadRequest("the endpoint refuses the question") },
 	},
 }
 
-func (rig unsubscribeRig) answerInterest(refuse func(w http.ResponseWriter)) {
-	rig.listener.Mu.Lock()
-	defer rig.listener.Mu.Unlock()
-	rig.listener.RefuseInterest = refuse
+// answerFollows has next say of each read of follows how it fails, and may change the follows first.
+func (rig unsubscribeRig) answerFollows(next func() error) {
+	rig.follows.mu.Lock()
+	defer rig.follows.mu.Unlock()
+	rig.follows.next = next
 }
 
 func TestASecondUnsubscribeIsARequestOfItsOwnWhateverTheListenerAnswers(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}
 	rig := newUnsubscribeRig(t, testserver.TestServerOptions{Logger: slog.New(slog.NewTextHandler(logs, nil))})
-	for at, state := range unsubscribeListenerStates {
+	for at, state := range unsubscribeEnvoyStates {
 		for index, place := range rig.removals {
 			t.Run(state.name+"/"+place.name, func(t *testing.T) {
 				session := fmt.Sprintf("ses_again_%d_%d", at, index)
@@ -982,15 +942,13 @@ func TestASecondUnsubscribeIsARequestOfItsOwnWhateverTheListenerAnswers(t *testi
 				rig.requireUnsubscribeTaken(t, "the first press", place, session, rig.press(t, place, session))
 				attempts := rig.attempts()
 
-				rig.listener.Mu.Lock()
-				delete(rig.listener.Interests, session)
-				rig.listener.Mu.Unlock()
+				rig.listener.DropFollows(session)
 				if state.topics != nil {
 					rig.Follow(session, state.topics(place)...)
 				}
-				rig.answerInterest(state.refuse)
+				rig.answerFollows(state.refuse)
 				second := rig.press(t, place, session)
-				rig.answerInterest(nil)
+				rig.answerFollows(nil)
 
 				rig.requireUnsubscribeTaken(t, "the second press", place, session, second)
 				stored := rig.requireRequests(t, place, session, []string{place.topic}, []string{place.topic})
@@ -1002,45 +960,44 @@ func TestASecondUnsubscribeIsARequestOfItsOwnWhateverTheListenerAnswers(t *testi
 					t.Fatalf("a warning names %s and %s: %t, want %t:\n%s", session, request, warned, unread, logs.String())
 				}
 				if asked := rig.attempts() - attempts; asked != 0 {
-					t.Fatalf("the second press asked the listener to end %d subscriptions, want none: its record names no topic of the %s", asked, place.name)
+					t.Fatalf("the second press asked Envoy to end %d subscriptions, want none: its record names no topic of the %s", asked, place.name)
 				}
 			})
 		}
 	}
 }
 
-type interestAnswer struct {
-	status int
-	topics []string
+// followAnswer is what one read of follows finds: the topics of the session, no row for none, or its failure.
+type followAnswer struct {
+	topics  []string
+	failure error
 }
 
 func TestARemovalActsOnWhatEachReadAnswers(t *testing.T) {
 	t.Parallel()
 	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
 	user := model.Actor{Kind: "user", ID: "alice", Proven: true}
-	missing, failed := interestAnswer{status: http.StatusNotFound}, interestAnswer{status: http.StatusServiceUnavailable}
+	missing, failed := followAnswer{}, followAnswer{failure: envoytest.Unavailable("listener restarting")}
 	for index, place := range rig.removals {
 		if place.own.IssueKey == nil {
 			continue
 		}
-		shows := func(topic string) interestAnswer {
-			return interestAnswer{status: http.StatusOK, topics: []string{topic}}
-		}
+		shows := func(topic string) followAnswer { return followAnswer{topics: []string{topic}} }
 		older := strings.TrimSuffix(place.topic, ".>")
 		for at, row := range []struct {
 			name    string
-			answers []interestAnswer
+			answers []followAnswer
 			ends    []string
 			refusal apicode.Code
 		}{
-			{name: "the first topic, then 404", answers: []interestAnswer{shows(place.topic), missing}, ends: []string{place.topic}},
-			{name: "404, then the second topic", answers: []interestAnswer{missing, shows(place.second)}, ends: []string{place.second}},
-			{name: "404 twice", answers: []interestAnswer{missing, missing}, refusal: apicode.SubscriberNotFound},
-			{name: "the first topic, then a failure", answers: []interestAnswer{shows(place.topic), failed}, ends: []string{place.topic}, refusal: apicode.EnvoyUnavailable},
-			{name: "a wider topic, then a failure", answers: []interestAnswer{shows(place.broader), failed}, refusal: apicode.EnvoyUnavailable},
-			{name: "404, then a failure", answers: []interestAnswer{missing, failed}, refusal: apicode.EnvoyUnavailable},
-			{name: "a failure", answers: []interestAnswer{failed}, refusal: apicode.EnvoyUnavailable},
-			{name: "404, then a wider topic alone", answers: []interestAnswer{missing, shows(place.broader)}, refusal: apicode.NotRemovable},
+			{name: "the first topic, then no row", answers: []followAnswer{shows(place.topic), missing}, ends: []string{place.topic}},
+			{name: "no row, then the second topic", answers: []followAnswer{missing, shows(place.second)}, ends: []string{place.second}},
+			{name: "no row twice", answers: []followAnswer{missing, missing}, refusal: apicode.SubscriberNotFound},
+			{name: "the first topic, then a failure", answers: []followAnswer{shows(place.topic), failed}, ends: []string{place.topic}, refusal: apicode.EnvoyUnavailable},
+			{name: "a wider topic, then a failure", answers: []followAnswer{shows("notifications.dispatch.>"), failed}, refusal: apicode.EnvoyUnavailable},
+			{name: "no row, then a failure", answers: []followAnswer{missing, failed}, refusal: apicode.EnvoyUnavailable},
+			{name: "a failure", answers: []followAnswer{failed}, refusal: apicode.EnvoyUnavailable},
+			{name: "no row, then a wider topic alone", answers: []followAnswer{missing, shows(place.broader)}, refusal: apicode.NotRemovable},
 		} {
 			for _, open := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/open request %t", place.name, row.name, open), func(t *testing.T) {
@@ -1052,19 +1009,22 @@ func TestARemovalActsOnWhatEachReadAnswers(t *testing.T) {
 							SessionID: session, By: user, Topics: requested[0],
 						}, time.Time{})
 					}
-					ended := len(rig.listener.UnsubscribeCalls())
+					ended := rig.attempts()
 					var answered int
-					rig.answerInterest(func(w http.ResponseWriter) {
+					rig.answerFollows(func() error {
 						answered++
 						if answered > len(row.answers) {
-							w.WriteHeader(http.StatusTeapot)
-							return
+							return envoytest.BadRequest("one read more than the row answers")
 						}
 						answer := row.answers[answered-1]
-						core.WriteJSON(w, answer.status, map[string]any{"session_id": session, "topics": answer.topics})
+						rig.listener.DropFollows(session)
+						if answer.topics != nil {
+							rig.Follow(session, answer.topics...)
+						}
+						return answer.failure
 					})
 					pressed := rig.press(t, place, session)
-					rig.answerInterest(nil)
+					rig.answerFollows(nil)
 
 					if answered != len(row.answers) {
 						t.Fatalf("the press read the session's topics %d times, want %d", answered, len(row.answers))
@@ -1084,11 +1044,11 @@ func TestARemovalActsOnWhatEachReadAnswers(t *testing.T) {
 					}
 					rig.requireRequests(t, place, session, requested...)
 					var asked [][]string
-					for _, call := range rig.listener.UnsubscribeCalls()[ended:] {
+					for _, call := range rig.listener.Each(envoytest.AskUnfollow)[ended:] {
 						asked = append(asked, call.Topics)
 					}
 					if !reflect.DeepEqual(asked, ends) {
-						t.Fatalf("the press asked the listener to end %q, want %q", asked, ends)
+						t.Fatalf("the press asked Envoy to end %q, want %q", asked, ends)
 					}
 				})
 			}
@@ -1107,17 +1067,12 @@ func TestAFailedReadOfAnIssuesSecondTopicFormFailsTheList(t *testing.T) {
 		t.Run(place.name, func(t *testing.T) {
 			rig.Follow("ses_both", place.topic, place.second)
 			var reads int
-			rig.listener.Mu.Lock()
-			rig.listener.RefuseList = func(w http.ResponseWriter, path string) bool {
-				if path != "/v1/interests/" {
-					return false
-				}
+			rig.answerFollows(func() error {
 				if reads++; reads == 2 {
-					http.Error(w, "listener restarting", http.StatusServiceUnavailable)
+					return envoytest.Unavailable("listener restarting")
 				}
-				return reads == 2
-			}
-			rig.listener.Mu.Unlock()
+				return nil
+			})
 			listed := apitest.DispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, "alice")
 			if code, _ := testserver.RefusalOf(t, listed); listed.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
 				t.Fatalf("a list whose second read fails: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", listed.Code, listed.Body.String())
@@ -1130,7 +1085,7 @@ func TestAnUnsubscribeWithNoOpenRequestIsRefusedAsTheListenerAnswers(t *testing.
 	t.Parallel()
 	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
 	user := model.Actor{Kind: "user", ID: "alice"}
-	for at, state := range unsubscribeListenerStates {
+	for at, state := range unsubscribeEnvoyStates {
 		for index, place := range rig.removals {
 			t.Run(state.name+"/"+place.name, func(t *testing.T) {
 				session := fmt.Sprintf("ses_without_%d_%d", at, index)
@@ -1144,9 +1099,9 @@ func TestAnUnsubscribeWithNoOpenRequestIsRefusedAsTheListenerAnswers(t *testing.
 				if state.topics != nil {
 					rig.Follow(session, state.topics(place)...)
 				}
-				rig.answerInterest(state.refuse)
+				rig.answerFollows(state.refuse)
 				refused := rig.press(t, place, session)
-				rig.answerInterest(nil)
+				rig.answerFollows(nil)
 
 				rig.contract.HoldStatusOrDefault(t, place.removal, refused)
 				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != state.refusal.Status() || refusal.Code != state.refusal.Name() {
@@ -1154,7 +1109,7 @@ func TestAnUnsubscribeWithNoOpenRequestIsRefusedAsTheListenerAnswers(t *testing.
 				}
 				rig.requireRequests(t, place, session)
 				if attempts := rig.attempts(); attempts != 0 {
-					t.Fatalf("the refused press asked the listener to end %d subscriptions, want none", attempts)
+					t.Fatalf("the refused press asked Envoy to end %d subscriptions, want none", attempts)
 				}
 			})
 		}
@@ -1236,8 +1191,8 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 			rig.Follow(session, place.topic)
 			rig.requireUnsubscribeTaken(t, "the first press", place, session, rig.press(t, place, session))
 			request := rig.requireRequests(t, place, session, []string{place.topic})[0]
-			if follows := rig.follows(session); len(follows) != 0 {
-				t.Fatalf("the listener's record of %s holds %v, want no topic once the first press took it out", session, follows)
+			if follows := rig.listener.Following(session); len(follows) != 0 {
+				t.Fatalf("Envoy holds of %s the follows %v, want no topic once the first press took it out", session, follows)
 			}
 
 			report, err := rig.database.Pool.Begin(ctx)
@@ -1334,10 +1289,10 @@ func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing
 				t.Fatalf("the press stored request %d, and the report before its second read names %d", named, reported)
 			}
 			if got := rig.attempts(); got != attempts {
-				t.Errorf("the listener was asked %d times to change its record, want none once the request is reported", got-attempts)
+				t.Errorf("Envoy was asked %d times to change its record, want none once the request is reported", got-attempts)
 			}
-			if follows := rig.follows(session); !slices.Equal(follows, []string{place.topic}) {
-				t.Errorf("the listener's record holds %v, want the follow made since: %s", follows, place.topic)
+			if follows := rig.listener.Following(session); !slices.Equal(follows, []string{place.topic}) {
+				t.Errorf("Envoy holds the follows %v, want the follow made since: %s", follows, place.topic)
 			}
 		})
 	}
@@ -1389,7 +1344,7 @@ func TestAnUnsubscribeFromAPageThatPredatesRequestsIsRefused(t *testing.T) {
 				}
 				rig.requireRequests(t, place, session)
 				if asked := rig.attempts() - attempts; asked != 0 {
-					t.Fatalf("the refused press asked the listener to end %d subscriptions, want none", asked)
+					t.Fatalf("the refused press asked Envoy to end %d subscriptions, want none", asked)
 				}
 			})
 		}
@@ -1417,7 +1372,7 @@ func TestAKeyedUnsubscribeSentAgainIsOneRequest(t *testing.T) {
 			}
 			rig.requireRequests(t, place, session, []string{place.topic})
 			if asked := rig.attempts() - attempts; asked != 1 {
-				t.Fatalf("one press sent twice asked the listener %d times, want once", asked)
+				t.Fatalf("one press sent twice asked Envoy %d times, want once", asked)
 			}
 			rig.requireUnsubscribeTaken(t, "a press of its own", place, session, send("another-press-"+session))
 			rig.requireRequests(t, place, session, []string{place.topic}, []string{place.topic})
@@ -1441,9 +1396,9 @@ func TestAnUnsubscribeNamesTheTopicsOfTheListenerAndOfTheOpenRequests(t *testing
 			rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, rig.press(t, place, session))
 
 			rig.requireRequests(t, place, session, open, []string{place.topic, place.second})
-			calls := rig.listener.UnsubscribeCalls()
-			if last := calls[len(calls)-1]; last.SessionID != session || !slices.Equal(last.Topics, []string{place.topic}) {
-				t.Fatalf("the listener was asked to end %#v, want only what its record of %s holds", last, session)
+			calls := rig.listener.Each(envoytest.AskUnfollow)
+			if last := calls[len(calls)-1]; !last.About(session) || !slices.Equal(last.Topics, []string{place.topic}) {
+				t.Fatalf("Envoy was asked %v, want the end of only what it holds of %s", last, session)
 			}
 		})
 	}
@@ -1457,13 +1412,12 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	rig.register("ses_listed", "Listed", 400)
 	rig.register("ses_wide", "Wide", 200)
 	rig.register("ses_both", "Both", 100)
-	rig.listener.Sessions = append(rig.listener.Sessions, map[string]any{
-		"session_id": "ses_silent", "title": "Silent", "state": envoy.StateUnresponsive, "last_seen": 350,
-	})
-	rig.listener.StoppedSessions = map[string]listenerwire.StoppedSessionInfo{
-		"ses_away": {SessionID: "ses_away", State: envoy.StateStopped, Title: "Away", LastSeen: 300},
-	}
-	rig.listener.HandedOver = map[string]bool{"ses_handed_over": true}
+	silentSince := rig.start.Add(-10 * time.Minute)
+	rig.listener.Set(
+		envoytest.Away("ses_silent", "Silent", silentSince),
+		envoytest.Stopped("ses_away", "Away", rig.at(300)),
+		envoytest.Session{ID: "ses_handed_over", Unrecorded: true, Probe: listenerwire.ResolvedGone, HandsOff: true},
+	)
 	var topics, broader []string
 	for _, place := range rig.places[:2] {
 		topics, broader = append(topics, place.topic), append(broader, place.broader)
@@ -1474,27 +1428,24 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	rig.Follow("ses_both", slices.Concat(topics, broader)...)
 	readsOf := func(t *testing.T, place unsubscribePlace) ([]conversationkit.SubscriberForTest, []string, [][]string) {
 		t.Helper()
-		rig.listener.Mu.Lock()
-		rig.listener.Requests = nil
-		rig.listener.Mu.Unlock()
+		reads, lists := rig.listener.Calls(envoytest.AskRead, ""), rig.listener.Calls(envoytest.AskPresent, "")
 		rows := rig.Rows(t, place)
-		var named [][]string
-		for _, line := range rig.listener.RequestLines() {
-			if query, found := strings.CutPrefix(line, "GET /v1/sessions?"); found {
-				values, err := url.ParseQuery(query)
-				if err != nil {
-					t.Fatalf("parse the sessions read %q: %v", line, err)
-				}
-				named = append(named, strings.Split(values.Get("ids"), ","))
-			}
+		var read []string
+		for _, call := range rig.listener.Each(envoytest.AskRead)[reads:] {
+			read = append(read, call.Sessions...)
 		}
-		return rows, slices.Sorted(slices.Values(rig.listener.IDsReadUnder("/v1/registry/"))), named
+		slices.Sort(read)
+		var named [][]string
+		for _, call := range rig.listener.Each(envoytest.AskPresent)[lists:] {
+			named = append(named, call.Sessions)
+		}
+		return rows, read, named
 	}
 	listed := []string{"ses_both", "ses_follower", "ses_listed", "ses_wide"}
 	for _, place := range rig.places {
 		rows, reads, named := readsOf(t, place)
 		if len(rows) != 4 || len(reads) != 0 {
-			t.Fatalf("%s with no open request: rows %+v and registry reads %v, want four rows and no read", place.name, rows, reads)
+			t.Fatalf("%s with no open request: rows %+v and reads of the sessions %v alone, want four rows and no such read", place.name, rows, reads)
 		}
 		if both := rows[3]; both.SessionID != "ses_both" || !both.Removable || both.UnsubscribeRequested || both.Via != place.broader {
 			t.Fatalf("%s: the row of a session that follows the place and all of its project = %+v, want it removable, via %s", place.name, both, place.broader)
@@ -1516,9 +1467,9 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	}
 	for _, place := range rig.places {
 		t.Run(place.name, func(t *testing.T) {
-			live := func(id, title string, lastSeen int64, topics ...string) conversationkit.SubscriberForTest {
+			live := func(id, title string, heartbeat int64, topics ...string) conversationkit.SubscriberForTest {
 				return conversationkit.SubscriberForTest{
-					SessionID: id, Title: title, Live: true, State: envoy.StateLive, LastSeen: lastSeen, Topics: topics,
+					SessionID: id, Title: title, Live: true, State: envoy.StateLive, LastSeen: rig.seen(heartbeat), Topics: topics,
 					Removable: true, UnsubscribeRequested: true,
 				}
 			}
@@ -1533,22 +1484,22 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 				live("ses_working", "Working", 500, place.topic, place.second),
 				live("ses_listed", "Listed", 400, place.topic),
 				{
-					SessionID: "ses_silent", Title: "Silent", State: envoy.StateUnresponsive, LastSeen: 350,
-					Topics: []string{place.topic, place.second}, Removable: true, UnsubscribeRequested: true,
-				},
-				{
-					SessionID: "ses_away", Title: "Away", State: envoy.StateStopped, LastSeen: 300,
+					SessionID: "ses_away", Title: "Away", State: envoy.StateStopped, LastSeen: rig.seen(300),
 					Topics: []string{place.topic, place.second}, Removable: true, UnsubscribeRequested: true,
 				},
 				wide,
 				both,
+				{
+					SessionID: "ses_silent", Title: "Silent", State: envoy.StateUnresponsive, LastSeen: silentSince.UnixMilli(),
+					Topics: []string{place.topic, place.second}, Removable: true, UnsubscribeRequested: true,
+				},
 			}
 			rows, reads, named := readsOf(t, place)
 			if !reflect.DeepEqual(rows, want) {
 				t.Fatalf("subscribers = %+v, want %+v", rows, want)
 			}
 			if want := []string{"ses_away", "ses_handed_over", "ses_unknown"}; !slices.Equal(reads, want) {
-				t.Fatalf("the list read %v at the listener's registry, want each session that no list names, once: %v", reads, want)
+				t.Fatalf("the list read %v each alone, want each session that no list names, once: %v", reads, want)
 			}
 			unlisted := []string{"ses_away", "ses_handed_over", "ses_silent", "ses_unknown", "ses_working"}
 			if want := [][]string{listed, unlisted}; !reflect.DeepEqual(named, want) {
@@ -1557,9 +1508,12 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 		})
 	}
 
-	rig.listener.Mu.Lock()
-	rig.listener.RefuseRegistry = true
-	rig.listener.Mu.Unlock()
+	rig.listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask == envoytest.AskRead {
+			return envoytest.Unavailable("listener restarting")
+		}
+		return nil
+	})
 	for _, place := range rig.places {
 		t.Run(place.name+", where a session's read fails", func(t *testing.T) {
 			refused := apitest.DispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, "alice")
@@ -1630,8 +1584,8 @@ func TestAnUnsubscribeWhoseClientLeavesAfterTheCommitStillReachesTheListener(t *
 				t.Fatal("the client did not leave at the commit: nothing here was checked")
 			}
 			rig.requireRequests(t, place, session, []string{place.topic})
-			if left := rig.follows(session); len(left) != 0 {
-				t.Fatalf("the listener's record still holds %v once the client has left", left)
+			if left := rig.listener.Following(session); len(left) != 0 {
+				t.Fatalf("Envoy still holds the follows %v once the client has left", left)
 			}
 		})
 	}
@@ -1651,10 +1605,9 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 	key2 := apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, created2).Key
-	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
-		"wide": {"notifications.dispatch.>"},
-	}, nil)
-	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
+	listener := envoytest.New(t)
+	listener.Follow("wide", "notifications.dispatch.>")
+	handler := testserver.NewSubscribersHandler(t, database, listener.URL)
 
 	before := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key1+"/subscribers", nil, "alice")
 	rows := apitest.DecodeBody[[]map[string]any](t, before)
@@ -1667,8 +1620,8 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"NOT_REMOVABLE"`) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	if calls := listener.UnsubscribeCalls(); len(calls) != 0 {
-		t.Fatalf("listener unsubscribe calls = %#v, want none — the wildcard must never be removed", calls)
+	if calls := listener.Each(envoytest.AskUnfollow); len(calls) != 0 {
+		t.Fatalf("the ends of follows at Envoy = %v, want none — the wildcard must never be removed", calls)
 	}
 
 	after := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key2+"/subscribers", nil, "alice")
@@ -1726,8 +1679,9 @@ func TestTheRemovalNamesAndRemovesTopicsInTheListenersStoredOrder(t *testing.T) 
 					values ('`+row.key+`', '`+row.project+`', 1, 'Stored issue', '{"kind":"user","id":"alice"}', 'U')
 				`)
 			}
-			envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{"follower": slices.Clone(row.stored)}, nil)
-			handler := testserver.NewSubscribersHandler(t, database, envoyURL)
+			listener := envoytest.New(t)
+			listener.Follow("follower", slices.Clone(row.stored)...)
+			handler := testserver.NewSubscribersHandler(t, database, listener.URL)
 
 			response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/issues/"+row.key+"/subscribers/follower", nil, "alice")
 			if response.Code != row.status {
@@ -1746,11 +1700,11 @@ func TestTheRemovalNamesAndRemovesTopicsInTheListenersStoredOrder(t *testing.T) 
 				want = [][]string{row.removed}
 			}
 			var unsubscribed [][]string
-			for _, call := range listener.UnsubscribeCalls() {
+			for _, call := range listener.Each(envoytest.AskUnfollow) {
 				unsubscribed = append(unsubscribed, call.Topics)
 			}
 			if !reflect.DeepEqual(unsubscribed, want) {
-				t.Errorf("the listener's unsubscribes = %q, want %q, the exact topics in the stored order", unsubscribed, want)
+				t.Errorf("the ends of follows at Envoy = %q, want %q, the exact topics in the stored order", unsubscribed, want)
 			}
 			log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+row.key+"/events", nil, "alice")
 			var requested [][]string
@@ -1875,9 +1829,9 @@ func TestTheUnsubscribeRequestsAreReadThroughAnIndex(t *testing.T) {
 
 func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	t.Parallel()
-	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
+	listener := envoytest.New(t)
 	issuer := apitest.NewServiceTokenIssuer(t)
-	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL, Oidc: issuer.Verifier(t)})
+	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Oidc: issuer.Verifier(t)})
 	fixture := testserver.SeedProject(t, brokered, apitest.BrokerTestProject, "Proven removals")
 	read := brokered.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.Document, nil)
 	if read.Code != http.StatusOK {
@@ -1993,10 +1947,10 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 					t.Errorf("the refused removal wrote %d events, want none", written)
 				}
 				if calls := rig.Asked() - asked; calls != 0 {
-					t.Errorf("the refused removal asked the listener %d times, want none", calls)
+					t.Errorf("the refused removal asked Envoy %d times, want none", calls)
 				}
-				if held := rig.follows(session); !slices.Equal(held, []string{place.topic}) {
-					t.Errorf("the listener's record holds %v, want %s still", held, place.topic)
+				if held := rig.listener.Following(session); !slices.Equal(held, []string{place.topic}) {
+					t.Errorf("Envoy holds the follows %v, want %s still", held, place.topic)
 				}
 				if after := rig.rowsOf(t, place, session); !reflect.DeepEqual(after, listed) {
 					t.Errorf("the list shows %+v, want %+v as before", after, listed)
@@ -2093,7 +2047,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 				if by := requests[len(requests)-1].by(t); !reflect.DeepEqual(by, removal.by) {
 					t.Errorf("the request is recorded by %+v with the act %+v, want %+v with %+v", by, by.Act, removal.by, removal.by.Act)
 				}
-				if left := rig.follows(session); len(left) != 0 {
+				if left := rig.listener.Following(session); len(left) != 0 {
 					t.Errorf("the listener's record still holds %v", left)
 				}
 			})
@@ -2226,10 +2180,11 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	}
 	topic := contracts.LegacyDispatchIssueSubject(key, ">")
 	hiddenTopic := contracts.LegacyDispatchIssueSubject(hiddenKey, ">")
-	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
+	listener := envoytest.New(t)
+	listener.FollowEach(map[string][]string{
 		"planner": {topic, hiddenTopic}, "watcher": {topic, hiddenTopic}, "reviewer": {topic}, "scribe": {hiddenTopic},
-	}, nil)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: envoyURL})
+	})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL})
 	handler := rig.Handler
 	caller := testserver.NewBrokerCaller(t)
 	removeAs := func(session, path string) *httptest.ResponseRecorder {
@@ -2245,8 +2200,8 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	}
 	removed := func(t *testing.T, session string) bool {
 		t.Helper()
-		return slices.ContainsFunc(listener.UnsubscribeCalls(), func(call apitest.UnsubscribeCall) bool {
-			return call.SessionID == session && slices.Equal(call.Topics, []string{topic})
+		return slices.ContainsFunc(listener.Each(envoytest.AskUnfollow), func(call envoytest.Call) bool {
+			return call.About(session) && slices.Equal(call.Topics, []string{topic})
 		})
 	}
 	removedBy := func(t *testing.T, session string) model.Actor {
@@ -2298,7 +2253,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		}
 		contract.Hold(t, removalRoute, taken)
 		if !removed(t, own.session) {
-			t.Fatalf("%s's removal of its own subscription reached no listener unsubscribe: %#v", own.session, listener.UnsubscribeCalls())
+			t.Fatalf("%s's removal of its own subscription ended no follow at Envoy: %v", own.session, listener.Each(envoytest.AskUnfollow))
 		}
 		if by := removedBy(t, own.session); by.Kind != "session" || by.ID != own.session {
 			t.Fatalf("%s's removal of its own subscription is recorded as %#v, want the session", own.session, by)
@@ -2315,7 +2270,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		}
 	}
 	hiddenRemovals := func() int {
-		return len(slices.DeleteFunc(listener.UnsubscribeCalls(), func(call apitest.UnsubscribeCall) bool {
+		return len(slices.DeleteFunc(listener.Each(envoytest.AskUnfollow), func(call envoytest.Call) bool {
 			return !slices.Contains(call.Topics, hiddenTopic)
 		}))
 	}
@@ -2363,15 +2318,13 @@ func (d *askedDirectory) Unsubscribe(ctx context.Context, sessionID string, topi
 
 func TestARemovalTellsTheDirectoryWhoAsks(t *testing.T) {
 	t.Parallel()
-	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
+	listener := envoytest.New(t)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	directory := &askedDirectory{Directory: rig.Served.Deps.Envoy}
 	rig.Served.Deps.Envoy = directory
 	key := testserver.CreateTestIssue(t, rig.Handler, "TEST", "Issue")
 	topics := []string{contracts.LegacyDispatchIssueSubject(key, ">")}
-	listener.Mu.Lock()
-	listener.Interests = map[string][]string{"planner": topics, "watcher": topics}
-	listener.Mu.Unlock()
+	listener.FollowEach(map[string][]string{"planner": topics, "watcher": topics})
 	caller := testserver.NewBrokerCaller(t)
 	planner := apitest.LiveNamedToken(caller.Jkt)
 	planner.Session, planner.Projects = "planner", []string{"TEST"}
@@ -2394,8 +2347,8 @@ func TestARemovalTellsTheDirectoryWhoAsks(t *testing.T) {
 
 func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 	t.Parallel()
-	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
+	listener := envoytest.New(t)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Chunked removals")
 	read := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.Document, nil)
 	if read.Code != http.StatusOK {
@@ -2404,9 +2357,7 @@ func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 	document := apitest.DecodeBody[documentkit.ArtifactReadForTest](t, read)
 	issueTopic := contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")
 	documentTopic := contracts.DispatchDocumentSubject(document.Project, document.Slug, ">")
-	listener.Mu.Lock()
-	listener.Interests[apitest.BrokerTestSession] = []string{issueTopic, documentTopic}
-	listener.Mu.Unlock()
+	listener.Follow(apitest.BrokerTestSession, issueTopic, documentTopic)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-session-token"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
@@ -2427,10 +2378,10 @@ func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 				removal.path, removed.Code, removed.Body.String())
 		}
 		contract.Hold(t, testserver.TableRoute(t, removal.route), removed)
-		if !slices.ContainsFunc(listener.UnsubscribeCalls(), func(call apitest.UnsubscribeCall) bool {
-			return call.SessionID == apitest.BrokerTestSession && slices.Equal(call.Topics, []string{removal.topic})
+		if !slices.ContainsFunc(listener.Each(envoytest.AskUnfollow), func(call envoytest.Call) bool {
+			return call.About(apitest.BrokerTestSession) && slices.Equal(call.Topics, []string{removal.topic})
 		}) {
-			t.Fatalf("DELETE %s reached no listener unsubscribe of %s: %#v", removal.path, removal.topic, listener.UnsubscribeCalls())
+			t.Fatalf("DELETE %s ended no follow of %s at Envoy: %v", removal.path, removal.topic, listener.Each(envoytest.AskUnfollow))
 		}
 	}
 }
@@ -2448,8 +2399,7 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
-	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
+	handler := testserver.NewSubscribersHandler(t, database, envoytest.New(t).URL)
 
 	response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+artifactID+"/subscribers/planner", nil, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_LINKED"`) {
@@ -2459,8 +2409,8 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 
 func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) {
 	t.Parallel()
-	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
+	listener := envoytest.New(t)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, apitest.BrokerTestProject, "Document subscriber boundaries", "# Spec\n")
 	deleted := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Deleted subscriber notes", "# Retained\n")
 	live := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Live subscriber notes", "# Live\n")
@@ -2473,9 +2423,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 	deletedTopic := contracts.DispatchDocumentSubject(deleted.Project, deleted.Slug, ">")
 	liveTopic := contracts.DispatchDocumentSubject(live.Project, live.Slug, ">")
 	original := []string{deletedTopic, liveTopic, "notifications.agent." + sessionB}
-	listener.Mu.Lock()
-	listener.Interests[sessionB] = slices.Clone(original)
-	listener.Mu.Unlock()
+	listener.Follow(sessionB, original...)
 	apitest.MarkDeleted(t, rig.Database, deleted.ID, 1)
 	retained := func(t *testing.T) {
 		t.Helper()
@@ -2489,14 +2437,12 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 	}
 	unchanged := func(t *testing.T, calls int, events int64) {
 		t.Helper()
-		listener.Mu.Lock()
-		got := slices.Clone(listener.Interests[sessionB])
-		listener.Mu.Unlock()
+		got := listener.Following(sessionB)
 		if !slices.Equal(got, original) {
 			t.Errorf("subscriber B's interests = %v, want unchanged %v", got, original)
 		}
-		if got := len(listener.UnsubscribeCalls()); got != calls {
-			t.Errorf("listener unsubscribe calls = %d, want %d", got, calls)
+		if got := listener.Calls(envoytest.AskUnfollow, ""); got != calls {
+			t.Errorf("Envoy was asked to end %d follows, want %d", got, calls)
 		}
 		if got := apitest.CountRows(t, rig.Database, `
 			select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
@@ -2522,10 +2468,8 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 	retained(t)
 	const base = "/api/v2/artifacts/"
 	t.Run("v2", func(t *testing.T) {
-		listener.Mu.Lock()
-		listener.Interests[sessionA] = []string{liveTopic}
-		listener.Mu.Unlock()
-		calls := len(listener.UnsubscribeCalls())
+		listener.Follow(sessionA, liveTopic)
+		calls := listener.Calls(envoytest.AskUnfollow, "")
 		events := apitest.CountRows(t, rig.Database, `
 			select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
 		`)
@@ -2541,9 +2485,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 		own := rig.Serve(caller.Presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionA, token, nil))
 		requestID := apitest.RequestNamedBy(t, "the live document's own subscriber", own)
 		contract.Hold(t, removalRoute, own)
-		listener.Mu.Lock()
-		remaining := slices.Clone(listener.Interests[sessionA])
-		listener.Mu.Unlock()
+		remaining := listener.Following(sessionA)
 		if len(remaining) != 0 {
 			t.Errorf("the live document's own subscriber still has interests %v, want none", remaining)
 		}
@@ -2575,7 +2517,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 	public := apitest.LiveJobPublicToken(caller.Jkt)
 	public.Session = sessionA
 	rig.Broker.Says("document-remover-public", public)
-	calls := len(listener.UnsubscribeCalls())
+	calls := listener.Calls(envoytest.AskUnfollow, "")
 	events := apitest.CountRows(t, rig.Database, `
 		select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
 	`)
@@ -2599,9 +2541,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 
 	t.Run("v2-own-session-replay-after-deletion", func(t *testing.T) {
 		replayable := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Replayed subscriber notes", "# Replayed\n")
-		listener.Mu.Lock()
-		listener.Interests[sessionA] = []string{contracts.DispatchDocumentSubject(replayable.Project, replayable.Slug, ">")}
-		listener.Mu.Unlock()
+		listener.Follow(sessionA, contracts.DispatchDocumentSubject(replayable.Project, replayable.Slug, ">"))
 		remove := func() *httptest.ResponseRecorder {
 			t.Helper()
 			request := caller.Presenting(t, http.MethodDelete, "/api/v2/artifacts/"+replayable.ID+"/subscribers/"+sessionA, token, nil)
@@ -2630,16 +2570,13 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 
 	issueTopic := contracts.LegacyDispatchIssueSubject(key, ">")
 	docTopic := contracts.DispatchDocumentSubject(document.Project, document.Slug, ">")
-	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{
+	listener := envoytest.New(t, envoytest.Live("open-session", "Open"), envoytest.Live("reported-session", "Reported"), envoytest.Live("plain-session", "Plain"))
+	listener.FollowEach(map[string][]string{
 		"open-session":     {issueTopic, docTopic},
 		"reported-session": {issueTopic, docTopic},
 		"plain-session":    {issueTopic, docTopic},
-	}, []map[string]any{
-		{"session_id": "open-session", "title": "Open", "last_seen": 300},
-		{"session_id": "reported-session", "title": "Reported", "last_seen": 200},
-		{"session_id": "plain-session", "title": "Plain", "last_seen": 100},
 	})
-	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
+	handler := testserver.NewSubscribersHandler(t, database, listener.URL)
 
 	user := model.Actor{Kind: "user", ID: "alice"}
 	for _, item := range []struct {

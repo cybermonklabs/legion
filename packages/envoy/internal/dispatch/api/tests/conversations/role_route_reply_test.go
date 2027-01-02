@@ -185,9 +185,7 @@ func TestAReplyWhoseRoleHolderTheListenerDoesNotNameIsAskedAgain(t *testing.T) {
 	message := rig.Message(t, role, "ses_role_a", "Is the cache warm?")
 	comment := rig.Mention(t, role, "ses_role_a", "Is the queue drained?")
 	rig.Listener.Claim(role, "ses_role_b", true)
-	rig.Listener.Mu.Lock()
-	rig.Listener.Silent = true
-	rig.Listener.Mu.Unlock()
+	rig.Listener.Silence()
 
 	for what, response := range map[string]*httptest.ResponseRecorder{
 		"the message": rig.ReplyMessage(t, message, "ses_role_b", map[string]any{"body": "Warm."}, false),
@@ -371,7 +369,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		message := rig.Direct(t, replaced, "Is the index rebuilt?")
 		mention := rig.MentionOf(t, "session:"+replaced, replaced, "Is the backfill done?")
 		rig.Listener.Replace(replaced, successor)
-		rig.Listener.Hold()
+		rig.Listener.Undecided(true)
 
 		read := func() *httptest.ResponseRecorder {
 			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v2/messages/"+message.ID+"?session="+successor, nil)
@@ -391,7 +389,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 			t.Fatalf("the attempt while the read is pending = %s with reply %v, want sent and unanswered", state, replyID)
 		}
 
-		rig.Listener.Release()
+		rig.Listener.Undecided(false)
 		if response := read(); response.Code != http.StatusOK {
 			t.Fatalf("the successor's read of the direct thread once the listener answers: status=%d body=%s, want 200", response.Code, response.Body.String())
 		}

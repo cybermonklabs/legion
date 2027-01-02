@@ -9,19 +9,21 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -31,11 +33,27 @@ const subscribersGolden = "../../testdata/subscribers-golden.json"
 
 type subscriberRecords struct {
 	handler                              http.Handler
-	listener                             *apitest.FakeListener
+	listener                             *envoytest.Envoy
 	issue, crowded, unfollowed, document string
 }
 
 const subscriberRecordsDiffering = "PREFIX-1"
+
+// subscriberRecordsNow is the present of the server that answers the golden, so that the ages of the records
+// stand still.
+var subscriberRecordsNow = time.UnixMilli(1800000001000)
+
+var subscriberRecordsSessions = []envoytest.Session{
+	envoytest.Live("legacy-exact", "old form").SeenAt(time.UnixMilli(1800000000006)),
+	envoytest.Live("project-exact", "project form").SeenAt(time.UnixMilli(1800000000005)),
+	envoytest.Live("project-wide", "every issue of the project").SeenAt(time.UnixMilli(1800000000004)),
+	envoytest.Live("dispatch-wide", "every event").SeenAt(time.UnixMilli(1800000000003)),
+	envoytest.Live("other-issue", "another issue").SeenAt(time.UnixMilli(1800000000002)),
+	envoytest.Live("document-exact", "the document").SeenAt(time.UnixMilli(1800000000001)),
+	envoytest.Away("unresponsive", "stalled", subscriberRecordsNow.Add(-10*time.Minute)),
+	envoytest.Live("differing-project", "stored project").SeenAt(time.UnixMilli(1800000000000)),
+	envoytest.Live("idle", "follows nothing").SeenAt(time.UnixMilli(1800000000007)),
+}
 
 func newSubscriberRecords(t *testing.T) subscriberRecords {
 	t.Helper()
@@ -61,7 +79,8 @@ func newSubscriberRecords(t *testing.T) subscriberRecords {
 	`)
 	legacy := contracts.LegacyDispatchIssueSubject(issue, ">")
 	documentTopic := contracts.DispatchDocumentSubject(document.Project, document.Slug, ">")
-	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
+	listener := envoytest.New(t, subscriberRecordsSessions...)
+	listener.FollowEach(map[string][]string{
 		"legacy-exact":      {legacy},
 		"project-exact":     {"notifications.dispatch.issue.TEST." + issue + ".>"},
 		"project-wide":      {"notifications.dispatch.issue.TEST.>"},
@@ -69,24 +88,17 @@ func newSubscriberRecords(t *testing.T) subscriberRecords {
 		"other-issue":       {"notifications.dispatch.issue.TEST-9.>", "notifications.agent.other-issue"},
 		"document-exact":    {documentTopic},
 		"unresponsive":      {legacy, documentTopic},
-		"stopped":           {"notifications.dispatch.issue.TEST." + issue + ".>"},
 		"unregistered":      {strings.TrimSuffix(legacy, ".>"), legacy},
 		"differing-project": {"notifications.dispatch.issue.REAL." + subscriberRecordsDiffering + ".>"},
-	}, []map[string]any{
-		{"session_id": "legacy-exact", "title": "old form", "state": envoy.StateLive, "last_seen": 1800000000006},
-		{"session_id": "project-exact", "title": "project form", "state": envoy.StateLive, "last_seen": 1800000000005},
-		{"session_id": "project-wide", "title": "every issue of the project", "state": envoy.StateLive, "last_seen": 1800000000004},
-		{"session_id": "dispatch-wide", "title": "every event", "state": envoy.StateLive, "last_seen": 1800000000003},
-		{"session_id": "other-issue", "title": "another issue", "state": envoy.StateLive, "last_seen": 1800000000002},
-		{"session_id": "document-exact", "title": "the document", "state": envoy.StateLive, "last_seen": 1800000000001},
-		{"session_id": "unresponsive", "title": "stalled", "state": envoy.StateUnresponsive, "last_seen": 1790000000000},
-		{"session_id": "differing-project", "title": "stored project", "state": envoy.StateLive, "last_seen": 1800000000000},
-		{"session_id": "idle", "title": "follows nothing", "state": envoy.StateLive, "last_seen": 1800000000007},
 	})
-	listener.LastSeen = map[string]int64{"stopped": 1700000500000}
-	listener.Stopped = map[string]bool{"stopped": true}
+	listener.SetFollow("stopped", envoytest.Follow{
+		Topics: []string{"notifications.dispatch.issue.TEST." + issue + ".>"}, UpdatedAt: envoytest.FollowedAt, LastSeen: 1700000500000, Stopped: true,
+	})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Store: database, EnvoyURL: listener.URL, Clock: clocktest.WithNow(clock.Real(), func() time.Time { return subscriberRecordsNow }),
+	})
 	return subscriberRecords{
-		handler: testserver.NewSubscribersHandler(t, database, envoyURL), listener: listener,
+		handler: handler, listener: listener,
 		issue: issue, crowded: crowded, unfollowed: unfollowed, document: document.ID,
 	}
 }
@@ -135,8 +147,7 @@ func readSubscribersGolden(t *testing.T) map[string]subscriberAnswer {
 }
 
 // The four subscriber lists (v1 and v2, issue and document) and the removals that are refused
-// answer, status and body byte for byte, as the routes answered at the base of their move onto the
-// listener's filtered reads, over one set of listener records served with the filters on
+// answer, status and body byte for byte, as the golden holds them, over one set of Envoy's records
 // (subscriberRecords): a session that follows only every issue of the project is listed by the
 // issue routes and by no document route, an issue whose stored project differs from its key's is
 // read through its stored project's form, and each removal is requested, refused or not found. A
@@ -174,63 +185,26 @@ func TestTheSubscriberAnswerIsTheSameAsBefore(t *testing.T) {
 	}
 }
 
-func subscriberReadRefusal(t *testing.T, line string) string {
-	t.Helper()
-	method, target, _ := strings.Cut(line, " ")
-	parsed, err := url.Parse(target)
-	if err != nil {
-		t.Fatalf("read the listener's request line %q: %v", line, err)
-	}
-	query := parsed.Query()
-	switch {
-	case method != http.MethodGet:
-		return ""
-	case parsed.Path == "/v1/sessions" && !query.Has("ids"):
-		return "a GET /v1/sessions with no ids"
-	case parsed.Path == "/v1/interests/" && !query.Has("subject"):
-		return "a GET /v1/interests/ with no subject"
-	case strings.HasPrefix(parsed.Path, "/v1/interests/") && !query.Has("subject"):
-		return "a GET /v1/interests/{id} with no subject"
-	}
-	return ""
-}
-
-func sessionReadSizes(t *testing.T, lines []string) []int {
-	t.Helper()
-	var sizes []int
-	for _, line := range lines {
-		target, found := strings.CutPrefix(line, http.MethodGet+" ")
-		parsed, err := url.Parse(target)
-		if !found || err != nil || parsed.Path != "/v1/sessions" || !parsed.Query().Has("ids") {
-			continue
-		}
-		sizes = append(sizes, len(strings.Split(parsed.Query().Get("ids"), ",")))
-	}
-	return sizes
-}
-
-// Each subscriber route asks the listener for one topic's interests and the sessions they name,
-// never for the whole lists: no GET /v1/sessions without ids, no GET /v1/interests/ without subject
-// and no GET /v1/interests/{id} without subject, over the four lists and the four removals of
+// Each subscriber route asks Envoy for the follows of a topic and the sessions that they name, and never
+// for every session or every role, over the four lists and the four removals of
 // TestTheSubscriberAnswerIsTheSameAsBefore's records, whose removals answer as that test's golden
-// holds. An issue followed by 201 sessions lists all 201, read in two session
-// reads of 200 ids and of 1, the listener's bound (listenerwire.MaxSessionQueryIDs), and an issue
-// nobody follows lists nobody and makes no session read.
+// holds. An issue followed by 201 sessions lists all 201 from one read of their presence, and an issue
+// nobody follows lists nobody and reads no session.
 func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 	t.Parallel()
 	records := newSubscriberRecords(t)
 	golden := readSubscribersGolden(t)
-	read := func(t *testing.T, method, target string) (*httptest.ResponseRecorder, []string) {
+	read := func(t *testing.T, method, target string) (*httptest.ResponseRecorder, []envoytest.Call) {
 		t.Helper()
-		before := len(records.listener.RequestLines())
-		response := apitest.DispatchRequest(t, records.handler, method, target, nil, "alice")
-		lines := records.listener.RequestLines()[before:]
-		for _, line := range lines {
-			if refusal := subscriberReadRefusal(t, line); refusal != "" {
-				t.Errorf("%s %s sent the listener %q, %s", method, target, line, refusal)
-			}
+		whole := func() int {
+			return records.listener.Calls(envoytest.AskEverySession, "") + records.listener.Calls(envoytest.AskRoles, "")
 		}
-		return response, lines
+		before, lists := len(records.listener.Each(envoytest.AskPresent)), whole()
+		response := apitest.DispatchRequest(t, records.handler, method, target, nil, "alice")
+		if asked := whole() - lists; asked != 0 {
+			t.Errorf("%s %s asked Envoy %d times for a whole list, want the sessions of its topic alone", method, target, asked)
+		}
+		return response, records.listener.Each(envoytest.AskPresent)[before:]
 	}
 
 	contract, issueList := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/issues/{key}/subscribers")
@@ -258,23 +232,19 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 	}
 
 	const crowd = listenerwire.MaxSessionQueryIDs + 1
-	records.listener.Mu.Lock()
-	delete(records.listener.Interests, "project-wide")
-	delete(records.listener.Interests, "dispatch-wide")
+	records.listener.DropFollows("project-wide", "dispatch-wide")
 	for index := range crowd {
 		session := fmt.Sprintf("crowd-%03d", index)
-		records.listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(records.crowded, ">")}
-		records.listener.Sessions = append(records.listener.Sessions,
-			map[string]any{"session_id": session, "title": session, "state": envoy.StateLive, "last_seen": 1800000000000 + int64(index)})
+		records.listener.Follow(session, contracts.LegacyDispatchIssueSubject(records.crowded, ">"))
+		records.listener.Set(envoytest.Live(session, session).SeenAt(time.UnixMilli(1800000000000 + int64(index))))
 	}
-	records.listener.Mu.Unlock()
 	crowded := "/api/v1/issues/" + records.crowded + "/subscribers"
 	paged := "/api/v2/issues/" + records.crowded + "/subscribers?limit=" + strconv.Itoa(listenerwire.MaxSessionQueryIDs)
 	for _, pages := range [][]string{{crowded}, {paged, paged + "&offset=" + strconv.Itoa(listenerwire.MaxSessionQueryIDs)}} {
 		listed := map[string]bool{}
 		rows := 0
 		for _, target := range pages {
-			response, lines := read(t, http.MethodGet, target)
+			response, sessions := read(t, http.MethodGet, target)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 			}
@@ -293,8 +263,8 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 				listed[row.SessionID] = row.Live
 			}
 			rows += len(answered)
-			if sizes := sessionReadSizes(t, lines); !slices.Equal(sizes, []int{listenerwire.MaxSessionQueryIDs, 1}) {
-				t.Errorf("GET %s read the listener's sessions in reads of %v ids, want %d and 1: %q", target, sizes, listenerwire.MaxSessionQueryIDs, lines)
+			if len(sessions) != 1 || len(sessions[0].Sessions) != crowd {
+				t.Errorf("GET %s read the sessions of Envoy in %v, want one read of the %d followers", target, sessions, crowd)
 			}
 		}
 		if rows != crowd || len(listed) != crowd || slices.Contains(slices.Collect(maps.Values(listed)), false) {
@@ -304,7 +274,7 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 
 	for _, version := range []string{"v1", "v2"} {
 		target := "/api/" + version + "/issues/" + records.unfollowed + "/subscribers"
-		response, lines := read(t, http.MethodGet, target)
+		response, sessions := read(t, http.MethodGet, target)
 		switch {
 		case response.Code != http.StatusOK:
 			t.Errorf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
@@ -318,10 +288,8 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 				t.Errorf("GET %s answers %+v, want no item", target, onePage)
 			}
 		}
-		for _, line := range lines {
-			if strings.HasPrefix(line, http.MethodGet+" /v1/sessions") {
-				t.Errorf("GET %s, which nobody follows, sent the listener %q, want no session read", target, line)
-			}
+		if len(sessions) != 0 {
+			t.Errorf("GET %s, which nobody follows, asked Envoy %v, want no session read", target, sessions)
 		}
 	}
 }

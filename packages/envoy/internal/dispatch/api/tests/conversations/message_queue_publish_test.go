@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -175,12 +176,12 @@ func TestAQueuedCopyWithNoAnswerAndTheLaterSendAreStoredOnce(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	connection, err := envoybus.Connect([]string{url}, envoybus.WithLogger(envoybustest.Logger(t)))
+	stream, err := envoybus.ConnectPublisher(t.Name(), []string{url}, func(string) (string, bool) { return "", false },
+		natsgrant.DispatchPublisherReplyPrefix("example-dispatch"), envoybus.PublisherClocks{}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect to the bus: %v", err)
 	}
-	testcleanup.Add(t, func() { _ = connection.Close() })
-	stream := connection.Publisher()
+	testcleanup.Add(t, stream.Close)
 	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)

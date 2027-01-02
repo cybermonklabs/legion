@@ -17,7 +17,24 @@ func directoryOf(options TestServerOptions, clk clock.Clock) func(*envoy.Client)
 	if options.EnvoyDirectory != nil {
 		return options.EnvoyDirectory
 	}
-	if stand, found := envoytest.At(options.EnvoyURL); found {
+	if options.SessionsAtListener {
+		return nil
+	}
+	return directoryAt(options.EnvoyURL, clk)
+}
+
+// DirectoryAt is the directory of a server whose EnvoyURL is envoyURL, for a test that builds its own
+// dependencies.
+func DirectoryAt(envoyURL string) envoy.Directory {
+	client := envoy.New(envoyURL)
+	if direct := directoryAt(envoyURL, nil); direct != nil {
+		return direct(client)
+	}
+	return client
+}
+
+func directoryAt(envoyURL string, clk clock.Clock) func(*envoy.Client) envoy.Directory {
+	if stand, found := envoytest.At(envoyURL); found {
 		return stand.Directory(clk)
 	}
 	return nil
