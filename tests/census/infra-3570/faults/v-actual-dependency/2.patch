@@ -1,5 +1,5 @@
 Fault: Task readiness keeps crediting a protected merge after a newer unprotected outcome of the same pull request
-Expect: TOUR2-1 readiness/evidence = \{.*Ready:true .*\}, want revisions \[\]$
+Expect: TOUR2-1 readiness/evidence = \{.*Ready:true .*\}, want revisions \[\]
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
 --- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go

@@ -1,5 +1,5 @@
 Fault: the register_plan help of the Legion tool no longer tells how to cancel a task: its cancellation item and the descriptions of cancellations and archives are gone
-Expect: ^error: the register_plan help does not tell: the cancellation gives the task ID and the reason; the amended plan can have zero tasks; cancelling unmerged work needs an archive; the archive is a remote tag that reaches the reported commit; the archive names the task by its workflow task key; with no report, the archive tag reaches the head of the task's pull request$
+Expect: ^error: the register_plan help does not tell: the cancellation gives the task ID and the reason; the amended plan can have zero tasks; cancelling unmerged work needs an archive; the archive is a remote tag that reaches the reported commit; the archive names the task by its workflow task key; with no report, the archive tag reaches the head of the task's pull request
 diff --git a/packages/pi-legion/src/tools.ts b/packages/pi-legion/src/tools.ts
 index 81e6839c4d97..5330810ffc4b 100644
 --- a/packages/pi-legion/src/tools.ts

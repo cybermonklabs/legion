@@ -622,8 +622,11 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 func (s *issueCreateStandin) launch(m roleProfileMessages) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if token := ownTopic(m.systemText(), func(token string) bool { _, ok := s.scripts[token]; return ok }); token != "" {
-		return token
+	if token := issueCreateOwnTopic(m.systemText()); token != "" {
+		if _, ok := s.scripts[token]; ok {
+			return token
+		}
+		return ""
 	}
 	if !strings.Contains(m.userText(), ControllerStartMessage) {
 		return ""
@@ -634,6 +637,15 @@ func (s *issueCreateStandin) launch(m roleProfileMessages) string {
 		}
 	}
 	return ""
+}
+
+func issueCreateOwnTopic(system string) string {
+	const own = "your role topic is "
+	at := strings.Index(system, own)
+	if at < 0 {
+		return ""
+	}
+	return ownTopic(system[at+len(own):], func(string) bool { return true })
 }
 
 func (s *issueCreateStandin) next(token string, m roleProfileMessages) (issueCreateStep, string) {

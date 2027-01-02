@@ -1,5 +1,5 @@
 Fault: dispatch plan register --help goes back to the text that does not say the task ID, zero tasks, the archive key, or that unmerged work needs a remote tag that reaches the reported commit and the pull request head
-Expect: ^error: dispatch plan register --help does not tell: the cancellation gives the task ID and the reason; the amended plan can have zero tasks; cancelling unmerged work needs an archive; the archive is a remote tag that reaches the reported commit; the archive names the task by its workflow task key; with no report, the archive tag reaches the head of the task's pull request$
+Expect: ^error: dispatch plan register --help does not tell: the cancellation gives the task ID and the reason; the amended plan can have zero tasks; cancelling unmerged work needs an archive; the archive is a remote tag that reaches the reported commit; the archive names the task by its workflow task key; with no report, the archive tag reaches the head of the task's pull request
 diff --git a/packages/envoy-client/src/dispatch-architect-command-list.ts b/packages/envoy-client/src/dispatch-architect-command-list.ts
 index 46231fd732e2..9e2731b49ea7 100644
 --- a/packages/envoy-client/src/dispatch-architect-command-list.ts

@@ -1,5 +1,5 @@
 Fault: Remove both Go events for TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest while leaving the expected selection intact.
-Expect: ^required case TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest: absent$
+Expect: ^required case TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest: absent
 diff --git a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
 --- a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
 +++ b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log

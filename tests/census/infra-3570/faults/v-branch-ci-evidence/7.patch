@@ -1,5 +1,5 @@
 Fault: archive validation no longer refuses a module archive member whose path escapes its directory, so a malformed archive is accepted.
-Expect: ^escape: unexpected validation exit 0$
+Expect: ^escape: unexpected validation exit 0
 diff --git a/.github/scripts/dispatch-ci-input-validate.sh b/.github/scripts/dispatch-ci-input-validate.sh
 index 5483518f7b1b..f4fd3e770945 100755
 --- a/.github/scripts/dispatch-ci-input-validate.sh

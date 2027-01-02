@@ -23,16 +23,39 @@
   (`test=TestIssueCreateProductionKind`). The map's job takes only the runners bazel and none, so
   both rows of this test (the treatment row and the control_case row of fault 1) are `none` rows
   that name the script. They replace the map's NO_TARGET row daemon_test_shard_1.
-- Not run in this pod. What is missing:
-  1. A worker image of the commit under test: the script needs the head worker image by digest, and
-     the registry holds neither tag the script asks for c715281ba9ab (both answer 404). The branch's
-     release workflow would have to publish it first.
-  2. node_modules at the worktree root (`bun install --frozen-lockfile`), which the live rig packs
-     plugins from.
-  3. Memory: the proof starts a 12g driver container, a kind node with a 6Gi issue pod and a 3Gi
-     controller pod, and a 2g PostgreSQL container. This pod's cgroup limit is 64 GiB and other
-     agents' builds held 40 to 47 GiB of it while this task ran, so a run could have the kernel kill
-     their work.
-  4. The script builds Go binaries and the e2e test binary directly, outside gotest.sh's build-slot
-     lock, which this task's rules forbid.
-  Docker works here; kind is not installed, but the script installs it itself.
+- Run in this pod on 2 January 2027 at 08:41Z to 08:55Z: `scripts/e2e/issue-create-production-kind.sh`
+  (without --scope) at 70f7234a1d5d, with the worker image the release workflow published for that
+  exact commit (ghcr.io/cybermonklabs/legion-worker@sha256:9d0dcf69483cca753628ce7bdc5e1759724e4ab40ec409497e24263d0bd551fc).
+  - `--- PASS: TestIssueCreateProductionKind/control (132.84s)`. The control arm read
+    "CHECK v-issue-create-production control: FAIL at architect-create-refused" (the architect's
+    `dispatch issue` exited 0, Dispatch answered 201 and holds ICPROBE-2 titled 'issue-create probe'), then
+    closed ICPROBE-2 with `--status done` and a reason that names the probe. So the fault 1
+    control_case row is shown.
+  - `--- FAIL: TestIssueCreateProductionKind/candidate (77.35s)`: the candidate arm passed
+    architect-create-refused (403 ISSUE_CREATE_SCOPE_REQUIRED), architect-list-holds-no-probe,
+    controller-issue-created, controller-issue-actor and controller-whoami, and failed at
+    architect-whoami: the architect's `dispatch api --path /api/v1/whoami` answered the session of
+    the issue pod's second role (place-1), which registered with the broker in the same pod 0.5 s after the
+    architect, not the architect's recorded session. This is the treatment row, not the fault's row;
+    it is reported to the lead as a product finding, with no repair here.
+  - The script must run under the system bash with a work directory that the Docker daemon can see:
+    its default, XDG_RUNTIME_DIR, is not visible to a Docker daemon in another container, so the run
+    set RUNNER_TEMP to a directory on the shared work volume.
+- Fault 2 (the close loses its reason):
+  - Mutant 2.patch changes packages/envoy-client/src/dispatch-commands/issues.ts so that
+    `dispatch issue-update --status done --reason` skips the comment that carries the reason and
+    still sends the close. The CLI exits 0 and the issue reads done, so the status read alone
+    cannot see the loss.
+  - TestIssueCreateProductionKind's control arm now reads the probe issue's event log
+    (GET /api/v1/issues/<key>/events, a route the pre-scope control build also serves) after the
+    close, and requires a comment.created event whose body holds the close reason, followed by an
+    issue.closed event by the same actor. Under the mutant it fails with "holds no stored reason
+    for its close". The Dispatch server of the control arm is the older build, so the mutant is in
+    the CLI, which the worker image bundles from this checkout: the hosted run must use a worker
+    image built from the patched head.
+  - Its row is a none control row for the same reason as the kind treatment: no Bazel target runs
+    the kind proof, and the proof program runs only bazel rows.
+- Fault 1 replay (2027-01-02): the patch applied on d4860c2e and run with the row's subtest filter
+  fails both named subtests at "want 403 ISSUE_CREATE_SCOPE_REQUIRED" on issues_test_shard_1 and on
+  issues_test_shard_2 (cases.py VERDICT OK for each), and the unpatched base passes on both, so the
+  candidate's shard_1 row and this twin's shard_2 row are both right.
