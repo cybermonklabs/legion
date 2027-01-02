@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (r *rig) firstSince(at time.Time) uint64 {
+func (r *rig) firstSince(at time.Time, from uint64) uint64 {
 	r.t.Helper()
-	for seq := uint64(1); ; seq++ {
+	for seq := from; ; seq++ {
 		if !r.storedAt(bus.Stream, seq).Before(at) {
 			return seq
 		}
@@ -88,7 +88,7 @@ func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 	if mailboxes.Through != copies[0].seq || mailboxes.At != uint64(mailboxesAt.UnixMilli()) {
 		t.Fatalf("nothing of the mailboxes counts as lost through %d at %d, want copy %d and its stored time %d", mailboxes.Through, mailboxes.At, copies[0].seq, mailboxesAt.UnixMilli())
 	}
-	resume := rig.firstSince(time.UnixMilli(int64(mailboxes.At))) - 1
+	resume := rig.firstSince(time.UnixMilli(int64(mailboxes.At)), oldest) - 1
 	place := rig.place()
 	if place.LogSeq != resume || place.LogID != rig.logID || place.MailboxID != rig.mailboxID || place.MailboxSeq != min(old.MailboxSeq, mailboxes.Through) {
 		t.Fatalf("the recovered place is %+v, want log message %d and the lower one of copy %d and %d under the new identities", place, resume, old.MailboxSeq, mailboxes.Through)
