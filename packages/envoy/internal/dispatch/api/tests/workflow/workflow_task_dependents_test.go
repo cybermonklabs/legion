@@ -470,20 +470,24 @@ func planEventAfter(t *testing.T, tour *testserver.RouteTour, issue string, afte
 
 func finalizeTaskDependencySource(t *testing.T, tour *testserver.RouteTour, child string) model.Event {
 	t.Helper()
-	var finalization model.Event
+	return commitIssueEvent(t, tour, child, "pull_request.finalized", model.Actor{Kind: "system", ID: "delivery"},
+		model.PullRequestFinalizedEventPayload{
+			Repository: "acme/widgets", Number: 7, Base: "main", State: "merged", Protected: true,
+			Head: apitest.TaskWorkflowHead, Merge: "fedcba9876543210fedcba9876543210fedcba98",
+		})
+}
+
+func commitIssueEvent(t *testing.T, tour *testserver.RouteTour, issue, kind string, actor model.Actor, payload any) model.Event {
+	t.Helper()
+	var event model.Event
 	if err := pgx.BeginFunc(t.Context(), tour.Database.Pool, func(tx pgx.Tx) error {
 		var err error
-		finalization, err = api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(child),
-			"pull_request.finalized", model.Actor{Kind: "system", ID: "delivery"},
-			model.PullRequestFinalizedEventPayload{
-				Repository: "acme/widgets", Number: 7, Base: "main", State: "merged", Protected: true,
-				Head: apitest.TaskWorkflowHead, Merge: "fedcba9876543210fedcba9876543210fedcba98",
-			},
-		))
+		event, err = api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx,
+			core.OwnerEventForTest(core.IssueOwnerForTest(issue), kind, actor, payload))
 		return err
 	}); err != nil {
-		t.Fatalf("commit the attributed pull request's finalization event: %v", err)
+		t.Fatalf("commit a %s event of %s: %v", kind, issue, err)
 	}
-	api.ServerPublishForTest(tour.Served, t.Context(), finalization)
-	return finalization
+	api.ServerPublishForTest(tour.Served, t.Context(), event)
+	return event
 }
