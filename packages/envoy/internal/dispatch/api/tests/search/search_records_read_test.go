@@ -1319,7 +1319,7 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the access writes: %v", err)
 	}
-	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "dave's agent", "projects": []string{"DAVE"}}, dave)
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint dave's token listing DAVE: status=%d body=%s", minted.Code, minted.Body.String())

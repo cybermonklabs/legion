@@ -676,7 +676,7 @@ func TestARunOfAPersonalTokenReadsOnlyTheTokensProjects(t *testing.T) {
 	other := testserver.CreateTestIssue(t, w.Alice, "HARBOUR", "Repaint the pier")
 	apitest.SeedExec(t, w.Db, "a restricted member", `update people set member_kind = 'restricted' where email = $1`, apitest.CommandWitnessAlice)
 	apitest.SeedExec(t, w.Db, "who owns both projects", `update projects set owner = $1`, apitest.CommandWitnessAlice)
-	minted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "command starter", "projects": []string{apitest.CommandWitnessProject}}, "")
 	apitest.RequireCommandStatus(t, "make a token for one of them", minted, http.StatusCreated)
 	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted)

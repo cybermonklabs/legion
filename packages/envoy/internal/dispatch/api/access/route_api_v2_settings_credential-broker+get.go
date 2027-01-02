@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/settings/credential-broker", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightDeployment,
-		Read:  s.DeclaredRead("GET /api/v1/credentials/capabilities"),
+		Read:  core.ReadNoHistory,
 		Description: "What the credential pages may offer against this deployment's secrets broker, relayed from the " +
 			"broker's own RFC 8414 metadata rather than from any Dispatch setting: " +
 			"machine_code_page whether the broker still serves the device grant, so whether a machine ever prints a " +

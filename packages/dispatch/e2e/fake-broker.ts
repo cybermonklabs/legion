@@ -1,15 +1,16 @@
 import {
-  type ApproverGrantResp,
-  type ApproverGrantsResponse,
   awaitsDecision,
   type CredentialPendingResponse,
   type CredentialPendingRow,
   type DecisionResponse,
-  type DismissResponse,
-  type RecordResponse,
-  type StateResponse,
 } from "@legion/contracts";
-import type { LauncherCredentialResp, PersonSignInResp } from "@legion/contracts/dispatch-api-v2";
+import type {
+  ApproverGrantResp,
+  DismissResponse,
+  LauncherCredentialResp,
+  PersonSignInResp,
+  RecordResponse,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   type ExchangeState,
   emptyExchangeState,
@@ -199,7 +200,7 @@ async function decide(recordID: string, approve: boolean, request: Request): Pro
     },
     state: approve ? "approved" : "denied",
   };
-  const answer: DecisionResponse | StateResponse = approve
+  const answer: DecisionResponse | { state: "denied" } = approve
     ? { credential_id: credentialID, state: "approved" }
     : { state: "denied" };
   return Response.json(answer);
@@ -334,7 +335,7 @@ const server = Bun.serve({
     }
     if (request.method === "GET" && url.pathname === "/v1/grants") {
       const approver = url.searchParams.get("approver");
-      const body: ApproverGrantsResponse = {
+      const body: { grants: ApproverGrantResp[] } = {
         grants: state.grants
           .filter((row) => row.listedFor === approver)
           .map(({ listedFor: _, ...row }) => row),
@@ -374,8 +375,7 @@ const server = Bun.serve({
         ...state,
         revokedLauncherCredentials: [...state.revokedLauncherCredentials, credentialID],
       };
-      const revoked: StateResponse = { state: "revoked" };
-      return Response.json(revoked);
+      return Response.json({ state: "revoked" });
     }
     if (request.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
       const issuer = url.origin;

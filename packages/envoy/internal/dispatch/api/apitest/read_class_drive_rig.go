@@ -206,7 +206,7 @@ func DriveWritesOf(statement string) ([]string, bool) {
 var continuedIssueLists = []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"}
 
 var gitHubSnippetReads = []string{
-	"GET /api/v1/repositories/{owner}/{repo}/snippet", "GET /api/v2/repositories/{owner}/{repo}/snippet", "GET /api/v2/snippets",
+	"GET /api/v2/repositories/{owner}/{repo}/snippet", "GET /api/v2/snippets",
 }
 
 func readMayWrite(row, verb, table, statement string) bool {

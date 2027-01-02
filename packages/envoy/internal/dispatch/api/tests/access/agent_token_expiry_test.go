@@ -44,8 +44,6 @@ var tokenKinds = []tokenKind{
 	{name: "a read-only token", scopes: []string{model.ScopeRead}, table: "agent_read_tokens"},
 }
 
-var tokenRouteVersions = []string{"/api/v1", "/api/v2"}
-
 func mintRequest(t *testing.T, handler http.Handler, pattern, login, name string, scopes []string, expiresAt *time.Time) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"name": name, "scopes": scopes}
@@ -64,39 +62,33 @@ func mintTokenAt(t *testing.T, handler http.Handler, pattern, login, name string
 	return apitest.DecodeBody[apitest.AgentTokenResponse](t, minted)
 }
 
-func listedTokens(t *testing.T, handler http.Handler, prefix, login string) []apitest.AgentTokenRow {
+func listedTokens(t *testing.T, handler http.Handler, login string) []apitest.AgentTokenRow {
 	t.Helper()
-	target := prefix + "/me/agent-tokens"
-	if prefix == "/api/v2" {
-		target += "?limit=200"
-	}
+	const target = apitest.AgentTokensPath + "?limit=200"
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
 	}
-	return tokenRowsOf(t, prefix, response)
+	return tokenRowsOf(t, response)
 }
 
-func tokenRowsOf(t *testing.T, prefix string, response *httptest.ResponseRecorder) []apitest.AgentTokenRow {
+func tokenRowsOf(t *testing.T, response *httptest.ResponseRecorder) []apitest.AgentTokenRow {
 	t.Helper()
-	if prefix == "/api/v2" {
-		listed := apitest.DecodeBody[core.PageForTest[apitest.AgentTokenRow]](t, response)
-		if listed.Total != len(listed.Items) {
-			t.Errorf("a list of %d tokens gives the total %d", len(listed.Items), listed.Total)
-		}
-		return listed.Items
+	listed := apitest.DecodeBody[core.PageForTest[apitest.AgentTokenRow]](t, response)
+	if listed.Total != len(listed.Items) {
+		t.Errorf("a list of %d tokens gives the total %d", len(listed.Items), listed.Total)
 	}
-	return apitest.DecodeBody[[]apitest.AgentTokenRow](t, response)
+	return listed.Items
 }
 
-func listedToken(t *testing.T, handler http.Handler, prefix, login, id string) apitest.AgentTokenRow {
+func listedToken(t *testing.T, handler http.Handler, login, id string) apitest.AgentTokenRow {
 	t.Helper()
-	for _, token := range listedTokens(t, handler, prefix, login) {
+	for _, token := range listedTokens(t, handler, login) {
 		if token.ID == id {
 			return token
 		}
 	}
-	t.Fatalf("GET %s/me/agent-tokens as %s lists no token %s", prefix, login, id)
+	t.Fatalf("GET %s as %s lists no token %s", apitest.AgentTokensPath, login, id)
 	return apitest.AgentTokenRow{}
 }
 
@@ -145,43 +137,35 @@ func setTokenExpiry(t *testing.T, database *store.Store, kind tokenKind, id stri
 func TestAMintThatNamesNoExpiryGetsNinetyDays(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	for _, version := range tokenRouteVersions {
-		for _, kind := range tokenKinds {
-			t.Run(version+", "+kind.name, func(t *testing.T) {
-				minted := mintTokenAt(t, handler, version+"/me/agent-tokens", tokenExpiryLogin, version+", "+kind.name, kind.scopes, nil)
-				want := databaseLater(t, database, minted.CreatedAt, "90 days")
-				if !minted.ExpiresAt.Equal(want) {
-					t.Errorf("the mint answered expires_at %s for created_at %s, want 90 days after it, %s",
-						apiform.Timestamp(minted.ExpiresAt), apiform.Timestamp(minted.CreatedAt), apiform.Timestamp(want))
-				}
-				for _, list := range tokenRouteVersions {
-					if listed := listedToken(t, handler, list, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(want) {
-						t.Errorf("GET %s/me/agent-tokens lists expires_at %s, want %s", list, apiform.Timestamp(listed.ExpiresAt), apiform.Timestamp(want))
-					}
-				}
-			})
-		}
+	for _, kind := range tokenKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			minted := mintTokenAt(t, handler, apitest.AgentTokensPath, tokenExpiryLogin, kind.name, kind.scopes, nil)
+			want := databaseLater(t, database, minted.CreatedAt, "90 days")
+			if !minted.ExpiresAt.Equal(want) {
+				t.Errorf("the mint answered expires_at %s for created_at %s, want 90 days after it, %s",
+					apiform.Timestamp(minted.ExpiresAt), apiform.Timestamp(minted.CreatedAt), apiform.Timestamp(want))
+			}
+			if listed := listedToken(t, handler, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(want) {
+				t.Errorf("GET %s lists expires_at %s, want %s", apitest.AgentTokensPath, apiform.Timestamp(listed.ExpiresAt), apiform.Timestamp(want))
+			}
+		})
 	}
 }
 
 func TestAMintThatNamesAnExpiryStoresIt(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	for _, version := range tokenRouteVersions {
-		for _, kind := range tokenKinds {
-			t.Run(version+", "+kind.name, func(t *testing.T) {
-				named := testserver.DatabaseNow(t, database.Pool).Add(10*24*time.Hour + 123456*time.Microsecond)
-				minted := mintTokenAt(t, handler, version+"/me/agent-tokens", tokenExpiryLogin, version+", "+kind.name, kind.scopes, &named)
-				if !minted.ExpiresAt.Equal(named) {
-					t.Errorf("the mint answered expires_at %s, want the %s it named", apiform.Timestamp(minted.ExpiresAt), apiform.Timestamp(named))
-				}
-				for _, list := range tokenRouteVersions {
-					if listed := listedToken(t, handler, list, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(named) {
-						t.Errorf("GET %s/me/agent-tokens lists expires_at %s, want %s", list, apiform.Timestamp(listed.ExpiresAt), apiform.Timestamp(named))
-					}
-				}
-			})
-		}
+	for _, kind := range tokenKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			named := testserver.DatabaseNow(t, database.Pool).Add(10*24*time.Hour + 123456*time.Microsecond)
+			minted := mintTokenAt(t, handler, apitest.AgentTokensPath, tokenExpiryLogin, kind.name, kind.scopes, &named)
+			if !minted.ExpiresAt.Equal(named) {
+				t.Errorf("the mint answered expires_at %s, want the %s it named", apiform.Timestamp(minted.ExpiresAt), apiform.Timestamp(named))
+			}
+			if listed := listedToken(t, handler, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(named) {
+				t.Errorf("GET %s lists expires_at %s, want %s", apitest.AgentTokensPath, apiform.Timestamp(listed.ExpiresAt), apiform.Timestamp(named))
+			}
+		})
 	}
 }
 
@@ -202,36 +186,34 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 		{"366 days ahead to the microsecond", longest, http.StatusCreated},
 		{"30 seconds ahead", clock.Add(30 * time.Second), http.StatusCreated},
 	}
-	for _, version := range tokenRouteVersions {
-		for _, kind := range tokenKinds {
-			for _, row := range rows {
-				t.Run(version+", "+kind.name+", "+row.name, func(t *testing.T) {
-					name := version + ", " + kind.name + ", " + row.name
-					response := mintRequest(t, handler, version+"/me/agent-tokens", tokenExpiryLogin, name, kind.scopes, &row.expiresAt)
-					if response.Code != row.status {
-						t.Fatalf("a mint naming %s, with the database's clock at %s: status=%d body=%s, want %d",
-							apiform.Timestamp(row.expiresAt), apiform.Timestamp(clock), response.Code, response.Body.String(), row.status)
-					}
-					minted := slices.ContainsFunc(listedTokens(t, handler, version, tokenExpiryLogin), func(token apitest.AgentTokenRow) bool {
-						return token.Name == name
-					})
-					if row.status == http.StatusBadRequest {
-						if code, _ := testserver.RefusalOf(t, response); code != apicode.AgentTokenInput.V1Name() {
-							t.Errorf("the refusal's code is %q, want AGENT_TOKEN_INPUT: %s", code, response.Body.String())
-						}
-						if minted {
-							t.Errorf("the refused mint left a token named %q", name)
-						}
-						return
-					}
-					if answered := apitest.DecodeBody[apitest.AgentTokenResponse](t, response); !answered.ExpiresAt.Equal(row.expiresAt) {
-						t.Errorf("the mint answered expires_at %s, want the %s it named", apiform.Timestamp(answered.ExpiresAt), apiform.Timestamp(row.expiresAt))
-					}
-					if !minted {
-						t.Errorf("the list holds no token named %q after its mint answered 201", name)
-					}
+	for _, kind := range tokenKinds {
+		for _, row := range rows {
+			t.Run(kind.name+", "+row.name, func(t *testing.T) {
+				name := kind.name + ", " + row.name
+				response := mintRequest(t, handler, apitest.AgentTokensPath, tokenExpiryLogin, name, kind.scopes, &row.expiresAt)
+				if response.Code != row.status {
+					t.Fatalf("a mint naming %s, with the database's clock at %s: status=%d body=%s, want %d",
+						apiform.Timestamp(row.expiresAt), apiform.Timestamp(clock), response.Code, response.Body.String(), row.status)
+				}
+				minted := slices.ContainsFunc(listedTokens(t, handler, tokenExpiryLogin), func(token apitest.AgentTokenRow) bool {
+					return token.Name == name
 				})
-			}
+				if row.status == http.StatusBadRequest {
+					if code, _ := testserver.RefusalOf(t, response); code != apicode.AgentTokenInput.Name() {
+						t.Errorf("the refusal's code is %q, want AGENT_TOKEN_INPUT: %s", code, response.Body.String())
+					}
+					if minted {
+						t.Errorf("the refused mint left a token named %q", name)
+					}
+					return
+				}
+				if answered := apitest.DecodeBody[apitest.AgentTokenResponse](t, response); !answered.ExpiresAt.Equal(row.expiresAt) {
+					t.Errorf("the mint answered expires_at %s, want the %s it named", apiform.Timestamp(answered.ExpiresAt), apiform.Timestamp(row.expiresAt))
+				}
+				if !minted {
+					t.Errorf("the list holds no token named %q after its mint answered 201", name)
+				}
+			})
 		}
 	}
 }
@@ -385,7 +367,7 @@ func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
 	ctx := t.Context()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	kind := tokenKinds[0]
-	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "counts its round trips", kind.scopes, nil)
+	minted := mintTokenAt(t, handler, apitest.AgentTokensPath, tokenExpiryLogin, "counts its round trips", kind.scopes, nil)
 	sent := new(storetest.SentStatements)
 	deps.Store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
 	deps.IdentityCache = identity.NewCache(clocktest.New(time.Now()))
@@ -540,35 +522,31 @@ func TestAScopeChangeKeepsTheExpiry(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	named := testserver.DatabaseNow(t, database.Pool).Add(20 * 24 * time.Hour)
-	for _, version := range tokenRouteVersions {
-		for _, mint := range []struct {
-			name      string
-			expiresAt *time.Time
-		}{
-			{"a token that named its expiry", &named},
-			{"a token that took the default expiry", nil},
-		} {
-			t.Run(version+", "+mint.name, func(t *testing.T) {
-				minted := mintTokenAt(t, handler, version+"/me/agent-tokens", tokenExpiryLogin, version+", "+mint.name, []string{model.ScopePerson}, mint.expiresAt)
-				patched := apitest.DispatchRequest(t, handler, http.MethodPatch, version+"/me/agent-tokens/"+minted.ID,
-					map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}, tokenExpiryLogin)
-				if patched.Code != http.StatusOK {
-					t.Fatalf("PATCH %s/me/agent-tokens/{id}: status=%d body=%s", version, patched.Code, patched.Body.String())
-				}
-				answered := apitest.DecodeBody[apitest.AgentTokenRow](t, patched)
-				if !slices.Equal(answered.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {
-					t.Errorf("the patch answered scopes %q, want person and approve", answered.Scopes)
-				}
-				if !answered.ExpiresAt.Equal(minted.ExpiresAt) {
-					t.Errorf("the patch answered expires_at %s, want the %s the mint gave", apiform.Timestamp(answered.ExpiresAt), apiform.Timestamp(minted.ExpiresAt))
-				}
-				for _, list := range tokenRouteVersions {
-					if listed := listedToken(t, handler, list, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(minted.ExpiresAt) {
-						t.Errorf("GET %s/me/agent-tokens lists expires_at %s after the patch, want %s", list, apiform.Timestamp(listed.ExpiresAt), apiform.Timestamp(minted.ExpiresAt))
-					}
-				}
-			})
-		}
+	for _, mint := range []struct {
+		name      string
+		expiresAt *time.Time
+	}{
+		{"a token that named its expiry", &named},
+		{"a token that took the default expiry", nil},
+	} {
+		t.Run(mint.name, func(t *testing.T) {
+			minted := mintTokenAt(t, handler, apitest.AgentTokensPath, tokenExpiryLogin, mint.name, []string{model.ScopePerson}, mint.expiresAt)
+			patched := apitest.DispatchRequest(t, handler, http.MethodPatch, apitest.AgentTokensPath+"/"+minted.ID,
+				map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}, tokenExpiryLogin)
+			if patched.Code != http.StatusOK {
+				t.Fatalf("PATCH %s/{id}: status=%d body=%s", apitest.AgentTokensPath, patched.Code, patched.Body.String())
+			}
+			answered := apitest.DecodeBody[apitest.AgentTokenRow](t, patched)
+			if !slices.Equal(answered.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {
+				t.Errorf("the patch answered scopes %q, want person and approve", answered.Scopes)
+			}
+			if !answered.ExpiresAt.Equal(minted.ExpiresAt) {
+				t.Errorf("the patch answered expires_at %s, want the %s the mint gave", apiform.Timestamp(answered.ExpiresAt), apiform.Timestamp(minted.ExpiresAt))
+			}
+			if listed := listedToken(t, handler, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(minted.ExpiresAt) {
+				t.Errorf("GET %s lists expires_at %s after the patch, want %s", apitest.AgentTokensPath, apiform.Timestamp(listed.ExpiresAt), apiform.Timestamp(minted.ExpiresAt))
+			}
+		})
 	}
 }
 

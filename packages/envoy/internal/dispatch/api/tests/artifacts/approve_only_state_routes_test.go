@@ -83,16 +83,22 @@ func TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone(t *testing.
 	broker := apitest.NewFakeBrokerRig(t)
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{AgentSecretsURL: broker.Server.URL})
 	const record = "rec1"
+	broker.BodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + record + `","state":"pending"}`
+	verbs := map[string]string{"approved": "approve", "denied": "deny"}
 	for _, version := range testserver.ApproveOnlyVersions {
 		t.Run(version.Prefix, func(t *testing.T) {
+			v1 := version.Prefix == testserver.ApproveV1.Prefix
+			states := []string{"approved", "denied"}
+			if v1 {
+				states = []string{"approved"}
+			}
 			send := func(state string) *http.Request {
-				if version.Prefix == testserver.ApproveV1.Prefix {
-					action := map[string]string{"approved": "approve", "denied": "deny", "dismissed": "dismiss"}[state]
-					return rig.Caller.Presenting(t, http.MethodPost, version.Prefix+"/credential-requests/"+record+"/"+action, rig.ApproveOnly, map[string]any{"code": "123456"})
+				if v1 {
+					return rig.Caller.Presenting(t, http.MethodPost, version.Prefix+"/credential-requests/"+record+"/approve", rig.ApproveOnly, map[string]any{"code": "123456"})
 				}
 				return rig.Caller.Presenting(t, http.MethodPut, version.Prefix+"/credential-requests/"+record+"/state", rig.ApproveOnly, map[string]any{"state": state, "code": "123456"})
 			}
-			for _, state := range []string{"approved", "denied"} {
+			for _, state := range states {
 				before := broker.Calls
 				response := rig.Serve(send(state))
 				if refusedAsApproveOnly(response) {
@@ -101,9 +107,18 @@ func TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone(t *testing.
 				if broker.Calls == before {
 					t.Errorf("the approve-only token's %s of a credential request asked the broker nothing: %d %s", state, response.Code, response.Body.String())
 				}
-				if version.Prefix == testserver.ApproveV1.Prefix && !strings.Contains(broker.LastBody, `"approver":"`+apitest.BrokerTestPerson+`"`) {
-					t.Errorf("the broker's last request after the %s = %s; want the token's person %s as the approver", state, broker.LastBody, apitest.BrokerTestPerson)
+				var decisions []string
+				for _, relay := range broker.RelaysSince(before) {
+					if relay.Route == "POST /v1/credential-requests/"+record+"/"+verbs[state] {
+						decisions = append(decisions, relay.Body)
+					}
 				}
+				if len(decisions) != 1 || !strings.Contains(decisions[0], `"approver":"`+apitest.BrokerTestPerson+`"`) {
+					t.Errorf("the %s sent the broker the decisions %q; want one, with the token's person %s as the approver", state, decisions, apitest.BrokerTestPerson)
+				}
+			}
+			if v1 {
+				return
 			}
 			before := broker.Calls
 			dismissed := rig.Serve(send("dismissed"))

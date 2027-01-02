@@ -85,6 +85,17 @@ func TestAV1AnswerCarriesItsDeprecationAndSuccessor(t *testing.T) {
 func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
+	ended := func(what, method, path, use string) {
+		t.Helper()
+		response := serveAt(handler, method, path)
+		body := requireCodedRefusal(t, what, response, http.StatusGone, "API_V1_ENDED")
+		if start := "Dispatch does not serve " + method + " " + path + ". If you typed this path or a script holds it, use " + use; !strings.HasPrefix(body.Error, start) || body.Hint != "GET /api/v2" {
+			t.Errorf("%s: %s %s answered %s, want an error that starts with %q and hint GET /api/v2", what, method, path, response.Body.String(), start)
+		}
+		if kept := response.Header().Get("Cache-Control"); kept != "no-store" {
+			t.Errorf("%s: %s %s answered with Cache-Control %q, want no-store: a browser that keeps the 410 goes on reading it from a server that has the route", what, method, path, kept)
+		}
+	}
 	for _, request := range []struct{ what, method, path string }{
 		{"a path no route ever had", http.MethodGet, "/api/v1/no-such-route"},
 		{"a write to such a path", http.MethodPost, "/api/v1/no-such-route"},
@@ -92,7 +103,6 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"a path below a route", http.MethodGet, "/api/v1/events/log/x"},
 		{"the ended list of broadcasts", http.MethodGet, "/api/v1/broadcasts"},
 		{"the ended read of one broadcast", http.MethodGet, "/api/v1/broadcasts/5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
-		{"one issue's Legion state, which /api/v2 answers", http.MethodGet, "/api/v1/issues/CORE-1/legion"},
 		{"an issue's attestations, which /api/v2 lists", http.MethodGet, "/api/v1/issues/CORE-1/attestations"},
 		{"a lens, which /api/v2 takes", http.MethodPost, "/api/v1/issues/CORE-1/lenses"},
 		{"a new priority, which /api/v2 takes", http.MethodPost, "/api/v1/priorities"},
@@ -106,17 +116,33 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the count of asks waiting on a person", http.MethodGet, "/api/v1/me/asks/waiting-count"},
 		{"an ask's snooze", http.MethodPut, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
 		{"the end of an ask's snooze", http.MethodDelete, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
-		{"the related-item check of a query, whose path still takes a body", http.MethodGet, "/api/v1/projects/CORE/related"},
 		{"a broadcast's send", http.MethodPost, "/api/v1/broadcasts"},
 	} {
-		response := serveAt(handler, request.method, request.path)
-		body := requireCodedRefusal(t, request.what, response, http.StatusGone, "API_V1_ENDED")
-		if named := "Dispatch does not serve " + request.method + " " + request.path + ". "; !strings.HasPrefix(body.Error, named) || body.Hint != "GET /api/v2" {
-			t.Errorf("%s: %s %s answered %s, want an error that starts with %q and hint GET /api/v2", request.what, request.method, request.path, response.Body.String(), named)
-		}
-		if kept := response.Header().Get("Cache-Control"); kept != "no-store" {
-			t.Errorf("%s: %s %s answered with Cache-Control %q, want no-store: a browser that keeps the 410 goes on reading it from a server that has the route", request.what, request.method, request.path, kept)
-		}
+		ended(request.what, request.method, request.path, "")
+	}
+	for _, request := range []struct{ what, method, path, use string }{
+		{"the list of the credentials a person granted", http.MethodGet, "/api/v1/credential-grants", "GET /api/v2/credential-grants"},
+		{"the revoke of such a credential", http.MethodPost, "/api/v1/credential-grants/grant-1/revoke", "DELETE /api/v2/credential-grants/{id}"},
+		{"the lookup of a machine login's code", http.MethodPost, "/api/v1/credential-requests/machine-lookup", "POST /api/v2/machine-login-lookups"},
+		{"the denial of a credential request", http.MethodPost, "/api/v1/credential-requests/record-1/deny", "PUT /api/v2/credential-requests/{id}/state"},
+		{"the dismissal of a credential request", http.MethodPost, "/api/v1/credential-requests/record-1/dismiss", "PUT /api/v2/credential-requests/{id}/state"},
+		{"what the secrets broker offers", http.MethodGet, "/api/v1/credentials/capabilities", "GET /api/v2/settings/credential-broker"},
+		{"the list of a person's agent tokens", http.MethodGet, "/api/v1/me/agent-tokens", "GET /api/v2/me/agent-tokens"},
+		{"the mint of an agent token", http.MethodPost, "/api/v1/me/agent-tokens", "POST /api/v2/me/agent-tokens"},
+		{"the change of an agent token", http.MethodPatch, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7", "PATCH /api/v2/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
+		{"the revoke of an agent token", http.MethodDelete, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7", "DELETE /api/v2/tokens/{id}"},
+		{"the list of people with their names", http.MethodGet, "/api/v1/people", "GET /api/v2/users"},
+		{"the list of people by login", http.MethodGet, "/api/v1/users", "GET /api/v2/users"},
+		{"lines of a file on GitHub", http.MethodGet, "/api/v1/repositories/acme/widgets/snippet", "GET /api/v2/snippets"},
+		{"the list of every project's architecture sources", http.MethodGet, "/api/v1/settings/architecture-sources", "GET /api/v2/projects/{key}/architecture-sources"},
+		{"the list of a person's sign-ins", http.MethodGet, "/api/v1/signins", "GET /api/v2/me/signins"},
+		{"the revoke of a sign-in", http.MethodPost, "/api/v1/signins/signin-1/revoke", "DELETE /api/v2/me/signins/{id}"},
+		{"the revoke of a machine login", http.MethodPost, "/api/v1/machine-logins/login-1/revoke", "DELETE /api/v2/machine-logins/{id}"},
+		{"how much of the corpus search covers", http.MethodGet, "/api/v1/search/coverage", "GET /api/v2/search-coverage"},
+		{"the related-item check of a query, whose path still takes a body", http.MethodGet, "/api/v1/projects/CORE/related", "POST /api/v2/projects/{key}/related-searches"},
+		{"one issue's Legion state, which /api/v2 answers", http.MethodGet, "/api/v1/issues/CORE-1/legion", "GET /api/v2/issues/{key}?include=legion"},
+	} {
+		ended(request.what, request.method, request.path, request.use+" in its place. GET /api/v2 lists every route. ")
 	}
 	const v2Path = "/api/v2/no-such-route"
 	v2 := serveAt(handler, http.MethodGet, v2Path)

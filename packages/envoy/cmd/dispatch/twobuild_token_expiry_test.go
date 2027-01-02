@@ -24,7 +24,7 @@ func TestATokenThePreviousBuildMintedExpiresNinetyDaysAfterItsMint(t *testing.T)
 			ID    string `json:"id"`
 			Token string `json:"token"`
 		}
-		answer := previous.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
+		answer := previous.call(t, http.MethodPost, "/api/v2/me/agent-tokens",
 			jsonBody(t, map[string]any{"name": name, "scopes": []string{model.ScopePerson}}), http.StatusCreated)
 		if err := json.Unmarshal(answer, &minted); err != nil || minted.ID == "" {
 			t.Fatalf("decode the token the %s minted: %v: %s", builds.buildName(previous), err, answer)
@@ -42,12 +42,14 @@ func TestATokenThePreviousBuildMintedExpiresNinetyDaysAfterItsMint(t *testing.T)
 	}
 	listedExpiry := func(t *testing.T, current *dispatchProcess, token twobuildToken) time.Time {
 		t.Helper()
-		var listed []struct {
-			ID        string    `json:"id"`
-			ExpiresAt time.Time `json:"expires_at"`
+		var listed struct {
+			Items []struct {
+				ID        string    `json:"id"`
+				ExpiresAt time.Time `json:"expires_at"`
+			} `json:"items"`
 		}
-		getJSON(t, current, "/api/v1/me/agent-tokens", &listed)
-		for _, item := range listed {
+		getJSON(t, current, "/api/v2/me/agent-tokens?limit=200", &listed)
+		for _, item := range listed.Items {
 			if item.ID == token.id {
 				return item.ExpiresAt
 			}

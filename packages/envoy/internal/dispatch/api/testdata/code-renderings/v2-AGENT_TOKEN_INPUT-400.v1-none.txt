@@ -1,0 +1,2 @@
+v2 problem v2 AGENT_TOKEN_INPUT 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_token_input","title":"Bad Request","status":400,"detail":"m","code":"AGENT_TOKEN_INPUT","error":"m"}
+v2 v2 AGENT_TOKEN_INPUT 400, v1 none	400	application/json	{}	{"code":"AGENT_TOKEN_INPUT","error":"m"}

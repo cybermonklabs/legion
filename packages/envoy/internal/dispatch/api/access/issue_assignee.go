@@ -1,12 +1,7 @@
 package access
 
 import (
-	"context"
-
-	"fmt"
 	"net/http"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -14,60 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"slices"
 )
-
-type dispatchUser struct {
-	Login string `json:"login"`
-}
-
-type listUsersResponse struct {
-	Users []dispatchUser `json:"users"`
-}
-
-func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := s.signedInUsers(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, listUsersResponse{Users: users})
-}
-
-func (s *Server) signedInUsers(ctx context.Context) ([]dispatchUser, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select email from people order by email`)
-	if err != nil {
-		return nil, fmt.Errorf("list people: %w", err)
-	}
-	users, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dispatchUser, error) {
-		var user dispatchUser
-		err := row.Scan(&user.Login)
-		return user, err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list people: %w", err)
-	}
-	return users, nil
-}
-
-func (s *Server) listPeople(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), `select name, email from people order by email`)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	people, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.DirectoryPerson, error) {
-		var person core.DirectoryPerson
-		err := row.Scan(&person.Name, &person.Email)
-		return person, err
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if people == nil {
-		people = []core.DirectoryPerson{}
-	}
-	routing.WriteJSON(w, http.StatusOK, people)
-}
 
 type whoamiUser struct {
 	Kind       string   `json:"kind" enum:"user"`

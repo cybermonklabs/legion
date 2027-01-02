@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,12 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestSettingsScopeMustBeExplicitAndCannotBeReadOnly(t *testing.T) {
 	t.Parallel()
-	request := httptest.NewRequest(http.MethodPost, apitest.AgentTokensPath, nil)
+	mounted := context.WithValue(t.Context(), core.MountKey{}, &core.Mount{Version: core.ApiV2})
+	request := httptest.NewRequestWithContext(mounted, http.MethodPost, apitest.AgentTokensPath, nil)
 	browser := model.Actor{}
 	answer := httptest.NewRecorder()
 	explicit := []string{"settings"}

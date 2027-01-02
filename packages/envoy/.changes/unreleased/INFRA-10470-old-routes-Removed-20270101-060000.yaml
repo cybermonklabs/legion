@@ -1,0 +1,16 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves 14 old routes of `/api/v1`. Each answers `410 API_V1_ENDED`. Use `/api/v2`:
+  - `GET /api/v1/credential-grants`: `GET /api/v2/credential-grants`.
+  - `POST /api/v1/credential-grants/{id}/revoke`: `DELETE /api/v2/credential-grants/{id}`.
+  - `POST /api/v1/credential-requests/machine-lookup`: `POST /api/v2/machine-login-lookups`.
+  - `POST /api/v1/credential-requests/{id}/deny` and `/dismiss`: `PUT /api/v2/credential-requests/{id}/state` with the state `denied` or `dismissed`.
+  - `GET /api/v1/credentials/capabilities`: `GET /api/v2/settings/credential-broker`.
+  - `GET` and `POST /api/v1/me/agent-tokens`, and `PATCH /api/v1/me/agent-tokens/{id}`: the same paths under `/api/v2`.
+  - `DELETE /api/v1/me/agent-tokens/{id}`: `DELETE /api/v2/tokens/{id}`.
+  - `GET /api/v1/people` and `GET /api/v1/users`: `GET /api/v2/users`.
+  - `GET /api/v1/repositories/{owner}/{repo}/snippet`: `GET /api/v2/snippets`.
+  - `GET /api/v1/settings/architecture-sources`: `GET /api/v2/projects/{key}/architecture-sources`, which lists the sources of one project. No route lists those of every project.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10470

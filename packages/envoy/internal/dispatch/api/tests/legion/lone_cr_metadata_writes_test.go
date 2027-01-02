@@ -172,7 +172,6 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 		{"POST /api/v2/artifacts/{id}/versions: summary", "/api/v2", namedVersion},
 		{"POST /api/v1/artifacts/{id}/edits: summary", "/api/v1", editSummary},
 		{"POST /api/v2/artifacts/{id}/edits: summary", "/api/v2", editSummary},
-		{"POST /api/v1/me/agent-tokens: name", "/api/v1", agentToken},
 		{"POST /api/v2/me/agent-tokens: name", "/api/v2", agentToken},
 		{"a bearer that proves no session: actor.origin", "", actorUnproven},
 		{"a broker token that proves its session: actor.origin", "", actorProven},

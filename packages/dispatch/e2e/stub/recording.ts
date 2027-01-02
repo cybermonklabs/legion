@@ -82,10 +82,9 @@ const secretHeaders: Record<string, true> = {
 };
 
 const SECRET_WRITES: readonly { readonly method: string; readonly path: RegExp }[] = [
-  { method: "POST", path: /^\/api\/v[12]\/me\/agent-tokens$/ },
+  { method: "POST", path: /^\/api\/v2\/me\/agent-tokens$/ },
   { method: "POST", path: /^\/api\/v[12]\/me\/push-subscriptions$/ },
-  { method: "POST", path: /^\/api\/v1\/credential-requests\/machine-lookup$/ },
-  { method: "POST", path: /^\/api\/v1\/credential-requests\/[^/]+\/(approve|deny)$/ },
+  { method: "POST", path: /^\/api\/v1\/credential-requests\/[^/]+\/approve$/ },
   { method: "POST", path: /^\/api\/v2\/machine-login-lookups$/ },
   { method: "PUT", path: /^\/api\/v2\/credential-requests\/[^/]+\/state$/ },
   { method: "PUT", path: /^\/api\/v2\/issues\/[^/]+\/runs\/[^/]+\/reports$/ },

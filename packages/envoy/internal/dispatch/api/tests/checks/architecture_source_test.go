@@ -135,16 +135,10 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("CORE sources = %q, want %q", got, want)
 	}
-	settings := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/architecture-sources", nil, "alice")
-	if settings.Code != http.StatusOK {
-		t.Fatalf("list every source: status=%d body=%s", settings.Code, settings.Body.String())
-	}
-	if got, want := apitest.SourceStrings(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, settings)), []string{
+	if got, want := apitest.SourceStrings(apitest.ListSources(t, handler, "APP")), []string{
 		"APP acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
-		"CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=- components=2",
-		"CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
 	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("every source = %q, want %q", got, want)
+		t.Fatalf("APP sources = %q, want %q", got, want)
 	}
 
 	if got, want := apitest.SourceStrings(syncSources(t, handler, "CORE")), []string{
@@ -306,11 +300,9 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 		t.Fatalf("source authors = %q (err %v)", authors, err)
 	}
 
-	for _, target := range []string{"/api/v1/settings/architecture-sources", "/api/v1/projects/CORE/architecture-sources"} {
-		listed := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
-		if listed.Code != http.StatusOK || len(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, listed)) != 2 {
-			t.Fatalf("agent GET %s: status=%d body=%s", target, listed.Code, listed.Body.String())
-		}
+	listed := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture-sources", nil, "agent-token")
+	if listed.Code != http.StatusOK || len(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, listed)) != 2 {
+		t.Fatalf("agent list of CORE's sources: status=%d body=%s", listed.Code, listed.Body.String())
 	}
 	one := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "agent-token")
 	if one.Code != http.StatusOK {

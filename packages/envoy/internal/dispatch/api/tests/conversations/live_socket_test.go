@@ -186,7 +186,7 @@ func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 
 	next := apitest.DriveHeartbeats(t, resolutions, opened.Add(check), 3, check, 1)
 	client.SentNothingUnread(t, "the idle socket of a token that resolves")
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+minted.ID, nil, "alice"); response.Code != http.StatusNoContent {
+	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+minted.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token: status=%d body=%s", response.Code, response.Body.String())
 	}
 	resolutions.Set(next)

@@ -3,7 +3,6 @@
 package requests_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -147,42 +146,6 @@ func TestAKeyedReplayOfASlugWriteLinksWhatItsFirstAnswerLinked(t *testing.T) {
 		if strings.HasPrefix(name, core.StoredSuccessorValueForTest) {
 			t.Errorf("the replay carries the stored value %q, which no answer sends", name)
 		}
-	}
-}
-
-func TestEveryProjectsSourcesLinkEachProjectTheyHold(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	const target = "/api/v1/settings/architecture-sources"
-
-	none := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if want := []string{apitest.SuccessorLinkOf("/api/v2/projects")}; none.Code != http.StatusOK || !slices.Equal(none.Header().Values("Link"), want) {
-		t.Errorf("GET %s with no source answered %d %s with Link %q, want 200 and %q", target, none.Code, none.Body.String(), none.Header().Values("Link"), want)
-	}
-	for _, project := range []string{"CORE", "OPS"} {
-		if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": project}, "alice"); created.Code != http.StatusCreated {
-			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
-		}
-	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values
-			('CORE', 'acme/core', 'main', 1, '{"kind":"user","id":"alice"}'),
-			('CORE', 'acme/infra', 'main', 1, '{"kind":"user","id":"alice"}'),
-			('OPS', 'acme/ops', 'main', 1, '{"kind":"user","id":"alice"}')
-	`); err != nil {
-		t.Fatalf("add the sources: %v", err)
-	}
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	want := []string{
-		apitest.SuccessorLinkOf("/api/v2/projects/CORE/architecture-sources"),
-		apitest.SuccessorLinkOf("/api/v2/projects/OPS/architecture-sources"),
-	}
-	if listed.Code != http.StatusOK || !slices.Equal(listed.Header().Values("Link"), want) {
-		t.Errorf("GET %s over CORE's two sources and OPS's one answered %d with Link %q, want 200 and %q", target, listed.Code, listed.Header().Values("Link"), want)
-	}
-	refused := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "")
-	if want := unfilledLinkOf("GET /api/v2/projects/{key}/architecture-sources"); refused.Code != http.StatusUnauthorized || refused.Header().Get("Link") != want {
-		t.Errorf("GET %s with no credential answered %d with Link %q, want 401 and %q", target, refused.Code, refused.Header().Get("Link"), want)
 	}
 }
 

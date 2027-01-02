@@ -1,6 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import type { ApproverGrantResp } from "@legion/contracts";
-import type { LauncherCredentialResp } from "@legion/contracts/dispatch-api-v2";
+import type { ApproverGrantResp, LauncherCredentialResp } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

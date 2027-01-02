@@ -58,7 +58,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 				{"send to agent", http.MethodPost, prefix + "/agents/" + rig.Subject + "/messages", map[string]any{"body": "Not a permitted send.", "delivery": "btw"}},
 				{"ask answer", answerMethod, answerPath, answerBody},
 				{"document approval", http.MethodPost, prefix + "/artifacts/" + own.Document + "/reviews", map[string]any{"state": "approved"}},
-				{"credential mint", http.MethodPost, prefix + "/me/agent-tokens", map[string]any{"name": "must-not-exist"}},
+				{"credential mint", http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "must-not-exist"}},
 			}
 			if prefix == "/api/v2" {
 				requests = append(requests, closedRequest{"status", http.MethodPost, prefix + "/issues/" + own.Issue + "/status-writes", map[string]any{

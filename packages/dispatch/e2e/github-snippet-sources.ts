@@ -115,20 +115,17 @@ export function blobOf(ref: string, path: string): string {
 export async function readThroughBoth(
   context: BrowserContext,
   repo: string,
-  query: { readonly blob: string; readonly from: number; readonly to?: number },
-  version: 1 | 2 = 2
+  query: { readonly blob: string; readonly from: number; readonly to?: number }
 ): Promise<readonly [SnippetRead, SnippetRead]> {
   const [a, b] = await Promise.all(
-    dispatchProcesses.map((target) =>
-      readSnippet(context, repo, query, { process: target, version })
-    )
+    dispatchProcesses.map((target) => readSnippet(context, repo, query, { process: target }))
   );
   if (a === undefined || b === undefined) throw new Error("two processes answer two reads");
   for (const [target, read] of [
     ["A", a],
     ["B", b],
   ] as const) {
-    expect(read.status, `the snippet route on Dispatch ${target}, /api/v${version}`).toBe(200);
+    expect(read.status, `the snippet route on Dispatch ${target}`).toBe(200);
   }
   return [a, b];
 }
@@ -136,11 +133,10 @@ export async function readThroughBoth(
 export async function bothLines(
   context: BrowserContext,
   source: Source,
-  version: 1 | 2,
   options: { readonly ref?: string; readonly path?: string } = {}
 ): Promise<readonly [readonly string[] | null, readonly string[] | null]> {
   const blob = blobOf(options.ref ?? source.commit, options.path ?? source.paths[0]);
-  const [a, b] = await readThroughBoth(context, source.repo, { blob, from: 10, to: 12 }, version);
+  const [a, b] = await readThroughBoth(context, source.repo, { blob, from: 10, to: 12 });
   return [a.lines, b.lines];
 }
 
@@ -161,8 +157,7 @@ export async function previewCounter(
 }
 
 export function snippetRepository(url: URL): string | null {
-  if (url.pathname === "/api/v2/snippets") return url.searchParams.get("repo");
-  return /^\/api\/v1\/repositories\/([^/]+\/[^/]+)\/snippet$/.exec(url.pathname)?.[1] ?? null;
+  return url.pathname === "/api/v2/snippets" ? url.searchParams.get("repo") : null;
 }
 
 export async function snippetUpstreams(): Promise<DispatchProcess[]> {

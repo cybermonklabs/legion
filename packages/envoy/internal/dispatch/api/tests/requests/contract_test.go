@@ -399,18 +399,14 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		}
 	}
 	t.Run("browser looks up and confirms", func(t *testing.T) {
-		for _, path := range []string{"/api/v1/credential-requests/machine-lookup", "/api/v2/machine-login-lookups"} {
-			t.Run(path, func(t *testing.T) {
-				response := browser(t, http.MethodPost, path, map[string]string{"code": first.Code})
-				got := apitest.DecodeBody[cipherwire.RecordResponse](t, response)
-				if response.Code != http.StatusOK || got.Kind != cipherwire.KindPersonSignInApprove || got.RecordID != first.Record.RecordID ||
-					got.State != "pending" || got.MachineAccount == nil || *got.MachineAccount != machine ||
-					got.Thumbprint == nil || *got.Thumbprint != firstBox.Thumbprint {
-					t.Fatalf("box-approve lookup = %d %s, want the pending request, machine account and box key", response.Code, response.Body.String())
-				}
-			})
+		response := browser(t, http.MethodPost, "/api/v2/machine-login-lookups", map[string]string{"code": first.Code})
+		got := apitest.DecodeBody[cipherwire.RecordResponse](t, response)
+		if response.Code != http.StatusOK || got.Kind != cipherwire.KindPersonSignInApprove || got.RecordID != first.Record.RecordID ||
+			got.State != "pending" || got.MachineAccount == nil || *got.MachineAccount != machine ||
+			got.Thumbprint == nil || *got.Thumbprint != firstBox.Thumbprint {
+			t.Fatalf("box-approve lookup = %d %s, want the pending request, machine account and box key", response.Code, response.Body.String())
 		}
-		response := browser(t, http.MethodPost, "/api/v1/credential-requests/"+first.Record.RecordID+"/approve",
+		response = browser(t, http.MethodPost, "/api/v1/credential-requests/"+first.Record.RecordID+"/approve",
 			map[string]any{"code": first.Code, "scopes": []string{"approve"}})
 		if response.Code != http.StatusOK || apitest.DecodeBody[cipherwire.RecordResponse](t, response).State != "approved" {
 			t.Fatalf("approve = %d %s, want 200 approved", response.Code, response.Body.String())
@@ -468,7 +464,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		t.Run("approve-only token still decides a "+name, func(t *testing.T) {
 			scopes := login.Record.DispatchScopes
 			input := map[string]any{"code": login.Code}
-			response := send(caller.Presenting(t, http.MethodPost, "/api/v1/credential-requests/machine-lookup", proxyToken, input))
+			response := send(caller.Presenting(t, http.MethodPost, "/api/v2/machine-login-lookups", proxyToken, input))
 			got := apitest.DecodeBody[cipherwire.RecordResponse](t, response)
 			if response.Code != http.StatusOK || got.Kind != "launcher_credential" || got.State != "pending" || (got.DispatchScopes != nil) != (scopes != nil) {
 				t.Fatalf("approve-only lookup = %d %s, want the pending %s", response.Code, response.Body.String(), name)

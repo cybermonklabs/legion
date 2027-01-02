@@ -28,6 +28,11 @@ func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 	handler, ctx := newTestRouterOn(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
 		return api.Register(muxWithout{RouteMux: mux, gone: gone}, lifetime, deps)
 	}, func(*AppContextOptions) {})
+	ctx.endedV1 = newEndedRoutes(map[string]string{
+		"POST /api/v1/paints/{id}/revoke": "DELETE /api/v2/tokens/{id}",
+		"GET /api/v1/users":               "GET /api/v2/snippets",
+		"GET /api/v1/paints":              "GET /api/v2/routes-to-come",
+	})
 	ctx.endedV2 = newEndedRoutes(map[string]string{
 		"GET /api/v2/source-maps/{file}":                                   "GET /assets/{chunk}.js.map",
 		"POST /api/v2/me/capability-checks":                                NoSuccessor,
@@ -47,6 +52,9 @@ func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 		{"an id that is sent escaped", http.MethodGet, "/artifacts/%30b6c1e52/versions", "GET /api/v2/artifacts/%30b6c1e52/versions in its place. "},
 		{"a path that takes another method alone", http.MethodPut, "/artifacts/" + document + "/versions", list},
 		{"a path that no route ever had", http.MethodGet, "/no-such-route", list},
+		{"an old route whose file names another path", http.MethodPost, "/paints/7/revoke", "DELETE /api/v2/tokens/{id} in its place. "},
+		{"an old route with a file, whose path /api/v2 serves too", http.MethodGet, "/users", "GET /api/v2/snippets in its place. "},
+		{"an old route whose file names a route that is not served", http.MethodGet, "/paints", list},
 		{"an ended route with a successor", http.MethodGet, "/source-maps/index.js", "GET /assets/{chunk}.js.map in its place. "},
 		{"an ended route with none", http.MethodPost, "/me/capability-checks", list},
 		{"an ended route for programs", http.MethodPost, "/issues/CORE-1/runs/7/launches/1/task-text", list},
@@ -78,6 +86,18 @@ func TestAnEndedAPIV1AddressIsJudgedByTheServersOwnFiles(t *testing.T) {
 		body := requireCodedRefusal(t, path, serveAt(handler, http.MethodGet, "/api/v1"+path), http.StatusGone, "API_V1_ENDED")
 		if !strings.Contains(body.Error, use) {
 			t.Errorf("GET /api/v1%s answered %q, want %q in it", path, body.Error, use)
+		}
+	}
+}
+
+func TestEachFileOfAnEndedAPIV1RouteIsTold(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	for route, successor := range endedV1Routes {
+		method, pattern, _ := strings.Cut(route, " ")
+		body := requireCodedRefusal(t, route, serveAt(handler, method, pattern), http.StatusGone, "API_V1_ENDED")
+		if use := "use " + successor + " in its place. "; !strings.Contains(body.Error, use) {
+			t.Errorf("%s answered %q, want %q in it: v1/ended/ names a route that Dispatch serves", route, body.Error, use)
 		}
 	}
 }

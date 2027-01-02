@@ -416,7 +416,7 @@ func placeSessionInANSAndMintBobsToken(t *testing.T, f *testserver.AnswersFixtur
 	testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "")
 	apitest.SeedExec(t, f.Database, "place the session in ANS",
 		`insert into session_projects (session_id, project_key) values ($1, 'ANS')`, apitest.AnswersSession)
-	minted := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := apitest.DispatchRequest(t, f.Handler, http.MethodPost, apitest.AgentTokensPath,
 		map[string]any{"name": "answers-reader", "projects": []string{"ANS"}}, "bob@example.com")
 	return apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "mint bob a token that lists ANS", minted, http.StatusCreated)).Token
 }

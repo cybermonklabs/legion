@@ -391,44 +391,36 @@ async function talkProject(): Promise<string> {
 async function expectReads(
   context: BrowserContext,
   source: Source,
-  version: 1 | 2,
   want: "lines" | "none",
   who: string
 ): Promise<void> {
   const wanted = want === "lines" ? tenToTwelve : null;
-  expect(await bothLines(context, source, version), `${who}, /api/v${version}`).toEqual([
-    wanted,
-    wanted,
-  ]);
+  expect(await bothLines(context, source), who).toEqual([wanted, wanted]);
 }
 
-// SLOW(>=2s): draws a branch and a commit link, opens each header, reads both API versions.
+// SLOW(>=2s): draws a branch and a commit link, opens each header, reads both refs.
 test("header and source link at a branch and commit", async ({ page }) => {
-  const [first, second] = await seedSources([
-    { label: "header-v1", visibility: "PUBLIC" },
-    { label: "header-v2", visibility: "PUBLIC" },
-  ]);
-  if (first === undefined || second === undefined) throw new Error("two sources");
-  const project = await projectNaming(first.repo, "alice");
-  await projectNaming(second.repo, "alice");
+  const [source] = await seedSources([{ label: "header", visibility: "PUBLIC" }]);
+  if (source === undefined) throw new Error("one source seeded");
+  const project = await projectNaming(source.repo, "alice");
   await page
     .context()
     .route("https://github.com/**", (route) =>
       route.fulfill({ body: "GitHub", contentType: "text/plain", status: 200 })
     );
-  const atBranch = linkTo(first, "main", "L10-L20");
-  const atCommit = linkTo(first, first.commit, "L10-L20");
+  const atBranch = linkTo(source, "main", "L10-L20");
+  const atCommit = linkTo(source, source.commit, "L10-L20");
   const { scope } = await drawLinks(page, project, [atBranch, atCommit]);
   for (const { href, named } of [
-    { href: atBranch, named: first.branchHead },
-    { href: atCommit, named: first.commit },
+    { href: atBranch, named: source.branchHead },
+    { href: atCommit, named: source.commit },
   ]) {
     const figure = snippet(scope, href);
     await expect(figure).toHaveCount(1);
     const header = figure.locator("figcaption a");
     await expect(header).toHaveAttribute("target", "_blank");
     await expect(header.locator('[data-snippet-part="file"]')).toHaveText(
-      `${first.repo}/${first.paths[0]}`
+      `${source.repo}/${source.paths[0]}`
     );
     await expect(header.locator('[data-snippet-part="lines"]')).toHaveText("Lines 10 to 20");
     const commit = header.locator('[data-snippet-part="commit"]');
@@ -453,23 +445,17 @@ test("header and source link at a branch and commit", async ({ page }) => {
     expect(destination.url(), "the page the header opens").toBe(href);
     await destination.close();
   }
-  for (const [source, version] of [
-    [first, 1],
-    [second, 2],
+  for (const [ref, named] of [
+    ["main", source.branchHead],
+    [source.commit, source.commit],
   ] as const) {
-    for (const [ref, named] of [
-      ["main", source.branchHead],
-      [source.commit, source.commit],
-    ] as const) {
-      for (const read of await readThroughBoth(
-        page.context(),
-        source.repo,
-        { blob: blobOf(ref, source.paths[0]), from: 10, to: 20 },
-        version
-      )) {
-        expect(read.lines, `lines at ${ref} through /api/v${version}`).toEqual(linesOf(10, 20));
-        expect(read.commit, `the commit ${ref} read at through /api/v${version}`).toBe(named);
-      }
+    for (const read of await readThroughBoth(page.context(), source.repo, {
+      blob: blobOf(ref, source.paths[0]),
+      from: 10,
+      to: 20,
+    })) {
+      expect(read.lines, `lines at ${ref}`).toEqual(linesOf(10, 20));
+      expect(read.commit, `the commit ${ref} read at`).toBe(named);
     }
   }
 });
@@ -498,15 +484,11 @@ test("one line and inline sentence", async ({ page }) => {
   await snippetAnswersHandled(page);
   await expect(snippet(scope, inline)).toHaveCount(0);
   await expect(scope.getByRole("alert")).toHaveCount(0);
-  for (const version of [1, 2] as const) {
-    for (const read of await readThroughBoth(
-      page.context(),
-      source.repo,
-      { blob: blobOf(source.commit, source.paths[0]), from: 15 },
-      version
-    )) {
-      expect(read.lines, `the one line through /api/v${version}`).toEqual([goLine(15)]);
-    }
+  for (const read of await readThroughBoth(page.context(), source.repo, {
+    blob: blobOf(source.commit, source.paths[0]),
+    from: 15,
+  })) {
+    expect(read.lines, "the one line").toEqual([goLine(15)]);
   }
   expect(errors, "errors the page raised").toEqual([]);
 });
@@ -528,39 +510,24 @@ test("a link alone in the first paragraph of a task item keeps its whole checkbo
   expect(boxAt.x - headerAt.x, "from the header's edge to its checkbox").toBeCloseTo(12, 0);
 });
 
-// SLOW(>=2s): reads two PUBLIC sources as alice, whose project names them, and as bob.
+// SLOW(>=2s): reads a PUBLIC source as alice, whose project names it, and as bob.
 test("public project filter", async ({ page }) => {
-  const [first, second] = await seedSources([
-    { label: "filter-v1", visibility: "PUBLIC" },
-    { label: "filter-v2", visibility: "PUBLIC" },
-  ]);
-  if (first === undefined || second === undefined) throw new Error("two sources");
-  await projectNaming(first.repo, "alice");
-  await projectNaming(second.repo, "alice");
+  const [source] = await seedSources([{ label: "filter", visibility: "PUBLIC" }]);
+  if (source === undefined) throw new Error("one source seeded");
+  await projectNaming(source.repo, "alice");
   const talk = await talkProject();
   const bob = await readerBrowser(page, verifiedPeople.bob);
   await watchSnippetAnswers(bob);
   try {
-    for (const [source, version] of [
-      [first, 1],
-      [second, 2],
-    ] as const) {
-      await expectReads(
-        page.context(),
-        source,
-        version,
-        "lines",
-        "alice, whose project names the repository"
-      );
-      await expectReads(bob, source, version, "none", "bob, who sees no project naming it");
-    }
-    const href = linkTo(first);
+    await expectReads(page.context(), source, "lines", "alice, whose project names the repository");
+    await expectReads(bob, source, "none", "bob, who sees no project naming it");
+    const href = linkTo(source);
     const written = await drawLinks(page, talk, [href]);
     await expect(written.scope.locator("figure[data-github-snippet] pre code")).toHaveText(
       tenToTwelve.join("\n")
     );
     const opened = await bob.newPage();
-    const answers = await snippetAnswers(opened, first.repo);
+    const answers = await snippetAnswers(opened, source.repo);
     await opened.goto(`${dispatchOrigin()}/issues/${written.issue}/conversation`);
     const scope = await expandedComment(opened, written.comment);
     await expect.poll(() => answers.length, "bob's snippet answers").toBeGreaterThan(0);
@@ -579,20 +546,11 @@ test("public project filter", async ({ page }) => {
 // SLOW(>=2s): links alice and bob to two GitHub users and opens five surfaces as each.
 agentStreamTest("private and internal reader authority", async ({ answerAgent, page }) => {
   const sources = await seedSources([
-    { label: "private-v1", visibility: "PRIVATE" },
-    { label: "private-v2", visibility: "PRIVATE" },
-    { label: "internal-v1", visibility: "INTERNAL" },
-    { label: "internal-v2", visibility: "INTERNAL" },
+    { label: "private", visibility: "PRIVATE" },
+    { label: "internal", visibility: "INTERNAL" },
   ]);
-  const [privateV1, privateV2, internalV1, internalV2] = sources;
-  if (
-    privateV1 === undefined ||
-    privateV2 === undefined ||
-    internalV1 === undefined ||
-    internalV2 === undefined
-  ) {
-    throw new Error("four sources");
-  }
+  const [privateSource, internalSource] = sources;
+  if (privateSource === undefined || internalSource === undefined) throw new Error("two sources");
   for (const source of sources) await projectNaming(source.repo, "everyone");
   const talk = await talkProject();
   await seedGithubLinking([
@@ -606,18 +564,13 @@ agentStreamTest("private and internal reader authority", async ({ answerAgent, p
   const bob = await readerBrowser(page, verifiedPeople.bob, githubUsers.bob);
   await watchSnippetAnswers(bob);
   try {
-    for (const [source, version] of [
-      [privateV1, 1],
-      [privateV2, 2],
-      [internalV1, 1],
-      [internalV2, 2],
-    ] as const) {
-      await expectReads(page.context(), source, version, "lines", "alice, whom GitHub permits");
-      await expectReads(bob, source, version, "none", "bob, whom GitHub denies");
+    for (const source of sources) {
+      await expectReads(page.context(), source, "lines", "alice, whom GitHub permits");
+      await expectReads(bob, source, "none", "bob, whom GitHub denies");
     }
-    const href = linkTo(privateV1);
-    const internalHref = linkTo(internalV1);
-    const sentence = linkTo(privateV1, privateV1.commit, "L1-L2");
+    const href = linkTo(privateSource);
+    const internalHref = linkTo(internalSource);
+    const sentence = linkTo(privateSource, privateSource.commit, "L1-L2");
     const written = await writeEverywhere(
       answerAgent,
       [href, internalHref, `The vault opens at ${sentence} inside a sentence.`].join("\n\n"),
@@ -674,13 +627,11 @@ agentStreamTest("private and internal reader authority", async ({ answerAgent, p
   }
 });
 
-// SLOW(>=2s): bob points his own project, issue, link and a pull request at PRIVATE and INTERNAL sources through both versions.
+// SLOW(>=2s): bob points his own project, issue, link and a pull request at PRIVATE and INTERNAL sources.
 test("metadata edits cannot grant private source", async ({ page }) => {
   const specs = [
-    { label: "metadata-private-v1", visibility: "PRIVATE" as const },
-    { label: "metadata-private-v2", visibility: "PRIVATE" as const },
-    { label: "metadata-internal-v1", visibility: "INTERNAL" as const },
-    { label: "metadata-internal-v2", visibility: "INTERNAL" as const },
+    { label: "metadata-private", visibility: "PRIVATE" as const },
+    { label: "metadata-internal", visibility: "INTERNAL" as const },
   ];
   const sources = await seedSources(specs);
   for (const source of sources) await projectNaming(source.repo, "alice");
@@ -697,10 +648,9 @@ test("metadata edits cannot grant private source", async ({ page }) => {
     await createProject({ key: "BOBS", name: "Bob's" }, { login: "bob" });
     const issue = await createIssue({ project: "BOBS", title: "Bob's work" }, { login: "bob" });
     for (const [index, source] of sources.entries()) {
-      const version = index % 2 === 0 ? 1 : 2;
       const visibility = specs[index]?.visibility ?? "PRIVATE";
-      await expectReads(page.context(), source, version, "lines", "alice, whom GitHub permits");
-      await expectReads(bob, source, version, "none", `bob before his edits (${visibility})`);
+      await expectReads(page.context(), source, "lines", "alice, whom GitHub permits");
+      await expectReads(bob, source, "none", `bob before his edits (${visibility})`);
       await putProjectDefaultRepository("BOBS", source.repo, { login: "bob" });
       await patchIssue(issue.key, { repo: source.repo }, { login: "bob" });
       await patchIssue(issue.key, { external_links: [{ url: linkTo(source) }] }, { login: "bob" });
@@ -722,7 +672,6 @@ test("metadata edits cannot grant private source", async ({ page }) => {
       await expectReads(
         bob,
         source,
-        version,
         "none",
         `bob after pointing his metadata at the ${visibility} repository`
       );
@@ -735,20 +684,11 @@ test("metadata edits cannot grant private source", async ({ page }) => {
 // SLOW(>=2s): bob reads after alice warmed a source and while alice's proof is held.
 test("warm and in-flight source never grants another reader", async ({ page }) => {
   const sources = await seedSources([
-    { label: "warm-v1", visibility: "PRIVATE" },
-    { label: "warm-v2", visibility: "PRIVATE" },
-    { label: "flight-v1", visibility: "PRIVATE" },
-    { label: "flight-v2", visibility: "PRIVATE" },
+    { label: "warm", visibility: "PRIVATE" },
+    { label: "flight", visibility: "PRIVATE" },
   ]);
-  const [warmV1, warmV2, flightV1, flightV2] = sources;
-  if (
-    warmV1 === undefined ||
-    warmV2 === undefined ||
-    flightV1 === undefined ||
-    flightV2 === undefined
-  ) {
-    throw new Error("four sources");
-  }
+  const [warm, flight] = sources;
+  if (warm === undefined || flight === undefined) throw new Error("two sources");
   for (const source of sources) await projectNaming(source.repo, "everyone");
   await seedGithubLinking([
     withReads(
@@ -760,144 +700,99 @@ test("warm and in-flight source never grants another reader", async ({ page }) =
   await linkThroughSettings(page, githubUsers.alice);
   const bob = await readerBrowser(page, verifiedPeople.bob, githubUsers.bob);
   try {
-    for (const [source, version] of [
-      [warmV1, 1],
-      [warmV2, 2],
-    ] as const) {
-      await expectReads(page.context(), source, version, "lines", "alice warming the source");
-      const counter = await previewCounter(source.repo);
-      await expectReads(bob, source, version, "none", "bob on alice's warm bytes and proof");
+    await expectReads(page.context(), warm, "lines", "alice warming the source");
+    const warmCounter = await previewCounter(warm.repo);
+    await expectReads(bob, warm, "none", "bob on alice's warm bytes and proof");
+    expect(
+      (await warmCounter.reads()).filter((read) => read.kind === "proof").map(({ token }) => token),
+      "the authority bob's read asked GitHub for"
+    ).toEqual([`user:${githubUsers.bob.id}`]);
+    const proof = await holdFakeGithub({
+      kind: "repository",
+      login: githubUsers.alice.login,
+      repo: flight.repo,
+    });
+    try {
+      const aliceRead = readSnippet(
+        page.context(),
+        flight.repo,
+        { blob: blobOf(flight.commit, flight.paths[0]), from: 10, to: 12 },
+        { process: "a" }
+      );
+      await expect.poll(() => proof.arrived(), "alice's proof in flight at GitHub").toBe(1);
+      await resetProxyRequests();
+      const counter = await previewCounter(flight.repo);
+      let bobAnswered = false;
+      const bobReads = bothLines(bob, flight).finally(() => {
+        bobAnswered = true;
+      });
+      await expect
+        .poll(async () => (await snippetUpstreams()).sort(), "bob's reads at both processes")
+        .toEqual(["a", "b"]);
+      expect(await counter.reads(), "GitHub reads sent while alice's proof is held").toEqual([]);
+      expect(bobAnswered, "bob's reads answered while alice's proof is held").toBe(false);
+      await proof.release();
+      expect(await bobReads, "bob while alice's proof is in flight").toEqual([null, null]);
       expect(
         (await counter.reads()).filter((read) => read.kind === "proof").map(({ token }) => token),
-        "the authority bob's read asked GitHub for"
+        "the authority bob's read asked GitHub for once alice's proof returned"
       ).toEqual([`user:${githubUsers.bob.id}`]);
-    }
-    for (const [source, version] of [
-      [flightV1, 1],
-      [flightV2, 2],
-    ] as const) {
-      const proof = await holdFakeGithub({
-        kind: "repository",
-        login: githubUsers.alice.login,
-        repo: source.repo,
-      });
-      try {
-        const aliceRead = readSnippet(
-          page.context(),
-          source.repo,
-          { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 },
-          { process: "a", version }
-        );
-        await expect.poll(() => proof.arrived(), "alice's proof in flight at GitHub").toBe(1);
-        await resetProxyRequests();
-        const counter = await previewCounter(source.repo);
-        let bobAnswered = false;
-        const bobReads = bothLines(bob, source, version).finally(() => {
-          bobAnswered = true;
-        });
-        await expect
-          .poll(async () => (await snippetUpstreams()).sort(), "bob's reads at both processes")
-          .toEqual(["a", "b"]);
-        expect(await counter.reads(), "GitHub reads sent while alice's proof is held").toEqual([]);
-        expect(bobAnswered, "bob's reads answered while alice's proof is held").toBe(false);
-        await proof.release();
-        expect(await bobReads, `bob while alice's proof is in flight, /api/v${version}`).toEqual([
-          null,
-          null,
-        ]);
-        expect(
-          (await counter.reads()).filter((read) => read.kind === "proof").map(({ token }) => token),
-          "the authority bob's read asked GitHub for once alice's proof returned"
-        ).toEqual([`user:${githubUsers.bob.id}`]);
-        expect((await aliceRead).lines, "alice's read once her proof returned").toEqual(
-          tenToTwelve
-        );
-      } finally {
-        await proof.release();
-      }
+      expect((await aliceRead).lines, "alice's read once her proof returned").toEqual(tenToTwelve);
+    } finally {
+      await proof.release();
     }
   } finally {
     await bob.close();
   }
 });
 
-// SLOW(>=2s): reads private sources as an unlinked browser and with alice's agent token.
+// SLOW(>=2s): reads a private source as an unlinked browser and with alice's agent token.
 test("unlinked and machine readers receive no private source", async ({ page }) => {
-  const sources = await seedSources([
-    { label: "machine-v1", visibility: "PRIVATE" },
-    { label: "machine-v2", visibility: "PRIVATE" },
-  ]);
-  for (const source of sources) await projectNaming(source.repo, "everyone");
-  await seedGithubLinking([
-    withReads(
-      githubUsers.alice,
-      sources.map((source) => source.repo)
-    ),
-  ]);
+  const [source] = await seedSources([{ label: "machine", visibility: "PRIVATE" }]);
+  if (source === undefined) throw new Error("one source seeded");
+  await projectNaming(source.repo, "everyone");
+  await seedGithubLinking([withReads(githubUsers.alice, [source.repo])]);
   await linkThroughSettings(page, githubUsers.alice);
   const token = await mintAgentToken("snippet-reader", "alice");
   const unlinked = await readerBrowser(page, verifiedPeople.bob);
   try {
-    for (const [index, source] of sources.entries()) {
-      const version = index === 0 ? 1 : 2;
-      await expectReads(page.context(), source, version, "lines", "alice's linked browser");
-      await expectReads(unlinked, source, version, "none", "a browser with no linked account");
-      const path = snippetPath(version, source.repo, {
-        blob: blobOf(source.commit, source.paths[0]),
-        from: "10",
-        to: "12",
+    await expectReads(page.context(), source, "lines", "alice's linked browser");
+    await expectReads(unlinked, source, "none", "a browser with no linked account");
+    const path = snippetPath(source.repo, {
+      blob: blobOf(source.commit, source.paths[0]),
+      from: "10",
+      to: "12",
+    });
+    for (const target of dispatchProcesses) {
+      const response = await fetch(`${dispatchOrigin()}${path}`, {
+        headers: { Authorization: `Bearer ${token}`, ...pinnedTo(target) },
       });
-      for (const target of dispatchProcesses) {
-        const response = await fetch(`${dispatchOrigin()}${path}`, {
-          headers: { Authorization: `Bearer ${token}`, ...pinnedTo(target) },
-        });
-        expect(response.status, `alice's agent token on Dispatch ${target.toUpperCase()}`).toBe(
-          200
-        );
-        expect(
-          await response.json(),
-          `alice's agent token on Dispatch ${target.toUpperCase()}`
-        ).toEqual({
-          snippet: null,
-        });
-      }
+      expect(response.status, `alice's agent token on Dispatch ${target.toUpperCase()}`).toBe(200);
+      expect(
+        await response.json(),
+        `alice's agent token on Dispatch ${target.toUpperCase()}`
+      ).toEqual({
+        snippet: null,
+      });
     }
   } finally {
     await unlinked.close();
   }
 });
 
-// SLOW(>=2s): reads two sources whose GitHub answer names no visibility.
+// SLOW(>=2s): reads a source whose GitHub answer names no visibility.
 test("missing visibility grants nothing", async ({ page }) => {
-  const sources = await seedSources([
-    { label: "omitted-v1", visibility: "omit" },
-    { label: "omitted-v2", visibility: "omit" },
-  ]);
-  const projects: string[] = [];
-  for (const source of sources) projects.push(await projectNaming(source.repo, "alice"));
-  await seedGithubLinking([
-    withReads(
-      githubUsers.alice,
-      sources.map((source) => source.repo)
-    ),
-  ]);
+  const [source] = await seedSources([{ label: "omitted", visibility: "omit" }]);
+  if (source === undefined) throw new Error("one source seeded");
+  const project = await projectNaming(source.repo, "alice");
+  await seedGithubLinking([withReads(githubUsers.alice, [source.repo])]);
   await linkThroughSettings(page, githubUsers.alice);
-  for (const [index, source] of sources.entries()) {
-    await expectReads(
-      page.context(),
-      source,
-      index === 0 ? 1 : 2,
-      "none",
-      "a repository GitHub named no visibility for"
-    );
-  }
-  const first = sources[0];
-  if (first === undefined) throw new Error("two sources");
-  const answers = await snippetAnswers(page, first.repo);
-  const { scope } = await drawLinks(page, projects[0] ?? "", [linkTo(first)], 0);
+  await expectReads(page.context(), source, "none", "a repository GitHub named no visibility for");
+  const answers = await snippetAnswers(page, source.repo);
+  const { scope } = await drawLinks(page, project, [linkTo(source)], 0);
   await expect.poll(() => answers.length, "the page's snippet answer").toBeGreaterThan(0);
   await snippetAnswersHandled(page);
-  await expect(scope.locator(`a[href="${linkTo(first)}"]`)).toBeVisible();
+  await expect(scope.locator(`a[href="${linkTo(source)}"]`)).toBeVisible();
   await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(0);
 });
 
@@ -953,16 +848,13 @@ test("unreadable oversized and out-of-range files stay links", async ({ page }) 
   for (const { href } of links) await expect(scope.locator(`a[href="${href}"]`)).toBeVisible();
   await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
-  for (const version of [1, 2] as const) {
-    for (const { from, path, to } of links) {
-      for (const read of await readThroughBoth(
-        page.context(),
-        source.repo,
-        { blob: blobOf(source.commit, path), from, to },
-        version
-      )) {
-        expect(read.lines, `${path} lines ${from} to ${to} through /api/v${version}`).toBeNull();
-      }
+  for (const { from, path, to } of links) {
+    for (const read of await readThroughBoth(page.context(), source.repo, {
+      blob: blobOf(source.commit, path),
+      from,
+      to,
+    })) {
+      expect(read.lines, `${path} lines ${from} to ${to}`).toBeNull();
     }
   }
   expect(errors, "errors the page raised").toEqual([]);
@@ -971,114 +863,84 @@ test("unreadable oversized and out-of-range files stay links", async ({ page }) 
 // SLOW(>=2s): reads public and private sources the App is not installed on.
 test("public outside installation uses only available public authority", async ({ page }) => {
   const sources = await seedSources([
-    { installationMissing: true, label: "outside-v1", visibility: "PUBLIC" },
-    { installationMissing: true, label: "outside-v2", visibility: "PUBLIC" },
-    { installationMissing: true, label: "outside-cold-v1", visibility: "PUBLIC" },
-    { installationMissing: true, label: "outside-cold-v2", visibility: "PUBLIC" },
+    { installationMissing: true, label: "outside", visibility: "PUBLIC" },
+    { installationMissing: true, label: "outside-cold", visibility: "PUBLIC" },
     { installationMissing: true, label: "outside-private", visibility: "PRIVATE" },
   ]);
-  const [publicV1, publicV2, coldV1, coldV2, privateOutside] = sources;
-  if (
-    publicV1 === undefined ||
-    publicV2 === undefined ||
-    coldV1 === undefined ||
-    coldV2 === undefined ||
-    privateOutside === undefined
-  ) {
-    throw new Error("five sources");
+  const [source, cold, privateOutside] = sources;
+  if (source === undefined || cold === undefined || privateOutside === undefined) {
+    throw new Error("three sources");
   }
-  for (const source of sources) await projectNaming(source.repo, "everyone");
+  for (const { repo } of sources) await projectNaming(repo, "everyone");
   await seedGithubLinking([withReads(githubUsers.alice, [privateOutside.repo])]);
   await linkThroughSettings(page, githubUsers.alice);
   const unlinked = await readerBrowser(page, verifiedPeople.bob);
   try {
-    for (const [source, version] of [
-      [publicV1, 1],
-      [publicV2, 2],
-    ] as const) {
-      const counter = await previewCounter(source.repo);
-      await expectReads(
-        page.context(),
-        source,
-        version,
-        "lines",
-        "alice's usable token on a PUBLIC repository"
-      );
-      const reads = await counter.reads();
-      expect(
-        reads.length,
-        "GitHub reads of the PUBLIC repository outside the installation"
-      ).toBeGreaterThan(0);
-      expect(
-        reads.every((read) => read.token === `user:${githubUsers.alice.id}`),
-        `the authority those reads used: ${JSON.stringify(reads)}`
-      ).toBe(true);
-      const shared = await previewCounter(source.repo);
-      await expectReads(
-        unlinked,
-        source,
-        version,
-        "lines",
-        "an admitted reader on confirmed PUBLIC bytes"
-      );
-      expect(await shared.reads(), "GitHub reads for the shared PUBLIC answer").toEqual([]);
-    }
-    for (const [source, version] of [
-      [coldV1, 1],
-      [coldV2, 2],
-    ] as const) {
-      const counter = await previewCounter(source.repo);
-      await expectReads(
-        unlinked,
-        source,
-        version,
-        "none",
-        "a browser with no usable credential on a cold repository"
-      );
-      expect(
-        (await counter.reads()).filter((read) => read.outcome === "answered"),
-        "GitHub reads answered for the browser with no credential"
-      ).toEqual([]);
-    }
-    for (const version of [1, 2] as const) {
-      await expectReads(
-        page.context(),
-        privateOutside,
-        version,
-        "none",
-        "alice on a PRIVATE repository outside the installation"
-      );
-    }
+    const counter = await previewCounter(source.repo);
+    await expectReads(
+      page.context(),
+      source,
+      "lines",
+      "alice's usable token on a PUBLIC repository"
+    );
+    const reads = await counter.reads();
+    expect(
+      reads.length,
+      "GitHub reads of the PUBLIC repository outside the installation"
+    ).toBeGreaterThan(0);
+    expect(
+      reads.every((read) => read.token === `user:${githubUsers.alice.id}`),
+      `the authority those reads used: ${JSON.stringify(reads)}`
+    ).toBe(true);
+    const shared = await previewCounter(source.repo);
+    await expectReads(unlinked, source, "lines", "an admitted reader on confirmed PUBLIC bytes");
+    expect(await shared.reads(), "GitHub reads for the shared PUBLIC answer").toEqual([]);
+    const coldCounter = await previewCounter(cold.repo);
+    await expectReads(
+      unlinked,
+      cold,
+      "none",
+      "a browser with no usable credential on a cold repository"
+    );
+    expect(
+      (await coldCounter.reads()).filter((read) => read.outcome === "answered"),
+      "GitHub reads answered for the browser with no credential"
+    ).toEqual([]);
+    await expectReads(
+      page.context(),
+      privateOutside,
+      "none",
+      "alice on a PRIVATE repository outside the installation"
+    );
   } finally {
     await unlinked.close();
   }
 });
 
-// SLOW(>=2s): links alice, makes her stored access token one the server cannot open, and reads public source through both versions.
+// SLOW(>=2s): links alice, makes her stored access token one the server cannot open, and reads a public source warm and another cold.
 test("a linked reader whose stored token cannot be opened still reads public source", async ({
   page,
 }) => {
   const sources = await seedSources([
-    { label: "unopened-v1", visibility: "PUBLIC" },
-    { label: "unopened-v2", visibility: "PUBLIC" },
+    { label: "unopened-warm", visibility: "PUBLIC" },
+    { label: "unopened-cold", visibility: "PUBLIC" },
   ]);
   for (const source of sources) await projectNaming(source.repo, "alice");
   await seedGithubLinking([withReads(githubUsers.alice, [])]);
   await linkThroughSettings(page, githubUsers.alice);
   const [first] = sources;
   if (first === undefined) throw new Error("two sources");
-  await expectReads(page.context(), first, 1, "lines", "alice, linked, her token readable");
+  await expectReads(page.context(), first, "lines", "alice, linked, her token readable");
   expect(
     await sql(
       "with replaced as (update github_connections set access_token = 'gh1:' || md5(access_token) where state = 'connected' returning 1) select count(*) from replaced"
     ),
     "alice's connection, its sealed access token replaced"
   ).toBe("1");
-  for (const [index, source] of sources.entries()) {
+  for (const source of sources) {
     await expectReads(
       page.context(),
       source,
-      index === 0 ? 1 : 2,
       "lines",
       "alice, linked, her stored token unreadable"
     );

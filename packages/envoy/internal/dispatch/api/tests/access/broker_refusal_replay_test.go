@@ -141,7 +141,7 @@ func TestAKeptBrokerRefusalReplaysItsProblemAndRewritesAnOlderBrokersWords(t *te
 func TestAKeptBrokerCodeIsNotOwnedByAnUnrelatedRoute(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
-	testKeptBrokerRefusal(t, "/api/v1/credential-grants/grant1/revoke", http.StatusBadRequest,
+	testKeptBrokerRefusal(t, "/api/v1/credential-requests/rec1/approve", http.StatusBadRequest,
 		`{"code":"INVALID_KIND","error":"upstream `+canary+`"}`,
 		"INVALID_KIND", "the secrets broker answered 400 INVALID_KIND", "", "", canary)
 }

@@ -148,7 +148,6 @@
 ["TestEventPayloadsAreServedAsStoredForEveryEventKind"]	300
 ["TestEveryKeyedAnswerNamesItsKey"]	300
 ["TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange"]	300
-["TestEveryProjectsSourcesLinkEachProjectTheyHold"]	300
 ["TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins"]	300
 ["TestEveryRouteThatCanStreamIsTimedByItsResponse"]	300
 ["TestExternalIssueCreationReusesPullRequestLink"]	300

@@ -183,7 +183,7 @@ func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 		})
 
 		var minted expiringToken
-		if err := json.Unmarshal(revokeCall(t, signIn, http.MethodPost, "/api/v1/me/agent-tokens", encodedBody(t, map[string]any{"name": "timed", "scopes": []string{model.ScopePerson}}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
+		if err := json.Unmarshal(revokeCall(t, signIn, http.MethodPost, "/api/v2/me/agent-tokens", encodedBody(t, map[string]any{"name": "timed", "scopes": []string{model.ScopePerson}}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
 			t.Fatalf("mint a personal token: %v", err)
 		}
 		requireAuthSeriesMoved(t, signIn, "a request with a personal token", map[string]int64{"personal_token": 1}, func() {

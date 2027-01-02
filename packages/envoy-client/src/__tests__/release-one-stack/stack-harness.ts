@@ -485,7 +485,7 @@ export function createStackHarness(lane: Lane) {
   let personal: Promise<string> | undefined;
   const personsToken = (): Promise<string> => {
     personal ??= live
-      .asPerson<{ token: string }>("POST", "/api/v1/me/agent-tokens", {
+      .asPerson<{ token: string }>("POST", "/api/v2/me/agent-tokens", {
         name: "release-one-stack",
         scopes: ["person"],
       })

@@ -51,9 +51,6 @@ func newSuccessorLink(route core.ApiRoute) *core.SuccessorLink {
 	}
 	carried := routing.PatternWildcards(route.Pattern)
 	link := &core.SuccessorLink{Unfilled: "</api/v2>" + core.SuccessorRel + `; title="` + next.Method + " /api/v2" + next.Pattern + `"`}
-	if next.None != "" {
-		link.None = "</api/v2" + next.None + ">" + core.SuccessorRel
-	}
 	if next.Threads != "" {
 		threads := route
 		threads.Successor = core.SuccessorIs(next.Method, next.Threads)
@@ -105,9 +102,9 @@ func LinkSuccessor(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFu
 		if link.Resolves != "" {
 			r = r.WithContext(context.WithValue(r.Context(), core.SuccessorValuesKey{}, &answer.recorded))
 		}
-		defer answer.setLink(http.StatusInternalServerError)
+		defer answer.setLink()
 		handler(answer, r)
-		answer.setLink(http.StatusOK)
+		answer.setLink()
 	}
 }
 
@@ -119,28 +116,28 @@ type successorWriter struct {
 	linked   bool
 }
 
-func (w *successorWriter) setLink(status int) {
+func (w *successorWriter) setLink() {
 	if w.linked {
 		return
 	}
 	w.linked = true
-	w.Header()["Link"] = w.link.Values(w.request, w.recorded.Values, status)
+	w.Header()["Link"] = w.link.Values(w.request, w.recorded.Values)
 }
 
 func (w *successorWriter) WriteHeader(status int) {
 	if status >= http.StatusOK {
-		w.setLink(status)
+		w.setLink()
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w *successorWriter) Write(body []byte) (int, error) {
-	w.setLink(http.StatusOK)
+	w.setLink()
 	return w.ResponseWriter.Write(body)
 }
 
 func (w *successorWriter) ReadFrom(body io.Reader) (int64, error) {
-	w.setLink(http.StatusOK)
+	w.setLink()
 	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
 		return from.ReadFrom(body)
 	}
@@ -150,7 +147,7 @@ func (w *successorWriter) ReadFrom(body io.Reader) (int64, error) {
 // FlushError sets the Link and flushes the inner writer, returning its error so
 // http.ResponseController.Flush sees failures through this outermost /api/v1 layer.
 func (w *successorWriter) FlushError() error {
-	w.setLink(http.StatusOK)
+	w.setLink()
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 

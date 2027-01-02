@@ -231,7 +231,7 @@ func TestASearchOfAPrivateProjectsDaemonIsNotShownToItsPerson(t *testing.T) {
 		return strings.Join(ids, " "), len(ids) == 1
 	})
 	api.ServerDetachedForTest(rig.Served).Wait()
-	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.AgentTokensPath,
 		map[string]any{"name": "the person's agent", "scopes": []string{model.ScopePerson}}, apitest.UnlistedPerson)
 	apitest.RequireTaken(t, "the person mints a token", minted, http.StatusCreated)
 	personal := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token

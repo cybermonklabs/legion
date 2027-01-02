@@ -74,7 +74,7 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 	if got := rig.Logins.Looked.Load() - lookups; got != 0 {
 		t.Fatalf("the bearer socket read the cookie %d times during upgrade and heartbeat, want none", got)
 	}
-	if response := apitest.DispatchRequest(t, rig.Tokens.Handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+token.ID, nil, apitest.BrokerTestPerson); response.Code != http.StatusNoContent {
+	if response := apitest.DispatchRequest(t, rig.Tokens.Handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+token.ID, nil, apitest.BrokerTestPerson); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the bearer: %d %s", response.Code, response.Body.String())
 	}
 	fake.Set(next)

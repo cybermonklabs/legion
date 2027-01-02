@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { ApproverGrantResp } from "@legion/contracts";
+import type { ApproverGrantResp } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { api } from "../../api/client";

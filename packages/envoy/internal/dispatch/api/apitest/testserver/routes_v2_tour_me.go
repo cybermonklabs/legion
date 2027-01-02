@@ -344,7 +344,7 @@ func credentialTourSteps() []TourStep {
 
 func (tour *RouteTour) agentToken(t *testing.T) string {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "a token the tour holds", "scopes": []string{},
 	}, "alice")
 	if created.Code != http.StatusCreated {

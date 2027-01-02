@@ -45,7 +45,7 @@
     "headers": {
       "Link": ["\u003c/api/v2/issues\u003e; rel=\"successor-version\""]
     },
-    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, DELETE /api/v2/tokens/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-requests/{id}/approve; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, DELETE /api/v2/tokens/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 6997
@@ -85,7 +85,7 @@
     "status": 409,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
     "message_change": {
@@ -109,7 +109,7 @@
     "status": 403,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"ACCOUNT_LACKS_POWER\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lacks the power this call needs\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
@@ -121,7 +121,7 @@
     "status": 403,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"ACCOUNT_NOT_LISTED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: its account is not one the broker lists\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
@@ -133,7 +133,7 @@
     "status": 401,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"ACCOUNT_TOKENS_OFF\",\"error\":\"the secrets broker accepts no ServiceAccount token from Dispatch\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
@@ -145,7 +145,7 @@
     "status": 401,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"ACCOUNT_TOKEN_EXPIRED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it has expired\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
@@ -157,7 +157,7 @@
     "status": 401,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"ACCOUNT_TOKEN_INVALID\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it is not valid\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
@@ -169,7 +169,7 @@
     "status": 401,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"ACCOUNT_TOKEN_TOO_LONG_LIVED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lives longer than the broker allows\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
@@ -191,7 +191,7 @@
     "status": 400,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"APPROVER_IS_GROUP\",\"error\":\"the approver must be a person, not a group\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
@@ -217,7 +217,7 @@
     "status": 400,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"APPROVER_REQUIRED\",\"error\":\"an approver is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
@@ -263,20 +263,6 @@
       "pull_request": 16247
     }
   },
-  "v1/broker-fixed/CREDENTIAL_GRANT_NOT_FOUND": {
-    "status": 404,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"the secrets broker holds no record with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
   "v1/broker-fixed/CREDENTIAL_REQUEST_NOT_FOUND": {
     "status": 404,
     "content_type": "application/json",
@@ -295,7 +281,7 @@
     "status": 503,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"DATABASE_UNAVAILABLE\",\"error\":\"the secrets broker could not reach its database, so nothing was decided: ask again in a minute\"}\n",
     "message_change": {
@@ -331,39 +317,11 @@
       "pull_request": 16247
     }
   },
-  "v1/broker-fixed/GRANT_ID_INPUT": {
-    "status": 400,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"GRANT_ID_INPUT\",\"error\":\"the grant id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
-  "v1/broker-fixed/GRANT_MOVING": {
-    "status": 409,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"GRANT_MOVING\",\"error\":\"the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
   "v1/broker-fixed/INTERNAL": {
     "status": 500,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"INTERNAL\",\"error\":\"the secrets broker failed while it answered this call\"}\n",
     "message_change": {
@@ -385,51 +343,11 @@
       "pull_request": 16247
     }
   },
-  "v1/broker-fixed/INVALID_DISMISSAL": {
-    "status": 400,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"INVALID_DISMISSAL\",\"error\":\"the dismissal is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
-  "v1/broker-fixed/INVALID_LOOKUP": {
-    "status": 400,
-    "content_type": "application/json",
-    "headers": {
-      "Link": ["\u003c/api/v2/machine-login-lookups\u003e; rel=\"successor-version\""]
-    },
-    "body": "{\"code\":\"INVALID_LOOKUP\",\"error\":\"the machine login lookup is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
-  "v1/broker-fixed/INVALID_REVOKE": {
-    "status": 400,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"INVALID_REVOKE\",\"error\":\"the revoke is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
   "v1/broker-fixed/ISSUER_UNAVAILABLE": {
     "status": 503,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""],
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""],
       "Retry-After": ["5"]
     },
     "body": "{\"code\":\"ISSUER_UNAVAILABLE\",\"error\":\"the secrets broker could not check Dispatch's own ServiceAccount token, since it could not read the key set of the token's issuer; try again after the Retry-After\"}\n",
@@ -481,7 +399,7 @@
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"MEMBER_KIND_UNCHECKABLE\",\"error\":\"the secrets broker could not check what kind of member the person is, so nothing was decided: ask again in a minute\"}\n",
@@ -495,7 +413,7 @@
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"NOT_APPROVER\",\"error\":\"you may not decide or manage this credential record\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
@@ -504,20 +422,12 @@
       "pull_request": 16247
     }
   },
-  "v1/broker-fixed/NO_SUCH_CODE": {
-    "status": 404,
-    "content_type": "application/json",
-    "headers": {
-      "Link": ["\u003c/api/v2/machine-login-lookups\u003e; rel=\"successor-version\""]
-    },
-    "body": "{\"code\":\"NO_SUCH_CODE\",\"error\":\"no pending machine login has this code\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
-  },
   "v1/broker-fixed/PROJECT_ACCESS_UNAVAILABLE": {
     "status": 503,
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"PROJECT_ACCESS_UNAVAILABLE\",\"error\":\"the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers\"}\n",
@@ -530,7 +440,7 @@
     "status": 429,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"RATE_LIMITED\",\"error\":\"the secrets broker is limiting the calls Dispatch makes; try again in a minute\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
@@ -547,20 +457,6 @@
       ]
     },
     "body": "{\"code\":\"RECORD_ID_INPUT\",\"error\":\"the credential request id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
-  "v1/broker-fixed/RECORD_PENDING": {
-    "status": 409,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"RECORD_PENDING\",\"error\":\"this credential request is still pending, so it cannot be dismissed\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
@@ -584,9 +480,7 @@
     "status": 503,
     "content_type": "application/json",
     "headers": {
-      "Link": [
-        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
-      ]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"REQUEST_ENDED\",\"error\":\"the request ended before the secrets broker finished the read: send it again\"}\n",
     "message_change": {
@@ -599,7 +493,7 @@
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"the request body is larger than the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
@@ -688,7 +582,7 @@
     "status": 403,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"SERVICE_ENDED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: an operator has ended this pod of Dispatch or its account\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
@@ -726,7 +620,7 @@
     "status": 502,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
     "message_change": {
@@ -787,7 +681,7 @@
     "status": 409,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
     "message_change": {

@@ -388,11 +388,9 @@ func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *routedrives.
 		apitest.SightSnippetCommit, apitest.SightSnippetPath, content,
 		len(sightSnippetRepository)+len(apitest.SightSnippetCommit)+len(apitest.SightSnippetPath)+len(content)+github.SnippetEntryBytes)
 	owner, repo, _ := strings.Cut(sightSnippetRepository, "/")
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		route := http.MethodGet + " " + version + "/repositories/{owner}/{repo}/snippet"
-		f.WalkValues[route+" {owner}"] = owner
-		f.WalkValues[route+" {repo}"] = repo
-	}
+	const route = "GET /api/v2/repositories/{owner}/{repo}/snippet"
+	f.WalkValues[route+" {owner}"] = owner
+	f.WalkValues[route+" {repo}"] = repo
 	f.WalkValues["GET /api/v2/snippets ?"] = url.Values{
 		"repo": {sightSnippetRepository}, "blob": {apitest.SightSnippetCommit + "/" + apitest.SightSnippetPath}, "from": {"1"},
 	}.Encode()

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -364,7 +363,7 @@ func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 }
 
 // GET /users is the picker's option list: everyone who has signed in (`people`), sorted. It belongs
-// to no project, so every credential reads it on both versions and reads the same list: a person's
+// to no project, so every credential reads the same list: a person's
 // browser, the deployment's shared token, a personal token holding no scope and one holding the
 // person scope.
 func TestListUsersAnswersEveryCredential(t *testing.T) {
@@ -390,20 +389,15 @@ func TestListUsersAnswersEveryCredential(t *testing.T) {
 		}},
 	}
 	for _, reader := range readers {
-		v1 := reader.read("/api/v1/users")
-		if v1.Code != http.StatusOK {
-			t.Fatalf("%s lists users on /api/v1: status=%d body=%s, want 200", reader.name, v1.Code, v1.Body.String())
+		listed := reader.read("/api/v2/users")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("%s lists users: status=%d body=%s, want 200", reader.name, listed.Code, listed.Body.String())
 		}
-		users := apitest.DecodeBody[access.ListUsersResponseForTest](t, v1).Users
+		users := apitest.DecodeBody[core.PageForTest[struct {
+			Login string `json:"login"`
+		}]](t, listed).Items
 		if len(users) != 2 || users[0].Login != "alice" || users[1].Login != "bob" {
-			t.Fatalf("%s lists users on /api/v1: %#v, want alice then bob", reader.name, users)
-		}
-		v2 := reader.read("/api/v2/users")
-		if v2.Code != http.StatusOK {
-			t.Fatalf("%s lists users on /api/v2: status=%d body=%s, want 200", reader.name, v2.Code, v2.Body.String())
-		}
-		if got := apitest.DecodeBody[core.PageForTest[access.DispatchUserForTest]](t, v2).Items; !slices.Equal(got, users) {
-			t.Fatalf("%s lists users on /api/v2: %#v, want the /api/v1 list %#v", reader.name, got, users)
+			t.Fatalf("%s lists users %#v, want alice then bob", reader.name, users)
 		}
 	}
 }

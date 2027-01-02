@@ -351,7 +351,7 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		caller, human, err := api.ServerOptionalActorForTest(server, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/people", nil, login))
+		caller, human, err := api.ServerOptionalActorForTest(server, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/users", nil, login))
 		if err != nil || !human {
 			t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
 		}

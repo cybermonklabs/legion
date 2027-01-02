@@ -44,7 +44,7 @@ var (
 	// DefaultAssigneeNotOwner is a project create, of a key no project holds, whose default assignee,
 	// who becomes its owner, is no full member who has signed in: a login nobody has signed in with
 	// and a restricted member's are one condition, whose one answer does not tell them apart (GET
-	// /api/v1/users, which lists everyone who has signed in, does).
+	// /api/v2/users, which lists everyone who has signed in, does).
 	DefaultAssigneeNotOwner = Condition{"default assignee no full member who has signed in"}
 	// AccessListAtCapacity is a person added to an access list that names its most already.
 	AccessListAtCapacity = Condition{"project access list full"}

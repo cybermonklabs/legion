@@ -94,7 +94,7 @@ func TestAPrivateProjectsDaemonReadsItsProjectAndItsEventsForAPersonWhoDoesNotSe
 		issue, project).Scan(&ofIssue, &ofProject); err != nil {
 		t.Fatalf("read the newest event of the issue and of the project: %v", err)
 	}
-	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.AgentTokensPath,
 		map[string]any{"name": "lists the project", "scopes": []string{model.ScopePerson}, "projects": []string{project}}, apitest.UnlistedPerson)
 	apitest.RequireTaken(t, "the person mints a token that lists the project", minted, http.StatusCreated)
 	personal := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token

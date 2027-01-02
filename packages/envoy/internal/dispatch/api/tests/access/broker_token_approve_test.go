@@ -58,7 +58,6 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 		"POST /api/v1/credential-requests/{id}/approve",
 		"PUT /api/v2/credential-requests/{id}/state",
 		"DELETE /api/v2/machine-logins/{id}",
-		"POST /api/v1/me/agent-tokens",
 		"POST /api/v2/me/agent-tokens",
 		"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 		"PUT /api/v2/issues/{key}/decisions/{block_id}/state",

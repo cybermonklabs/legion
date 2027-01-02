@@ -115,7 +115,7 @@ async function privateReads(
   context: BrowserContext,
   repo: string,
   commit: string,
-  options: { readonly origin?: string; readonly version?: 1 | 2 } = {}
+  options: { readonly origin?: string } = {}
 ): Promise<SnippetRead[]> {
   const origin = options.origin ?? dispatchOrigin();
   return Promise.all(
@@ -124,7 +124,7 @@ async function privateReads(
         context,
         repo,
         { blob: `${commit}/${PATH}`, from: 10, to: 12 },
-        { origin, process: target, version: options.version }
+        { origin, process: target }
       );
       expect(
         read.status,
@@ -502,19 +502,14 @@ test("email-only headers and owner-bearing machine tokens cannot link", async ({
         400
       );
       expect(unlink.status(), `${who}: DELETE /api/v2/me/github-account`).toBeLessThan(500);
-      for (const version of [1, 2] as const) {
-        const snippet = await anonymous.get(
-          snippetPath(version, repo, { blob: `${commit}/${PATH}`, from: "10", to: "12" }),
-          { headers }
-        );
-        const body = (await snippet.json().catch(() => null)) as {
-          snippet?: { lines?: unknown } | null;
-        } | null;
-        expect(
-          body?.snippet?.lines ?? null,
-          `${who}: private lines through API v${version}`
-        ).toBeNull();
-      }
+      const snippet = await anonymous.get(
+        snippetPath(repo, { blob: `${commit}/${PATH}`, from: "10", to: "12" }),
+        { headers }
+      );
+      const body = (await snippet.json().catch(() => null)) as {
+        snippet?: { lines?: unknown } | null;
+      } | null;
+      expect(body?.snippet?.lines ?? null, `${who}: private lines`).toBeNull();
     }
   } finally {
     await anonymous.dispose();
@@ -986,11 +981,8 @@ test("stored tokens are sealed and absent from browser and logs", async ({ page 
   await captureAnswers();
   const traffic = pageTraffic(page);
   await linkThroughSettings(page, alice);
-  const reads = [
-    ...(await privateReads(page.context(), repo, commit, { version: 1 })),
-    ...(await privateReads(page.context(), repo, commit, { version: 2 })),
-  ];
-  expect(reads.map((read) => read.lines)).toEqual([wanted, wanted, wanted, wanted]);
+  const reads = await privateReads(page.context(), repo, commit);
+  expect(reads.map((read) => read.lines)).toEqual([wanted, wanted]);
   const tokens = await expectTokensSealed(page, traffic);
   expect(tokens.length, "the tokens GitHub issued the link").toBeGreaterThanOrEqual(2);
   expect(await tablesHolding([String(alice.id)]), "tables holding the link").not.toEqual([]);

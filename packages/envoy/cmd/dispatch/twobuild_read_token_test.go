@@ -32,7 +32,7 @@ func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
 	var minted struct {
 		Token string `json:"token"`
 	}
-	answer := current.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
+	answer := current.call(t, http.MethodPost, "/api/v2/me/agent-tokens",
 		jsonBody(t, map[string]any{"name": "twobuild-reader", "scopes": []string{model.ScopeRead, model.ScopePerson}}), http.StatusCreated)
 	if err := json.Unmarshal(answer, &minted); err != nil || minted.Token == "" {
 		t.Fatalf("decode the minted token: %v: %s", err, answer)

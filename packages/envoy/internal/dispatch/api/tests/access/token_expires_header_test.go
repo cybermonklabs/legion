@@ -332,7 +332,7 @@ func TestARepeatedKeyAnswersAnAskItsTokenMayNotReadAsAMissingOne(t *testing.T) {
 		missing, answered, committed keyedReword
 	}
 	var rows []keptRewords
-	for _, version := range tokenRouteVersions {
+	for _, version := range []string{"/api/v1", "/api/v2"} {
 		for _, token := range []askToken{reader, blind} {
 			row := keptRewords{
 				name:      strings.TrimPrefix(version, "/api/") + ", keys kept by " + token.name,

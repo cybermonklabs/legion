@@ -467,75 +467,71 @@ func TestATokenThatListsProjectsNeitherMakesNorWidensATokenWithoutAList(t *testi
 	}
 	f.Project(t, "LISTED")
 	both := []string{model.ScopePerson, model.ScopeApprove}
-	for _, version := range tokenRouteVersions {
-		t.Run(version, func(t *testing.T) {
-			path := version + "/me/agent-tokens"
-			made := func(t *testing.T, what string, answer *httptest.ResponseRecorder, projects ...string) apitest.AgentTokenResponse {
-				t.Helper()
-				apitest.RequireTaken(t, what, answer, http.StatusCreated)
-				if listed := apitest.DecodeBody[access.CreateAgentTokenResponse](t, answer).Projects; !slices.Equal(listed, projects) {
-					t.Errorf("%s: it lists %v, want %v", what, listed, projects)
-				}
-				return apitest.DecodeBody[apitest.AgentTokenResponse](t, answer)
-			}
-			atABrowser := func(t *testing.T, person string, body map[string]any, projects ...string) apitest.AgentTokenResponse {
-				t.Helper()
-				return made(t, person+" mints at a browser", apitest.DispatchRequest(t, f.Handler, http.MethodPost, path, body, person), projects...)
-			}
-			listing := atABrowser(t, apitest.AccessAdmin, map[string]any{"name": "lists a project", "scopes": both, "projects": []string{"LISTED"}}, "LISTED")
-			unlisted := atABrowser(t, apitest.AccessAdmin, map[string]any{"name": "lists none", "scopes": both})
-			before := len(listedTokens(t, f.Handler, version, apitest.AccessAdmin))
-			for what, body := range map[string]map[string]any{
-				"that names both scopes":   {"name": "wider", "scopes": both},
-				"that names no scopes":     {"name": "wider"},
-				"that sends an empty list": {"name": "wider", "scopes": both, "projects": []string{}},
-				"that names an empty set":  {"name": "wider", "scopes": []string{}},
-			} {
-				apitest.WantAccess(t, "a mint "+what+" and lists no project, by a token that lists one",
-					apitest.AgentRequest(t, f.Handler, http.MethodPost, path, body, listing.Token), http.StatusBadRequest, apicode.ProjectsRequired)
-			}
-			if after := len(listedTokens(t, f.Handler, version, apitest.AccessAdmin)); after != before {
-				t.Errorf("after the refused mints the person holds %d tokens, want the %d of before", after, before)
-			}
-
-			narrow := made(t, "a mint with a list, by a token that lists a project", apitest.AgentRequest(t, f.Handler, http.MethodPost, path,
-				map[string]any{"name": "as narrow", "scopes": both, "projects": []string{"LISTED"}}, listing.Token), "LISTED")
-			target := atABrowser(t, apitest.AccessFull, map[string]any{"name": "another person's", "scopes": both})
-			apitest.WantAccess(t, "the revoke of another person's token by the token it made",
-				apitest.AgentRequest(t, f.Handler, http.MethodDelete, "/api/v2/tokens/"+target.ID, nil, narrow.Token), http.StatusNotFound, apicode.AgentTokenNotFound)
-			apitest.WantAccess(t, "that person's token after it",
-				apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v1/whoami", nil, target.Token), http.StatusOK, apicode.Code{})
-
-			made(t, "a read-only mint by a token that lists a project", apitest.AgentRequest(t, f.Handler, http.MethodPost, path,
-				map[string]any{"name": "reads", "scopes": []string{model.ScopeRead, model.ScopePerson}}, listing.Token))
-			made(t, "a mint without a list, by a token that lists none", apitest.AgentRequest(t, f.Handler, http.MethodPost, path,
-				map[string]any{"name": "as wide", "scopes": both}, unlisted.Token))
-
-			person := atABrowser(t, apitest.AccessAdmin, map[string]any{"name": "acts as the person", "scopes": []string{model.ScopePerson}})
-			change := func(id, credential string, scopes ...string) *httptest.ResponseRecorder {
-				return apitest.AgentRequest(t, f.Handler, http.MethodPatch, path+"/"+id, map[string]any{"scopes": scopes}, credential)
-			}
-			apitest.WantAccess(t, "approve, given to a token without a list by one that lists a project",
-				change(person.ID, listing.Token, both...), http.StatusBadRequest, apicode.ProjectsRequired)
-			if kept := listedToken(t, f.Handler, version, apitest.AccessAdmin, person.ID).Scopes; !slices.Equal(kept, []string{model.ScopePerson}) {
-				t.Errorf("after the refused change the token holds %v, want person alone", kept)
-			}
-			apitest.WantAccess(t, "the revoke of another person's token by the token it did not widen",
-				apitest.AgentRequest(t, f.Handler, http.MethodDelete, "/api/v2/tokens/"+target.ID, nil, person.Token), http.StatusForbidden, apicode.OAuthScopeRequired)
-			for _, step := range []struct {
-				what, id, credential string
-				scopes               []string
-			}{
-				{"the token that lists a project names the scopes that the other holds", person.ID, listing.Token, []string{model.ScopePerson}},
-				{"a token that lists none gives approve", person.ID, unlisted.Token, both},
-				{"the token that lists a project takes approve away", person.ID, listing.Token, []string{model.ScopePerson}},
-				{"it takes approve from one that lists a project", narrow.ID, listing.Token, []string{model.ScopePerson}},
-				{"it gives approve back to that one", narrow.ID, listing.Token, both},
-			} {
-				apitest.RequireTaken(t, step.what, change(step.id, step.credential, step.scopes...), http.StatusOK)
-			}
-			apitest.WantAccess(t, "approve, given back by the token that took it",
-				change(person.ID, listing.Token, both...), http.StatusBadRequest, apicode.ProjectsRequired)
-		})
+	path := apitest.AgentTokensPath
+	made := func(t *testing.T, what string, answer *httptest.ResponseRecorder, projects ...string) apitest.AgentTokenResponse {
+		t.Helper()
+		apitest.RequireTaken(t, what, answer, http.StatusCreated)
+		if listed := apitest.DecodeBody[access.CreateAgentTokenResponse](t, answer).Projects; !slices.Equal(listed, projects) {
+			t.Errorf("%s: it lists %v, want %v", what, listed, projects)
+		}
+		return apitest.DecodeBody[apitest.AgentTokenResponse](t, answer)
 	}
+	atABrowser := func(t *testing.T, person string, body map[string]any, projects ...string) apitest.AgentTokenResponse {
+		t.Helper()
+		return made(t, person+" mints at a browser", apitest.DispatchRequest(t, f.Handler, http.MethodPost, path, body, person), projects...)
+	}
+	listing := atABrowser(t, apitest.AccessAdmin, map[string]any{"name": "lists a project", "scopes": both, "projects": []string{"LISTED"}}, "LISTED")
+	unlisted := atABrowser(t, apitest.AccessAdmin, map[string]any{"name": "lists none", "scopes": both})
+	before := len(listedTokens(t, f.Handler, apitest.AccessAdmin))
+	for what, body := range map[string]map[string]any{
+		"that names both scopes":   {"name": "wider", "scopes": both},
+		"that names no scopes":     {"name": "wider"},
+		"that sends an empty list": {"name": "wider", "scopes": both, "projects": []string{}},
+		"that names an empty set":  {"name": "wider", "scopes": []string{}},
+	} {
+		apitest.WantAccess(t, "a mint "+what+" and lists no project, by a token that lists one",
+			apitest.AgentRequest(t, f.Handler, http.MethodPost, path, body, listing.Token), http.StatusBadRequest, apicode.ProjectsRequired)
+	}
+	if after := len(listedTokens(t, f.Handler, apitest.AccessAdmin)); after != before {
+		t.Errorf("after the refused mints the person holds %d tokens, want the %d of before", after, before)
+	}
+
+	narrow := made(t, "a mint with a list, by a token that lists a project", apitest.AgentRequest(t, f.Handler, http.MethodPost, path,
+		map[string]any{"name": "as narrow", "scopes": both, "projects": []string{"LISTED"}}, listing.Token), "LISTED")
+	target := atABrowser(t, apitest.AccessFull, map[string]any{"name": "another person's", "scopes": both})
+	apitest.WantAccess(t, "the revoke of another person's token by the token it made",
+		apitest.AgentRequest(t, f.Handler, http.MethodDelete, "/api/v2/tokens/"+target.ID, nil, narrow.Token), http.StatusNotFound, apicode.AgentTokenNotFound)
+	apitest.WantAccess(t, "that person's token after it",
+		apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v1/whoami", nil, target.Token), http.StatusOK, apicode.Code{})
+
+	made(t, "a read-only mint by a token that lists a project", apitest.AgentRequest(t, f.Handler, http.MethodPost, path,
+		map[string]any{"name": "reads", "scopes": []string{model.ScopeRead, model.ScopePerson}}, listing.Token))
+	made(t, "a mint without a list, by a token that lists none", apitest.AgentRequest(t, f.Handler, http.MethodPost, path,
+		map[string]any{"name": "as wide", "scopes": both}, unlisted.Token))
+
+	person := atABrowser(t, apitest.AccessAdmin, map[string]any{"name": "acts as the person", "scopes": []string{model.ScopePerson}})
+	change := func(id, credential string, scopes ...string) *httptest.ResponseRecorder {
+		return apitest.AgentRequest(t, f.Handler, http.MethodPatch, path+"/"+id, map[string]any{"scopes": scopes}, credential)
+	}
+	apitest.WantAccess(t, "approve, given to a token without a list by one that lists a project",
+		change(person.ID, listing.Token, both...), http.StatusBadRequest, apicode.ProjectsRequired)
+	if kept := listedToken(t, f.Handler, apitest.AccessAdmin, person.ID).Scopes; !slices.Equal(kept, []string{model.ScopePerson}) {
+		t.Errorf("after the refused change the token holds %v, want person alone", kept)
+	}
+	apitest.WantAccess(t, "the revoke of another person's token by the token it did not widen",
+		apitest.AgentRequest(t, f.Handler, http.MethodDelete, "/api/v2/tokens/"+target.ID, nil, person.Token), http.StatusForbidden, apicode.OAuthScopeRequired)
+	for _, step := range []struct {
+		what, id, credential string
+		scopes               []string
+	}{
+		{"the token that lists a project names the scopes that the other holds", person.ID, listing.Token, []string{model.ScopePerson}},
+		{"a token that lists none gives approve", person.ID, unlisted.Token, both},
+		{"the token that lists a project takes approve away", person.ID, listing.Token, []string{model.ScopePerson}},
+		{"it takes approve from one that lists a project", narrow.ID, listing.Token, []string{model.ScopePerson}},
+		{"it gives approve back to that one", narrow.ID, listing.Token, both},
+	} {
+		apitest.RequireTaken(t, step.what, change(step.id, step.credential, step.scopes...), http.StatusOK)
+	}
+	apitest.WantAccess(t, "approve, given back by the token that took it",
+		change(person.ID, listing.Token, both...), http.StatusBadRequest, apicode.ProjectsRequired)
 }

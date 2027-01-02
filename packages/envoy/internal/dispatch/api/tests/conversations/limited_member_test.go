@@ -318,7 +318,7 @@ func waysALimitedMemberWrites(guest, project string) []limitedWriter {
 			}
 		}},
 		{"by a token of their own", false, func(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Sender {
-			minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+			minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.AgentTokensPath,
 				map[string]any{"name": "bob's machine", "scopes": []string{model.ScopePerson}, "projects": []string{project}}, guest)
 			token := apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "bob makes a token", minted, http.StatusCreated)).Token
 			return func(method, path string, body any) *httptest.ResponseRecorder {

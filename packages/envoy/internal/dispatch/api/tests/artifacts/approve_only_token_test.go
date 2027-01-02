@@ -76,8 +76,8 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 				body         any
 			}{
 				{http.MethodPost, version.Prefix + "/issues/" + issue.Key + "/comments", map[string]any{"body": comment}},
-				{http.MethodPost, version.Prefix + "/me/agent-tokens", map[string]any{"name": tokenName, "scopes": []string{model.ScopePerson, model.ScopeApprove}}},
-				{http.MethodPatch, version.Prefix + "/me/agent-tokens/00000000-0000-4000-8000-000000000001", map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}},
+				{http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": tokenName, "scopes": []string{model.ScopePerson, model.ScopeApprove}}},
+				{http.MethodPatch, "/api/v2/me/agent-tokens/00000000-0000-4000-8000-000000000001", map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}},
 				{http.MethodPut, "/api/v2/projects/" + version.Project + "/access", map[string]any{"visibility": model.ProjectPublic}},
 			} {
 				response := rig.Send(t, rig.ApproveOnly, write.method, write.path, write.body)

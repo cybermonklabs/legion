@@ -356,7 +356,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		t.Parallel()
 		person := signInOn(t, a, "token.owner@d.example")
 		var minted expiringToken
-		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v1/me/agent-tokens", encodedBody(t, map[string]any{"name": "revoked", "scopes": []string{model.ScopePerson}}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
+		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v2/me/agent-tokens", encodedBody(t, map[string]any{"name": "revoked", "scopes": []string{model.ScopePerson}}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
 			t.Fatalf("mint the token: %v", err)
 		}
 		bearer := http.Header{"Authorization": {"Bearer " + minted.Token}}
@@ -377,7 +377,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		person := signInOn(t, a, "token.expiry@d.example")
 		expiry := expiryDatabaseNow(t, pair.database).Add(personalTokenTestLifetime)
 		var minted expiringToken
-		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v1/me/agent-tokens", encodedBody(t, map[string]any{"name": "expires", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
+		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v2/me/agent-tokens", encodedBody(t, map[string]any{"name": "expires", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
 			t.Fatalf("mint the token: %v", err)
 		}
 		bearer := http.Header{"Authorization": {"Bearer " + minted.Token}}

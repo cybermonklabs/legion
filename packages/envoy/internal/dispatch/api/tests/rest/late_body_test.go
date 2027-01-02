@@ -122,7 +122,7 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		id, secret := pair.Mint(t, map[string]any{"name": "revoked"})
 		return credential{header: apitest.WithBearer(secret), end: func(t *testing.T) {
 			t.Helper()
-			if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
+			if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
 				t.Fatalf("revoke the token on A: %d %s", revoked.Code, revoked.Body)
 			}
 		}}
@@ -189,6 +189,9 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		{name: "a later step of an invocation", as: revokedToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_REVOKED", step: true},
 	} {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
+			if version == "/api/v1" && row.path == "/me/agent-tokens" {
+				continue
+			}
 			t.Run(row.name+" on "+version, func(t *testing.T) {
 				contentType, sent := row.body(t)
 				caller := row.as(t)
@@ -329,7 +332,7 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialLogsNoUnreadableBody(t *testing.T)
 				id, secret := pair.Mint(t, map[string]any{"name": "revoked"})
 				request.Header = apitest.WithBearer(secret)
 				end = func() {
-					if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
+					if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
 						t.Fatalf("revoke the token on A: %d %s", revoked.Code, revoked.Body)
 					}
 				}

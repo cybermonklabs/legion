@@ -10,10 +10,11 @@ import (
 	"strings"
 )
 
-//go:embed v2/ended v2/going
-var v2RouteFiles embed.FS
+//go:embed v1/ended v2/ended v2/going
+var routeFiles embed.FS
 
 const (
+	endedV1Dir    = "v1/ended"
 	endedV2Dir    = "v2/ended"
 	goingV2Dir    = "v2/going"
 	endedV2Readme = "README.md"
@@ -31,10 +32,12 @@ const (
 // EndedV2Routes maps each route of v2/ended, as "METHOD /api/v2/...", to the line of its file.
 var EndedV2Routes = mustLoadSuccessors(endedV2Dir)
 
+var endedV1Routes = mustLoadSuccessors(endedV1Dir)
+
 var goingV2Routes = mustLoadSuccessors(goingV2Dir)
 
 func mustLoadSuccessors(dir string) map[string]string {
-	successors, err := loadSuccessors(v2RouteFiles, dir)
+	successors, err := loadSuccessors(routeFiles, dir)
 	if err != nil {
 		panic(err)
 	}
