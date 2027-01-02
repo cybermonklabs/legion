@@ -650,6 +650,7 @@ Each log line named below carries the slice, and the session or the number where
 | `copy_not_found` | The session's mailbox holds a later message and no copy of this one. The session gets a `copy_missing` gap in its place | The log line `holds a later message and no copy of this one` has the session and the number in the log. Look at what removed the copy from `ENVOY_MAILBOXES`, and send the message again if it mattered |
 | `copy_impossible` | Each session that the message was for gets a `copy_missing` gap in its place. The slice goes on | The log line `no copy can be made of a message` has the number in the log, and the refused part in `error`. Repair the sender |
 | `no_border` | An instruction or a control for an agent was not copied, and the agent was not told | Set `instructionsFrom` of [`gcp:Fanout`](../infra/README.md#gcpfanout). Then send the instruction again: what was passed over is not copied later |
+| `search_unanswered` | A session that is new, or back after more than three days, gets no mail yet. The log's leader did not answer within 5 minutes where its direct mail stands. Each further try has twice as long, up to 80 minutes, and no mail is lost | The log line `waiting mail cannot be searched for yet` has the session. Look at the disk of the log's leader, and at how large the log is. The other sessions of the same process that wait for such a search come after it |
 
 ### envoy_fanout_quiet_copies_held_down
 

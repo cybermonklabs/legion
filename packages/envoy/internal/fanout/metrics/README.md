@@ -35,6 +35,7 @@ The cause is not always what the session's oldest open copy waits for: that one 
 | `copy_not_found` | A message of which a mailbox holds no copy although a later one stands there |
 | `copy_impossible` | A message of which no copy can be made, once for each of its sessions |
 | `no_border` | A daemon's instruction that no session got because no border of instructions is set |
+| `search_unanswered` | A search of the log for the direct mail that waited for a new session, which ended without an answer |
 
 ## Boundaries
 

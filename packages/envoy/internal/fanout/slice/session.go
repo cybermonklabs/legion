@@ -447,7 +447,7 @@ func (c *core) rowOwed(s *session, d due) {
 }
 
 func (c *core) writeRow(s *session) {
-	if s.writing || len(s.waiting) == 0 || !c.ready(s) || s.gapFirst {
+	if s.writing || len(s.waiting) == 0 || !c.ready(s) || s.gapFirst || s.startsBelowRow() {
 		return
 	}
 	if c.rowsOpen >= c.cfg.RowWrites {

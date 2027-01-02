@@ -180,6 +180,12 @@ func TestTheListAtAnOldNumberIsTheOneThatCountedThere(t *testing.T) {
 			stores.rows[s] = native.FanoutRow{FromChange: 2}
 			return stores
 		}, 55, []string{"session-a: [T] from 51, first 57"}, 0},
+		{"a moved session that comes back with the same start counts from its new list alone", func() *listStores {
+			from := func(e *Listed) { e.Entry.Change, e.From = 2, look.Known{LogID: present, Seq: 50} }
+			stores := newListStores(listed(s, 80, 0, "T", "U").with(from))
+			stores.rows[s] = native.FanoutRow{FromChange: 2, FromListLogSeq: 57}
+			return stores
+		}, 75, nil, 0},
 		{"a session that never had a list", func() *listStores { return newListStores() }, 25, nil, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -236,6 +242,43 @@ func TestAMarksListAndTheChainsOfOtherNames(t *testing.T) {
 			}
 			if row.want != nil && entries[0].StoredAt != storedAt {
 				t.Errorf("the mark's list was stored at %d, want %d as its record says, since a list ends by its age", entries[0].StoredAt, storedAt)
+			}
+		})
+	}
+}
+
+func TestAMarksListEndsAlsoWhereItHasLeftTheLog(t *testing.T) {
+	const s = "session-a"
+	old, next := listed(s, 60, 0, "T").with(func(e *Listed) { e.Entry.StoredAt = 600 }), listed(s, 90, 0, "T")
+	mark := native.FanoutBehind{
+		LogID: present, LogSeq: 72, List: listBody(t, s, ""), ListLogSeq: 60, ListLogID: present, ListWriteID: "write-60", ListCountFrom: 60, Change: 1,
+	}
+	for _, row := range []struct {
+		name string
+		log  []Listed
+		row  native.FanoutRow
+		want int64
+	}{
+		{"the log holds it", []Listed{old}, native.FanoutRow{List: named(next)}, 600},
+		{"the row names it", nil, native.FanoutRow{List: named(next), PreviousList: named(old)}, 1},
+		{"neither does", nil, native.FanoutRow{List: named(next)}, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stores := newListStores(next)
+			for _, e := range row.log {
+				stores.log[e.Entry.Seq] = e
+			}
+			stores.rows[s] = row.row
+			entries, err := NewWalker(stores).At(t.Context(), s, mark)
+			var unread *UnreadError
+			if row.want != 0 {
+				if err != nil || len(entries) != 1 || entries[0].StoredAt != row.want {
+					t.Fatalf("the mark's list is %+v (%v), want it stored at %d", entries, err, row.want)
+				}
+				return
+			}
+			if !errors.As(err, &unread) || !errors.Is(err, ErrListAged) || len(entries) != 0 || unread.Next == nil || unread.Next.Seq != 90 {
+				t.Fatalf("the mark's list is %+v (%v), want none, ended by its age, and the next one at 90", entries, err)
 			}
 		})
 	}
