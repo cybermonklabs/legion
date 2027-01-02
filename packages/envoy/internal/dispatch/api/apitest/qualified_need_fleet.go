@@ -17,8 +17,8 @@ func RegisterQualifiedNeedFixtureProcess(t *testing.T, database *store.Store, sc
 	var instance string
 	if err := database.Pool.QueryRow(t.Context(), `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
-			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake, heartbeat_at)
-		values (gen_random_uuid(), 'qualified-need-fixture', '', '{fingerprint}', $1, $1, '', false, $2, 1, clock_timestamp())
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, heartbeat_at)
+		values (gen_random_uuid(), 'qualified-need-fixture', '', '{fingerprint}', $1, $1, '', false, $2, clock_timestamp())
 		returning instance::text`, schema, store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("register fixture process at block schema %d: %v", schema, err)
 	}
