@@ -133,7 +133,11 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		two.keepSessionFile(two.key, architect.session)
 		r = two.ownerStepsRig
 	} else {
-		r = newOwnerStepsRig(t, proof, board, 1, project)
+		r = newOwnerStepsRig(t, proof, board, 1, project, func(r *ownerStepsRig) {
+			if paused {
+				r.tune = func(o *overrides) { o.podLoadSettle = tasksRigLoadSettle }
+			}
+		})
 	}
 	artifact := ""
 	if two != nil {
