@@ -135,10 +135,8 @@ func secondsAway(seconds *float64) string {
 	return strconv.FormatFloat(*seconds, 'f', 1, 64) + " s"
 }
 
-// An end of the App's access whose write fails is not applied: its transaction, which also claims
-// the delivery, rolls back, the intake hands the delivery back, and the redelivery applies it. The
-// end only invalidates the stored authority, so neither receipt asks GitHub anything, and the
-// source's next read records GitHub's refusal.
+// An access write that rolls back with the claim of its delivery is saved for another try. Neither
+// attempt asks GitHub anything, and the source's next read records GitHub's refusal.
 func TestAnEndOfAccessWhoseWriteFailsIsAppliedAgainAndAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -170,6 +168,7 @@ func TestAnEndOfAccessWhoseWriteFailsIsAppliedAgainAndAsksGitHubNothing(t *testi
 	pushes.publishGitHub(t, "installation", "end-refused-once", "end-refused-once-1",
 		map[string]any{"action": "deleted", "installation": installation, "repositories": []any{arch}})
 	pushes.awaitHandedOver(t)
+	awaitAuthorityEffect(t, database, "end-refused-once")
 	waitForPushWorkers(t, importer)
 	var attempts, invalidations int64
 	if err := database.Pool.QueryRow(ctx, `
@@ -178,18 +177,32 @@ func TestAnEndOfAccessWhoseWriteFailsIsAppliedAgainAndAsksGitHubNothing(t *testi
 		t.Fatalf("read the end's writes: %v", err)
 	}
 	if attempts != 2 || invalidations != 1 {
-		t.Fatalf("the end of access was written %d times and stored %d invalidations; want 2 and 1: the refused write and its redelivery", attempts, invalidations)
+		t.Fatalf("the end of access was written %d times and stored %d invalidations; want 2 and 1: the refused write and its retry", attempts, invalidations)
 	}
 	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
-		t.Fatalf("the end of access and its redelivery made %+v GitHub calls; want none", made)
+		t.Fatalf("the end of access and its retry made %+v GitHub calls; want none", made)
 	}
-	requireNothingOwed(t, database, "the end of access and its redelivery")
+	requireNothingOwed(t, database, "the end of access and its retry")
 	if answer := syncCore(ctx, importer); answer.err == nil {
 		t.Fatalf("the next read after the end of access answered %+v; want GitHub's refusal", answer)
 	}
 	if recorded := recordedImport(t, database); !strings.Contains(recorded, " failed: ") {
 		t.Fatalf("after the next read the source records %s; want GitHub's refusal of its read", recorded)
 	}
+}
+
+func awaitAuthorityEffect(t *testing.T, database *store.Store, guid string) {
+	t.Helper()
+	testwait.Eventually(t, "the saved access write to commit and clear "+guid, func() bool {
+		var completed bool
+		err := database.Pool.QueryRow(t.Context(), `
+			select exists (select from applied_deliveries where delivery_id = $1 and effect = 'github_authority')
+				and not exists (select from delivery_owed_envelopes where delivery_guid = $1)`, guid).Scan(&completed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return completed
+	})
 }
 
 // One grant delivery the intake receives twice marks its sources once: the grant's mark commits
@@ -212,6 +225,7 @@ func TestAGrantDeliveryReceivedTwiceReadsItsSourcesOnce(t *testing.T) {
 	before := countsOf(fake)
 	pushes.publishGitHub(t, "installation", "grant-once", "grant-once-1", body)
 	pushes.awaitHandedOver(t)
+	awaitAuthorityEffect(t, database, "grant-once")
 	drainOwed(t, importer)
 	if made := countsOf(fake).since(before); made.heads != 1 {
 		t.Fatalf("the grant made %+v GitHub calls; want 1 head lookup", made)
@@ -254,6 +268,7 @@ func TestAnAcceptanceOfNewPermissionsReadsASourceRefusedForAPermission(t *testin
 		"action": "new_permissions_accepted", "installation": map[string]any{"id": float64(11), "account": map[string]any{"login": "legion"}},
 	})
 	pushes.awaitHandedOver(t)
+	awaitAuthorityEffect(t, database, "permissions-accepted")
 	drainOwed(t, importer)
 	made := countsOf(fake).since(before)
 	t.Logf("P1_RECEIVES permissions_accepted installations=%d heads=%d trees=%d blobs=%d", made.installations, made.heads, made.trees, made.blobs)
