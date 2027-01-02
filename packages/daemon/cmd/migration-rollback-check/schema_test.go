@@ -412,9 +412,12 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // gives the index, and after a move of the table to public, and so does the new name of a RENAME
 // CONSTRAINT of a constraint with no index, which the check does not tell apart; their controls pass:
 // the index of a constraint that ALTER TABLE drops, of one whose table a DROP removes and of one of a
-// temporary table, and the old name of a RENAME CONSTRAINT. A DROP of a temporary index, also after a
-// rename of its table, keeps the index of its name in public, and so does a DROP of a temporary table
-// renamed to a name in public; the control is a name in public that a second DROP removes.
+// temporary table, and the old name of a RENAME CONSTRAINT. A DROP CONSTRAINT or a RENAME CONSTRAINT of
+// a foreign key keeps an index of the same name on its table, as in PostgreSQL, which lets an index and
+// a constraint with no index share a name; the control is the index of a UNIQUE constraint that ALTER
+// TABLE adds and drops on that table. A DROP of a temporary index, also after a rename of its table,
+// keeps the index of its name in public, and so does a DROP of a temporary table renamed to a name in
+// public; the control is a name in public that a second DROP removes.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
@@ -463,6 +466,15 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"create temp table hutch (id integer constraint hutch_key unique);\n" +
 		"create table side.loft (id integer constraint loft_key unique);\n" +
 		"alter table side.loft set schema public;\n" +
+		"create table orders (id integer primary key, customer_id integer);\n" +
+		"create index orders_customer_fk on orders (customer_id);\n" +
+		"alter table orders add constraint orders_customer_fk foreign key (customer_id) references orders (id);\n" +
+		"alter table orders drop constraint orders_customer_fk;\n" +
+		"create index orders_rep_fk on orders (customer_id);\n" +
+		"alter table orders add constraint orders_rep_fk foreign key (customer_id) references orders (id);\n" +
+		"alter table orders rename constraint orders_rep_fk to orders_rep_ref;\n" +
+		"alter table orders add constraint orders_customer_key unique (customer_id);\n" +
+		"alter table orders drop constraint orders_customer_key;\n" +
 		"create index old_by_token on claims (token);\n" +
 		"alter index old_by_token rename to new_by_token;\n" +
 		"create view old_view as select 1 as id;\n" +
@@ -629,6 +641,9 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		refuses("a table that takes the name that a RENAME CONSTRAINT gives a constraint with no index", "CREATE", "stable_rule", "create table stable_rule (id integer);"),
 		{"control: a table of the name of the index of a constraint of a temporary table", "create table hutch_key (id integer);", nil, nil},
 		refuses("a table that takes the name of the index of a constraint whose table was moved to public", "CREATE", "loft_key", "create table loft_key (id integer);"),
+		refuses("a table that takes the name of an index that a DROP CONSTRAINT of a foreign key of that name keeps", "CREATE", "orders_customer_fk", "create table orders_customer_fk (id integer);"),
+		refuses("a table that takes the name of an index that a RENAME CONSTRAINT of a foreign key of that name keeps", "CREATE", "orders_rep_fk", "create table orders_rep_fk (id integer);"),
+		{"control: a table of the name of the index of a UNIQUE constraint that ALTER TABLE adds and drops on the table of those indexes", "create table orders_customer_key (id integer);", nil, nil},
 		refuses("a table that takes the name of an index that a DROP of a temporary index of that name keeps", "CREATE", "stall_by_id", "create table stall_by_id (id integer);"),
 		{"control: a table of the name of a table that a second DROP removes after the DROP of a temporary table of that name", "create table yard (id integer);", nil, nil},
 		refuses("a table that takes the name of a table that a DROP of a temporary table renamed to that name keeps", "CREATE", "veranda_new", "create table veranda_new (id integer);"),
