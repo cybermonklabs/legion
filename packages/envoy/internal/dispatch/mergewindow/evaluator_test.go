@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -489,7 +491,9 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 }
 
 // A group destroyed while its acknowledgement waits for a budget slot is no longer a subject.
-// The retry reloads live groups rather than publishing the old pass's success.
+// The retry reloads live groups rather than publishing the old pass's success. Here the hour's
+// bound, which a pass does not wait for, refuses the acknowledgement until a minute later;
+// TestAPassPostsNoRunOfAGroupDestroyedWhileItWaitsForTheMinute shows the pass that waits.
 func TestEvaluatorDoesNotPostAGroupDestroyedDuringBudgetWait(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -500,12 +504,12 @@ func TestEvaluatorDoesNotPostAGroupDestroyedDuringBudgetWait(t *testing.T) {
 	h.MergeGroup(group)
 	start := h.Clock.Now()
 	h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
-		select 'installation:1', $1 from generate_series(1, $2)`, start, mergewindow.PostsPerMinute)
+		select 'installation:1', $1 from generate_series(1, $2)`, start.Add(-59*time.Minute), mergewindow.PostsPerHour)
 	due := h.Pass()
 	if want := start.Add(time.Minute); !due.Equal(want) {
 		t.Fatalf("the budget wait ends at %v, want %v", due, want)
 	}
-	w.require(t, "the group waiting for the minute's budget")
+	w.require(t, "the group waiting for the hour's budget")
 	h.Clock.Advance(30 * time.Second)
 	h.Deliver(map[string]any{"kind": "merge_group", "action": "destroyed", "head_sha": group,
 		"head_ref": "gh-readonly-queue/main/pr-1", "base_sha": h.Origin.SHA("main")})
@@ -1777,28 +1781,47 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 	}
 }
 
+// The installation's minute bound holds the attempts of every replica and repository together: a
+// replica's pass that waits for the minute, and then another replica's pass in another repository,
+// never make more than PostsPerMinute attempts in one minute, whether GitHub takes or refuses them.
 func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("refused %t", refused), func(t *testing.T) {
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			clk, start := onWaitClock(h)
 			h.Evaluator.Load = groupLoad(61)
 			if refused {
 				h.GitHub.RefuseWrites(http.MethodPost, http.StatusForbidden, 60)
 			}
 			h.Pass()
-			if n := h.GitHub.Attempts(); n != 60 {
-				t.Fatalf("first repository attempted %d writes, want 60", n)
+			if n := h.GitHub.Attempts(); n != 61 {
+				t.Fatalf("first repository attempted %d writes, want 60 and one after a wait for the minute", n)
 			}
 			other := replica(h.Evaluator)
 			other.Repos = []string{"o/other"}
 			other.Pass(t.Context())
-			if n := h.GitHub.Attempts(); n != 60 {
-				t.Fatalf("two repositories and replicas attempted %d writes inside one minute, want 60", n)
+			if n := h.GitHub.Attempts(); n != 122 {
+				t.Fatalf("two repositories and replicas attempted %d writes, want 122", n)
 			}
-			h.Clock.Advance(time.Minute)
-			other.Pass(t.Context())
-			if n := h.GitHub.Attempts(); n != 120 {
-				t.Fatalf("minute boundary attempted %d writes total, want 120", n)
+			if waits := clk.Waits(); !slices.Equal(waits, []time.Duration{time.Minute, time.Minute}) {
+				t.Fatalf("the two passes waited %v, want one wait of a minute each", waits)
+			}
+			rows, err := h.Store.Pool.Query(t.Context(), `select attempted_at, count(*) from merge_window_post_attempts
+				where installation = 'installation:1' group by attempted_at order by attempted_at`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var minutes []string
+			var at time.Time
+			var count int
+			if _, err := pgx.ForEachRow(rows, []any{&at, &count}, func() error {
+				minutes = append(minutes, fmt.Sprintf("%v:%d", at.Sub(start), count))
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"0s:60", "1m0s:60", "2m0s:2"}; !slices.Equal(minutes, want) {
+				t.Fatalf("attempts by time from the start %v, want %v", minutes, want)
 			}
 		})
 	}

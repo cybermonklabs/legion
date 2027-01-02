@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -74,11 +76,7 @@ func installationOrder(pubs []*publication) []publicationPost {
 func (e *Evaluator) publish(pubs []*publication) {
 	for _, x := range installationOrder(pubs) {
 		p := x.publication
-		if e.renew(p); p.stopped {
-			continue
-		}
-		e.post(p, x.create)
-		if !p.capped {
+		if e.send(pubs, p, x.create); !p.capped {
 			continue
 		}
 		for _, other := range pubs {
@@ -86,6 +84,64 @@ func (e *Evaluator) publish(pubs []*publication) {
 				other.cost.deferred += other.left
 				other.stop(p.due)
 			}
+		}
+	}
+}
+
+func (e *Evaluator) send(pubs []*publication, p *publication, c change) {
+	for {
+		if e.renew(p); p.stopped {
+			return
+		}
+		if (c.group || c.verdict.mergeGroup()) && p.destroyed[c.verdict.Head] {
+			p.left--
+			p.log.Info("dispatch: merge window: drop the run of a merge group destroyed while the pass waited", "head", c.verdict.Head)
+			return
+		}
+		e.post(p, c)
+		frees := p.freesAt
+		if frees.IsZero() {
+			return
+		}
+		p.freesAt = time.Time{}
+		clk := e.clock()
+		wait := frees.Sub(clk.Now())
+		*p.waitLeft -= max(wait, 0)
+		if err := clk.Sleep(p.ctx, wait); err != nil {
+			p.cost.deferred += p.left
+			p.capped = true
+			p.stop(frees)
+			return
+		}
+		e.forgetDestroyedGroups(pubs)
+	}
+}
+
+func (e *Evaluator) forgetDestroyedGroups(pubs []*publication) {
+	for _, p := range pubs {
+		var heads []string
+		for _, c := range slices.Concat(p.creates, p.patches) {
+			if c.group || c.verdict.mergeGroup() {
+				heads = append(heads, c.verdict.Head)
+			}
+		}
+		if p.stopped || len(heads) == 0 {
+			continue
+		}
+		rows, err := p.lease.Query(p.ctx, `select head_sha from merge_window_merge_groups where repo=$1 and destroyed_at is not null and head_sha=any($2::text[])`, p.repo, heads)
+		if err == nil {
+			var head string
+			_, err = pgx.ForEachRow(rows, []any{&head}, func() error {
+				if p.destroyed == nil {
+					p.destroyed = map[string]bool{}
+				}
+				p.destroyed[head] = true
+				return nil
+			})
+		}
+		if err != nil {
+			p.log.Error("dispatch: merge window: read the merge groups destroyed while the pass waited", "error", err)
+			p.stop(time.Time{})
 		}
 	}
 }
@@ -116,9 +172,7 @@ func (e *Evaluator) patch(publications []*publication) {
 		return cmp.Or(failureFirst(a.c, b.c), cmp.Compare(a.p.order, b.p.order), strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
 	})
 	for _, x := range all {
-		if e.renew(x.p); !x.p.stopped {
-			e.post(x.p, x.c)
-		}
+		e.send(publications, x.p, x.c)
 	}
 }
 
@@ -168,8 +222,13 @@ func (e *Evaluator) post(p *publication, c change) {
 		return
 	}
 	if reservation == 0 {
+		waits := p.waitLeft != nil && spent.hour < perHour && !c.halfBound(j.named()) && due.Sub(reservedAt) <= *p.waitLeft
 		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due,
-			"minute_attempts", spent.minute, "hour_attempts", spent.hour)
+			"minute_attempts", spent.minute, "hour_attempts", spent.hour, "waits", waits)
+		if waits {
+			p.freesAt = due
+			return
+		}
 		p.cost.deferred += p.left
 		p.capped = true
 		p.stop(due)

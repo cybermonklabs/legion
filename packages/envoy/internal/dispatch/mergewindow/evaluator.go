@@ -32,6 +32,7 @@ const (
 	postSendBy            = time.Minute
 	createLands           = GitHubWorks + GitHubClockSkew
 	createHeld            = postSendBy + createLands
+	writeWaitPerPass      = time.Minute
 	questionsPerRequest   = 64
 	requestsAtOnce        = 4
 	askTimeout            = 5 * time.Minute
@@ -218,6 +219,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		next = sooner(next, m.wake)
 	}
 	var publications []*publication
+	waitLeft := writeWaitPerPass
 	for _, group := range groups {
 		var planned []*publication
 		for _, m := range group.members {
@@ -226,6 +228,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 				next = sooner(next, due)
 				continue
 			}
+			p.waitLeft = &waitLeft
 			planned = append(planned, p)
 		}
 		e.publish(planned)
@@ -325,6 +328,9 @@ type publication struct {
 	unanswered       bool
 	capped           bool
 	due              time.Time
+	waitLeft         *time.Duration
+	freesAt          time.Time
+	destroyed        map[string]bool
 	lending          []deliveryrank.StackLending
 	groupPositions   map[string]int
 }

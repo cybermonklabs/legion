@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The merge window's pass waits for the installation's minute limit of check writes, for at most a
+  minute in all, where the minute alone refuses a write and the hour still has room. It then sends
+  the same write and the rest in the order it planned, in every repository of the installation.
+  Before, the pass ended its writes at the minute's refusal, and the rest waited for the next pass,
+  about nine minutes later in theorem-labs/agent-infra: each pass posted 60 creates while the hour
+  had 60 to 182 attempts left. After a wait the pass reads which of its merge groups were destroyed,
+  and sends no run of those. A write held to half of each limit does not wait. The log line
+  `check-write budget refused` has a new field `waits`.
+time: 2027-01-02T12:55:17Z
+custom:
+    Issue: INFRA-7964

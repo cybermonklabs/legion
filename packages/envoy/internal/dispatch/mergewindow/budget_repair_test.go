@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,18 +28,18 @@ func groupLoad(count int) func(context.Context, string, time.Time) (mergewindow.
 	}
 }
 
+// The installation's rolling hour bounds the attempts of every replica and repository together.
+// Passes two minutes apart alternate between two replicas of two repositories: each posts at the
+// minute's bound, waits once for the minute, posts at the bound again, and the fourth pass meets
+// the hour's bound, which it does not wait for.
 func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
-	h.Evaluator.Clock = h.Clock
+	clk, start := onWaitClock(h)
 	h.Evaluator.Load = groupLoad(2 * mergewindow.PostsPerHour)
-	start := h.Clock.Now()
 	other := replica(h.Evaluator)
 	other.GitHub = h.GitHubClient()
 	other.Repos = []string{"o/other"}
-	// A pass a minute apart, alternating between the replicas, one more than the hour's bound lets
-	// post at the minute's bound.
-	passes := mergewindow.PostsPerHour/mergewindow.PostsPerMinute + 1
+	passes := mergewindow.PostsPerHour / (2 * mergewindow.PostsPerMinute)
 	for n := range passes {
 		e := h.Evaluator
 		if n%2 == 1 {
@@ -52,8 +53,11 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 	if n := h.GitHub.Attempts(); n != mergewindow.PostsPerHour {
 		t.Fatalf("rolling hour attempted %d, want %d", n, mergewindow.PostsPerHour)
 	}
+	if waits := clk.Waits(); len(waits) != passes || slices.ContainsFunc(waits, func(d time.Duration) bool { return d != time.Minute }) {
+		t.Fatalf("the passes waited %v, want one wait of a minute in each of %d passes", waits, passes)
+	}
 	var retryAt time.Time
-	if err := h.Store.Pool.QueryRow(t.Context(), `select retry_at from merge_window_passes where repo='o/r'`).Scan(&retryAt); err != nil {
+	if err := h.Store.Pool.QueryRow(t.Context(), `select retry_at from merge_window_passes where repo='o/other'`).Scan(&retryAt); err != nil {
 		t.Fatal(err)
 	}
 	if want := start.Add(time.Hour); !retryAt.Equal(want) {
