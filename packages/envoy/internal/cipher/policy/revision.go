@@ -27,6 +27,9 @@ type Revisions interface {
 	// PolicyIdentity is PolicyHead without the stored snapshot: the identity and the
 	// validation pair alone.
 	PolicyIdentity(context.Context) (policyrev.Head, error)
+	// PolicyIdentityBeside is PolicyIdentity for a scrape of GET /metrics, which has to answer also
+	// while requests hold each connection of the pool.
+	PolicyIdentityBeside(context.Context) (policyrev.Head, error)
 	// CommitPolicyRevision commits candidate over the head it names as Base, or refuses it
 	// (policyrev.ErrHeadMoved, ErrConfiguration, ErrIncomplete), and answers the head it left.
 	CommitPolicyRevision(context.Context, policyrev.Candidate) (policyrev.Head, error)

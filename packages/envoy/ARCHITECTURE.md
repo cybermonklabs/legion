@@ -6138,7 +6138,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Some work of the broker has connections beside its pool (`Store.besidePool`), since token requests can hold each connection of the pool.
   The serving clock's beat, the look for ended rights and a loss of access have one each.
   A loss waits on its own connection for the trades that share its locks, so nothing else may wait for that one.
-  The short reads have two (`oauthstore.WithShortReads`): what a sign-in at the hub reads of its token and its person, whether the caller of `POST /v1/access-losses` has ended, and the ping of `GET /healthz`.
+  The short reads have two (`oauthstore.WithShortReads`): what a sign-in at the hub reads of its token and its person, whether the caller of `POST /v1/access-losses` has ended, the ping of `GET /healthz`, and the policy's age in `GET /metrics`.
   Nothing may wait long for a lock on these two, since every sign-in at the hub needs one of them.
   So a write that a sign-in waits for gives a lock 200 milliseconds (`shortLockWait`), and a write that goes on after the answer uses the pool.
   The signing keys are always read over them, whoever asks first, since each sign-in waits for that read once the keys in memory are a minute old.
