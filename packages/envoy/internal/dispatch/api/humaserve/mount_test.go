@@ -174,14 +174,14 @@ func decodedQuery(t *testing.T, facts routing.OperationFacts, r *http.Request) a
 
 // TestEachFormAnswersAsItsRowDoes serves each operation of the scratch module that a row could serve on
 // Huma, and the same operation as the handler that the row would have. The two answer one request alike
-// at both versions: its status, its headers and its bytes.
+// at /api/v1, where the server's decoder reads it for both: its status, its headers and its bytes.
 func TestEachFormAnswersAsItsRowDoes(t *testing.T) {
 	t.Parallel()
 	server := &core.Server{}
 	forms := slices.DeleteFunc(scratchhandlers.Forms(routing.Hooks{}), func(form scratchhandlers.Form) bool { return form.Row == nil })
 	bindings := make([]routing.Binding, len(forms))
 	for index, form := range forms {
-		bindings[index] = form.Binding.AtServedAddress()
+		bindings[index] = form.Binding
 	}
 	operations := mount(t, server, func(facts routing.OperationFacts, next http.Handler) http.Handler {
 		unversioned := facts
@@ -201,43 +201,42 @@ func TestEachFormAnswersAsItsRowDoes(t *testing.T) {
 		if len(each[facts.Ref]) == 0 {
 			t.Errorf("no request is sent to %s %s", facts.Ref.Method, facts.Ref.Path)
 		}
-		for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
-			registered, served := facts.Registration(int(version))
-			if !served {
-				t.Fatalf("%s %s is not served at version %d", facts.Ref.Method, facts.Ref.Path, version)
+		const version = core.ApiV1
+		registered, served := facts.Registration(int(version))
+		if !served {
+			t.Fatalf("%s %s is not served at version %d", facts.Ref.Method, facts.Ref.Path, version)
+		}
+		rows.Handle(registered.Method+" "+registered.Path, atVersion(version, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			form.Row(server, w, r.WithContext(routing.WithRequest(r.Context(), humaserve.NewRequest(server, r))))
+		})))
+		for _, sent := range each[facts.Ref] {
+			answer := func(handler http.Handler) *httptest.ResponseRecorder {
+				path := strings.NewReplacer("{name}", sent.name, "{key}", "ACME").Replace(registered.Path)
+				request := core.AdmitCaller(httptest.NewRequest(registered.Method, path+sent.query, nil), alice)
+				for name, value := range sent.headers {
+					request.Header.Set(name, value)
+				}
+				decoded := core.V2Request{}
+				if sent.decoded != nil {
+					decoded = *sent.decoded
+				}
+				decoded.Query = decodedQuery(t, facts, request)
+				request = request.WithContext(context.WithValue(request.Context(), core.V2RequestKey{}, &decoded))
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				return response
 			}
-			rows.Handle(registered.Method+" "+registered.Path, atVersion(version, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				form.Row(server, w, r.WithContext(routing.WithRequest(r.Context(), humaserve.NewRequest(server, r))))
-			})))
-			for _, sent := range each[facts.Ref] {
-				answer := func(handler http.Handler) *httptest.ResponseRecorder {
-					path := strings.NewReplacer("{name}", sent.name, "{key}", "ACME").Replace(registered.Path)
-					request := core.AdmitCaller(httptest.NewRequest(registered.Method, path+sent.query, nil), alice)
-					for name, value := range sent.headers {
-						request.Header.Set(name, value)
-					}
-					decoded := core.V2Request{}
-					if sent.decoded != nil {
-						decoded = *sent.decoded
-					}
-					decoded.Query = decodedQuery(t, facts, request)
-					request = request.WithContext(context.WithValue(request.Context(), core.V2RequestKey{}, &decoded))
-					response := httptest.NewRecorder()
-					handler.ServeHTTP(response, request)
-					return response
-				}
-				row, operation := answer(rows), answer(operations)
-				if row.Code != sent.status || !strings.HasPrefix(row.Body.String(), sent.starting) {
-					t.Errorf("%s at version %d: the row answered %d %q, want %d and a body that starts with %q",
-						sent.why, version, row.Code, row.Body, sent.status, sent.starting)
-				}
-				if !sameAnswer(operation, row) {
-					t.Errorf("%s at version %d: the operation answered %d %v %q, and its row %d %v %q", sent.why, version,
-						operation.Code, operation.Header(), operation.Body, row.Code, row.Header(), row.Body)
-				}
-				if refused := facts.Ref == scratchops.CreatePaint.Ref() && sent.status == http.StatusBadRequest; refused && operation.Header().Get("Cache-Control") != "no-store" {
-					t.Errorf("%s at version %d answered the headers %v, want the Cache-Control that its handler gave", sent.why, version, operation.Header())
-				}
+			row, operation := answer(rows), answer(operations)
+			if row.Code != sent.status || !strings.HasPrefix(row.Body.String(), sent.starting) {
+				t.Errorf("%s at version %d: the row answered %d %q, want %d and a body that starts with %q",
+					sent.why, version, row.Code, row.Body, sent.status, sent.starting)
+			}
+			if !sameAnswer(operation, row) {
+				t.Errorf("%s at version %d: the operation answered %d %v %q, and its row %d %v %q", sent.why, version,
+					operation.Code, operation.Header(), operation.Body, row.Code, row.Header(), row.Body)
+			}
+			if refused := facts.Ref == scratchops.CreatePaint.Ref() && sent.status == http.StatusBadRequest; refused && operation.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s at version %d answered the headers %v, want the Cache-Control that its handler gave", sent.why, version, operation.Header())
 			}
 		}
 	}

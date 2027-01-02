@@ -92,14 +92,12 @@ func (op Operation[I, O]) Ref() OperationRef {
 // Defaults are its module's defaults, which Policy already holds where the operation states none of
 // its own; they are zero for an operation no set stores. Query, Body and Answers are what the
 // operation's types and its forms state together, as the server's decoder and a route row read them:
-// Query is a zero value of the decoder's own query type, which is made from the input's. ServedBefore
-// says that the server served the operation's address before the operation took it over
-// (Binding.AtServedAddress), HumaReadsV2 that its decoder gave the /api/v2 address of these up
-// (Binding.HumaReadsV2), and Reader is who reads the request at the version that At placed the
-// operation at. Register registers the operation of facts on an API that serves nothing, for the
-// document: its handler answers nothing. PassedOver refuses a request for what Huma would read past or read
-// wrongly. A write's Idempotency-Key is looked up behind it, since a part of the query that nobody can read
-// is not in the digest that tells a repeat from another request.
+// Query is a zero value of the decoder's own query type, which is made from the input's. Reader is who
+// reads the request at the version that At placed the operation at. Register registers the operation of
+// facts on an API that serves nothing, for the document: its handler answers nothing. PassedOver
+// refuses a request for what Huma would read past or read wrongly. A write's Idempotency-Key is looked
+// up behind it, since a part of the query that nobody can read is not in the digest that tells a repeat
+// from another request.
 type OperationFacts struct {
 	Ref      OperationRef
 	Module   string
@@ -110,9 +108,7 @@ type OperationFacts struct {
 	Body     RequestBody
 	Answers  AnswerSet
 
-	ServedBefore bool
-	HumaReadsV2  bool
-	Reader       Reader
+	Reader Reader
 
 	Register   func(api huma.API, facts OperationFacts)
 	PassedOver func(*http.Request) error
@@ -122,10 +118,10 @@ type OperationFacts struct {
 type Reader int
 
 const (
-	// ReadByHuma is an address that was not served before the operation, or that the decoder gave up
-	// (Binding.HumaReadsV2): Huma reads and checks the input.
+	// ReadByHuma is an address at /api/v2: Huma reads and checks the input.
 	ReadByHuma Reader = iota + 1
-	// ReadByDecoder is an address that was: the server's decoder reads it, and answers as it did.
+	// ReadByDecoder is an address at /api/v1: the server's decoder reads it, so its callers get the
+	// refusals that they know.
 	ReadByDecoder
 	// ReadByModule is a request that the binding's input reader reads (WithInputReader), when the handler
 	// asks for it (Chain.ReadInput).
@@ -248,11 +244,9 @@ func (facts OperationFacts) At(version int) (OperationFacts, bool) {
 	}
 	facts.Huma = registered
 	switch {
-	case version == 2 && facts.HumaReadsV2:
-		facts.Reader = ReadByHuma
 	case facts.readByModule():
 		facts.Reader = ReadByModule
-	case facts.ServedBefore:
+	case version == 1:
 		facts.Reader = ReadByDecoder
 	default:
 		facts.Reader = ReadByHuma

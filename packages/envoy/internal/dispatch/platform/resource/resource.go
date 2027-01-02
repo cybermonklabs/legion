@@ -48,13 +48,6 @@ var OffsetRefusals = []apicode.Refusal{
 	{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded},
 }
 
-// DecodedOffsetRefusals are those of an OffsetPage at an address that the server served before its
-// operation, whose requests the server's decoder goes on reading (app.Module's Served).
-var DecodedOffsetRefusals = []apicode.Refusal{
-	{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit},
-	{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset},
-}
-
 // Bounds is how many things a page of a list holds, for its policy.
 var Bounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
 

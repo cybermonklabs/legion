@@ -31,11 +31,6 @@ func declared[I any](policy routing.Policy, method, path string) routing.Operati
 	}).Facts()
 }
 
-func servedBefore(facts routing.OperationFacts) routing.OperationFacts {
-	facts.ServedBefore = true
-	return facts
-}
-
 // TestARouteStatesItsOperation builds the route of an operation at each version: where it is served,
 // what it states of itself, who reads its request, and, at /api/v1, the /api/v2 route that succeeds it.
 func TestARouteStatesItsOperation(t *testing.T) {
@@ -48,9 +43,9 @@ func TestARouteStatesItsOperation(t *testing.T) {
 		successor string
 		reader    routing.Reader
 	}{
-		{"a read at /api/v1", servedBefore(scratchops.ReadPaint.Facts()), core.ApiV1, "/api/v1/scratch/paints/{name}", "GET /scratch/paints/{name}", routing.ReadByDecoder},
-		{"a read at /api/v2", servedBefore(scratchops.ReadPaint.Facts()), core.ApiV2, "/api/v2/scratch/paints/{name}", " ", routing.ReadByDecoder},
-		{"a write at a new address", scratchops.CreateTint.Facts(), core.ApiV2, "/api/v2/projects/{key}/scratch-tints", " ", routing.ReadByHuma},
+		{"a read at /api/v1", scratchops.ReadPaint.Facts(), core.ApiV1, "/api/v1/scratch/paints/{name}", "GET /scratch/paints/{name}", routing.ReadByDecoder},
+		{"a read at /api/v2", scratchops.ReadPaint.Facts(), core.ApiV2, "/api/v2/scratch/paints/{name}", " ", routing.ReadByHuma},
+		{"a write of /api/v2 alone", scratchops.CreateTint.Facts(), core.ApiV2, "/api/v2/projects/{key}/scratch-tints", " ", routing.ReadByHuma},
 		{"a read with its own reader", scratchops.ReadDrying.Facts(), core.ApiV2, "/api/v2/projects/{key}/scratch-drying", " ", routing.ReadByModule},
 		{"a test hook at /api/v1", scratchops.StripPaints.Facts(), core.ApiV1, "/api/v1/scratch/_test/strip", "POST /_test/scratch/strip", routing.ReadByModule},
 		{"a test hook at /api/v2", scratchops.StripPaints.Facts(), core.ApiV2, "/api/v2/_test/scratch/strip", " ", routing.ReadByModule},
@@ -131,7 +126,13 @@ func TestAStampedOperationKeepsWhatTheServerDecided(t *testing.T) {
 	stamped.Description += " An approve-only token may approve it."
 	stamped.ApproveOnly, stamped.ApproveApprovalAsks, stamped.ApproveStates = true, true, []string{"approved"}
 	stamped.Delegation, stamped.DelegationState = routing.DelegationResolve, "resolved"
-	if read := humaserve.Stamped(facts, stamped).Route(); !reflect.DeepEqual(read, stamped) {
+	read := humaserve.Stamped(facts, stamped).Route()
+	if (read.PassedOver == nil) != (stamped.PassedOver == nil) {
+		t.Errorf("the stamped operation refuses what Huma would read past: %t, want %t", read.PassedOver != nil, stamped.PassedOver != nil)
+	}
+	// DeepEqual holds two functions to be unequal.
+	read.PassedOver, stamped.PassedOver = nil, nil
+	if !reflect.DeepEqual(read, stamped) {
 		t.Errorf("the stamped operation gives the route\n%+v\nwant\n%+v", read, stamped)
 	}
 	if facts.Huma.Description != "A thing." || facts.Policy.ApproveOnly {

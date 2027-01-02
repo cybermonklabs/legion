@@ -316,7 +316,7 @@ func (shape inputShape) requestBody(form BodyForm) (RequestBody, error) {
 
 // readBy says why the reader of facts, an operation at a version, cannot read the input there, or nil.
 func (shape inputShape) readBy(facts OperationFacts) error {
-	byHuma := facts.Reader == ReadByHuma || facts.Policy.Undecoded && !facts.ServedBefore
+	byHuma := facts.Reader == ReadByHuma || facts.Policy.Undecoded && facts.Policy.Versions == OnlyV2
 	if shape.resolver != nil && !byHuma {
 		return fmt.Errorf("%s has a Resolve, which only Huma calls, and Huma does not read its request here: check the body in its ValidateJSONBody, and the rest in the handler", shape.resolver)
 	}

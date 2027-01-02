@@ -44,7 +44,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 		Path:        "/priorities",
 		Description: "The live priorities in rank order, each beside the work that advances it, and the two faults of that work. limit=0 answers no priority and, without include, the faults' counts alone.",
 	},
-	Policy: priority.List(resource.DecodedOffsetRefusals...),
+	Policy: priority.List(resource.OffsetRefusals...),
 })
 
 var Create = routing.Declare(Operations, routing.Operation[CreateInput, Answer]{
@@ -52,16 +52,20 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, Answer]{
 		Method:        http.MethodPost,
 		Path:          "/priorities",
 		DefaultStatus: http.StatusCreated,
-		Description:   "Write one priority, at the last place of the order. 400 PRIORITY_INPUT is a title with nothing in it or over its bound, and an id that is no slug, is over its bound, or is none or any. A credential held to one project is refused, since a priority belongs to none.",
+		// The handler takes the space around a title away before it counts the title, which Huma would count.
+		SkipValidateBody: true,
+		Description:      "Write one priority, at the last place of the order. 400 PRIORITY_INPUT is a title with nothing in it or over its bound, and an id that is no slug, is over its bound, or is none or any. A credential held to one project is refused, since a priority belongs to none.",
 	},
 	Policy: priority.Create(inputInvalid, idHeld),
 })
 
 var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 	Huma: huma.Operation{
-		Method:      http.MethodPatch,
-		Path:        "/priorities/{id}",
-		Description: "Write each of title, description, owner and rank that the body names, and leave the others alone. 400 PRIORITY_INPUT is a body that names nothing to write, a title with nothing in it or over its bound, and in expected a value of what the body does not write, a list of no values, and anything that is neither a text nor a list of texts. 400 RANK_INPUT is a rank that names no neighbour, this priority itself or one that is not live, and two neighbours that do not stand in that order. A credential held to one project is refused.",
+		Method: http.MethodPatch,
+		Path:   "/priorities/{id}",
+		// As of Create.
+		SkipValidateBody: true,
+		Description:      "Write each of title, description, owner and rank that the body names, and leave the others alone. 400 PRIORITY_INPUT is a body that names nothing to write, a title with nothing in it or over its bound, and in expected a value of what the body does not write, a list of no values, and anything that is neither a text nor a list of texts. 400 RANK_INPUT is a rank that names no neighbour, this priority itself or one that is not live, and two neighbours that do not stand in that order. A credential held to one project is refused.",
 	},
 	Policy: priority.WriteOne(inputInvalid, rankInvalid, changedSinceRead),
 })
@@ -132,8 +136,7 @@ type PriorityWorkParkedV2 struct {
 }
 
 // CreatePriorityInput is what a create writes. The title's bounds are those of the title without the space
-// around it. Huma would count that space, and refuse a title that is taken today, so the decoder goes on
-// reading this address and that of the edit (app.Module's Served).
+// around it.
 type CreatePriorityInput struct {
 	ID          string       `json:"id" maxLength:"200" doc:"A slug, which is words of a to z and 0 to 9 with a hyphen between them, but not none or any. Without one, the title written as a slug, cut at the end of a word; a title that gives no slug takes priority- and the first 12 hex digits of its SHA-256."`
 	Title       string       `json:"title" required:"true" minLength:"1" maxLength:"1000" doc:"Counted in UTF-16 units, as an issue's title is, without the space around it."`

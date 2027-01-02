@@ -148,8 +148,7 @@ func TestAnOperationForDispatchsOwnProgramsStandsUnderTheInternalRootAlone(t *te
 }
 
 // TestAModuleServesOneReadAtEachRoot declares one read two times at one path, for /api/v2 and for
-// Dispatch's own programs, with one handler and a policy each. Its line says that the public one was
-// served before.
+// Dispatch's own programs, with one handler and a policy each.
 func TestAModuleServesOneReadAtEachRoot(t *testing.T) {
 	t.Parallel()
 	set := routing.NewSet("stock", routing.Policy{})
@@ -165,7 +164,7 @@ func TestAModuleServesOneReadAtEachRoot(t *testing.T) {
 		routing.Bind(routing.Declare(set, internal), read, routing.Hooks{}), routing.Bind(routing.Declare(set, public), read, routing.Hooks{}),
 	}
 	module := func(bindings ...routing.Binding) app.Module {
-		return app.Module{Name: "stock", Served: []string{"GET " + stockPath}, Build: func(core.Deps) app.Built { return app.Built{Operations: bindings} }}
+		return app.Module{Name: "stock", Build: func(core.Deps) app.Built { return app.Built{Operations: bindings} }}
 	}
 	const atV2, atInternal = "/api/v2" + stockPath, "/api/internal" + stockPath
 	if faults := app.BuildSets([]app.Module{module(bindings[1])}, []*routing.Set{set}, core.Deps{}).Faults; !slices.Equal(faults, []string{"module stock declares GET " + atInternal + ", which no binding binds"}) {
@@ -179,7 +178,7 @@ func TestAModuleServesOneReadAtEachRoot(t *testing.T) {
 			readByHuma[route.Key()] = route.Route.Route.HumaReads
 		}
 	}
-	if want := map[string]bool{"GET " + atV2: false, "GET " + atInternal: true}; !maps.Equal(readByHuma, want) {
+	if want := map[string]bool{"GET " + atV2: true, "GET " + atInternal: true}; !maps.Equal(readByHuma, want) {
 		t.Errorf("the server composes, and has Huma read, %v, want %v", readByHuma, want)
 	}
 	get := func(target string) *httptest.ResponseRecorder {
