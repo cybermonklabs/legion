@@ -6078,10 +6078,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One is for sessions and for whoever brings no credential, the other for services, ClickHouse and the operator.
   Each has 64 places, 1,024 requests that may wait and 1,024 on their way to a refusal, so a room that somebody fills under a wrong name keeps out its own kind alone.
   A request is unsealed before it enters a room, since only then the auth service knows who asks.
-  As many are unsealed at once as the process has processors, and 2,048 more may wait for that. The rest is dropped sealed.
+  As many are unsealed at once as the process has processors, and 2,048 more may wait for that.
+  The rest is dropped sealed.
+  A request whose time runs out in that wait is unsealed at once, without a place, so that it can be refused with its reason.
   That wait counts against the time of the decision, so `deliver` takes the time of arrival and never blocks.
   What is read before the room has no checked signature, so it chooses the room and nothing else.
-  The check comes in the room, once the request has its place, and the decision reads only what was checked.
+  The check comes once the request has its place, or once a full room refuses it, and the decision reads only what was checked.
   Unsealing asks no database and no other program, and a step that does belongs behind the rooms.
   The heartbeat takes a place in each room, so a process whose services all hang does not look alive.
 
