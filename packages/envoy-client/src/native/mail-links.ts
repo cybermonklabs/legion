@@ -41,6 +41,7 @@ interface Current {
   readonly unfollow: (() => void) | undefined;
   readonly refresh: SignedIn["refresh"];
   readonly otherPath: SignedIn["otherPath"];
+  readonly ownSends: SignedIn["ownSends"];
 }
 
 type Mail = Pick<
@@ -85,6 +86,7 @@ export class MailLinks implements SessionMailWire {
       presence: options.presence,
       clock,
       log: this.#log,
+      isAllowed: () => this.#current?.ownSends?.() === true,
     });
     this.#signIns = new SignInRequests(
       clock,
@@ -266,7 +268,7 @@ export class MailLinks implements SessionMailWire {
   }
 
   #take(signedIn: SignedIn): void {
-    const { connection, rights, follow, refresh, otherPath } = signedIn;
+    const { connection, rights, ownSends, follow, refresh, otherPath } = signedIn;
     const path = this.#otherPath(otherPath);
     if (path !== undefined) throw new OtherPathError(path);
     if (connection.isClosed())
@@ -299,7 +301,7 @@ export class MailLinks implements SessionMailWire {
       rights,
     };
     const since = this.#clock.now();
-    current = { connection, link, under, since, unfollow, refresh, otherPath };
+    current = { connection, link, under, since, unfollow, refresh, otherPath, ownSends };
     void connection.closed().then(() => {
       if (!isCurrent()) return;
       if (link !== undefined) {

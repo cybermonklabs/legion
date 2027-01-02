@@ -1779,9 +1779,10 @@ In each play the mail behind that message has to come in order, once, or twice w
 
 ### Messages that the session stores itself
 
-`SessionMail.sends` (`own-sends.ts`) stores a message to an agent in the log, and asks the role service to store one to a role.
+`SessionMail.sends` (`own-sends.ts`) stores a message to an agent or to a team's topic in the log, and asks the role service to store one to a role.
 The bytes of a message, what each answer means and every number are the contract's (`packages/contracts/src/envoy-native-session-send.ts`), which the library in Go reads too.
 A stack has to give its sessions the right to this, and a stack that does not refuses each such message.
+`sends.isAllowed` says what the session's present token says of it (`envoy_sends`), and a host that reads `false` there sends through the listener.
 
 It stands at the connection, beside the live view, and the mail's `step` knows nothing of it.
 So the order search of session mail has no message of this kind in it, and `native-own-sends.test.ts` has the cases of its own.
@@ -1799,7 +1800,7 @@ An agent that sent a kept message again by itself would send it twice, so its ho
 
 - The address and the body of a message to a role hold the session's rights.
   Under other rights it is formed anew with its id, by which the role service knows it again.
-  A message to an agent keeps its bytes, and the hub refuses it where the session has lost its project.
+  A message to an agent or a team keeps its bytes, and the hub refuses it where the session has lost the right to its subject.
 
 - Messages that an outage kept go out in the order in which they were said.
   Otherwise one that is kept can be stored after a later one.

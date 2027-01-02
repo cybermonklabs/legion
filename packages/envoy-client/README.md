@@ -264,7 +264,7 @@ What the host has to save is in [`ARCHITECTURE.md`](ARCHITECTURE.md#what-a-host-
 
 ### Messages that a session sends
 
-`sends.send` stores a message to an agent or a role, on a stack that lets its sessions do so.
+`sends.send` stores a message to an agent, a team's topic or a role, on a stack that lets its sessions do so (`sends.isAllowed`).
 Its answer is `stored`, `refused` with a reason, or `kept`.
 A kept message needs nothing more from the agent: the library sends it again until it is stored, and `later` resolves with the last word.
 Before the program ends, call `sends.close` with the time that it can wait, and show the messages that it returns, since nobody knows whether those are stored.

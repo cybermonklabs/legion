@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { rightsTo } from "../../test/native/hub-bench";
 import { Bench } from "../../test/native/mail-bench";
-import { PEER, SendsBench, toPeer, toReviewer } from "../../test/native/own-sends-bench";
+import { PEER, SendsBench, toPeer, toReviewer, toTeam } from "../../test/native/own-sends-bench";
 import type { SendAnswer, SendEnd } from "../native/own-sends";
 
 async function started(): Promise<SendsBench> {
@@ -128,6 +128,24 @@ test("a message to a role goes out under the session's present rights with its o
   expect(b.stored).toHaveLength(1);
 });
 
+test("a message to a team goes out again with the same bytes, also under other rights, and a program's topic takes none", async () => {
+  const b = await started();
+  expect(await b.sent(toTeam())).toMatchObject({ outcome: "refused", reason: "not_allowed" });
+  b.change({ ...rightsTo("ACME"), member: "full" });
+  await b.run(100);
+  const ofPrograms = toTeam("notifications.team.program.deploy");
+  expect(await b.sent(ofPrograms)).toMatchObject({ outcome: "refused", reason: "target" });
+  expect(b.tries).toEqual([]);
+  b.turns.push("stores in silence");
+  const word = lastWord(await b.sent(toTeam(), 10_500));
+  b.change({ ...rightsTo("ACME", "OPS"), member: "full" });
+  await b.run(1_000);
+  expect(word.end).toMatchObject({ outcome: "stored", repeat: true });
+  const [first, second] = b.tries.map(({ at: _at, ...bytes }) => bytes);
+  expect(first?.subject).toBe("notifications.team.ops.all");
+  expect(second).toEqual(first);
+});
+
 test("a fault of the role service is waited for, and its refusal is not", async () => {
   const b = await started();
   b.turns.push({ fails: 500 }, "stores", { fails: 403 });
@@ -156,12 +174,26 @@ test("what the form refuses never goes out, and says why", async () => {
   expect(b.tries).toEqual([]);
 });
 
+test("the host hears from the present token whether the session stores its own messages", async () => {
+  const b = new SendsBench();
+  expect(b.links.sends.isAllowed).toBe(false);
+  b.isAllowed = true;
+  expect(b.links.sends.isAllowed).toBe(false);
+  b.start();
+  await b.run(100);
+  expect(b.links.sends.isAllowed).toBe(true);
+  b.isAllowed = false;
+  expect(b.links.sends.isAllowed).toBe(false);
+});
+
 test("a token without rights sends nothing", async () => {
   const b = new SendsBench();
+  b.isAllowed = true;
   b.rights = undefined;
   b.start();
   await b.run(100);
   expect(await b.sent(toPeer())).toMatchObject({ outcome: "refused", reason: "not_allowed" });
+  expect(b.links.sends.isAllowed).toBe(false);
 });
 
 test("a full store refuses the new message and loses none that it keeps", async () => {

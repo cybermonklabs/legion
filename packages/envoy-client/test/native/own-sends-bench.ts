@@ -26,6 +26,11 @@ export const toReviewer = (text = "hello"): SendRequest => ({
   said: { text },
 });
 
+export const toTeam = (topic = "notifications.team.ops.all"): SendRequest => ({
+  to: { kind: "team", topic },
+  said: { text: "hello" },
+});
+
 /** What the log or the role service does with one try: it stores the message or not, and answers or not. */
 export type Turn =
   | "stores"
@@ -52,6 +57,7 @@ export class SendsBench {
   readonly turns: Turn[] = [];
   otherwise: Turn = "stores";
   rights: CanonicalScope | undefined = rightsTo("ACME");
+  isAllowed = false;
   isOnOldPath = false;
   isHubAway = false;
   connection: MemoryConnection | undefined;
@@ -60,16 +66,17 @@ export class SendsBench {
   readonly #server = this.hub.connect();
 
   constructor() {
-    this.#server.subscribe("notifications.agent.*.*", {
-      callback: (_error, message) =>
-        this.#take(message, message.headers?.get(NATS_MSG_ID_HEADER) ?? "", (sequence, repeat) =>
-          JSON.stringify({
-            stream: "ENVOY_NOTIFICATIONS",
-            seq: sequence,
-            ...(repeat && { duplicate: true }),
-          })
-        ),
-    });
+    for (const subject of ["notifications.agent.*.*", "notifications.team.>"])
+      this.#server.subscribe(subject, {
+        callback: (_error, message) =>
+          this.#take(message, message.headers?.get(NATS_MSG_ID_HEADER) ?? "", (sequence, repeat) =>
+            JSON.stringify({
+              stream: "ENVOY_NOTIFICATIONS",
+              seq: sequence,
+              ...(repeat && { duplicate: true }),
+            })
+          ),
+      });
     this.#server.subscribe("envoy.roles.v1.send.session.*.*", {
       callback: (_error, message) => {
         const { publication_id } = decodeRoleSendRequest(message.data);
@@ -98,6 +105,7 @@ export class SendsBench {
         return {
           connection,
           rights,
+          ownSends: () => this.isAllowed,
           current: () => rights === this.rights,
           follow: (changed) => {
             this.#changed = changed;

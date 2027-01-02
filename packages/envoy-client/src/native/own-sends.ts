@@ -18,15 +18,17 @@ import {
   sessionSendFits,
   sessionSendLine,
   sessionSendPauseMs,
+  teamSend,
 } from "@legion/contracts/envoy-native";
 import { InvalidArgumentError } from "@nats-io/nats-core";
 import type { NativeClock } from "./clock";
 import { failureText } from "./mail-log";
 import { randomToken } from "./reply-inbox";
 
-/** Who gets a message: an agent, through the log, or a role, through the role service. */
+/** Who gets a message: an agent or the readers of a team's topic, through the log, or a role, through the role service. */
 export type SendTarget =
   | { readonly kind: "agent"; readonly session: string; readonly project?: string }
+  | { readonly kind: "team"; readonly topic: string }
   | {
       readonly kind: "role";
       readonly project: string;
@@ -73,6 +75,8 @@ export type SendAnswer =
 
 /** The messages that the session stores itself. */
 export interface SessionSends {
+  /** Whether the stack lets the session store its own messages. Where it does not, they go through the listener. */
+  readonly isAllowed: boolean;
   /** It answers within ten seconds, and at once where there is no connection. It rejects for nothing that the hub says. */
   send(request: SendRequest): Promise<SendAnswer>;
   /**
@@ -102,6 +106,7 @@ export interface OwnSendsOptions {
   readonly presence: () => EnvoyPresence;
   readonly clock: NativeClock;
   readonly log: (level: "info" | "warn" | "error", text: string) => void;
+  readonly isAllowed: () => boolean;
 }
 
 interface Open {
@@ -136,6 +141,10 @@ export class OwnSends implements SessionSends {
 
   constructor(options: OwnSendsOptions) {
     this.#options = options;
+  }
+
+  get isAllowed(): boolean {
+    return !this.#hasNoRights && this.#options.isAllowed();
   }
 
   get isEmpty(): boolean {
@@ -245,9 +254,14 @@ export class OwnSends implements SessionSends {
         ...(subagent === undefined ? {} : { subagent }),
         ...(roles === undefined ? {} : { roles }),
       };
-      return to.kind === "agent"
-        ? agentSend(sender, to, said, names)
-        : roleSend(sender, to, said, names);
+      switch (to.kind) {
+        case "agent":
+          return agentSend(sender, to, said, names);
+        case "team":
+          return teamSend(sender, to.topic, said, names);
+        case "role":
+          return roleSend(sender, to, said, names);
+      }
     };
   }
 
@@ -273,7 +287,7 @@ export class OwnSends implements SessionSends {
   }
 
   #formed(open: Open, { rights, context }: SendLink): SessionSend | undefined {
-    if (open.formed !== undefined && (open.to.kind === "agent" || open.formed.context === context))
+    if (open.formed !== undefined && (open.to.kind !== "role" || open.formed.context === context))
       return open.formed.send;
     try {
       const send = open.form(rights);
@@ -294,9 +308,9 @@ export class OwnSends implements SessionSends {
 
   #hear(open: Open, reply: SessionSendReply): void {
     const outcome =
-      open.to.kind === "agent"
-        ? agentSendOutcome(reply)
-        : roleSendOutcome(open.formed?.send.publication_id ?? "", reply);
+      open.to.kind === "role"
+        ? roleSendOutcome(open.formed?.send.publication_id ?? "", reply)
+        : agentSendOutcome(reply);
     if (outcome.outcome === "again") this.#again(open, outcome.reason, outcome.after_ms);
     else this.#end(open, { id: open.id, ...outcome });
   }
