@@ -260,6 +260,14 @@ _JOINED_READBACK = {
     "daemon_readback_joined_story_test": "TestTheStoredEventDecidesEachNoticeAcrossOneIssuesStory",
 }
 
+_JOINED_BACKLOG_STOP_TEST = "TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline"
+
+_JOINED_BACKLOG_STOP = {
+    "daemon_joined_backlog_stop_delivered_test": "delivered",
+    "daemon_joined_backlog_stop_withheld_event_unread_test": "withheld_event_unread",
+    "daemon_joined_backlog_stop_withheld_test": "withheld",
+}
+
 _READBACK_BACKLOG = {
     "daemon_readback_backlog_notice_test": "TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound",
     "daemon_readback_backlog_withheld_gap_test": "TestReadbackAWithheldBacklogMoveSeveralRevisionsPastTheRecordRecoversTheCurrentFacts",
@@ -315,6 +323,7 @@ PART_TESTS = (
     + sorted(_JOINED_READBACK.values())
     + sorted(_JOINED_PUBLISHERS.values())
     + sorted(_JOINED_ROLE_MESSAGE_PAIRS.values())
+    + [_JOINED_BACKLOG_STOP_TEST]
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -873,6 +882,35 @@ def daemon_test_parts(daemon_test_env):
             args = [
                 "-test.run",
                 anchored([test]),
+                "-test.v",
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, case in _JOINED_BACKLOG_STOP.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
+            args = [
+                "-test.run",
+                anchored([_JOINED_BACKLOG_STOP_TEST]) + "/" + anchored([case]),
                 "-test.v",
             ],
             deadline = 60,

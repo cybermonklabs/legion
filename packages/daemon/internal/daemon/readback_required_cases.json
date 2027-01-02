@@ -2,6 +2,18 @@
   "//packages/daemon/internal/daemon:composed_outside_verified_close_test": [
     "TestComposedWorkflowsLive/outside-verified-close"
   ],
+  "//packages/daemon/internal/daemon:daemon_joined_backlog_stop_delivered_test": [
+    "TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline",
+    "TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline/delivered"
+  ],
+  "//packages/daemon/internal/daemon:daemon_joined_backlog_stop_withheld_event_unread_test": [
+    "TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline",
+    "TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline/withheld_event_unread"
+  ],
+  "//packages/daemon/internal/daemon:daemon_joined_backlog_stop_withheld_test": [
+    "TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline",
+    "TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline/withheld"
+  ],
   "//packages/daemon/internal/daemon:daemon_joined_dependency_publishers_test": [
     "TestTheDependencyNoticesOfTheCurrentAndTheEarlierDispatchReloadTheirIssueAndStartIt"
   ],
@@ -107,6 +119,9 @@
   "//packages/daemon/internal/daemon:daemon_readback_lagging_snapshot_test": [
     "TestReadbackRetriesWhileTheSnapshotLags"
   ],
+  "//packages/daemon/internal/daemon:daemon_readback_many_retrying_notices_test": [
+    "TestReadbackAThousandRetryingNoticesLeaveRoomForLaterWork"
+  ],
   "//packages/daemon/internal/daemon:daemon_readback_other_issue_event_test": [
     "TestReadbackTakesAnEventOnlyFromTheIssueDispatchStoresItFor"
   ],
@@ -172,8 +187,5 @@
   ],
   "//packages/daemon/internal/daemon:daemon_readback_stored_type_test": [
     "TestReadbackAppliesTheStoredTypeOfTheNamedEventAndEachEventOnItsOwnNotice"
-  ],
-  "//packages/daemon/internal/daemon:daemon_readback_many_retrying_notices_test": [
-    "TestReadbackAThousandRetryingNoticesLeaveRoomForLaterWork"
   ]
 }

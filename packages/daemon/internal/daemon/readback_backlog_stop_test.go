@@ -336,7 +336,6 @@ type backlogWriterRig struct {
 // newBacklogWriterRig runs a daemon on the production intake over JetStream, reached through a
 // connection the test can cut, against a Dispatch built from this checkout that publishes to that
 // JetStream itself. The root's plan starts its implementer as a real local process, whose job
-// writes once a second.
 func newBacklogWriterRig(t *testing.T) *backlogWriterRig {
 	t.Helper()
 	natsURL := workflowNATS(t)
@@ -651,16 +650,77 @@ func (b *backlogWriterRig) lostConnections(t *testing.T) int {
 	return len(loggedMessages(t, b.logs.String(), "NATS connection lost"))
 }
 
+type withheldBacklog struct {
+	*backlogWriterRig
+	event    int64
+	withheld []string
+	cut      time.Time
+	restored time.Time
+	heard    int64
+}
+
+func runWithheldBacklog(t *testing.T) *withheldBacklog {
+	t.Helper()
+	w := &withheldBacklog{backlogWriterRig: newBacklogWriterRig(t)}
+	ctx := t.Context()
+	notifications, err := w.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notifications stream: %v", err)
+	}
+	w.heard = w.settle(t)
+	info, err := notifications.Info(ctx)
+	if err != nil {
+		t.Fatalf("read the notifications stream: %v", err)
+	}
+	lost := w.lostConnections(t)
+	w.bus.Cut()
+	w.cut = time.Now()
+	testwait.Eventually(t, "the daemon to lose its connection to NATS", func() bool { return w.lostConnections(t) > lost })
+	w.writerActive(t, "cut off before the Backlog move,")
+	w.event, _ = w.moveToBacklog(t)
+	w.withheld = w.withhold(t, notifications, info.State.LastSeq)
+	if !slices.Contains(w.withheld, intake.DispatchEventID(w.event)) {
+		t.Fatalf("the messages withheld during the cut carry the events %v, not the Backlog move's %s", w.withheld, intake.DispatchEventID(w.event))
+	}
+	w.writerActive(t, "immediately before the recovery,")
+	if read, shown := w.reads.firstShowing(w.root, w.event); shown {
+		t.Fatalf("while cut off the daemon read the stop from Dispatch: %s", read)
+	}
+	w.reads.hold()
+	w.restored = time.Now()
+	w.bus.Restore()
+	testwait.Receive(t, "the daemon's first Dispatch read after its connection came back", w.reads.waiting)
+	w.writerActive(t, "as the daemon's first read after the recovery waits,")
+	w.reads.release()
+	w.requireEndedBy(t, func() (time.Time, string, bool) {
+		read, shown := w.reads.firstShowing(w.root, w.event)
+		return read.answered, "the daemon's first successful read that shows the stop: " + read.uri, shown
+	})
+	return w
+}
+
+func (w *withheldBacklog) readsSinceRestore() []dispatchRead {
+	var after []dispatchRead
+	for _, read := range w.reads.all() {
+		if read.answered.After(w.restored) {
+			after = append(after, read)
+		}
+	}
+	return after
+}
+
 // TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline runs the implementer of a
-// root as a real local agent whose job writes once a second, and moves the root to backlog in
-// Dispatch. In the delivered case the daemon hears the move's notice over JetStream; in the
-// withheld case its connection is cut across the move, the move's notice is taken off the stream,
-// and the connection comes back. In each case the daemon commits one stop and the launcher ends
-// the original agent and its writer. The writer starts no write more than stopWriteBound after
-// Dispatch committed the move when the notice arrives, and none after the daemon's first
-// successful read that shows the stop when it was withheld; a write already under way may finish.
-// The withheld case's recovery reads the current facts: it does not read again the events the
-// daemon had taken, looks up no withheld event by its ID, and records no receipt of it.
+// root as a real local agent whose job starts a write every backlogWritePeriod, and moves the root
+// to backlog in Dispatch. In the delivered case the daemon hears the move's notice over JetStream;
+// in the withheld cases its connection is cut across the move, the messages published meanwhile
+// are taken off the stream, and the connection comes back. In each case the daemon commits one
+// stop and the launcher ends the original agent and its writer. The writer starts no write more
+// than stopWriteBound after Dispatch committed the move when the notice arrives, and none after
+// the daemon's first successful read that shows the stop when it was withheld; a write already
+// under way may finish. The withheld case's recovery reads the current facts: it does not read
+// again the events the daemon had heard, reads no other issue, and its reads come to rest. The
+// withheld_event_unread case requires that the recovery neither looks the withheld event up by
+// its ID nor records a receipt of it.
 func TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline(t *testing.T) {
 	t.Parallel()
 	t.Run("delivered", func(t *testing.T) {
@@ -676,76 +736,31 @@ func TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline(t *te
 	})
 	t.Run("withheld", func(t *testing.T) {
 		t.Parallel()
-		b := newBacklogWriterRig(t)
-		ctx := t.Context()
-		notifications, err := b.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
-		if err != nil {
-			t.Fatalf("open the notifications stream: %v", err)
-		}
-		info, err := notifications.Info(ctx)
-		if err != nil {
-			t.Fatalf("read the notifications stream: %v", err)
-		}
-		heard := b.settle(t)
-		lost := b.lostConnections(t)
-		b.bus.Cut()
-		cut := time.Now()
-		testwait.Eventually(t, "the daemon to lose its connection to NATS", func() bool { return b.lostConnections(t) > lost })
-		b.writerActive(t, "cut off before the Backlog move,")
-		event, _ := b.moveToBacklog(t)
-		withheld := b.withhold(t, notifications, info.State.LastSeq)
-		if !slices.Contains(withheld, intake.DispatchEventID(event)) {
-			t.Fatalf("the messages withheld during the cut carry the events %v, not the Backlog move's %s", withheld, intake.DispatchEventID(event))
-		}
-		b.writerActive(t, "immediately before the recovery,")
-		if read, shown := b.reads.firstShowing(b.root, event); shown {
-			t.Fatalf("while cut off the daemon read the stop from Dispatch: %s", read)
-		}
-		b.reads.hold()
-		restored := time.Now()
-		b.bus.Restore()
-		testwait.Receive(t, "the daemon's first Dispatch read after its connection came back", b.reads.waiting)
-		b.writerActive(t, "as the daemon's first read after the recovery waits,")
-		b.reads.release()
-		b.requireEndedBy(t, func() (time.Time, string, bool) {
-			read, shown := b.reads.firstShowing(b.root, event)
-			return read.answered, "the daemon's first successful read that shows the stop: " + read.uri, shown
-		})
-
-		var after []dispatchRead
-		for _, read := range b.reads.all() {
-			if read.answered.After(restored) {
-				after = append(after, read)
-			}
-		}
-		eventsOf := "/api/v2/issues/" + b.root + "/events"
-		for _, read := range b.reads.all() {
+		w := runWithheldBacklog(t)
+		eventsOf := "/api/v2/issues/" + w.root + "/events"
+		for _, read := range w.readsSinceRestore() {
 			path, query, _ := strings.Cut(read.uri, "?")
 			values, _ := url.ParseQuery(query)
 			switch {
-			case path == eventsOf && slices.Contains(strings.Split(values.Get("ids"), ","), strconv.FormatInt(event, 10)),
-				path == "/api/v2/events" && values.Get("after") == strconv.FormatInt(event-1, 10) && values.Get("limit") == "1":
-				t.Errorf("the daemon looked up the withheld event %d by its ID: %s", event, read)
-			case !read.answered.After(restored):
 			case path == eventsOf && values.Has("after"):
-				if from, _ := strconv.ParseInt(values.Get("after"), 10, 64); from < heard {
-					t.Errorf("the recovery read %s's events after %d, below %d, through which the daemon had heard every event: it read old events again: %s", b.root, from, heard, read)
+				if from, _ := strconv.ParseInt(values.Get("after"), 10, 64); from < w.heard {
+					t.Errorf("the recovery read %s's events after %d, below %d, through which the daemon had heard every event: it read old events again: %s", w.root, from, w.heard, read)
 				}
 			case strings.Contains(path, "block"),
-				strings.HasPrefix(path, "/api/v2/issues/") && strings.Split(strings.TrimPrefix(path, "/api/v2/issues/"), "/")[0] != b.root:
-				t.Errorf("the recovery read %s, which is no fact of %s: a poll of another issue", read, b.root)
+				strings.HasPrefix(path, "/api/v2/issues/") && strings.Split(strings.TrimPrefix(path, "/api/v2/issues/"), "/")[0] != w.root:
+				t.Errorf("the recovery read %s, which is no fact of %s: a poll of another issue", read, w.root)
 			}
 		}
 		quiet := time.Now()
-		var later []dispatchRead
 		rests := testwait.Holds(backlogRestBound, 50*time.Millisecond, func() bool {
 			since := quiet
-			if reads := b.reads.all(); reads[len(reads)-1].answered.After(since) {
+			if reads := w.reads.all(); reads[len(reads)-1].answered.After(since) {
 				since = reads[len(reads)-1].answered
 			}
 			return time.Since(since) > backlogRest
 		})
-		for _, read := range b.reads.all() {
+		var later []dispatchRead
+		for _, read := range w.reads.all() {
 			if read.answered.After(quiet) {
 				later = append(later, read)
 			}
@@ -753,23 +768,36 @@ func TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline(t *te
 		if !rests {
 			t.Errorf("the daemon's Dispatch reads did not rest for %s within %s after the stop: it polls. Its reads since: %v", backlogRest, backlogRestBound, later)
 		}
-		var receipts []string
-		rows, err := b.st.Pool().Query(ctx, "select source || ' ' || event_id from processed_events where event_id = any($1) order by 1", withheld)
+		t.Logf("cut at %s, restored at %s; the daemon's Dispatch reads after the connection came back: %v; after the checks, until they rested: %v",
+			w.cut.Format(time.RFC3339Nano), w.restored.Format(time.RFC3339Nano), w.readsSinceRestore(), later)
+	})
+	t.Run("withheld_event_unread", func(t *testing.T) {
+		t.Parallel()
+		w := runWithheldBacklog(t)
+		id := strconv.FormatInt(w.event, 10)
+		for _, read := range w.reads.all() {
+			path, query, _ := strings.Cut(read.uri, "?")
+			values, _ := url.ParseQuery(query)
+			if path == "/api/v2/issues/"+w.root+"/events" && slices.Contains(strings.Split(values.Get("ids"), ","), id) ||
+				path == "/api/v2/events" && values.Get("after") == strconv.FormatInt(w.event-1, 10) && values.Get("limit") == "1" {
+				t.Errorf("the daemon looked up the withheld event %d by its ID: %s", w.event, read)
+			}
+		}
+		rows, err := w.st.Pool().Query(t.Context(), "select source, event_id from processed_events where strpos(event_id, $1) > 0 order by 1, 2", id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var receipt string
-			if err := rows.Scan(&receipt); err != nil {
+			var source, receipt string
+			if err := rows.Scan(&source, &receipt); err != nil {
 				t.Fatal(err)
 			}
-			receipts = append(receipts, receipt)
+			t.Errorf("the daemon recorded the receipt %s from %s, keyed by the withheld event %d of %s's Backlog move", receipt, source, w.event, w.root)
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("cut at %s, restored at %s; the daemon's Dispatch reads after the connection came back: %v; after the checks, until they rested: %v; its receipts of the withheld events %v: %v",
-			cut.Format(time.RFC3339Nano), restored.Format(time.RFC3339Nano), after, later, withheld, receipts)
+		t.Logf("the withheld events %v; the daemon's Dispatch reads after the connection came back: %v", w.withheld, w.readsSinceRestore())
 	})
 }
