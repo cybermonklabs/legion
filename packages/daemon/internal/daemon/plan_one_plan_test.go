@@ -40,7 +40,7 @@ func (r *ownerStepsRig) upload(name, markdown, token string) stored {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/artifacts", body, http.StatusCreated, &answer)
+	r.person(http.MethodPost, "/api/v2/artifacts?issue="+r.key, body, http.StatusCreated, &answer)
 	if answer.Artifact.ID == "" || answer.Version.Number == 0 {
 		r.t.Fatalf("Dispatch answered the upload of %s on %s with no document or no version: %+v", name, r.key, answer)
 	}

@@ -2770,13 +2770,21 @@ func messageDocumentKey(project string, row int64) string {
 }
 
 func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, artifact record.MessageArtifact) (*dispatch.Error, error) {
-	held, err := r.dispatch.Artifacts(ctx, row.Issue)
-	if err == nil && slices.ContainsFunc(held, func(document dispatch.Artifact) bool { return document.Slug == artifact.Name }) {
+	held, err := r.dispatch.ArtifactAt(ctx, row.Issue, artifact.Name, false)
+	if held != nil {
 		return nil, nil
 	}
 	slug, key := "", messageDocumentKey(r.dispatchProject, row.ID)
 	if err == nil {
 		slug, err = r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content, key)
+	}
+	if taken, _ := dispatch.PermanentRefusal(err); taken != nil && taken.Code == dispatch.PreconditionRequired {
+		stands, readErr := r.dispatch.ArtifactAt(ctx, row.Issue, artifact.Name, true)
+		if readErr != nil {
+			err = readErr
+		} else if stands != nil && stands.Markdown != nil && *stands.Markdown == artifact.Content {
+			return nil, nil
+		}
 	}
 	if dispatch.NoRoute(err) {
 		return nil, wait.Errorf("the document %s of a Dispatch comment on %s waits for a Dispatch that serves the route: %v", artifact.Name, row.Issue, err)

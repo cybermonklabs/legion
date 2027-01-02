@@ -15,6 +15,7 @@ go_library(
     srcs = [
         "client.go",
         "close.go",
+        "documents.go",
         "goal_plan.go",
         "internal_paths.go",
         "keyed.go",

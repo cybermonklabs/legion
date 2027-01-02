@@ -492,6 +492,10 @@ func (r *statusRecorder) OutageEnd(context.Context, string, int64, int64) error 
 	return errNoOutageRoute
 }
 
+func (r *statusRecorder) ArtifactAt(context.Context, string, string, bool) (*dispatch.Artifact, error) {
+	return nil, nil
+}
+
 func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _, _ string) (string, error) {
 	r.taken = append(r.taken, "UploadArtifact "+key)
 	return name, nil

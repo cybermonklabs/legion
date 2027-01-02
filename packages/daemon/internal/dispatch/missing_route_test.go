@@ -63,6 +63,40 @@ func TestACallThatDispatchLacksFailsAndNamesNoMissingRow(t *testing.T) {
 	}
 }
 
+func TestAnAddressThatDispatchLacksSaysNothingOfADocument(t *testing.T) {
+	t.Parallel()
+	for name, call := range map[string]func(context.Context, *HTTPClient) error{
+		"the artifacts of an issue": func(ctx context.Context, c *HTTPClient) error { _, err := c.Artifacts(ctx, "LEGION-1"); return err },
+		"the artifact at a slug": func(ctx context.Context, c *HTTPClient) error {
+			_, err := c.ArtifactAt(ctx, "LEGION-1", "plan-md", false)
+			return err
+		},
+		"an upload": func(ctx context.Context, c *HTTPClient) error {
+			_, err := c.UploadArtifact(ctx, "LEGION-1", "plan.md", "# Plan", "key")
+			return err
+		},
+		"a version of a plan": func(ctx context.Context, c *HTTPClient) error {
+			_, err := c.PlanDocument(ctx, "plan-1", 1)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for code, missing := range map[string]bool{"NO_ROUTE": false, IssueNotFound: true} {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, `{"code":"`+code+`","error":"`+r.Method+" "+r.URL.Path+`"}`)
+				}))
+				defer server.Close()
+				if err := call(t.Context(), New(server.URL, dispatchtest.Contract, nil)); Missing(err) != missing || NoRoute(err) == missing {
+					t.Errorf("%s answered 404 %s = %v, and Missing is %t", name, code, err, Missing(err))
+				}
+			}
+		})
+	}
+}
+
 func TestAForwardedReportKeepsTheKeyItHadAtItsFirstAddress(t *testing.T) {
 	t.Parallel()
 	const first = "forward-report-5c8aba065d541ae242b1bfa240bfcd53a9312a486c6d0b82c3ea94eb9a873671"

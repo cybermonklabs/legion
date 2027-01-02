@@ -101,10 +101,10 @@ func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 		r.world.child = create(file.Child.Issue, file.Child.Title, "", r.key, "backlog", false)
 	}
 	if file.MergeHolds {
-		r.person(http.MethodPost, "/api/v2/projects/"+r.cfg.Project+"/artifacts",
+		r.person(http.MethodPost, "/api/v2/artifacts?project="+r.cfg.Project,
 			map[string]string{"name": "merge-holds.md", "content": "# Merge holds\n\n## Holds\n"}, http.StatusCreated, nil)
 	}
-	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/artifacts",
+	r.person(http.MethodPost, "/api/v2/artifacts?issue="+r.key,
 		map[string]string{"name": "verification.md", "content": doneByChecksVerification}, http.StatusCreated, nil)
 	r.person(http.MethodGet, "/api/v2/issues/"+r.key, nil, http.StatusOK, issue)
 	return issue.createdIssue, issue.PrimaryArtifactID

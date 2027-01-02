@@ -156,7 +156,7 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes", "key"))
 		},
-		refusals: keyedRefusals,
+		refusals: append([]string{dispatch.PreconditionRequired, dispatch.IssueNotFound}, keyedRefusals...),
 	},
 	"Approval": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -175,6 +175,13 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.Artifacts(ctx, callIssue))
 		},
+		refusals: []string{dispatch.IssueNotFound},
+	},
+	"ArtifactAt": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ArtifactAt(ctx, callIssue, "notes-md", true))
+		},
+		refusals: []string{dispatch.IssueNotFound},
 	},
 	"IssuePullRequests": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -279,8 +286,8 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.PlanDocument(ctx, callUUID, 1))
 		},
-		answer:   map[string]any{"markdown": "x\nx\nx", "blocks.from": 0, "blocks.to": 5},
-		refusals: []string{"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
+		answer:   map[string]any{"selected_version.number": 1, "markdown": "x\nx\nx", "blocks.from": 0, "blocks.to": 5},
+		refusals: []string{"DOC_SCHEMA", "DOC_NEWER_CONTENT", "VERSION_NOT_FOUND"},
 	},
 	"ProjectDefaultRepo": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -744,7 +751,8 @@ var fieldExceptions = map[exception]map[string][]string{
 		},
 	},
 	brought: {
-		"blocks": {"ArtifactVersionText blocks"},
+		"blocks": {"ArtifactVersionText blocks", "ArtifactReadV2 blocks"},
+		"text":   {"ArtifactReadV2 markdown"},
 		"thread": {"AskReadV2 thread"},
 	},
 	leftOut: {
@@ -753,7 +761,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"ArtifactApprovalWithTrees ask_id at by kind reason seq version waiting_on",
 			"ArtifactBlock attributes block_id",
 			"ArtifactReadV2 approval role",
-			"ArtifactV2 role",
+			"ArtifactV2 retired role",
 			"AskReadV2 resolution",
 			"AskAnswerWithTrees id",
 			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session worker_key_bound",
@@ -787,6 +795,8 @@ var fieldExceptions = map[exception]map[string][]string{
 			"WorkflowWait task_wait",
 			"WorkflowWaitRead acknowledged_event_id attempt deadline disposition task_key task_wait",
 		},
+		"only a read that names a version has it, and the daemon reads none as 0":   {"ArtifactReadV2 selected_version"},
+		"only the read of one artifact's text asks for it":                          {"ArtifactV2 markdown"},
 		"only an answer at a past time leaves it out, and the daemon asks for none": {"ArtifactBlock id"},
 		"only a close read that asks for verification returns the projection":       {"IssueCloseState verification"},
 		"only delivery-specific blockers name checks":                               {"IssueCloseBlocker checks"},
@@ -869,6 +879,7 @@ var ownStructs = map[string][]string{
 		"dispatch.issueResponse",
 		"dispatch.issueSummaryResponse",
 		"dispatch.noticePost",
+		"dispatch.planVersionResponse",
 		"dispatch.reviewResponse",
 		"dispatch.roleFailureWrite",
 		"dispatch.roleHoldersWrite",
@@ -884,11 +895,11 @@ var ownStructs = map[string][]string{
 		"unnamed AttestationInput",
 		"unnamed CommentReadV2",
 		"unnamed CommentReplyInput",
+		"unnamed CreateArtifactInput",
 		"unnamed CreateCommentInput",
 		"unnamed DirectReplyInput",
 		"unnamed IssuePatchAnswerWithWriteAdvice",
 		"unnamed IssueRuns",
-		"unnamed JsonArtifactUpload",
 		"unnamed LegionSetting",
 		"unnamed LogPageOfEvent",
 		"unnamed MessageReadV2",
@@ -919,6 +930,7 @@ var ownStructs = map[string][]string{
 		"dispatch.versionBlockAnswer",
 		"unnamed AskAnswerWithTrees",
 		"unnamed BlockAttributeValue",
+		"unnamed Version",
 	},
 	exportedUnused: {
 		"dispatch.PlanAttemptSummary",
@@ -1284,6 +1296,12 @@ func (s *documentedServer) serve(path string, operation *apiOperation) http.Hand
 		}
 		if continued || query.Has("page_token") {
 			put(value, "total", 2)
+		}
+		if page, _ := value.(map[string]any); page["next"] == "sample" {
+			page["next"] = nil
+			if !query.Has("page_token") {
+				page["next"] = r.URL.Path + "?" + r.URL.RawQuery + "&page_token=sample"
+			}
 		}
 		if s.call.fullPage && !s.filled {
 			s.filled = true

@@ -184,6 +184,15 @@ type versionBlocksResponse struct {
 	Blocks   *[]versionBlockAnswer `json:"blocks"`
 }
 
+type planVersionResponse struct {
+	IssueKey        *string `json:"issue_key"`
+	SelectedVersion struct {
+		Number int `json:"number"`
+	} `json:"selected_version"`
+	Markdown *string               `json:"markdown"`
+	Blocks   *[]versionBlockAnswer `json:"blocks"`
+}
+
 type versionBlockAnswer struct {
 	ID         string `json:"id"`
 	BlockID    string `json:"block_id"`

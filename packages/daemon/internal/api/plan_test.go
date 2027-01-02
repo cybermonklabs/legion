@@ -861,17 +861,17 @@ func TestRegisterPlanNamesTheActEachRunningTaskStandsAt(t *testing.T) {
 func servedVersion(t *testing.T, name string, status int, artifactID string) (dispatch.DocumentVersion, error) {
 	t.Helper()
 	body := dispatchtest.VersionBlocksFixture(t, name)
+	if status == http.StatusOK {
+		body = dispatchtest.SelectedVersion(t, "ACME-1", body)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v2/artifacts/" + artifactID + "/versions/1":
-			w.WriteHeader(status)
-			_, _ = w.Write(body)
-		case "/api/v2/artifacts/" + artifactID:
-			_, _ = w.Write([]byte(`{"id":"` + artifactID + `","issue_key":"ACME-1","slug":"plan-md"}`))
-		default:
+		if r.URL.Path != "/api/v2/artifacts/"+artifactID || r.URL.Query().Get("version") != "1" {
 			http.NotFound(w, r)
+			return
 		}
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
 	}))
 	defer server.Close()
 	return dispatch.New(server.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)).PlanDocument(t.Context(), artifactID, 1)
@@ -952,13 +952,12 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v2/artifacts/"+planDoc+"/versions/1" {
+		if r.URL.Path != "/api/v2/artifacts/"+planDoc || r.URL.Query().Get("version") != "1" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Disposition", `attachment; filename="plan-v1.md"; filename*=UTF-8''plan-v1.md`)
-		_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
+		_, _ = w.Write([]byte(`{"issue_key":"LEGION-208","slug":"plan-md","selected_version":{"number":1}}`))
 	}))
 	defer dispatchServer.Close()
 	read, err := dispatch.New(dispatchServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport)).PlanDocument(t.Context(), planDoc, 1)
@@ -1084,11 +1083,11 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 		issue        = "LEGION-209"
 		issueRead    = "GET /api/v2/issues/LEGION-209?exclude=artifacts"
 		approvalRead = "GET /api/v2/artifacts/" + planDoc
-		versionRead  = approvalRead + "/versions/1?include=blocks&task-identities=true"
+		versionRead  = approvalRead + "?include=text,blocks,task_identities&version=1"
 		listRead     = "GET /api/v2/issues?continuation=true&limit=250&project=LEGION"
 		marker       = "SYNTHETIC-TEST-CREDENTIAL-ownership-response"
 	)
-	const versionBody = `{"number":1,"markdown":":::plan_task{#default}\nShip the parser.\n:::","blocks":[{"id":"default","type":"plan_task","from":0,"to":43}]}`
+	const versionBody = `{"issue_key":"LEGION-209","selected_version":{"number":1},"markdown":":::plan_task{#default}\nShip the parser.\n:::","blocks":[{"id":"default","type":"plan_task","from":0,"to":43}]}`
 	for _, row := range []struct {
 		name        string
 		listStatus  int
@@ -1151,7 +1150,7 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 			mu.Unlock()
 			wantRequests := []string{issueRead, listRead}
 			if row.issueInList {
-				wantRequests = append(wantRequests, approvalRead, versionRead, approvalRead)
+				wantRequests = append(wantRequests, approvalRead, versionRead)
 			}
 			if !slices.Equal(gotRequests, wantRequests) {
 				t.Errorf("Dispatch requests = %q, want %q", gotRequests, wantRequests)
@@ -1228,31 +1227,29 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 		issue         = "ACME-1"
 		artifact      = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
 		artifactPath  = "/api/v2/artifacts/" + artifact
-		versionPath   = artifactPath + "/versions/1"
-		versionTarget = versionPath + "?include=blocks&task-identities=true"
+		versionTarget = artifactPath + "?include=text%2Cblocks%2Ctask_identities&version=1"
 		approval      = `{"id":"` + artifact + `","issue_key":"ACME-1","slug":"plan-md","approval":{"state":"none","latest_version":1}}`
 		fakeSecret    = "SYNTHETIC-TEST-CREDENTIAL-plan-response"
 		requestBudget = 10 * time.Second
 	)
-	versionBody := dispatchtest.VersionBlocksFixture(t, "plan-with-parent.json")
+	versionBody := dispatchtest.SelectedVersion(t, issue, dispatchtest.VersionBlocksFixture(t, "plan-with-parent.json"))
 	for _, tc := range []struct {
 		name       string
 		failedRead int
-		path       string
 		status     int
 		cause      string
 		attachment bool
 		truncated  bool
 	}{
 		{name: "registers a version with elements", failedRead: -1},
-		{name: "version read reaches its deadline", failedRead: 1, path: versionPath, cause: `\bdeadline (exceeded|expired)\b`},
-		{name: "approval read returns a stored file", failedRead: 0, path: artifactPath, status: http.StatusOK, cause: `(?i)\bstored[ -]file\b`, attachment: true},
-		{name: "approval read returns 504 with a truncated body", failedRead: 0, path: artifactPath, status: http.StatusGatewayTimeout, cause: `\b504\b`, truncated: true},
-		{name: "version read returns 503", failedRead: 1, path: versionPath, status: http.StatusServiceUnavailable, cause: `\b503\b`},
-		{name: "artifact metadata read returns 500", failedRead: 2, path: artifactPath, status: http.StatusInternalServerError, cause: `\b500\b`},
+		{name: "version read reaches its deadline", failedRead: 1, cause: `\bdeadline (exceeded|expired)\b`},
+		{name: "approval read returns a stored file", failedRead: 0, status: http.StatusOK, cause: `(?i)\bstored[ -]file\b`, attachment: true},
+		{name: "approval read returns 504 with a truncated body", failedRead: 0, status: http.StatusGatewayTimeout, cause: `\b504\b`, truncated: true},
+		{name: "version read returns 503", failedRead: 1, status: http.StatusServiceUnavailable, cause: `\b503\b`},
+		{name: "version read answers no version", failedRead: 1, status: http.StatusOK, cause: `\bversion 0\b`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wantRequests := []string{"GET " + artifactPath, "GET " + versionTarget, "GET " + artifactPath}
+			wantRequests := []string{"GET " + artifactPath, "GET " + versionTarget}
 			if tc.failedRead >= 0 {
 				wantRequests = wantRequests[:tc.failedRead+1]
 			}
@@ -1315,7 +1312,7 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 			client := dispatch.New(dispatchServer.URL, DaemonAPIVersion(),
 				dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport),
 				dispatch.WithRequestClock(func(method, path string) clock.Clock {
-					if deadline && method == http.MethodGet && strings.HasPrefix(path, versionPath+"?") {
+					if deadline && method == http.MethodGet && strings.HasPrefix(path, artifactPath+"?") {
 						return requestClock
 					}
 					return nil
@@ -1351,7 +1348,7 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 
 			assertDispatchValueOmitted(t, answer, &logged, fakeSecret)
 			message := refused(t, answer, http.StatusBadGateway, "DISPATCH_FAILED")
-			path := `(^|[[:space:]"'=])` + regexp.QuoteMeta(tc.path) + `([?[:space:]"',:]|$)`
+			path := `(^|[[:space:]"'=])` + regexp.QuoteMeta(artifactPath) + `([?[:space:]"',:]|$)`
 			type diagnosticFact struct{ name, pattern string }
 			diagnostic := []diagnosticFact{
 				{"artifact", regexp.QuoteMeta(artifact)},
@@ -1360,10 +1357,10 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 				{"Dispatch request path", path},
 				{"upstream cause", tc.cause},
 			}
-			if tc.path == versionPath {
+			if tc.failedRead == 1 {
 				diagnostic = append(diagnostic,
-					diagnosticFact{"block query", `[?&]include=blocks\b`},
-					diagnosticFact{"task identity query", `[?&]task-identities=true\b`})
+					diagnosticFact{"include query", `[?&]include=text,blocks,task_identities\b`},
+					diagnosticFact{"version query", `[?&]version=1\b`})
 			}
 			if deadline {
 				diagnostic = append(diagnostic, diagnosticFact{"ten-second request budget", `\b10[[:space:]]*s(ec(ond)?s?)?\b`})

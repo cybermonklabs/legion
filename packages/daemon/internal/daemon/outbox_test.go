@@ -1214,6 +1214,9 @@ func (noArtifacts) OutageEnd(context.Context, string, int64, int64) error { retu
 func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
 	return nil, nil
 }
+func (noArtifacts) ArtifactAt(context.Context, string, string, bool) (*dispatch.Artifact, error) {
+	return nil, nil
+}
 func (noArtifacts) Reviews(context.Context, string) ([]dispatch.Review, error) { return nil, nil }
 func (noArtifacts) UploadArtifact(_ context.Context, _, name, _, _ string) (string, error) {
 	return name, nil
@@ -1801,17 +1804,18 @@ type artifactDispatch struct {
 	uploads   []record.MessageArtifact
 	uploadErr error
 	filedAs   string
+	stands    *dispatch.Artifact
+	standsErr error
 }
 
-func (d *artifactDispatch) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
-	if d.slugsErr != nil {
+func (d *artifactDispatch) ArtifactAt(_ context.Context, _, slug string, text bool) (*dispatch.Artifact, error) {
+	if text {
+		return d.stands, d.standsErr
+	}
+	if d.slugsErr != nil || !slices.Contains(d.slugs, slug) {
 		return nil, d.slugsErr
 	}
-	artifacts := make([]dispatch.Artifact, len(d.slugs))
-	for i, slug := range d.slugs {
-		artifacts[i] = dispatch.Artifact{Slug: slug}
-	}
-	return artifacts, nil
+	return &dispatch.Artifact{Slug: slug}, nil
 }
 func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content, _ string) (string, error) {
 	d.uploads = append(d.uploads, record.MessageArtifact{Name: name, Content: content})
@@ -1864,19 +1868,41 @@ func TestAMessagePutsItsDocumentOnTheIssueOnceBeforeItPosts(t *testing.T) {
 	}
 }
 
+var heldName = &dispatch.Error{Status: http.StatusPreconditionRequired, Code: dispatch.PreconditionRequired, Message: "a document holds the name"}
+
+func TestAnUploadRefusedOverItsOwnEarlierTryStands(t *testing.T) {
+	t.Parallel()
+	row, document := rescueListRow(t)
+	client := &artifactDispatch{outboxDispatch: &outboxDispatch{}, uploadErr: heldName,
+		stands: &dispatch.Artifact{Slug: document.Name, Markdown: &document.Content}}
+	if err := (&outbox{dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(t.Context(), row); err != nil {
+		t.Fatalf("execute: %v, want the message posted", err)
+	}
+	if want := "The full list is in this document: dispatch://LEGION-208/artifact/rescue-pod-9d3f0c7a\n\n<!-- legion-outbox:61 -->"; len(client.uploads) != 1 || !slices.Equal(client.messages, []string{want}) {
+		t.Fatalf("posts %q after %d uploads, want the message without a refusal after one upload", client.messages, len(client.uploads))
+	}
+}
+
 func TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo(t *testing.T) {
 	t.Parallel()
 	const line = "outbox Dispatch comment's document refused by Dispatch; the comment is posted and says so"
-	row, _ := rescueListRow(t)
+	row, document := rescueListRow(t)
 	for _, tc := range []struct {
 		name     string
 		client   *artifactDispatch
 		uploaded int
+		refusal  string
 	}{
-		{name: "the upload refused", uploaded: 1, client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+		{name: "the upload refused", uploaded: 1, refusal: "413 CAP_EXCEEDED", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			uploadErr: &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: "CAP_EXCEEDED", Message: "a markdown document is at most 1 MiB"}}},
-		{name: "the read of the issue's documents refused", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+		{name: "the read of the issue's documents refused", refusal: "413 CAP_EXCEEDED", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			slugsErr: &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: "CAP_EXCEEDED", Message: "a markdown document is at most 1 MiB"}}},
+		{name: "another document holds the name", uploaded: 1, refusal: "428 PRECONDITION_REQUIRED", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: heldName, stands: &dispatch.Artifact{Slug: document.Name, Markdown: new("Another writer's list.\n")}}},
+		{name: "a file holds the name", uploaded: 1, refusal: "428 PRECONDITION_REQUIRED", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: heldName, stands: &dispatch.Artifact{Slug: document.Name}}},
+		{name: "nothing stands under the name that was held", uploaded: 1, refusal: "428 PRECONDITION_REQUIRED", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: heldName}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -1884,13 +1910,14 @@ func TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo(t *testing.T) {
 			if err := runner.execute(context.Background(), row); err != nil {
 				t.Fatalf("execute: %v, want the message posted", err)
 			}
+			status, code, _ := strings.Cut(tc.refusal, " ")
 			want := "The full list is in this document: dispatch://LEGION-208/artifact/rescue-pod-9d3f0c7a\n\n" +
-				"Dispatch refused the full list that this comment links, with status 413 and code CAP_EXCEEDED.\n\n<!-- legion-outbox:61 -->"
+				"Dispatch refused the full list that this comment links, with status " + status + " and code " + code + ".\n\n<!-- legion-outbox:61 -->"
 			if !slices.Equal(tc.client.messages, []string{want}) || len(tc.client.uploads) != tc.uploaded {
 				t.Fatalf("posts %q after %d uploads, want one post that says Dispatch refused the list, after %d", tc.client.messages, len(tc.client.uploads), tc.uploaded)
 			}
 			lines := loggedLines(t, logs.String(), line)
-			if len(lines) != 1 || lines[0]["artifact"] != "rescue-pod-9d3f0c7a" || lines[0]["code"] != "CAP_EXCEEDED" {
+			if len(lines) != 1 || lines[0]["artifact"] != "rescue-pod-9d3f0c7a" || lines[0]["code"] != code {
 				t.Fatalf("logged %v, want one line naming the document and Dispatch's code:\n%s", lines, logs.String())
 			}
 		})
@@ -1916,9 +1943,13 @@ func TestAMessageWhoseDocumentIsNotOnTheIssueIsLeftToRunAgain(t *testing.T) {
 		{name: "a key whose upload landed", want: "already committed", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			uploadErr: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the key's request already committed", Echoed: true}}},
 		{name: "a Dispatch that serves no upload", want: "waits for a Dispatch that serves the route", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
-			uploadErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for POST /api/v2/issues/LEGION-208/artifacts"}}},
+			uploadErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for POST /api/v2/artifacts"}}},
 		{name: "a Dispatch that serves no list of documents", want: "waits for a Dispatch that serves the route", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
-			slugsErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for GET /api/v2/issues/LEGION-208/artifacts"}}},
+			slugsErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for GET /api/v2/artifacts"}}},
+		{name: "a Dispatch that stops to serve the list after a held name", want: "waits for a Dispatch that serves the route", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: heldName, standsErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for GET /api/v2/artifacts"}}},
+		{name: "Dispatch down after a held name", want: "Dispatch is down", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: heldName, standsErr: &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}}},
 		{name: "filed under another slug", want: "filed it under rescue-pod-9d3f0c7a-2", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			filedAs: "rescue-pod-9d3f0c7a-2"}},
 	} {

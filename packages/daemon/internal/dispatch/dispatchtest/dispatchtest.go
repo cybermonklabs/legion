@@ -30,6 +30,24 @@ func Page[T any](query url.Values, rows []T) dispatchwire.Page[T] {
 	return dispatchwire.Page[T]{Items: append([]T{}, rows[from:min(from+limit, len(rows))]...), Total: len(rows), Limit: limit, Offset: offset}
 }
 
+// List is Dispatch's answer to a request for a list whose answer names the next page. Its token is the place
+// of the page's first row.
+func List[T any](address *url.URL, rows []T) dispatchwire.List[T] {
+	query := address.Query()
+	limit, err := strconv.Atoi(query.Get("limit"))
+	if err != nil {
+		limit = PageLimit
+	}
+	from, _ := strconv.Atoi(query.Get("page_token"))
+	to := min(from+limit, len(rows))
+	list := dispatchwire.List[T]{Items: append([]T{}, rows[from:to]...), Total: len(rows)}
+	if to < len(rows) {
+		query.Set("page_token", strconv.Itoa(to))
+		list.Next = new(address.EscapedPath() + "?" + query.Encode())
+	}
+	return list
+}
+
 // RawPage is a page whose items are these bytes, whatever they hold.
 func RawPage(items []byte) []byte {
 	var rows []json.RawMessage
@@ -102,6 +120,17 @@ func VersionBlocksFixture(t testing.TB, name string) []byte {
 		t.Fatalf("read the fixture %s: %v", name, err)
 	}
 	return body
+}
+
+// SelectedVersion is the answer of an artifact's read with version=<n>, made of the answer that the version's
+// own address gives.
+func SelectedVersion(t testing.TB, issue string, body []byte) []byte {
+	t.Helper()
+	return changedAnswer(t, body, func(answer map[string]any) {
+		answer["issue_key"], answer["selected_version"] = issue, map[string]any{"number": answer["number"]}
+		delete(answer, "number")
+		delete(answer, "version")
+	})
 }
 
 func WithoutBlocks(t testing.TB, body []byte) []byte {

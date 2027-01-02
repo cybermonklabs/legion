@@ -7,9 +7,10 @@ import (
 )
 
 type listPage[T any] struct {
-	Items []T  `json:"items"`
-	Total *int `json:"total"`
-	Limit *int `json:"limit"`
+	Items []T     `json:"items"`
+	Total *int    `json:"total"`
+	Limit *int    `json:"limit"`
+	Next  *string `json:"next"`
 }
 
 type wholeList[T any] []T
@@ -19,10 +20,10 @@ func (l *wholeList[T]) UnmarshalJSON(answer []byte) error {
 	if err := json.Unmarshal(answer, &page); err != nil {
 		return err
 	}
-	if page.Items == nil || page.Total == nil || page.Limit == nil {
+	if page.Items == nil || page.Total == nil {
 		return fmt.Errorf("the answer is no page of a list: %.300s", answer)
 	}
-	if len(page.Items) >= *page.Limit && *page.Total > len(page.Items) {
+	if page.Next != nil || page.Limit != nil && len(page.Items) >= *page.Limit && *page.Total > len(page.Items) {
 		return fmt.Errorf("the page holds %d of %d items and is not the whole list: %.300s", len(page.Items), *page.Total, answer)
 	}
 	*l = page.Items
@@ -48,7 +49,7 @@ func documentWithSlug(issue, slug string, read func(path string, into any) error
 		ID   string `json:"id"`
 		Slug string `json:"slug"`
 	}]
-	if err := read("/api/v2/issues/"+issue+"/artifacts?slug="+url.QueryEscape(slug), &documents); err != nil {
+	if err := read("/api/v2/artifacts?issue="+issue+"&slug="+url.QueryEscape(slug), &documents); err != nil {
 		return "", fmt.Errorf("read the documents of %s: %w", issue, err)
 	}
 	for _, document := range documents {

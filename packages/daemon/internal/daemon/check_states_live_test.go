@@ -301,7 +301,7 @@ func (r *statesProof) writeChecks(key, checks string) (document string) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
+	r.dispatch.user(http.MethodPost, "/api/v2/artifacts?issue="+key,
 		map[string]any{"name": "verification.md", "content": checks}, http.StatusCreated, &verification)
 	return verification.Artifact.ID
 }

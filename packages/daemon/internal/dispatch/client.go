@@ -485,32 +485,6 @@ func (c *HTTPClient) PostComment(ctx context.Context, key, body, idempotencyKey 
 	return c.postComment(ctx, key, idempotencyKey, posts.CommentCreate{Body: body}, c.actor(key))
 }
 
-func IssueArtifactsPath(key string) string {
-	return "/api/v2/issues/" + url.PathEscape(key) + "/artifacts"
-}
-
-func (c *HTTPClient) Artifacts(ctx context.Context, key string) ([]Artifact, error) {
-	return wholeList(ctx, c, IssueArtifactsPath(key), func(artifact Artifact) string { return artifact.ID })
-}
-
-func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (string, error) {
-	var response struct {
-		Artifact struct {
-			Slug string `json:"slug"`
-		} `json:"artifact"`
-	}
-	if err := c.requestKeyed(ctx, http.MethodPost, IssueArtifactsPath(key), idempotencyKey, struct {
-		documents.ArtifactUpload
-		Actor actor `json:"actor"`
-	}{documents.ArtifactUpload{Name: name, Content: &content}, c.actor(key)}, &response); err != nil {
-		return "", err
-	}
-	if response.Artifact.Slug == "" {
-		return "", fmt.Errorf("upload Dispatch document %s of %s: the answer names no slug", name, key)
-	}
-	return response.Artifact.Slug, nil
-}
-
 func (c *HTTPClient) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
 	events := []json.RawMessage{}
 	for {
@@ -944,67 +918,6 @@ func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, ver
 	return *response.Markdown, nil
 }
 
-func (c *HTTPClient) VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error) {
-	return c.versionBlocks(ctx, artifactID, version, "include=blocks")
-}
-
-func (c *HTTPClient) versionBlocks(ctx context.Context, artifactID string, version int, query string) ([]DocumentBlock, error) {
-	path := ArtifactPath(artifactID) + "/versions/" + strconv.Itoa(version) + "?" + query
-	if version < 1 {
-		return nil, failedRead(path, "no request was sent because a document version must be positive",
-			fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version))
-	}
-	var response versionBlocksResponse
-	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
-		return nil, err
-	}
-	if response.Blocks == nil {
-		return nil, ErrNoBlocks
-	}
-	if response.Number != version {
-		cause := fmt.Sprintf("Dispatch answered version %d", response.Number)
-		return nil, failedRead(path, cause, fmt.Errorf("read Dispatch document %s at version %d: %s", artifactID, version, cause))
-	}
-	blocks := make([]DocumentBlock, 0, len(*response.Blocks))
-	for _, block := range *response.Blocks {
-		if block.From < 0 || block.To < block.From || block.To > len(response.Markdown) {
-			return nil, failedRead(path, "a block's byte range is outside the returned Markdown",
-				fmt.Errorf("read Dispatch document %s at version %d: block %s spans %d to %d of %d bytes", artifactID, version, block.ID, block.From, block.To, len(response.Markdown)))
-		}
-		rendering := response.Markdown[block.From:block.To]
-		_, rest, opened := strings.Cut(rendering, "\n")
-		closing := strings.LastIndexByte(rest, '\n')
-		if !opened || closing < 0 {
-			return nil, failedRead(path, "the returned Markdown does not fence a block",
-				fmt.Errorf("read Dispatch document %s at version %d: block %s is %q, not a fenced block", artifactID, version, block.ID, rendering))
-		}
-		attributes := make(map[string]string, len(block.Attributes))
-		for _, attribute := range block.Attributes {
-			attributes[attribute.Name] = string(attribute.Value)
-		}
-		blocks = append(blocks, DocumentBlock{ID: block.ID, BlockID: block.BlockID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
-	}
-	return blocks, nil
-}
-
-func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
-	blocks, err := c.versionBlocks(ctx, artifactID, version, "include=blocks&task-identities=true")
-	if err != nil {
-		return DocumentVersion{}, err
-	}
-	document := DocumentVersion{ArtifactID: artifactID, Version: version, Blocks: blocks}
-	var artifact struct {
-		IssueKey *string `json:"issue_key"`
-	}
-	if err := c.request(ctx, http.MethodGet, ArtifactPath(artifactID), nil, &artifact); err != nil {
-		return DocumentVersion{}, err
-	}
-	if artifact.IssueKey != nil {
-		document.IssueKey = *artifact.IssueKey
-	}
-	return document, nil
-}
-
 func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, from, to int) (documents.ArtifactChanges, error) {
 	query := url.Values{}
 	query.Set("version_from", fmt.Sprint(from))
@@ -1205,7 +1118,7 @@ func keyedHeaders(response *http.Response, key string) (echoed, replayed bool) {
 		strings.TrimSpace(response.Header.Get(IdempotencyReplayedHeader)) == "?1"
 }
 
-var ErrStoredFile = errors.New("the answer is a stored file's bytes (Content-Disposition: attachment), not Dispatch's JSON")
+var ErrStoredFile = errors.New("the answer is a stored file, not a document")
 
 func attachment(header http.Header) bool {
 	disposition, _, _ := strings.Cut(header.Get("Content-Disposition"), ";")

@@ -126,6 +126,28 @@ func (c *HTTPClient) followIssueList(ctx context.Context, path string) ([]issueS
 	}
 }
 
+func followList[T any](ctx context.Context, c *HTTPClient, route string, query url.Values) ([]T, error) {
+	var rows []T
+	for path := route + "?" + query.Encode(); ; {
+		var page dispatchwire.List[T]
+		if err := c.request(ctx, http.MethodGet, path, nil, &page); err != nil {
+			return nil, err
+		}
+		if page.Items == nil {
+			return nil, noItems(path)
+		}
+		rows = append(rows, page.Items...)
+		if page.Next == nil {
+			return rows, nil
+		}
+		if len(page.Items) == 0 || !strings.HasPrefix(*page.Next, route+"?") {
+			return nil, failedRead(path, "the answer names a next page that does not follow it",
+				fmt.Errorf("Dispatch's answer of GET %s holds %d items and names the next page %q", path, len(page.Items), *page.Next))
+		}
+		path = *page.Next
+	}
+}
+
 func nextPage(header http.Header, route string) (string, bool) {
 	for _, value := range header.Values("Link") {
 		for link := range strings.SplitSeq(value, ",") {

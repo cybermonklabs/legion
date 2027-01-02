@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -1287,11 +1288,11 @@ func TestPostCommentWithoutAKeySendsTheBody(t *testing.T) {
 
 func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/LEGION-5/artifacts" {
-			t.Fatalf("request = %s %s, want GET /api/v2/issues/LEGION-5/artifacts", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/artifacts" || r.URL.RawQuery != "issue=LEGION-5&limit=200" {
+			t.Fatalf("request = %s %s, want GET /api/v2/artifacts?issue=LEGION-5&limit=200", r.Method, r.URL)
 		}
 		assertBearer(t, r)
-		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
+		writeJSON(t, w, dispatchtest.List(r.URL, []map[string]any{
 			{"id": "artifact-1", "issue_key": "LEGION-5", "slug": "spec", "name": "spec", "kind": "doc", "primary": true, "latest_version": 3, "version_count": 3,
 				"approval": map[string]any{"state": "approved", "latest_version": 3, "version": 3}},
 			{"id": "artifact-2", "issue_key": "LEGION-5", "slug": "verification-md", "name": "verification.md", "kind": "doc", "primary": false, "role": "verification", "latest_version": 2, "version_count": 2},
@@ -1316,6 +1317,47 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 	}
 	if !artifacts[0].Document() || artifacts[3].Document() {
 		t.Fatalf("Document = %t, %t; want the spec a document and the image none", artifacts[0].Document(), artifacts[3].Document())
+	}
+}
+
+func TestArtifactAtTakesTheOneArtifactThatStandsUnderTheSlug(t *testing.T) {
+	named := map[string]any{"id": "artifact-1", "slug": "notes-md-2", "name": "notes-md", "kind": "doc", "latest_version": 1}
+	retired := map[string]any{"id": "artifact-2", "slug": "notes-md", "name": "notes.md", "kind": "doc", "latest_version": 1, "retired": true}
+	standing := map[string]any{"id": "artifact-3", "slug": "notes-md", "name": "notes.md", "kind": "doc", "latest_version": 4}
+	for _, tc := range []struct {
+		name string
+		rows []map[string]any
+		text bool
+		want *Artifact
+	}{
+		{name: "none under the slug", rows: nil},
+		{name: "another artifact whose name is the slug", rows: []map[string]any{named}},
+		{name: "a retired artifact", rows: []map[string]any{retired}},
+		{name: "the artifact beside both", rows: []map[string]any{named, retired, standing},
+			want: &Artifact{ID: "artifact-3", Slug: "notes-md", Kind: "doc", LatestVersion: 4}},
+		{name: "the artifact with its text", rows: []map[string]any{standing}, text: true,
+			want: &Artifact{ID: "artifact-3", Slug: "notes-md", Kind: "doc", LatestVersion: 4, Markdown: new("# Notes\n")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				want, rows := "/api/v2/artifacts?issue=LEGION-5&slug=notes-md", slices.Clone(tc.rows)
+				if tc.text {
+					want = "/api/v2/artifacts?include=text&issue=LEGION-5&slug=notes-md"
+					rows[0] = maps.Clone(rows[0])
+					rows[0]["markdown"] = "# Notes\n"
+				}
+				if r.Method != http.MethodGet || r.URL.String() != want {
+					t.Errorf("request = %s %s, want GET %s", r.Method, r.URL, want)
+				}
+				writeJSON(t, w, dispatchtest.List(r.URL, rows))
+			}))
+			defer server.Close()
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ArtifactAt(t.Context(), "LEGION-5", "notes-md", tc.text)
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ArtifactAt = %+v, %v; want %+v", got, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -1441,8 +1483,8 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	}
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/LEGION-5/artifacts" {
-			t.Fatalf("request = %s %s, want POST /api/v2/issues/LEGION-5/artifacts", r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.String() != "/api/v2/artifacts?issue=LEGION-5" {
+			t.Fatalf("request = %s %s, want POST /api/v2/artifacts?issue=LEGION-5", r.Method, r.URL)
 		}
 		assertBearer(t, r)
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
@@ -2479,7 +2521,7 @@ func clientWrites() []clientWrite {
 			body: `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "UploadArtifact", route: "POST /api/v2/issues/OTHER-7/artifacts",
+			method: "UploadArtifact", route: "POST /api/v2/artifacts",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n", "legion-OTHER-outbox-61-document")
 				return err

@@ -39,7 +39,7 @@ func TestAVerifiedChildsReopenAfterAFailedCheckReleasesTheGrantItsAncestorsStopH
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]string{
+	dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v2/artifacts?issue="+r.issue, map[string]string{
 		"name": "verification.md", "content": ":::check{#d1 when=\"default_branch\"}\nThe default branch carries the document.\n:::\n",
 	}, &uploaded, asSession)
 	if status, answer := dispatchAnswerWith(t, r.board.base, http.MethodPost, "/api/v2/artifacts/"+uploaded.Artifact.ID+"/reviews",

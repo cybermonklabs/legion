@@ -331,7 +331,7 @@ func (r *versionNewsLive) tree(name string, verification, decision bool, members
 				Number int `json:"number"`
 			} `json:"version"`
 		}
-		r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v2/issues/"+tree.root().key+"/artifacts",
+		r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v2/artifacts?issue="+tree.root().key,
 			map[string]string{"name": "verification.md", "content": versionNewsVerification(tree.check, versionNewsCheck)}, &uploaded)
 		if uploaded.Artifact.ID == "" || uploaded.Version.Number != 1 {
 			r.fail("the Verification document of %s uploaded as %q at version %d, want a document at version 1", tree.root().key, uploaded.Artifact.ID, uploaded.Version.Number)
