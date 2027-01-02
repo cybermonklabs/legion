@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "catchup_names.go",
         "catchup_old_mail.go",
+        "copies.go",
         "fanout_names.go",
         "fanout_readers.go",
         "intake.go",
@@ -50,6 +51,7 @@ go_test(
     size = "small",
     srcs = [
         "catchup_old_mail_test.go",
+        "copies_test.go",
         "fanout_readers_test.go",
         "fanout_slice_test.go",
         "fixed_infra-7053_test.go",

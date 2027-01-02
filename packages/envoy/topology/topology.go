@@ -158,8 +158,8 @@ func WebhookHandledConfig(replicas int) *nats.KeyValueConfig {
 // Replicas is the copies the table keeps of every store, on file storage.
 const Replicas = 3
 
-// Inputs are what an apply takes beside the table: the session bucket's age, the one setting of
-// the table a deployment chooses.
+// Inputs are what an apply takes beside the table and records on each store: the session bucket's
+// age.
 type Inputs struct {
 	// SessionMaxAge is SessionBucket's age. 0 or less is the default, 2 hours
 	// (internal/bus.SessionBucketMaxAge).

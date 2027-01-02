@@ -2843,6 +2843,7 @@ With neither `streamMaxBytes` nor `maxFileStoreGb`, each server has a claim of `
 With either input, the topology table (`envoy-infra topology list --json`) sizes the hub.
 `topologySet` says which rows count: `today` or `native` where the hub is one of the two sets of servers, and `one`, its default, for all of them.
 A small hub whose stores are capped with `--max-store-bytes` leaves `maxFileStoreGb` and `streamMaxBytes` unset.
+A hub of one server can keep no second copy, so `envoy-infra topology apply` and `check` need `--copies 1` for it.
 
 - `maxFileStoreGb` must hold every byte limit the table declares, with `ENVOY_NOTIFICATIONS`' at the larger of `streamMaxBytes` and its own, the last limit of each retired stream, and a tenth of that sum for the Raft log.
   At `ENVOY_NOTIFICATIONS`' own limit that is the `fileStore` that `envoy-infra topology list --set one --webhook-intake --json` prints, with the hub's `topologySet` as the `--set`; the native servers take no `--webhook-intake`.
