@@ -12,7 +12,7 @@ export const doorsOver = (built: string) => ({
   [`${programs}/bin/kubectl`]: join(built, "bin/kubectl"),
 });
 
-type Behind = Record<"dispatch" | "envoy" | "model" | "daemon" | "stream", string>;
+type Behind = Record<"dispatch" | "envoy" | "model" | "daemon" | "stream" | "hub", string>;
 
 /** Chooses the port of each door. Its Service has another port than the pod, so a pod comes through a
  * relay of its own, and the pass-through sees the address of that pod. */
@@ -22,10 +22,11 @@ export async function planDoors(namespace: string, behind: Behind) {
   const entries: { name: string; url: string; port: number; targetPort: number }[] = [];
   for (const [name, text] of Object.entries(behind)) {
     const url = new URL(text);
-    if (url.protocol !== "http:" || url.pathname !== "/") continue;
+    if (!["http:", "nats:"].includes(url.protocol) || !["", "/"].includes(url.pathname)) continue;
     const port = Number(url.port || 80);
-    entries.push({ name, url: url.origin, port, targetPort: await freePort() });
-    doors[name as keyof Behind] = `http://${host}:${port}`;
+    const behindIt = `http://${url.hostname}:${port}`;
+    entries.push({ name, url: behindIt, port, targetPort: await freePort() });
+    doors[name as keyof Behind] = `${url.protocol}//${host}:${port}`;
   }
   return { doors, host, namespace, entries };
 }

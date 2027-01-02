@@ -22,6 +22,7 @@ A fault that nobody ended goes away after three hours.
 |`model`|What the pods ask the model gateway|Requests from the issue's pod|
 |`daemon`|The connections of the pods to the daemon, as bytes|Connections from the issue's pod|
 |`store`|The connections of the pods to the database of the agents' sessions, as bytes|Connections from the issue's pod|
+|`hub`|The connections of the pods to NATS, as bytes|Connections from the issue's pod|
 
 |Action|What happens|
 |---|---|
@@ -29,6 +30,7 @@ A fault that nobody ended goes away after three hours.
 |`delay:SECONDS`|The request goes on after that time|
 |`lose-answer`|The request goes on, and the connection closes in place of the answer|
 |`status:CODE`|The client gets this status, and nobody else sees the request|
+|`status:CODE:SECONDS`|The client gets this status after that time|
 |`hold`|The request waits until `off`, and goes on then if the client still waits|
 |`late`|The client gets the status 200 at once, and the request goes on only at `off`|
 |`refuse`|The connection closes without an answer|
@@ -38,7 +40,7 @@ A `hold` there cannot do that, because the daemon waits 10 seconds for the answe
 What a `late` fault holds goes on at each end of the fault: at `off`, also when a script breaks off, and after three hours.
 It is lost when the pass-through itself ends.
 
-The doors `daemon` and `store` take `count` and `refuse` alone.
+The doors `daemon`, `store` and `hub` take `count` and `refuse` alone.
 A `refuse` there also cuts the connections that are open.
 
 `--from pod` and `--from daemon` take only one of the two sides; `daemon` is every sender but the issue's pod.
@@ -46,7 +48,8 @@ A `refuse` there also cuts the connections that are open.
 `--times N` ends the effect after N requests.
 `--instead NOBODY-1` puts the fault on that issue, which does not exist, for a control that must meet nothing.
 
-`met ISSUE` prints for each fault, in the order of their start, `requests`, `same` and `most`.
+`met ISSUE` prints for each fault, in the order of their start, `requests`, `first`, `last`, `same` and `most`.
+`first` and `last` are the times of the first and the last of these requests, in seconds since 1970.
 `same` is how often one idempotency key came, and `most` is how often `--body` was found in one request.
 A fault with 0 `requests` shows nothing about the agents, so the result of such a run is unknown and not passed.
 
@@ -90,6 +93,9 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   Then it stops the program with SIGSTOP, and reads once more whether a turn began: if none did, it ends the program, and else it lets it go on.
   A program that was stopped goes on by itself after 30 seconds, in case the order is cut off or one of its processes was gone already.
   It exits 3 when the turn went on or the agent has another start by now.
+
+- `do ISSUE retry CLAIM` starts a failed agent again as an operator, with `legion claims retry`, in the conversation that it had.
+  `CLAIM` is the name of the agent's claim, as `read ISSUE claims` prints it.
 
 ## The setting of the project
 
@@ -137,6 +143,7 @@ Times are in Unix seconds.
   A call and its result have one `id`, and the text of a call is its input as JSON.
   In place of the role it takes the name of one agent, and gives the lines of that agent alone; a name that is also a role means the role.
   Claude Code's conversation is a file on the disk of the pod.
+  A message of Envoy that came in the middle of a turn is there too, and one that the plugin still holds is not.
   Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   The workflow names the sessions, and for an agent that has no task, such as the architect, the daemon does.
   Where an agent had several sessions of Oh My Pi, their lines stand in the order of their times.

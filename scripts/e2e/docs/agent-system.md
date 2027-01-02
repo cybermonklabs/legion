@@ -1,7 +1,7 @@
 # agent-system.ts
 
 The program runs a copy of the whole system on one machine, for one command, and ends it with that command.
-A case that judges agents, such as those of [`agent-tasks.sh`](agent-tasks.md), runs on a copy of its own instead of on staging, so all cases can run at once.
+A case that judges agents, such as those of [`agent-tasks.sh`](agent-tasks.md) and [`agent-messages.sh`](agent-messages.md), runs on a copy of its own instead of on staging, so all cases can run at once.
 
 ```bash
 bash scripts/e2e/agent-system-build.sh DIR
