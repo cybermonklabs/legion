@@ -713,7 +713,7 @@ func aroundKeyStatement(texts map[string]string, name string) []string {
 	}
 }
 
-func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatement, want []string, routeStatus bool) {
+func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatement, want []string, routeStatus bool, beforeKeys ...string) {
 	t.Helper()
 	begin := slices.IndexFunc(statements, func(s apitest.SpeedStatement) bool { return isBeginStatement(s.Sent) })
 	commit := slices.IndexFunc(statements, func(s apitest.SpeedStatement) bool { return isCommitStatement(s.Sent) })
@@ -727,6 +727,7 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 		switch {
 		case routeStatus && strings.Contains(statement.Sent, access.VisibleProjectsSQL):
 			viewerReads++
+			between = append(between, statement.Sent)
 		case routeStatus && (asksWhichAgentsAreSeen(statement.Sent) ||
 			strings.HasPrefix(statement.Sent, "savepoint ") || strings.HasPrefix(statement.Sent, "release savepoint ")):
 		default:
@@ -739,7 +740,8 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 			}
 		}
 	}
-	if want = append([]string{transactionSettingsText}, want...); !slices.Equal(between, want) {
+	want = slices.Concat([]string{access.VisibleProjectsSQL}, beforeKeys, []string{transactionSettingsText}, want)
+	if !slices.Equal(between, want) {
 		t.Errorf("%s: between its BEGIN and its COMMIT the first page sent\n%s\nwant\n%s", label, abbreviatedAll(between), abbreviatedAll(want))
 	}
 	for index, statement := range statements {
@@ -1037,7 +1039,11 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				inTransaction = append(inTransaction, texts["route_status_continued"])
 			}
 			inTransaction = append(inTransaction, byKeyText)
-			requireOneRead(t, "continuation=true", answer.statements, inTransaction, routeStatus)
+			var beforeKeys []string
+			if r.query.Has("ref") {
+				beforeKeys = []string{"\n\t\tselect distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key\n\t"}
+			}
+			requireOneRead(t, "continuation=true", answer.statements, inTransaction, routeStatus, beforeKeys...)
 			requireKeyStatementReads(t, r.name, readKeyStatementPlan(t, database, texts[r.name]))
 			if r.stored && r.query.Has("priority") {
 				sent := slices.IndexFunc(answer.statements, func(s apitest.SpeedStatement) bool { return s.Sent == texts[r.name] })

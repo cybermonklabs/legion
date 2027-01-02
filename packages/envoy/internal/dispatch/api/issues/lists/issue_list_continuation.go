@@ -55,12 +55,12 @@ type issueContinuationRow struct {
 	projects []string
 }
 
-func newIssueContinuationRow(r *http.Request, owner string, sees []string) issueContinuationRow {
+func newIssueContinuationRow(r *http.Request, owner string) issueContinuationRow {
 	var id uuid.UUID
 	_, _ = rand.Read(id[:])
 	return issueContinuationRow{
 		id: id, owner: owner, route: r.Pattern, path: r.PathValue("key"),
-		filters: continuation.FilterDigest(core.SentQuery(r)), projects: sees,
+		filters: continuation.FilterDigest(core.SentQuery(r)),
 	}
 }
 
@@ -103,6 +103,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	} else {
 		var ok bool
 		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
+			read.referenceHasKeys(r),
 			func(tx pgx.Tx) (context.Context, error) {
 				var err error
 				ctx, err = read.continuedSnapshotViewer(r, tx, &row)
@@ -131,8 +132,8 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 }
 
 func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
-	ctx, _, err := read.snapshotViewer(r, tx)
-	if viewer, ok := core.ViewerFrom(ctx); err == nil && ok {
+	ctx, viewer, err := read.snapshotViewer(r, tx)
+	if err == nil {
 		row.projects = viewer.Sees
 	}
 	return ctx, err
@@ -496,7 +497,7 @@ type laterIssuePage struct {
 	expires time.Time
 }
 
-func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, filters IssueFiltersV2, owner string) {
+func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2, owner string) {
 	token, err := continuation.DecodeToken(*filters.PageToken)
 	if err != nil {
 		core.WriteError(w, r, apicode.PageTokenInvalid, pageTokenInvalidMessage)
@@ -511,26 +512,23 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	if routed {
 		roster, rosterErr = s.ReadRouteRosterOnArrival(ctx)
 	}
-	if include.InSnapshot() || routed {
-		err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-			var err error
-			if ctx, viewer, err = issueListSnapshotViewer(r, tx); err != nil {
-				return err
-			}
-			if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
-				return err
-			}
-			if err := s.addListedIssueFields(ctx, tx, page.items, include); err != nil {
-				return err
-			}
-			if routed {
-				s.judgeKeptIssueRoutes(ctx, tx, page.items, roster, rosterErr)
-			}
-			return nil
-		})
-	} else {
-		page, err = readLaterIssuePage(ctx, s.Deps.Store.Pool, r, token, owner, viewer, filters)
-	}
+	err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		snapshotCtx, viewer, err := issueListSnapshotViewer(r, tx)
+		if err != nil {
+			return err
+		}
+		ctx = snapshotCtx
+		if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
+			return err
+		}
+		if err := s.addListedIssueFields(ctx, tx, page.items, include); err != nil {
+			return err
+		}
+		if routed {
+			s.judgeKeptIssueRoutes(ctx, tx, page.items, roster, rosterErr)
+		}
+		return nil
+	})
 	if err == nil && !routed {
 		err = s.enrichIssueListV2(ctx, page.items, nil)
 	}

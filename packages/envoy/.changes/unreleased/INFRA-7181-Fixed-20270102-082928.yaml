@@ -1,5 +1,5 @@
 kind: Fixed
-body: Issue lists use the same database snapshot for the rows and the access that filters them. This applies to historical reads, route-holder visibility, strategic priority filters, billing owners, and changed_after pages that gain access to a project or referenced issue. A project list returns PROJECT_NOT_FOUND after access is revoked, including when its check-in filter matches no issues.
+body: Issue lists use the same database snapshot for the rows and the access that filters them. This applies to historical reads, route holders, strategic priority filters, billing owners, and references. A change cursor can return referenced issues with both check-in and billing information. A project list returns PROJECT_NOT_FOUND after access is revoked, including when its check-in filter matches no issues. Board moves read both named neighbors with current access and return the missing-neighbor refusal if access is lost before a placement refusal.
 time: 2027-01-02T08:29:28.36929727Z
 custom:
     Issue: INFRA-7181

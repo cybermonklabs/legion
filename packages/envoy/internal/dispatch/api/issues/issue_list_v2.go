@@ -27,7 +27,7 @@ func IssueListIncludesOf(named []string) IssueListIncludes {
 	}
 }
 
-func (include IssueListIncludes) InSnapshot() bool {
+func (include IssueListIncludes) Any() bool {
 	return include.Steps || include.PlanFacts || include.CheckIn || include.BillingOwner
 }
 

@@ -22,13 +22,10 @@ import (
 )
 
 type listAccessChange struct {
-	before      atomic.Pointer[func()]
-	marker      string
-	afterViewer bool
-	onlyMarker  bool
+	before     atomic.Pointer[func()]
+	marker     string
+	onlyMarker bool
 }
-
-type resolvedListViewer struct{}
 
 func (h *listAccessChange) run(ctx context.Context, sql string) {
 	if h.marker != "" && strings.Contains(sql, h.marker) || !h.onlyMarker && strings.HasPrefix(sql, "begin isolation level repeatable read") {
@@ -46,18 +43,11 @@ func (h *listAccessChange) change(ctx context.Context) {
 }
 
 func (h *listAccessChange) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if h.afterViewer && strings.Contains(data.SQL, access.VisibleProjectsSQL) {
-		return context.WithValue(ctx, resolvedListViewer{}, true)
-	}
 	h.run(ctx, data.SQL)
 	return ctx
 }
 
-func (h *listAccessChange) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if ctx.Value(resolvedListViewer{}) != nil && data.Err == nil {
-		h.change(ctx)
-	}
-}
+func (*listAccessChange) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (h *listAccessChange) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, query := range data.Batch.QueuedQueries {
@@ -256,6 +246,39 @@ func TestLaterRouteStatusPageRefusesARevokedProject(t *testing.T) {
 	requireListRefusal(t, next, response, http.StatusGone, apicode.PageTokenExpired)
 }
 
+func TestLaterRouteStatusPageHidesItsHolderWhenTheirSessionBecomesPrivate(t *testing.T) {
+	t.Parallel()
+	const holder = "session-in-open"
+	roster := &apitest.FakeRoster{}
+	roster.Set(holder, "reviewer")
+	probe := &listAccessChange{}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Tracer: probe, EnvoyURL: testserver.RosterListenerURL(t, roster),
+	})
+	createRoutedIssues(t, handler, "OPEN", 2)
+	apitest.CreateTestProject(t, handler, "VAULT")
+	testserver.MakeMessageProjectPrivate(t, deps)
+	apitest.SeedSession(t, database, holder, "OPEN")
+	testserver.SeedMember(t, database, deps, "bob", "full", "")
+	const path = "/api/v2/issues?continuation=true&route_status=live&limit=1"
+	first := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+	apitest.WantStatus(t, path, first, http.StatusOK)
+	next, _ := apitest.NextTargetOf(t, first)
+	before := apitest.DispatchRequest(t, handler, http.MethodGet, next, nil, "bob")
+	apitest.WantStatus(t, next, before, http.StatusOK)
+	want := apitest.DecodeBody[issuePageAtCut](t, before).keys()
+	if len(want) != 1 || !strings.Contains(before.Body.String(), holder) {
+		t.Fatalf("the kept page must show one issue and its holder %s, got %s", holder, before.Body.String())
+	}
+	after := probe.get(t, handler, next, "bob", func() {
+		apitest.SeedSession(t, database, holder, "VAULT")
+	})
+	apitest.WantStatus(t, next, after, http.StatusOK)
+	if got := apitest.DecodeBody[issuePageAtCut](t, after).keys(); !slices.Equal(got, want) || strings.Contains(after.Body.String(), holder) {
+		t.Fatalf("the kept page must show %v with the holder hidden, got %s", want, after.Body.String())
+	}
+}
+
 func TestChangedIssueListIncludesAccessGrantedBeforeItsSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -271,7 +294,7 @@ func TestChangedIssueListIncludesAccessGrantedBeforeItsSnapshot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			probe := &listAccessChange{afterViewer: tc.only}
+			probe := &listAccessChange{}
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
 			key := apitest.CreateListedIssues(t, handler, "VAULT", 1)[0]
 			seen := apitest.CreateListedIssues(t, handler, "OPEN", 1)[0]

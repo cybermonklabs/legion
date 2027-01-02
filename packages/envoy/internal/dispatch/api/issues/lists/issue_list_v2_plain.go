@@ -304,9 +304,6 @@ func (read v2PlainRead) arguments(page bool) []any {
 }
 
 func (read *v2PlainRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, error) {
-	if !read.include.InSnapshot() && read.routeStatus == "" && read.restrictAdvances == nil {
-		return r.Context(), nil
-	}
 	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer, read.restrictAdvances)
 	if err != nil {
 		return ctx, err
@@ -406,6 +403,7 @@ func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 	var total int
 	var next *string
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.fetched, read.fetchErr, s.InPlainReadSnapshot,
+		nil,
 		func(tx pgx.Tx) (context.Context, error) {
 			var err error
 			ctx, err = read.snapshotViewer(r, tx)

@@ -122,7 +122,7 @@ func (s *Server) addListedIssueFields(ctx context.Context, tx pgx.Tx, items []is
 			return err
 		}
 	}
-	if !include.InSnapshot() || len(items) == 0 {
+	if !include.Any() || len(items) == 0 {
 		return nil
 	}
 	if _, held := core.ViewerFrom(ctx); !held {

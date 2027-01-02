@@ -14,7 +14,6 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -437,18 +436,22 @@ type v2IssueListRead struct {
 }
 
 func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
-	_, atCut := asof.CutFrom(r.Context())
-	emptyProjectPage := r.PathValue("key") != "" && read.filters.Key && len(read.keys) == 0
-	if !atCut && !read.include.InSnapshot() && !read.filters.ChangedAfter && read.routeStatus == "" && !emptyProjectPage && read.restrictAdvances == nil {
-		return r.Context(), model.Viewer{}, nil
-	}
 	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer, read.restrictAdvances)
 	if err != nil || read.ref == nil {
 		return ctx, viewer, err
 	}
-	keys, err := issuekit.IssueRefKeysOn(ctx, tx, *read.ref)
+	keys, err := read.referenceKeys(ctx, tx, viewer)
 	if err != nil {
 		return ctx, model.Viewer{}, err
+	}
+	read.keys = keys
+	return ctx, viewer, nil
+}
+
+func (read v2IssueListRead) referenceKeys(ctx context.Context, tx pgx.Tx, viewer model.Viewer) ([]string, error) {
+	keys, err := issuekit.IssueRefKeysOn(ctx, tx, *read.ref)
+	if err != nil {
+		return nil, err
 	}
 	keys = slices.DeleteFunc(keys, func(key string) bool { return !viewer.Reads(core.LegionProjectOf(key)) })
 	if read.keys != nil {
@@ -457,8 +460,21 @@ func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context
 	if keys == nil {
 		keys = []string{}
 	}
-	read.keys = keys
-	return ctx, viewer, nil
+	return keys, nil
+}
+
+func (read v2IssueListRead) referenceHasKeys(r *http.Request) func(pgx.Tx) (bool, error) {
+	if read.ref == nil || read.include.Any() {
+		return nil
+	}
+	return func(tx pgx.Tx) (bool, error) {
+		ctx, viewer, err := issueListSnapshotViewer(r, tx)
+		if err != nil {
+			return false, err
+		}
+		keys, err := read.referenceKeys(ctx, tx, viewer)
+		return len(keys) > 0, err
+	}
 }
 
 func (read v2IssueListRead) text(routes bool) (string, error) {
@@ -568,6 +584,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 
 	var total int
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
+		read.referenceHasKeys(r),
 		func(tx pgx.Tx) (context.Context, error) {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)
