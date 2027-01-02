@@ -3,24 +3,50 @@
 package editcompare
 
 import (
+	"bufio"
+	"bytes"
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"text/tabwriter"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/editgen"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // edit is one line of testdata/answers.jsonl, and of the files that EDITS_WRITE and EDITS_AGAINST name.
-// The last block of Document stands Times times where that is not 0.
+// The last block of Document stands Times times where that is not 0, and Many stands for each @MANY@ of
+// Ops. A line without a Document gives its Markdown.
 type edit struct {
 	Name     string                 `json:"name,omitempty"`
-	Document json.RawMessage        `json:"document"`
+	Markdown string                 `json:"markdown,omitempty"`
+	Document json.RawMessage        `json:"document,omitempty"`
 	Times    int                    `json:"times,omitempty"`
 	Ops      []model.EditOp         `json:"ops"`
+	Many     many                   `json:"many,omitzero"`
 	Guard    guard                  `json:"guard,omitzero"`
 	Shapes   []string               `json:"shapes,omitempty"`
 	Answer   docs.EditAnswerForTest `json:"answer,omitzero"`
+}
+
+// many is Text, Times times.
+type many struct {
+	Text  string `json:"text"`
+	Times int    `json:"times"`
 }
 
 // guard is a model.EditPrecondition whose every field has a name in JSON.
@@ -31,6 +57,8 @@ type guard struct {
 	Removal     model.RemovalRule             `json:"removal,omitempty"`
 }
 
+func unguarded() guard { return guard{DeleteCount: new(int64)} }
+
 func (e edit) tree() (*pmdoc.Node, error) {
 	tree, err := pmdoc.NodeFromJSONForTest(e.Document)
 	if err != nil {
@@ -39,16 +67,486 @@ func (e edit) tree() (*pmdoc.Node, error) {
 	if e.Times > 0 && len(tree.Children) == 0 {
 		return nil, fmt.Errorf("the edit %q repeats a block of an empty document", e.Name)
 	}
-	for range e.Times - 1 {
-		tree.Children = append(tree.Children, tree.Children[len(tree.Children)-1].Clone())
+	for count := 2; count <= e.Times; count++ {
+		again := tree.Children[len(tree.Children)-1].Clone()
+		again.SetID(fmt.Sprintf("again%d", count))
+		tree.Children = append(tree.Children, again)
 	}
 	return tree, nil
 }
 
-func (e edit) answered() (docs.EditAnswerForTest, error) {
+func (e edit) changes() []model.EditOp {
+	if e.Many.Times == 0 {
+		return e.Ops
+	}
+	full := strings.NewReplacer("@MANY@", strings.Repeat(e.Many.Text, e.Many.Times))
+	return mapped(e.Ops, func(op model.EditOp) model.EditOp {
+		op.Markdown, op.With = full.Replace(op.Markdown), full.Replace(op.With)
+		return op
+	})
+}
+
+func (e edit) answered() (answer docs.EditAnswerForTest, err error) {
+	defer func() {
+		if crashed := recover(); crashed != nil {
+			err = fmt.Errorf("the edit crashed: %v", crashed)
+		}
+	}()
 	tree, err := e.tree()
 	if err != nil {
 		return docs.EditAnswerForTest{}, err
 	}
-	return docs.AnswerEditForTest(tree, e.Ops, model.EditPrecondition(e.Guard))
+	return docs.AnswerEditForTest(tree, e.changes(), model.EditPrecondition(e.Guard))
+}
+
+func (e edit) line() string {
+	var out strings.Builder
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(e); err != nil {
+		return "no JSON: " + err.Error()
+	}
+	return out.String()
+}
+
+func documentOf(blocks []json.RawMessage) (*pmdoc.Node, error) {
+	tree := &pmdoc.Node{Type: "doc"}
+	for _, encoded := range blocks {
+		block, err := pmdoc.NodeFromJSONForTest(encoded)
+		if err != nil {
+			return nil, err
+		}
+		tree.Children = append(tree.Children, block)
+	}
+	return tree, nil
+}
+
+func readEdits(t *testing.T, path string) []edit {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var edits []edit
+	for lines := json.NewDecoder(bufio.NewReader(file)); ; {
+		var next edit
+		if err := lines.Decode(&next); errors.Is(err, io.EOF) {
+			return edits
+		} else if err != nil {
+			t.Fatalf("edit %d of %s: %v", len(edits)+1, path, err)
+		}
+		edits = append(edits, next)
+	}
+}
+
+const recordedEdits = "testdata/answers.jsonl"
+
+var operations = []string{"replace", "insert", "delete", "move", "retype", "delete_row", "delete_column"}
+
+func TestTheRecordedEdits(t *testing.T) {
+	t.Parallel()
+	recorded := readEdits(t, recordedEdits)
+	if os.Getenv("EDITS_RECORD") == "1" {
+		record(t, recorded)
+		return
+	}
+	accepted := map[string]bool{}
+	for _, asked := range recorded {
+		if asked.Answer.Refusal == "" {
+			accepted[asked.Ops[0].Op] = true
+		}
+		t.Run(asked.Name, func(t *testing.T) {
+			t.Parallel()
+			answer, err := asked.answered()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if differs := judge(asked, side{asked.Answer, goCopy{}}, side{answer, goCopy{}}); differs.kind != sameAnswer {
+				t.Errorf("the answer differs from the recorded one in %s: %s", differs.kind, differs.detail)
+			}
+		})
+	}
+	for _, operation := range operations {
+		if !accepted[operation] {
+			t.Errorf("no recorded edit starts with a %s and is accepted", operation)
+		}
+	}
+}
+
+func record(t *testing.T, edits []edit) {
+	t.Helper()
+	var out bytes.Buffer
+	for _, asked := range edits {
+		if len(asked.Document) == 0 {
+			minted := 0
+			tree, err := pmdoc.ParseWithBlockIDs(asked.Markdown, func() string {
+				minted++
+				return fmt.Sprintf("b%d", minted)
+			})
+			if err != nil {
+				t.Fatalf("the document of %q: %v", asked.Name, err)
+			}
+			if asked.Document, err = pmdoc.NodeJSONForTest(tree); err != nil {
+				t.Fatal(err)
+			}
+			asked.Markdown = ""
+		}
+		answer, err := asked.answered()
+		if err != nil {
+			t.Fatalf("the edit %q: %v", asked.Name, err)
+		}
+		asked.Answer = answer
+		out.WriteString(asked.line())
+	}
+	if err := os.WriteFile(recordedEdits, out.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// run is what the environment asks of TestEachEditGetsOneAnswer.
+type run struct {
+	count          int
+	seed           uint64
+	kinds          []string
+	write, against string
+}
+
+func runOfEnvironment(t *testing.T) run {
+	t.Helper()
+	asked := run{count: 400, seed: 1, write: os.Getenv("EDITS_WRITE"), against: os.Getenv("EDITS_AGAINST")}
+	var err error
+	if count := os.Getenv("EDITS_COUNT"); count != "" {
+		if asked.count, err = strconv.Atoi(count); err != nil {
+			t.Fatalf("EDITS_COUNT: %v", err)
+		}
+	}
+	if seed := os.Getenv("EDITS_SEED"); seed != "" {
+		if asked.seed, err = strconv.ParseUint(seed, 10, 64); err != nil {
+			t.Fatalf("EDITS_SEED: %v", err)
+		}
+	}
+	if kinds := os.Getenv("EDITS_KINDS"); kinds != "" {
+		asked.kinds = strings.Split(kinds, ",")
+	}
+	return asked
+}
+
+func (r run) wants(shape string) bool {
+	operation, _, _ := strings.Cut(shape, ":")
+	return len(r.kinds) == 0 || slices.Contains(r.kinds, shape) || slices.Contains(r.kinds, operation)
+}
+
+func (r run) operations() []string {
+	if len(r.kinds) == 0 {
+		return operations
+	}
+	named := mapped(r.kinds, func(kind string) string {
+		operation, _, _ := strings.Cut(kind, ":")
+		return operation
+	})
+	slices.Sort(named)
+	return slices.Compact(named)
+}
+
+func (r run) generated(texts []string, index int) (edit, error) {
+	gen := editgen.New(r.seed*1_000_003+uint64(index), texts)
+	for range 50 {
+		doc, err := gen.Document()
+		if err != nil {
+			return edit{}, err
+		}
+		encoded, err := pmdoc.NodeJSONForTest(doc)
+		if err != nil {
+			return edit{}, err
+		}
+		made, err := r.changed(gen, doc, edit{Name: fmt.Sprintf("seed %d, edit %d", r.seed, index), Document: encoded, Guard: unguarded()})
+		if err != nil || len(made.Ops) > 0 {
+			made.Guard = guard(gen.Guard(doc))
+			return made, err
+		}
+	}
+	return edit{}, fmt.Errorf("no generated document takes a change of the kinds %q", r.kinds)
+}
+
+// changed gives made its changes, each to the document that the changes before it leave. Most changes
+// that are refused are left out, and one that stays is the last.
+func (r run) changed(gen *editgen.Gen, doc *pmdoc.Node, made edit) (edit, error) {
+	most := [...]int{1, 1, 1, 1, 2, 2, 2, 3, 3, 6}[gen.IntN(10)]
+	for tries := 0; tries < 60 && len(made.Ops) < most; tries++ {
+		change, shape := gen.Change(doc)
+		if !r.wants(shape) {
+			continue
+		}
+		next := made
+		next.Ops, next.Shapes = append(slices.Clone(made.Ops), change), append(slices.Clone(made.Shapes), shape)
+		answer, err := next.answered()
+		if err != nil {
+			return next, err
+		}
+		if answer.Refusal != "" {
+			if gen.IntN(8) == 0 {
+				return next, nil
+			}
+			continue
+		}
+		made = next
+		if doc, err = documentOf(answer.Blocks); err != nil {
+			return next, err
+		}
+	}
+	return made, nil
+}
+
+type judged struct {
+	asked    edit
+	accepted bool
+	differs  difference
+	took     [2]time.Duration
+	err      error
+}
+
+// answeredTwice judges the answer of asked against a second one. The first is the one that it was
+// recorded with, where it was.
+func answeredTwice(asked edit, recorded bool) (made judged) {
+	timed := func(at int) (answer docs.EditAnswerForTest) {
+		if made.err != nil {
+			return answer
+		}
+		started := time.Now()
+		answer, made.err = asked.answered()
+		made.took[at] = time.Since(started)
+		return answer
+	}
+	if !recorded {
+		asked.Answer = timed(0)
+	}
+	second := timed(1)
+	made.asked = asked
+	if made.err == nil {
+		made.differs = judge(asked, side{asked.Answer, goCopy{}}, side{second, goCopy{}})
+		made.accepted = asked.Answer.Refusal == "" && second.Refusal == ""
+	}
+	return made
+}
+
+// tally counts edits by operation and by the kind of their difference.
+type tally struct {
+	edits, accepted map[string]int
+	kinds           map[string]map[kind]int
+	forms           map[string]int
+	shapes          map[string]int
+	shortest        map[kind]judged
+	took            [2]time.Duration
+}
+
+func (c *tally) add(made judged) {
+	named := map[string]bool{}
+	for _, op := range made.asked.Ops {
+		named[op.Op] = true
+	}
+	for operation := range named {
+		c.edits[operation]++
+		if made.accepted && made.differs.kind != readerDiffers && made.differs.kind != textDiffers {
+			c.accepted[operation]++
+		}
+		if c.kinds[operation] == nil {
+			c.kinds[operation] = map[kind]int{}
+		}
+		c.kinds[operation][made.differs.kind]++
+	}
+	for _, shape := range made.asked.Shapes {
+		c.shapes[shape]++
+	}
+	for at, took := range made.took {
+		c.took[at] += took
+	}
+	if made.differs.kind == sameAnswer {
+		return
+	}
+	if made.differs.kind == spellingDiffers {
+		c.forms[made.differs.form]++
+	}
+	if held, found := c.shortest[made.differs.kind]; !found || made.size() < held.size() {
+		c.shortest[made.differs.kind] = made
+	}
+}
+
+func (j judged) size() int {
+	return len(j.asked.Document) + 40*len(j.asked.Ops)
+}
+
+func (c *tally) table() string {
+	var out strings.Builder
+	table := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
+	columns := []kind{refusalDiffers, blocksDiffer, marksDiffer, factsDiffer, readerDiffers, textDiffers, spellingDiffers}
+	fmt.Fprintf(table, "operation\tedits\taccepted\t%s\n", strings.Join(mapped(columns, func(k kind) string { return string(k) }), "\t"))
+	for _, operation := range slices.Sorted(maps.Keys(c.edits)) {
+		counts := mapped(columns, func(k kind) string { return strconv.Itoa(c.kinds[operation][k]) })
+		fmt.Fprintf(table, "%s\t%d\t%d\t%s\n", operation, c.edits[operation], c.accepted[operation], strings.Join(counts, "\t"))
+	}
+	_ = table.Flush()
+	for _, counted := range []struct {
+		title string
+		by    map[string]int
+	}{{"spellings", c.forms}, {"shapes", c.shapes}} {
+		if len(counted.by) > 0 {
+			named := mapped(slices.Sorted(maps.Keys(counted.by)), func(name string) string { return fmt.Sprintf("%s %d", name, counted.by[name]) })
+			fmt.Fprintf(&out, "%s: %s\n", counted.title, strings.Join(named, ", "))
+		}
+	}
+	return out.String()
+}
+
+// smaller leaves out the guard, changes and blocks of asked while holds stays true of it.
+func smaller(asked edit, holds func(edit) bool) edit {
+	tries := 200
+	shrunk := true
+	try := func(change func(*edit)) {
+		candidate := asked
+		candidate.Shapes = nil
+		change(&candidate)
+		if tries > 0 && holds(candidate) {
+			asked, shrunk = candidate, true
+		}
+		tries--
+	}
+	try(func(e *edit) { e.Guard = unguarded() })
+	for shrunk && tries > 0 {
+		shrunk = false
+		for index := len(asked.Ops) - 1; index >= 0 && len(asked.Ops) > 1; index-- {
+			try(func(e *edit) { e.Ops = slices.Delete(slices.Clone(e.Ops), index, index+1) })
+		}
+		tree, err := asked.tree()
+		if err != nil {
+			return asked
+		}
+		for index := len(tree.Children) - 1; index >= 0; index-- {
+			fewer := &pmdoc.Node{Type: "doc", Children: slices.Delete(slices.Clone(tree.Children), index, index+1)}
+			encoded, err := pmdoc.NodeJSONForTest(fewer)
+			if err != nil {
+				return asked
+			}
+			before := asked.Document
+			if try(func(e *edit) { e.Document = encoded }); !bytes.Equal(before, asked.Document) {
+				tree = fewer
+			}
+		}
+	}
+	return asked
+}
+
+func TestEachEditGetsOneAnswer(t *testing.T) {
+	t.Parallel()
+	asked := runOfEnvironment(t)
+	recorded := asked.against != ""
+	next := func(index int) (edit, error) { return edit{}, nil }
+	wanted := asked.operations()
+	if recorded {
+		edits := readEdits(t, asked.against)
+		asked.count = len(edits)
+		next = func(index int) (edit, error) { return edits[index], nil }
+	} else {
+		texts := editorTexts(t, asked)
+		next = func(index int) (edit, error) { return asked.generated(texts, index) }
+	}
+	var written io.Writer = io.Discard
+	if asked.write != "" {
+		file, err := os.Create(asked.write)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := file.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		written = file
+	}
+	t.Logf("%d edits from seed %d", asked.count, asked.seed)
+	counted := tally{
+		edits: map[string]int{}, accepted: map[string]int{}, kinds: map[string]map[kind]int{}, forms: map[string]int{}, shapes: map[string]int{}, shortest: map[kind]judged{},
+	}
+	const part = 500
+	for from := 0; from < asked.count; from += part {
+		results := make([]judged, min(part, asked.count-from))
+		inParallel(len(results), func(index int) {
+			made, err := next(from + index)
+			if err != nil {
+				results[index] = judged{asked: made, err: err}
+				return
+			}
+			results[index] = answeredTwice(made, recorded)
+		})
+		for _, made := range results {
+			if made.err != nil {
+				t.Errorf("%v\n%s", made.err, made.asked.line())
+				continue
+			}
+			counted.add(made)
+			if _, err := io.WriteString(written, made.asked.line()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Logf("%d edits answered", from+len(results))
+	}
+	perSecond := func(took time.Duration) float64 { return float64(asked.count) / max(took.Seconds(), 1e-9) }
+	if !recorded {
+		t.Logf("%.0f edits a second by the first side on one core", perSecond(counted.took[0]))
+	}
+	t.Logf("%.0f edits a second by the second side on one core", perSecond(counted.took[1]))
+	t.Logf("the differences by operation:\n%s", counted.table())
+	for differs, shortest := range counted.shortest {
+		line := shortest.asked
+		if !recorded {
+			line = smaller(line, func(candidate edit) bool {
+				made := answeredTwice(candidate, false)
+				return made.err == nil && made.differs.kind == differs
+			})
+		}
+		t.Errorf("%s: %s\n%s", differs, shortest.differs.detail, line.line())
+	}
+	if recorded {
+		wanted = slices.Sorted(maps.Keys(counted.edits))
+	}
+	if asked.count < 50*len(wanted) {
+		return
+	}
+	for _, operation := range wanted {
+		if accepted := counted.accepted[operation]; accepted < 20 {
+			t.Errorf("%d edits with a %s were accepted, want at least 20", accepted, operation)
+		}
+	}
+}
+
+func inParallel(count int, do func(index int)) {
+	var working sync.WaitGroup
+	indexes := make(chan int)
+	for range runtime.GOMAXPROCS(0) {
+		working.Go(func() {
+			for index := range indexes {
+				do(index)
+			}
+		})
+	}
+	for index := range count {
+		indexes <- index
+	}
+	close(indexes)
+	working.Wait()
+}
+
+// editorTexts are texts that the fuzzer of the document editor makes.
+func editorTexts(t *testing.T, asked run) []string {
+	t.Helper()
+	request := fmt.Sprintf(`{"texts":{"from":%d,"count":%d}}`, 1+asked.seed%1_000_000, asked.count/4+cmp.Compare(asked.count%4, 0))
+	answer, err := doctexttest.StartPeer(t).Call(t.Context(), []byte(request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	if err := json.Unmarshal([]byte(answer), &texts); err != nil {
+		t.Fatal(err)
+	}
+	return texts
 }

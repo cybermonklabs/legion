@@ -16,19 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// EditAnswerForTest is what an edit makes of a document, or why it is refused.
+// EditAnswerForTest is what an edit makes of a document: each top-level block with every attribute, the
+// whole text, the place in it of each block that has an id, and an EditFactsForTest as JSON. Of a
+// refused edit it holds Refusal alone: each RefusalPartForTest of the error's chain, as JSON.
 type EditAnswerForTest struct {
-	// Blocks is each top-level block with every attribute.
-	Blocks []json.RawMessage `json:"blocks,omitempty"`
-	// Markdown is the whole document's text.
-	Markdown string `json:"markdown,omitempty"`
-	// Offsets is where each block with an id stands in Markdown.
-	Offsets []pmdoc.BlockOffset `json:"offsets,omitempty"`
-	Counts  pmdoc.DocumentSize  `json:"counts,omitzero"`
-	// Facts is an EditFactsForTest as JSON.
-	Facts string `json:"facts,omitempty"`
-	// Refusal is each RefusalPartForTest of the error's chain, as JSON.
-	Refusal string `json:"refusal,omitempty"`
+	Blocks   []json.RawMessage   `json:"blocks,omitempty"`
+	Markdown string              `json:"markdown,omitempty"`
+	Offsets  []pmdoc.BlockOffset `json:"offsets,omitempty"`
+	Counts   pmdoc.DocumentSize  `json:"counts,omitzero"`
+	Facts    string              `json:"facts,omitempty"`
+	Refusal  string              `json:"refusal,omitempty"`
 }
 
 // EditFactsForTest is what an edit says beside the document that it makes. Shows is its answer's

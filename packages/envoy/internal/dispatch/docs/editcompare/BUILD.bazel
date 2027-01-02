@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 go_test(
@@ -8,11 +8,40 @@ go_test(
     srcs = [
         "edits_test.go",
         "judge_test.go",
+        "refusals_test.go",
     ],
+    args = [
+        "-test.skip",
+        "^TestEachEditGetsOneAnswer$",
+    ],  # keep
+    data = ["testdata/answers.jsonl"],
+    deadline = 60,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/editgen",
         "//packages/envoy/internal/dispatch/doctext/compare",
+        "//packages/envoy/internal/dispatch/doctext/doctexttest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "edits",
+    size = "small",
+    timeout = "short",
+    of = "editcompare_test",
+    args = [
+        "-test.run",
+        "^TestEachEditGetsOneAnswer$",
+    ],
+    data = ["//packages/proof-editor:reads_doctexttest"],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "bun",
+        "source_tree",
     ],
 )

@@ -45,13 +45,9 @@ func (goCopy) Read(markdown string) string {
 }
 
 func (goCopy) Same(blocks []json.RawMessage) bool {
-	tree := &pmdoc.Node{Type: "doc"}
-	for _, encoded := range blocks {
-		block, err := pmdoc.NodeFromJSONForTest(encoded)
-		if err != nil {
-			return false
-		}
-		tree.Children = append(tree.Children, block)
+	tree, err := documentOf(blocks)
+	if err != nil {
+		return false
 	}
 	markdown, err := pmdoc.Render(tree)
 	if err != nil {
@@ -79,8 +75,6 @@ const (
 	spellingDiffers kind = "spelling"
 )
 
-var faults = []kind{readerDiffers, textDiffers, refusalDiffers, blocksDiffer, marksDiffer, factsDiffer}
-
 // difference is what two answers to one edit differ in. Of a spelling, form is what the two texts hold
 // where they first differ.
 type difference struct {
@@ -95,7 +89,7 @@ func judge(asked edit, first, second side) difference {
 	if reflect.DeepEqual(one, other) && (one.markdown == "" || first.text == second.text) {
 		return difference{}
 	}
-	for _, op := range asked.Ops {
+	for _, op := range asked.changes() {
 		for _, text := range []string{op.Markdown, op.With} {
 			if text == "" || first.text == second.text {
 				continue
@@ -209,7 +203,7 @@ func givenIDs(asked edit) map[string]struct{} {
 	for _, id := range blockID.FindAllString(string(asked.Document), -1) {
 		given[id] = struct{}{}
 	}
-	ops, _ := json.Marshal(asked.Ops)
+	ops, _ := json.Marshal(asked.changes())
 	for _, id := range blockID.FindAllString(string(ops), -1) {
 		given[id] = struct{}{}
 	}
