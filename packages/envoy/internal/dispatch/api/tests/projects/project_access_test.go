@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -180,6 +181,43 @@ func TestOnlyTheOwnerOrAnAdminChangesAProjectsAccess(t *testing.T) {
 	apitest.WantAccess(t, "visibility by the owner made restricted", f.Send(t, http.MethodPut, "/api/v2/projects/OWNED/access",
 		map[string]any{"visibility": model.ProjectPublic}, apitest.AccessOwner), http.StatusForbidden, apicode.ProjectOwnerRequired)
 
+}
+
+// Each member of a change can be left out, so a misspelled one would leave its part as it was while the other is written: a
+// project would get a new owner and stay public.
+func TestAMisspelledMemberChangesNothingOfAProjectsAccess(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	f.Project(t, "OWNED")
+	const path = "/api/v2/projects/OWNED/access"
+	send := func(body map[string]any) *httptest.ResponseRecorder {
+		request := apitest.NewDispatchRequest(t, http.MethodPut, path, body, apitest.AccessOwner)
+		request.Header.Set(contracts.IdempotencyKeyHeader, "the-change-of-access")
+		answer := httptest.NewRecorder()
+		f.Handler.ServeHTTP(answer, request)
+		return answer
+	}
+	held := func() string {
+		t.Helper()
+		answer := f.Send(t, http.MethodGet, path, nil, apitest.AccessOwner)
+		apitest.RequireTaken(t, "the access", answer, http.StatusOK)
+		return fmt.Sprintf("%d events and %s", apitest.CountRows(t, f.Database, `select count(*) from events`), answer.Body)
+	}
+	before := held()
+	for _, misspelled := range []string{"visibilty", "Visibility"} {
+		answer := send(map[string]any{misspelled: model.ProjectPrivate, "owner": apitest.AccessFull})
+		apitest.WantAccess(t, "a change with "+misspelled, answer, http.StatusBadRequest, apicode.InvalidInput)
+		if !strings.Contains(answer.Body.String(), "body."+misspelled) {
+			t.Errorf("the refusal of %s is %s, want it named", misspelled, answer.Body)
+		}
+		if after := held(); after != before {
+			t.Errorf("after the refused change with %s: %s, want %s", misspelled, after, before)
+		}
+	}
+	apitest.WantAccess(t, "the same key with the right member", send(map[string]any{"visibility": model.ProjectPublic, "owner": apitest.AccessFull}), http.StatusOK, apicode.Code{})
+	if after := held(); !strings.Contains(after, `"owner":"`+apitest.AccessFull+`"`) {
+		t.Errorf("after the change that is spelled right: %s, want the owner %s", after, apitest.AccessFull)
+	}
 }
 
 // A create makes the project's default assignee its owner (the insert trigger

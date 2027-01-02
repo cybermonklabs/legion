@@ -808,6 +808,51 @@ func TestASharedImportIsStoredAfterItsFirstCallerSignsOut(t *testing.T) {
 	}
 }
 
+// A body without repos imports every source of the project, so one that misspells it must import none.
+func TestASyncWithAMisspelledMemberImportsNothing(t *testing.T) {
+	t.Parallel()
+	fake := apitest.TwoSourceFake()
+	handler, database := testserver.NewArchitectureSourceServer(t, fake)
+	apitest.CreateTestProject(t, handler, "CORE")
+	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+	testserver.PutSource(t, handler, "CORE", "acme/infra", "main")
+	send := func(member string) *httptest.ResponseRecorder {
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/projects/CORE/architecture-syncs", map[string]any{member: []string{"acme/infra"}}, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, "the-import-of-one-source")
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		return answer
+	}
+	stored := func() (rows string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `
+			select (select count(*) from events)::text || ' events and ' || string_agg(to_jsonb(s)::text, ' ' order by id) from architecture_sources s`).Scan(&rows); err != nil {
+			t.Fatalf("read the stored sources: %v", err)
+		}
+		return rows
+	}
+	before, reads := stored(), len(fake.HeadReads)
+	for _, misspelled := range []string{"repo", "Repos"} {
+		answer := send(misspelled)
+		var refusal struct{ Code, Error string }
+		if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
+			t.Fatalf("an import with %s: %d %s: %v", misspelled, answer.Code, answer.Body, err)
+		}
+		if answer.Code != http.StatusBadRequest || refusal.Code != "INVALID_INPUT" || !strings.Contains(refusal.Error, "body."+misspelled) {
+			t.Errorf("an import with %s: %d %s, want 400 INVALID_INPUT that names it", misspelled, answer.Code, answer.Body)
+		}
+		if after := stored(); after != before || len(fake.HeadReads) != reads {
+			t.Errorf("the refused import with %s read the heads %q and left %s, want no read and %s", misspelled, fake.HeadReads[reads:], after, before)
+		}
+	}
+	if answer := send("repos"); answer.Code != http.StatusOK {
+		t.Errorf("the same key with repos: %d %s, want 200", answer.Code, answer.Body)
+	}
+	if got, want := fake.HeadReads[reads:], []string{"acme/infra@main"}; !slices.Equal(got, want) {
+		t.Errorf("the import that is spelled right read the heads %q, want %q", got, want)
+	}
+}
+
 func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 	t.Parallel()
 	const v2 = "/api/v2/projects/CORE/architecture-syncs"

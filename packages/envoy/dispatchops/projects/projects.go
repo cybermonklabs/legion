@@ -118,7 +118,7 @@ var ChangeAccess = routing.Declare(Operations, routing.Operation[ChangeAccessInp
 		OwnerRules:  []ownerrule.Rule{ownerrule.RecordsReachedProjects},
 		Scope:       routing.ScopeProject,
 		ProjectOf:   routing.ProjectPathProject,
-		Refusals:    []apicode.Refusal{ownerBusy, projectMissing, accessNotOwned, accessInvalid, ownerNotAllowed, switchUnavailable, privateListBehind},
+		Refusals:    []apicode.Refusal{inputInvalid, ownerBusy, projectMissing, accessNotOwned, accessInvalid, ownerNotAllowed, switchUnavailable, privateListBehind},
 	},
 })
 
@@ -172,7 +172,7 @@ var SyncArchitecture = routing.Declare(Operations, routing.Operation[SyncArchite
 		Resumes:   true,
 		Scope:     routing.ScopeProject,
 		ProjectOf: routing.ProjectPathProject,
-		Refusals:  []apicode.Refusal{projectMissing, syncInvalid, sourceMissing, projectHasNoSource},
+		Refusals:  []apicode.Refusal{inputInvalid, projectMissing, syncInvalid, sourceMissing, projectHasNoSource},
 	},
 })
 
@@ -339,12 +339,15 @@ type ArchitectureTreeNoneRead struct {
 }
 
 type ArchitectureSyncV2Input struct {
+	// A body without repos imports every source, so a misspelled repos must be refused.
+	_     struct{} `json:"-" additionalProperties:"false"`
 	Repos []string `json:"repos"`
 }
 
 type ProjectAccessInput struct {
-	Owner      *string `json:"owner,omitempty" doc:"The email of the full member, signed in, to give the project to."`
-	Visibility *string `json:"visibility,omitempty" enum:"public,private" doc:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE unless DISPATCH_PRIVATE_SWITCH names the project."`
+	_          struct{} `json:"-" additionalProperties:"false"`
+	Owner      *string  `json:"owner,omitempty" doc:"The email of the full member, signed in, to give the project to."`
+	Visibility *string  `json:"visibility,omitempty" enum:"public,private" doc:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE unless DISPATCH_PRIVATE_SWITCH names the project."`
 }
 
 type SourceChange struct {
