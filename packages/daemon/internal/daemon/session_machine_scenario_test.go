@@ -46,6 +46,18 @@ func (c *sessionMachineClock) Sleep(ctx context.Context, d time.Duration) error 
 	return ctx.Err()
 }
 
+func (c *sessionMachineClock) liveKinds() map[supervise.TimerKind]int {
+	c.heldClock.mu.Lock()
+	defer c.heldClock.mu.Unlock()
+	live := map[supervise.TimerKind]int{}
+	for _, timer := range c.timers {
+		if !timer.done {
+			live[timer.kind]++
+		}
+	}
+	return live
+}
+
 func (c *sessionMachineClock) sleeps() []time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -210,6 +222,18 @@ func TestEachTaskSessionRunsFromItsIntentToItsRecordedEndOnRealDispatch(t *testi
 		t.Helper()
 		return d.claim(token).State
 	}
+	var architect claim.Token
+	for _, call := range rt.CallsOf("Spawn") {
+		if call.Spec.Issue == issue && call.Spec.Role == claim.RoleArchitect {
+			architect = call.Spec.Claim
+		}
+	}
+	if architect == "" {
+		t.Fatalf("the daemon launched no architect for %s; the runtime saw %v", issue, rt.Methods())
+	}
+	if got := served(d, architect); got != string(api.ClaimStarting) {
+		t.Fatalf("before the process of the architect connected, the reader got state %q, want %q for %s", got, api.ClaimStarting, architect)
+	}
 	for _, id := range []string{kept, dropped, silent} {
 		launch := launches[id]
 		if got := served(d, launch.Claim); got != string(api.ClaimStarting) {
@@ -276,15 +300,6 @@ func TestEachTaskSessionRunsFromItsIntentToItsRecordedEndOnRealDispatch(t *testi
 	third := connect(dropped)
 	t.Logf("task %s runs in %s and task %s in %s; task %s never connects", kept, first.worker.request.SessionID, dropped, third.worker.request.SessionID, silent)
 
-	var architect claim.Token
-	for _, call := range rt.CallsOf("Spawn") {
-		if call.Spec.Issue == issue && call.Spec.Role == claim.RoleArchitect {
-			architect = call.Spec.Claim
-		}
-	}
-	if architect == "" {
-		t.Fatalf("the daemon launched no architect for %s; the runtime saw %v", issue, rt.Methods())
-	}
 	silentClaim := launches[silent].Claim
 	startsOf := func(rt *fake.Runtime, token claim.Token) int {
 		n := 0
@@ -357,7 +372,7 @@ func TestEachTaskSessionRunsFromItsIntentToItsRecordedEndOnRealDispatch(t *testi
 	var notices []string
 	for until := time.Now().Add(taskCutoverObservation); ; time.Sleep(50 * time.Millisecond) {
 		notices = textRows(t, pool, `select payload::text from outbox_written where issue = $1 and kind = 'notice'
-			and payload->>'kind' = 'worker-died' order by id`, issue)
+			and payload->>'kind' = 'worker-died' and payload->>'role' <> 'architect' order by id`, issue)
 		if len(notices) > 0 || time.Now().After(until) {
 			break
 		}
@@ -430,7 +445,19 @@ func TestEachTaskSessionRunsFromItsIntentToItsRecordedEndOnRealDispatch(t *testi
 		t.Fatalf("the restart moved the slot of %s from %d at %s to %d at %s", issue, slotIndex, slotAdmitted, index, admitted)
 	}
 	held.releaseKind(issue, record.OutboxKindWaitDue)
-	message := testwait.ReceiveWithin(t, taskCutoverObservation, "the wake of wait "+wait.ID, "the wait was recorded before the restart", sent)
+	var message listenerwire.SendRequest
+	for until, woken := time.Now().Add(taskCutoverObservation), false; !woken; {
+		clock.fireKind(supervise.TimerWake)
+		select {
+		case message = <-sent:
+			woken = true
+		case <-time.After(100 * time.Millisecond):
+		}
+		if !woken && time.Now().After(until) {
+			t.Fatalf("the wake of wait %s did not come within %s after the restart; the held timers are %v and the outbox rows %v",
+				wait.ID, taskCutoverObservation, clock.liveKinds(), textRows(t, pool, `select kind || ' ' || payload::text from outbox_written where issue = $1 order by id`, issue))
+		}
+	}
 	if message.TargetSession != first.launch.Session || !strings.Contains(message.Message, "The time of your wait "+wait.ID+" came.") {
 		t.Fatalf("the wake after the restart was %+v, want wait %s delivered to %s", message, wait.ID, first.launch.Session)
 	}
