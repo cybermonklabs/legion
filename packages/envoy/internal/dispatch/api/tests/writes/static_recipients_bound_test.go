@@ -465,12 +465,12 @@ func TestAnAnswerInADirectConversationRecordsNoRecipient(t *testing.T) {
 			_, database, asked, reply, _ := testserver.DirectConversationOn(t, "alice", testserver.TestServerOptions{
 				OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true,
 			})
-			apitest.SeedExec(t, database, "name who asked", `update messages set author = $2::text::jsonb where id = $1`, asked.ID, asker)
+			apitest.SeedExec(t, database, "name who asked", `update comments set author = $2::text::jsonb where id = $1`, asked.ID, asker)
 			answered := reply("It is on the wiki.")
 			if answered.Code != http.StatusCreated {
 				t.Fatalf("the session answers: status=%d body=%s", answered.Code, answered.Body.String())
 			}
-			event := boundEventOf(t, database, "message.answered", apitest.DecodeBody[model.Message](t, answered).ID)
+			event := boundEventOf(t, database, "comment.answered", apitest.DecodeBody[model.Message](t, answered).ID)
 			if reasons := recordedReasons(t, database, event); len(reasons) != 0 {
 				t.Errorf("the answer records rows of the reasons %v, want none", reasons)
 			}
