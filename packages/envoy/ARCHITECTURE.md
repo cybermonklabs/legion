@@ -2282,6 +2282,7 @@ The six share one module, which pins their dependency versions, and one image; t
   What decides about a row, and what all views share, stays with the owner.
   The document socket reads all as the owner, because all sockets of a document share its text.
   A route whose declaration sets `OnRequestPool` reads and writes there for each of its callers.
+  Its reads at a past time stay with the owner.
   Every other statement runs on the system pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   The two pools divide the shared pool between them (`store.divideShared`).
   Where the database has no role of requests that row security holds, a server starts without a request pool while row security is off and nobody is limited, and refuses to start in every other state (`openRequestStore`, `cmd/dispatch/startup_database.go`).

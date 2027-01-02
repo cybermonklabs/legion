@@ -26,7 +26,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/handoffs/bodies?ids={ids}"),
 
-	Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+	Read:          routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+	OnRequestPool: true,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: handoffBodies{}, Params: handoffBodiesQuery{},
 	},

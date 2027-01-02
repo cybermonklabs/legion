@@ -13,3 +13,7 @@ const OwnerRecordsGoingRunGrant ownerrule.Rule = "record an admitted command-bar
 // OwnerReadsGoingRunGrant reads and locks only that reference and the agent token it names, to judge whether the run
 // may still act. It gives access to no run content.
 const OwnerReadsGoingRunGrant ownerrule.Rule = "validate an admitted command-bar run's credential reference"
+
+// OwnerReadsOwnAnswer reads the question that the caller asked and the frames of its answer, from rows that one hidden item among
+// the answer's sources hides from a request. The caller then gets the notice of a withdrawn answer in place of the frames.
+const OwnerReadsOwnAnswer ownerrule.Rule = "read the caller's own question and the frames of its answer"

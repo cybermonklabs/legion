@@ -99,11 +99,10 @@ func (s *Server) RefuseOwnerBeforeLocking(ctx context.Context, owner Owner, writ
 }
 
 func (s *Server) RefuseMissingIssueOnPool(ctx context.Context, key string) error {
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		return err
 	}
-	return RefuseMissingIssue(ctx, pool, key)
+	return RefuseMissingIssue(ctx, s.StoreOf(ctx).Pool, key)
 }
 
 func (s *Server) DocumentOwnerFromRequest(ctx context.Context, q Queryer, r *http.Request, deleted DeletedDocument) (model.Artifact, Owner, error) {

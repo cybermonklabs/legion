@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -20,9 +21,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listArtifactEvents(arg0, arg1)
 	},
-	Successor:    core.SuccessorIs(http.MethodGet, "/artifacts/{id}/events"),
-	ID:           &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route pages only the events written at or before the cut. " + core.AsOfEventLogAtACut},
-	Shape:        core.RouteShape{Status: http.StatusOK, Response: []core.ScopedEvent{}, Params: core.EventListQuery{}},
-	AbsentFields: asof.EventLogFields(),
+	Successor:     core.SuccessorIs(http.MethodGet, "/artifacts/{id}/events"),
+	ID:            &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Read:          routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route pages only the events written at or before the cut. " + core.AsOfEventLogAtACut},
+	OnRequestPool: true,
+	OwnerRules:    []store.OwnerRule{store.OwnerReadsOwnLog, store.OwnerReadsAskOpenings, store.OwnerCountsAskMentions, store.OwnerReadsPostMarks},
+	Shape:         core.RouteShape{Status: http.StatusOK, Response: []core.ScopedEvent{}, Params: core.EventListQuery{}},
+	AbsentFields:  asof.EventLogFields(),
 })

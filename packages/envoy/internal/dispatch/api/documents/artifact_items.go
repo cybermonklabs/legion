@@ -52,8 +52,9 @@ func (s *Server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.ReadsDeleted)
-	if !ok {
+	_, owner, err := s.DocumentOwnerFromRequest(r.Context(), s.StoreOf(r.Context()).Pool, r, core.ReadsDeleted)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	options, err := core.ParseEventListOptions(r)
