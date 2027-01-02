@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -44,6 +45,17 @@ func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 			require.True(t, slices.IsSorted(list), "%s.%s is not sorted", name, key)
 		}
 	}
+}
+
+func TestTheDocumentStandsAsARecordAndAsTheGrantOfAnEarlierRelease(t *testing.T) {
+	t.Parallel()
+	var document, refusals bytes.Buffer
+	require.Zero(t, run(nil, &document, &refusals), refusals.String())
+	records, err := natsgrant.ParseProgramRecords(fmt.Appendf(nil, `{"everyone":{"follow":[]},"dispatch":%s}`, document.Bytes()), nil, natslayout.StoreAccountWords())
+	require.NoError(t, err)
+	rights, err := records.NewDispatchRights(document.Bytes())
+	require.NoError(t, err)
+	require.Empty(t, rights)
 }
 
 func TestTheListenersDocumentIsWhatTheAuthServiceGrantsEachEntryThatNamesAMachine(t *testing.T) {

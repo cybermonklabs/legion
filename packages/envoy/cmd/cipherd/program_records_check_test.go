@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const recordsServices = "dispatch/dispatch-stg/*=system:serviceaccount:example:dispatch=first,second daemon/-/*=system:serviceaccount:example:daemon"
@@ -35,14 +36,14 @@ func jsonFile(t *testing.T, value any) string {
 	return path
 }
 
-func dispatchDocument(t *testing.T, added ...string) map[string]any {
+func dispatchDocument(t *testing.T) map[string]any {
 	t.Helper()
-	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, natsgrant.DispatchRecordMachineID, nil, true, nil)
+	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, natsgrant.DispatchRecordMachineID, natslayout.StoreAccountWords(), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return map[string]any{
-		"publish":   map[string][]string{"allow": slices.Concat(grant.Publish, added), "deny": append([]string{}, grant.PublishDeny...)},
+		"publish":   map[string][]string{"allow": grant.Publish, "deny": append([]string{}, grant.PublishDeny...)},
 		"subscribe": map[string][]string{"allow": grant.Subscribe, "deny": append([]string{}, grant.SubscribeDeny...)},
 	}
 }
@@ -82,23 +83,30 @@ func TestProgramRecordsCheckJudgesAStacksFile(t *testing.T) {
 
 func TestProgramRecordsCheckNamesEachNewRightOfDispatchForAProgram(t *testing.T) {
 	t.Parallel()
-	const right = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-new"
 	const billing, topic = "system:serviceaccount:billing:watch", "notifications.team.program.billing"
-	older, newer := jsonFile(t, dispatchDocument(t)), jsonFile(t, dispatchDocument(t, right))
+	const right = "envoy.roles.v1.send.dispatch.dispatch"
+	now, before := dispatchDocument(t), dispatchDocument(t)
+	publish := before["publish"].(map[string][]string)
+	kept := slices.DeleteFunc(slices.Clone(publish["allow"]), func(entry string) bool { return entry == right })
+	if len(kept) != len(publish["allow"])-1 {
+		t.Fatalf("Dispatch's grant does not hold %q once", right)
+	}
+	publish["allow"] = kept
 	for _, row := range []struct {
 		name         string
 		record       map[string]any
-		older, newer string
+		older        string
 		exit         int
 		stdout, says string
 	}{
-		{"a new right that the record lacks", dispatchDocument(t), older, newer, 1, `{"direction":"publish","subject":"` + right + `"}` + "\n", right},
-		{"the record has the right", dispatchDocument(t, right), older, newer, 0, "", "is valid"},
-		{"both releases give it, so somebody took it out of the record", dispatchDocument(t), newer, newer, 0, "", "is valid"},
-		{"a grant of another form", dispatchDocument(t), older, jsonFile(t, map[string]any{}), 1, "", "the newer grant: it has no publish"},
+		{"a new right that the record lacks", before, jsonFile(t, before), 1, `{"direction":"publish","subject":"` + right + `"}` + "\n", right},
+		{"the record has the right", now, jsonFile(t, before), 0, "", "is valid"},
+		{"both releases give it, so somebody took it out of the record", before, jsonFile(t, now), 0, "", "is valid"},
+		{"a grant of another form", now, jsonFile(t, map[string]any{}), 1, "", "the older grant: it has no publish"},
+		{"no older grant at that path", now, filepath.Join(t.TempDir(), "absent.json"), 1, "", "no such file"},
 	} {
 		code, stdout, stderr := runRecordsCheck(t, programRecordsCheckCommand, recordsFile(t, billing, topic, row.record),
-			"--nats-services", recordsServices, "--new-grant", row.newer, "--old-grant", row.older)
+			"--nats-services", recordsServices, "--old-grant", row.older)
 		if code != row.exit || stdout != row.stdout || !strings.Contains(stderr, row.says) {
 			t.Errorf("%s: exit %d with %q and %q, want exit %d with %q and %q", row.name, code, stdout, stderr, row.exit, row.stdout, row.says)
 		}
@@ -116,8 +124,8 @@ func TestProgramRecordsCheckRefusesAWrongCall(t *testing.T) {
 		"no file":                  append([]string{"check"}, services...),
 		"two files":                append([]string{"check", file, file}, services...),
 		"no services":              {"check", file},
-		"the newer grant alone":    append([]string{"check", file, "--new-grant", grant}, services...),
-		"the older grant alone":    append([]string{"check", file, "--old-grant", grant}, services...),
+		"an empty list":            {"check", file, "--nats-services", " "},
+		"a second grant":           append([]string{"check", file, "--new-grant", grant, "--old-grant", grant}, services...),
 		"services of another form": {"check", file, "--nats-services", "dispatch"},
 	} {
 		code, stdout, stderr := runRecordsCheck(t, args...)

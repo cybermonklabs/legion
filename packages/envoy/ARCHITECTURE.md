@@ -4678,17 +4678,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A stack's program records are one JSON file that says what each program may follow and publish and which topics it may read with a consumer of its own, and what Dispatch's login holds (`natsgrant.ParseProgramRecords`).
   No login and no read service takes the file yet, so each still gives its rights from the code.
-  One function judges the file for the deployment's test, the auth service and the read service, and refuses it whole with each record, entry and reason, so that a file that passes the test stops no program.
+  One function judges the file for the deployment's test and the auth service, and refuses it whole with each record, entry and reason, so that a file that passes the test of a release stops no auth service of that release.
   A record never changes `program.Rights`, because the login and the program itself build the subjects of its calls from that value, and a program that is already built would ask on others than its login allows.
   nats-server checks a login's denies for a message that is sent live, never for a stored one that a consumer delivers.
   So a program's own consumer has one topic without `*`, in a root of the log that holds no mail and no project's events, and its create names the topic in the subject, where the server holds the request's filter to it.
   `streamRootReach` (`internal/bus/stream.go`) marks each root as open to such a consumer or as protected, and `internal/bus/program_roots_test.go` fails for a root without a mark, so whoever adds a root decides it in the same change.
   Dispatch's record has the form of `dispatch-grant.json` and its machine id, and `ProgramRecords.Dispatch` puts the stack's own id in its place.
   The record can take a right away, but no deny of the code, and it can name no right that the code of the release that reads it lacks, but for a program's topics and consumers named `dispatch-`.
+  A deny that the record adds keeps its words on every stack, so the validator refuses one that would leave a part of an entry with the machine id on another stack, and names the entry to leave out instead.
   So a right leaves the record before the release of the auth service that drops it from the code.
   `envoy-broker program-records check` runs that function on a file.
-  With the `dispatch-grant.json` of two releases it also exits 1 for each right that is new in the newer one and that Dispatch's record lacks, and writes only these to standard output, each as a JSON object on a line of its own, for a program that adds them.
-  It names no right that both releases give, since somebody took that one out of the record on purpose.
+  With the `dispatch-grant.json` of an earlier release it also exits 1 for each right that its own release gives Dispatch, and neither the earlier one nor Dispatch's record does.
+  It writes only these to standard output, each as a JSON object on a line of its own, for a program that adds them.
+  It names no right that both releases give, since somebody took that one out of the record on purpose, and where a new right takes such a one in, it says which part to deny.
 
 - Every grant built from `natsgrant` that the auth service issues or a hub renders denies each protected consumer call its allow reaches unless the owner list keeps that call.
   The inventory is built from the stack's project list and listener machine ids; the auth service starts only with both lists, and a hub requires them beside a static user that it builds from `natsgrant` with a grant that names protected consumers by wildcard.

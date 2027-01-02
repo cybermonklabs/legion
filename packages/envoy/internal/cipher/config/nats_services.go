@@ -216,7 +216,7 @@ func RecordServices(raw string) ([]natsgrant.Service, error) {
 	}
 	services := make([]natsgrant.Service, len(listed))
 	for i, entry := range listed {
-		services[i] = natsgrant.Service{Kind: string(entry.Kind), Account: entry.Account.Address}
+		services[i] = natsgrant.Service{Kind: string(entry.Kind), MachineID: entry.MachineID, Account: entry.Account.Address}
 	}
 	return services, nil
 }

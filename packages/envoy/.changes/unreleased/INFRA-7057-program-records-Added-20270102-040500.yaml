@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   A stack can describe the rights of its programs and of its Dispatch in one file of program records: the topics that a program may follow and publish, and those that it may read with a consumer of its own. `envoy-broker program-records check <file> --nats-services '<entries>'` refuses a file with each record, entry and reason. No login and no read service takes the file yet.
-  With `--new-grant` and `--old-grant`, the `dispatch-grant.json` of two releases, the command also names each right that is new in the newer release and that Dispatch's record lacks, as one JSON object on a line, and exits 1.
+  With `--old-grant`, the `dispatch-grant.json` of an earlier release, the command also names each right that is new in its own release and that Dispatch's record lacks, as one JSON object on a line, and exits 1.
   Each release's `dispatch-grant.json` now holds the whole grant that the auth service gives Dispatch. It adds the writes to the list of private projects, and Dispatch's calls to the role service with their reply address. Dispatch's login itself does not change.
 time: 2027-01-02T04:05:00Z
 custom:

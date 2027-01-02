@@ -20,11 +20,10 @@ const (
 	programRecordsCheckName    = programRecordsCommand + " " + programRecordsCheckCommand
 
 	natsServicesFlag = "nats-services"
-	newGrantFlag     = "new-grant"
 	oldGrantFlag     = "old-grant"
 )
 
-const programRecordsCheckForm = programRecordsCheckName + " <file> --" + natsServicesFlag + " '<entries>' [--" + newGrantFlag + " <dispatch-grant.json> --" + oldGrantFlag + " <dispatch-grant.json of the release before>]"
+const programRecordsCheckForm = programRecordsCheckName + " <file> --" + natsServicesFlag + " '<entries>' [--" + oldGrantFlag + " <dispatch-grant.json of an earlier release>]"
 
 const programRecordsCheckUsage = "broker: usage: broker " + programRecordsCheckForm + ", one file of program records and nothing else"
 
@@ -33,19 +32,21 @@ func runProgramRecordsCheck(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprintln(stderr, programRecordsCheckUsage) }
 	listed := flags.String(natsServicesFlag, "", "the value that "+config.NATSServicesVariable+" gives the broker of the stack")
-	newGrant := flags.String(newGrantFlag, "", "the dispatch-grant.json of the release that the stack moves to")
-	oldGrant := flags.String(oldGrantFlag, "", "the dispatch-grant.json of the release before it")
+	oldGrant := flags.String(oldGrantFlag, "", "the dispatch-grant.json of an earlier release, to compare this one with")
 	path, ok := oneFileArg(flags, args)
 	if !ok {
 		return 2
 	}
 	given := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
-	if !given[natsServicesFlag] || given[newGrantFlag] != given[oldGrantFlag] {
+	if !given[natsServicesFlag] {
 		flags.Usage()
 		return 2
 	}
 	services, err := config.RecordServices(*listed)
+	if err == nil && len(services) == 0 {
+		err = errors.New("it lists no service, and the file is judged by the services of its stack")
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: --%s: %v\n", programRecordsCheckName, natsServicesFlag, err)
 		return 2
@@ -64,13 +65,12 @@ func runProgramRecordsCheck(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refused(err)
 	}
-	if given[newGrantFlag] {
-		older, olderErr := os.ReadFile(*oldGrant)
-		newer, newerErr := os.ReadFile(*newGrant)
-		if err := errors.Join(olderErr, newerErr); err != nil {
+	if given[oldGrantFlag] {
+		older, err := os.ReadFile(*oldGrant)
+		if err != nil {
 			return refused(err)
 		}
-		rights, err := records.NewDispatchRights(older, newer)
+		rights, err := records.NewDispatchRights(older)
 		if err != nil {
 			return refused(err)
 		}
@@ -83,6 +83,9 @@ func runProgramRecordsCheck(args []string, stdout, stderr io.Writer) int {
 			reason := "its allow lacks it"
 			if right.DeniedBy != "" {
 				reason = fmt.Sprintf("its deny %q takes it away", right.DeniedBy)
+			}
+			if len(right.TakenOut) > 0 {
+				reason += fmt.Sprintf("; the record leaves out %q, which the earlier release gave too, so deny that as you add the right", right.TakenOut)
 			}
 			fmt.Fprintf(stderr, "%s: %s: Dispatch's record does not give the new right to %s %q: %s\n", programRecordsCheckName, path, right.Direction, right.Subject, reason)
 		}
