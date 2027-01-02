@@ -125,6 +125,8 @@ func TestServeRedactsTheTokenInItsLine(t *testing.T) {
 	}{
 		{"in the airlock's words", slackposttest.Answer{Status: http.StatusForbidden, Header: map[string]string{"Cipher-Proxy-Code": "SLACK_TOKEN", "Cipher-Proxy-Forwarded": "false"},
 			Body: "token " + slackposttest.Token + " refused"}, `{"airlock":"SLACK_TOKEN","said":"token [redacted] refused"}`},
+		{"across the airlock's 600-unit cut", slackposttest.Answer{Status: http.StatusForbidden, Header: map[string]string{"Cipher-Proxy-Code": "SLACK_TOKEN", "Cipher-Proxy-Forwarded": "false"},
+			Body: strings.Repeat("a", 595) + slackposttest.Token + " refused"}, `{"airlock":"SLACK_TOKEN","said":"` + strings.Repeat("a", 595) + `[reda"}`},
 		{"as Slack's error code", slackposttest.JSON(map[string]any{"ok": false, "error": slackposttest.Token}), `{"refused":null}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
