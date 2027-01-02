@@ -22,6 +22,7 @@ func (k todayOwnKey) get() string {
 func todayOwnKeys(machine string) []todayOwnKey {
 	return []todayOwnKey{
 		{bucket: bus.ListenerStateBucket, key: bus.ListenerLeaseKey(machine)},
+		{bucket: bus.LastSeenBucket, key: bus.LastSeenPrefix + "s1"},
 		{bucket: bus.RefusalsBucket, key: bus.RefusalPrefix(bus.ListenerDurable(machine)) + "d1.s1", required: true},
 	}
 }

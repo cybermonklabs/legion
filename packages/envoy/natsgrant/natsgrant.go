@@ -57,6 +57,7 @@ func listenerGrant(machineID string) Permissions {
 	}
 	publish = append(publish, ListenerState(machineID)...)
 	publish = append(publish, Refusals(machineID)...)
+	publish = append(publish, LastSeen()...)
 	publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bus.InterestBucket, jsAPI+"STREAM.PURGE."+kvStream+bus.KnownSessionBucket)
 	return Permissions{
 		Publish: publish,
@@ -229,9 +230,9 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // takes the role lane writes), no exception of any other topic and no reply to another client's
 // request. A message on a role lane of its own project that names a role of another project is
 // the shared listeners' role lane to refuse. It holds no create or update of the stream or of any
-// bucket's stream, no direct get of any bucket, and no calls on the listener state or refusal
-// history buckets (ListenerState, Refusals), so it cannot change any stream's configuration - its
-// subjects, its limits, or a republish. Two answers the server
+// bucket's stream, no direct get of any bucket, and no calls on the listener state, refusal
+// history, or last-seen buckets (ListenerState, Refusals, LastSeen), so it cannot change any
+// stream's configuration - its subjects, its limits, or a republish. Two answers the server
 // sends with no body on a reply subject a client names, each needing no other client, could reach
 // the stream API: a no_wait pull on a consumer with nothing to deliver is answered a "404 No
 // Messages" status, and a synchronous ack an empty reply (the consumer calls below), so either
@@ -265,8 +266,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // raise the server refused. The Legion agent bucket's open logs one error and is retried in the
 // background, and so is the known-session bucket's, which raises no bucket it finds. A full
 // listener must create the spent-proof and consumer repair buckets before an edge can use them.
-// An edge has no delivery lease; run one edge pod per machine id. It holds the presence records'
-// calls (Presence), for the sessions registered at the
+// An edge has neither the delivery lease nor the shared last-seen store; run one edge pod per
+// machine id. It holds the presence records' calls (Presence), for the sessions registered at the
 // edge. The selection writes cover a session's record alone, neither the record of the edge's own
 // durable nor the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
 //
@@ -378,6 +379,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	}
 	removed = append(removed, ListenerState(machineID)...)
 	removed = append(removed, Refusals(machineID)...)
+	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	removed = append(removed, migrationNames)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
@@ -469,6 +471,16 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 		calls = append(calls, kvSubjects+bucket+"."+key)
 	}
 	return calls
+}
+
+// LastSeen grants the last-seen bucket's stream info, create and update, and a direct get and a
+// write of every session's record, `seen.*`, since a role claim names its holder session and no
+// machine. No listener of this release opens the bucket. A listener of an earlier release opened it
+// once on its connection and reads it through that handle from then on; a grant without these
+// calls, taken on that connection by a reload or a reconnect, leaves it with no last-seen time for
+// a lapsed session, so the grants keep them while such listeners run.
+func LastSeen() []string {
+	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
 }
 
 // Refusals grants the refusal bucket's stream info, create and update, and direct gets and writes
@@ -698,7 +710,9 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // of its own kind (KindDispatchListener): of the grant that every listener starts from (listenerGrant),
 // what this listener uses. It receives no webhook, takes no broker token and holds no session's
 // consumer, so of the CI state, merge state and spent-proof buckets it holds only what raises their
-// copies and makes the last of them, and nothing of the refusal history. It
+// copies and makes the last of them, and nothing of the refusal history. Of the last-seen bucket it
+// leaves out the create alone: a listener of an earlier release beside Dispatch reads and writes
+// the records a hub already holds there (LastSeen). It
 // keeps listenerGrant's denies but that of Dispatch's whole lane, and denies the resume lane too, since
 // a listener writes that lane only where it deletes a session's consumer.
 //
@@ -724,7 +738,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // in Dispatch cannot take a role from an agent at work.
 func DispatchListener(machineID string, storeWords []string) Permissions {
 	grant := publishing(listenerGrant(machineID), dispatchLane)
-	unused := Refusals(machineID)
+	unused := append(Refusals(machineID), jsAPI+"STREAM.CREATE."+kvStream+bus.LastSeenBucket)
 	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
 		unused = append(unused, KVWrite(bucket)...)

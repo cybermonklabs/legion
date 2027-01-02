@@ -36,6 +36,23 @@ func answeredTime(at *int64) string {
 	return strconv.FormatInt(*at, 10)
 }
 
+// withoutItsOwnTimes drops the times a publish answer stamps on itself (issued_at, kept_until): they
+// can fall in the millisecond of the stop's record without telling that record's time.
+func withoutItsOwnTimes(t *testing.T, body []byte) string {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return string(body)
+	}
+	delete(fields, "issued_at")
+	delete(fields, "kept_until")
+	out, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("encode the answer without its own times: %v", err)
+	}
+	return string(out)
+}
+
 func readAnsweredTimes(t *testing.T, answer *httptest.ResponseRecorder, target string) answeredTimes {
 	t.Helper()
 	rows := make([]answeredTimes, 1)
@@ -127,7 +144,7 @@ func TestInterestAndRoleAnswersShowAStoppedPrivateRegistrationsTimesOnlyToACalle
 					}
 					answer := rig.call(t, view.method, token, view.path, view.body)
 					if !reader.shown && !replaced {
-						if strings.Contains(answer.Body.String(), fmt.Sprint(stopped.LastSeen)) {
+						if strings.Contains(withoutItsOwnTimes(t, answer.Body.Bytes()), fmt.Sprint(stopped.LastSeen)) {
 							t.Errorf("%s %s answered the time %d that the stop under PRIV left on the known record to a caller without PRIV: %s", view.method, view.path, stopped.LastSeen, answer.Body.String())
 						}
 						return
@@ -358,8 +375,8 @@ func TestInterestAndRoleAnswersCarryAPrivateRegistrationsTimesNowhereForACallerW
 
 // A stopped session's time that only its known-session record holds is judged by the projects
 // that record names: the session registered under PUB, a public project, so every caller is shown
-// it, a caller whose token does not name PRIV too. The store envoy_last_seen that this time came
-// from before held no projects, and the rule hid the time from such a caller.
+// it, a caller whose token does not name PRIV too, from whom the rule hides a time with no
+// recorded projects.
 func TestATimeThatOnlyTheKnownRecordHoldsIsJudgedByTheProjectsItNames(t *testing.T) {
 	t.Parallel()
 	const target, role = "ses_snapshot_bucket_alone", "lead-reviewer"

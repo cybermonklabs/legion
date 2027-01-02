@@ -508,6 +508,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - JetStream KV bucket `envoy_listener` with a 20m `MaxAge` for what a machine's listeners share: the delivery lease, its clean-hand-back and standby marks and the delivery ledger
 - A lapsed session's `last_seen` comes from its known-session record (`last_seen` in `envoy_known_sessions`) for the session TTL and its last-seen retention (2h, never less than the TTL) past the last registration, 4h at the defaults (`session.SessionRegistry.LastSeenEntry`).
   Every listener pod holds the same records, so every pod answers alike, and the record's projects decide which callers may see that time.
+  No listener of this release opens the KV bucket `envoy_last_seen`; the grants keep its calls (`natsgrant.LastSeen`) while a listener of an earlier release runs, since such a listener reads and writes it through a handle it opened once.
 - JetStream KV bucket `legion_agents`, no TTL and never deleted, for the Legion agent registry: one entry per Legion session the daemon ran, under `session.<id>`, the same entry under `role.<role_token>.<id>`, and, for an agent of an issue, under `issue.<ISSUE>.<id>`; a project controller's entry names no issue and has no issue key (`project.*` is the daemon's own and no listener read reaches it)
 - Each listener serves `envoy_interests` and `envoy_sessions` from an in-memory copy its watcher keeps (`internal/kvwatch`), and the role claims of `envoy_roles` too.
   The role claim watcher also reads its bucket in full on a schedule (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`), so a claim the copy lost is put back and one the bucket no longer holds is taken out.
@@ -829,15 +830,17 @@ the registry reads with it (`session.SessionRegistry.LastSeenEntry`).
 An interest row, `GET /v1/roles/<role>`, a role publish's `202` and `404`, and a role question name a session's `last_seen` by the same rule (`privateHold.shownHeartbeat`).
 Where the rule does not show the caller that registration, each leaves `last_seen` out, and the error of a role's `404` says `last seen unavailable`.
 Two answers have the key there too: the `200` of `GET /v1/roles/<role>` says 0, and the answer to a role question `null`.
-A session that asks who holds the role that it holds itself gets its own time, whatever registration that time is of.
-The resolution of a role carries the registration that the rule judges (`roles.Resolution.LastSeenEntry`), also where the holder registers again before the answer is written.
-For a role that the listener serves itself, the resolution's time is that registration's.
+The role question judges the time apart from the holder (`whoHolds`): a session that asks who holds a role that it holds itself is still told the holder and the epoch, so that it can release the role, and a project's daemon is told who holds its project's role, but each gets the holder's time only where the rule shows it to a caller of the projects its token names.
+The resolution of a role carries the registration or known-session record that the rule judges (`roles.Resolution.LastSeenEntry`), also where the holder registers again before the answer is written.
+For a role that the listener serves itself, the resolution's time is that registration's, or the record's where the holder has no registration.
 For a role that the role service serves, the lookup also has the service's time, the moment at which the presence record of the holder's process was stored, which names no registration (`resolveAtService`).
-A caller from whom nothing can be hidden gets a role's time unchanged: everybody while no project is private, a token that names every private project, and always Dispatch and a Legion daemon that asks by the role question.
+A caller from whom nothing can be hidden gets a role's time unchanged: everybody while no project is private, a token that names every private project, and always Dispatch that asks by the role question.
 Only the first two can get the service's time: the lookup of a role of the service is refused to Dispatch (`callerForLookup`), and the role question reads the listener's own claims (`whoHolds`).
-Where the service gives no time, those two get that of the registration which stands for the holder's session, or else of the last one that the listener remembers, if the holder's process made it.
-Every other caller gets the time of the registration that the rule judged, never the service's, and none where that registration is hidden or unknown (`privateHold.shownHolder`).
-For a role of the service, the rule counts a registration of another process than the holder's as unknown (`resolveAtService`).
+The listener's own time comes first for a role of the service (`resolveAtService`): that of the holder's registration, as a live registration in the listener's copy or else the session bucket's leader gives it, where it names the holder's process, and where the leader holds no registration, that of the holder's known-session record.
+A copy of the bucket that lacks the registration is no word that there is none, and a read that the listener refuses fails the lookup, so neither gives the record's time.
+A registration of another process than the holder's gives no time, and the rule counts it as unknown.
+The service's time stands only where the listener has no time, and only those first two callers get it.
+Every other caller gets the time of the registration or record that the rule judged, never the service's, and none where that one is hidden or unknown (`privateHold.shownHolder`).
 A Legion daemon that looks a role up over HTTP is such a caller, with its token's one project.
 An edge listener applies this rule to nobody: it shows a holder by its own projects, with the time unchanged (`edgeScope.holderConfirmed`).
 Both answers of `GET /v1/roles/<role>` carry `claimed_at` also where the rule withholds `last_seen`, and it can be the same number as the `updated_at` that the holder's interest row withholds.

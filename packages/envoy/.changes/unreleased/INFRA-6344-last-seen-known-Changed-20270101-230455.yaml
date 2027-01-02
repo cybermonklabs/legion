@@ -9,30 +9,33 @@ body: |-
   its value. The record's projects decide which callers may see the time, a project's daemon that
   asks who holds a role and a session that asks of its own hold included. For a role served by the
   role service, the listener checks for a live cached registration first, then reads the session
-  bucket. A registration supplies the time only if its process ID equals the holder's, including
-  when both omit it. A not-found result falls back to the known record for the session's time; other
-  registration lookup errors fail the request. If the lookup succeeds without a usable listener time,
-  the service's time can be shown only to a caller from whom no private project is hidden. A topic
-  change moves the record's `last_seen` to now only for a registration inside the live window (5
-  minutes by default). A session's own HTTP unsubscribe, its own Dispatch unfollow, and an edge
-  listener's removal of GitHub topics use the session bucket leader's answer when it succeeds,
-  including after a lost removal reply if reconciliation can proceed; a successful answer with no
-  usable registration prevents the move. If that first read fails, reconciliation can use the pod's
-  copy. After topics are restored, a failed second read leaves the earlier choice in place; a
-  successful answer with no registration prevents the move, and the earlier registration's scope can
-  still restore matching topics.
-  The listener no longer opens, writes or reads the store `envoy_last_seen`. The grants of the
-  listener, the webhook listener, the Dispatch listener and the listener host (`natsgrant.LastSeen`)
-  and the NATS layout no longer name it, which takes back the `dispatch-listener` right to it that
-  INFRA-8535 added. The store itself stays until an operator deletes it.
-  Deploy the auth service before the listener, as for the other grant changes of this release. A
-  shared listener from 98.0.0 up to this release still tries to open `envoy_last_seen`: where its grant
-  refuses the open, that listener logs an error, keeps last-seen times in its own memory and goes
-  on serving until it moves. The auth service of this release issues such grants; a grant rendered
-  into a hub's config changes only when that config is deployed. A listener of this release
-  opens nothing of the store, and an older auth service does not prevent it from using the
-  known-session record. Once no
-  listener runs an earlier release, delete the store `envoy_last_seen` if it is present.
+  bucket's leader. A registration supplies the time only if its process ID equals the holder's,
+  including when both omit it. Only the leader's not-found answer falls back to the known record
+  for the session's time; a read the listener refuses and other registration lookup errors fail the
+  request. If the lookup succeeds without a usable listener time, the service's time can be shown
+  only to a caller from whom no private project is hidden. A topic change moves the record's
+  `last_seen` to now only for a registration inside the live window (5 minutes by default). A
+  session's own HTTP unsubscribe, its own Dispatch unfollow, and an edge listener's removal of
+  GitHub topics use the session bucket leader's answer when it succeeds, including after a lost
+  removal reply if reconciliation can proceed; a successful answer with no usable registration
+  prevents the move. If that first read fails, reconciliation can use the pod's copy, except in the
+  edge repair below. An edge listener's removal that failed after it may have written the interest
+  row repairs the record and the session consumer's filter on a budget of its own, also when the
+  removal's own budget ran out before its answer came. Where that repair's leader read or a write
+  fails, or that of a removal that answered, each later prune pass tries the repair again, though
+  the row no longer lists the removed topic, logging a WARN when such a run starts and an INFO when
+  it ends. After topics are restored, a failed second read leaves the earlier choice in place; a
+  successful answer with no registration prevents the move, and the earlier registration's scope
+  can still restore matching topics.
+  The listener no longer opens, writes or reads the store `envoy_last_seen`, and an older auth
+  service does not prevent it from using the known-session record. Every grant keeps the store's
+  calls (`natsgrant.LastSeen`, the `dispatch-listener` grant's included) and the NATS layout keeps
+  the store, so this change alters no grant: no hub's deploy replaces a VM, reloads or restarts its
+  servers for it. A shared listener from 98.0.0 up to this release opened the store once on its
+  connection and reads and writes it through that handle from then on, so while the fleet moves it
+  keeps answering a lapsed session's last-seen time from the records that such listeners wrote.
+  Keep the store while such a listener runs: once none does, a later release takes the calls out of
+  the grants, and an operator can then delete the store `envoy_last_seen`.
 time: 2027-01-01T23:04:55Z
 custom:
     Issue: INFRA-6344

@@ -820,6 +820,10 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
 		"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-m",
 		"$KV.envoy_listener.lease.listener-m",
+		"$JS.API.STREAM.INFO.KV_envoy_last_seen",
+		"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
+		"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a",
+		"$KV.envoy_last_seen.seen.ses_a",
 	} {
 		require.False(t, admits(edge.Publish, subject), "Edge publishes %s", subject)
 		require.True(t, admits(listener.Publish, subject), "Listener does not publish %s, so the matcher finds nothing", subject)
@@ -857,6 +861,47 @@ func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing
 	for _, subject := range []string{bus.LegionReportSubject("PRIV"), bus.LegionReportSubject("INFRA")} {
 		require.False(t, admits(session.Publish, subject), "Session publishes %s", subject)
 		require.True(t, admits(listener.Publish, subject), "Listener does not publish %s, so the matcher finds nothing", subject)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
+	require.Len(t, natsgrant.LastSeen(), 5)
+	for _, id := range []string{"m", "example-hub"} {
+		require.Len(t, natsgrant.ListenerState(id), 13, "ListenerState(%q)", id)
+		for name, row := range map[string]struct {
+			grant      natsgrant.Permissions
+			configures bool
+		}{
+			"Listener":     {natsgrant.Listener(id, storeWords), true},
+			"ListenerHost": {natsgrant.ListenerHost(id, storeWords), true},
+			"Dispatch":     {natsgrant.Dispatch(id, storeWords), true},
+			"Host":         {natsgrant.Host(id), false},
+		} {
+			grant := row.grant
+			for _, subject := range []string{
+				"$JS.API.STREAM.INFO.KV_envoy_last_seen",
+				"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a",
+				"$KV.envoy_last_seen.seen.ses_a",
+				"$KV.envoy_last_seen.seen.=0123456789abcdef0123456789abcdef",
+			} {
+				require.True(t, admits(grant.Publish, subject), "%s(%q) does not publish %s", name, id, subject)
+			}
+			for _, subject := range []string{"$JS.API.STREAM.CREATE.KV_envoy_last_seen", "$JS.API.STREAM.UPDATE.KV_envoy_last_seen"} {
+				require.Equal(t, row.configures, admits(grant.Publish, subject), "whether %s(%q) publishes %s", name, id, subject)
+			}
+			for _, subject := range []string{
+				"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.seen.ses_a",
+				"$KV.envoy_listener.seen.ses_a",
+				"$KV.envoy_last_seen.lease." + bus.ListenerDurable(id),
+				"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.lease." + bus.ListenerDurable(id),
+				"$JS.API.STREAM.MSG.GET.KV_envoy_last_seen",
+				"$JS.API.CONSUMER.CREATE.KV_envoy_last_seen.watch",
+				"$JS.API.STREAM.PURGE.KV_envoy_last_seen",
+			} {
+				require.False(t, admits(grant.Publish, subject), "%s(%q) publishes %s", name, id, subject)
+			}
+		}
 	}
 }
 

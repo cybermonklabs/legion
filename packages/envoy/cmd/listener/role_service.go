@@ -308,14 +308,17 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 	if held.HolderState == session.Live {
 		held.State = roles.Live
 	}
-	registration, err := (roleHolderSessions{holderSessions{d.sessions, d.known}, d.clk()}).Holder(ctx, held.Holder)
-	// The holder's registration, or once the leader holds none its known-session record, is the one
-	// source of the holder's time and of the scope that judges who may see it
-	// (privateHold.shownLastSeen). A registration names its process, and one that names another than
-	// the holder's, or none where the holder names one, gives no time of the holder. The known record
-	// is the session's and names no process: its time is the session's last-seen time, not the named
-	// process's, as on the listener's own route (roles.ResolveHolder). The service's own time stands
-	// only where the listener has no such time.
+	registration, err := (cachedThenLeaderHolderSessions{holderSessions{d.sessions, d.known}, d.clk()}).Holder(ctx, held.Holder)
+	// The holder's registration, or once the session bucket's leader holds none its known-session
+	// record, is the one source of the holder's time and of the scope that judges who may see it
+	// (privateHold.shownLastSeen). Only the leader's answer says that there is no registration: a
+	// copy of the bucket can lack one the leader holds, and a read this listener refuses says
+	// nothing of the bucket, so it fails the request as any other failed read does. A registration
+	// names its process, and one that names another than the holder's, or none where the holder
+	// names one, gives no time of the holder. The known record is the session's and names no
+	// process: its time is the session's last-seen time, not the named process's, as on the
+	// listener's own route (roles.ResolveHolder). The service's own time stands only where the
+	// listener has no such time.
 	var seen session.SessionEntry
 	switch {
 	case err == nil:
@@ -323,7 +326,7 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 		if registration.ClientInstanceID == held.HolderClientInstanceID {
 			seen = registration
 		}
-	case errors.Is(err, nats.ErrKeyNotFound):
+	case errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, bus.ErrRefused):
 		seen = d.sessions.RecordedLastSeenEntry(d.known, held.Holder)
 	default:
 		return roles.Resolution{}, &roles.ReadError{Step: roles.SessionRead, Holder: held.Holder, Err: err}

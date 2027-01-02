@@ -1319,6 +1319,93 @@ func TestAnEdgePruneCompletesReconciliationAfterItsRowAnswerIsLost(t *testing.T)
 	}
 }
 
+// startEdgePruneOfRemoved registers target under PRIV with kept and removed, then leaves only kept's
+// repository in PRIV, and swaps the interest handle so that answer replaces the answer of the first
+// write of target's row that the bucket takes; rows can fail a later leader read of that row.
+func startEdgePruneOfRemoved(t *testing.T, target, kept, removed string, answer func(rows *rowReads) error) *edgeRig {
+	t.Helper()
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig.relays.clearOwned(nil)
+	if rig.deps.known != nil {
+		rig.deps.known.StopWatch()
+	}
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+	requireStatus(t, rig.subscribe(t, rig.personToken(target, "PRIV"), target, kept, removed), http.StatusOK, "the registration before its repository leaves")
+	rig.tick(t)
+	if filter := filterOf(t, rig.relayRig, target); !filtersTopic(filter, removed) || !filtersTopic(filter, kept) {
+		t.Fatalf("UNKNOWN: %s's consumer filters %v before the removal, want %s and %s", target, filter, kept, removed)
+	}
+	rig.repositories.answer("PRIV", "acme/pub")
+	rig.reader.refresh(testwait.Context(t))
+	rows := &rowReads{}
+	var armed atomic.Bool
+	armed.Store(true)
+	probe := &bucketWriteProbe{answer: func(w observedBucketWrite) error {
+		if w.key == target && w.kind != "Delete" && w.revision != 0 && armed.CompareAndSwap(true, false) {
+			return answer(rows)
+		}
+		return nil
+	}}
+	var base bus.KeyValue
+	swapRegistryInterestHandle(t, rig.deps.registry, func(current bus.KeyValue) bus.KeyValue {
+		base = current
+		return rows.wrap(probe.wrap(current))
+	})
+	t.Cleanup(func() {
+		swapRegistryInterestHandle(t, rig.deps.registry, func(bus.KeyValue) bus.KeyValue { return base })
+	})
+	return rig
+}
+
+func requireEdgeRemovalRepaired(t *testing.T, rig *edgeRig, target, kept, removed string) {
+	t.Helper()
+	row := bucketInterestRow(t, rig.harness.client, target)
+	record, found, err := rig.deps.known.Read(testwait.Context(t), target)
+	if err != nil || !found || slices.Contains(row.Topics, removed) || slices.Contains(record.Topics, removed) || !slices.Contains(record.Topics, kept) {
+		t.Errorf("the prune left the row %v and the record %v (found %t, %v), want %s on neither and %s kept", row.Topics, record.Topics, found, err, removed, kept)
+	}
+	if filter := filterOf(t, rig.relayRig, target); filtersTopic(filter, removed) || !filtersTopic(filter, kept) {
+		t.Errorf("the prune left %s's consumer filtering %v, want %s gone and %s kept", target, filter, removed, kept)
+	}
+}
+
+// filtersTopic says whether a consumer's filter subjects carry a subject of topic, a topic that ends
+// in `>` as a repository's does.
+func filtersTopic(filter []string, topic string) bool {
+	return slices.ContainsFunc(filter, func(subject string) bool { return strings.HasPrefix(subject, strings.TrimSuffix(topic, ">")) })
+}
+
+// The removal's answer is lost as its budget ends, after the row took the write. The pass repairs
+// the record and the consumer's filter on a budget of its own: the next pass finds the row without
+// the topic, so nothing else would.
+func TestAnEdgePruneRepairsTheRecordAndTheFilterAfterItsRemovalSpentItsBudget(t *testing.T) {
+	t.Parallel()
+	const target, kept, removed = "ses_prune_budget_spent", "notifications.github.acme.pub.>", "notifications.github.acme.two.>"
+	rig := startEdgePruneOfRemoved(t, target, kept, removed, func(*rowReads) error {
+		time.Sleep(listenerSendRequestBudget + 100*time.Millisecond)
+		return context.DeadlineExceeded
+	})
+	pruneEdgeInterests(testwait.Context(t), rig.deps, "test-machine")
+	requireEdgeRemovalRepaired(t, rig, target, kept, removed)
+}
+
+// The removal's answer is lost, and the repair after it cannot read the row. The topic is gone from
+// the row, so only the repair that the pass keeps pending brings the record in line at the next pass.
+func TestAnEdgePruneRepairsAtItsNextPassWhatItsLastPassCouldNotRepair(t *testing.T) {
+	t.Parallel()
+	const target, kept, removed = "ses_prune_repair_pending", "notifications.github.acme.pub.>", "notifications.github.acme.two.>"
+	rig := startEdgePruneOfRemoved(t, target, kept, removed, func(rows *rowReads) error {
+		rows.arm(target, nil, errors.New("the leader did not answer"), nil)
+		return natsgo.ErrTimeout
+	})
+	pruneEdgeInterests(testwait.Context(t), rig.deps, "test-machine")
+	if record, _, err := rig.deps.known.Read(testwait.Context(t), target); err != nil || !slices.Contains(record.Topics, removed) {
+		t.Fatalf("UNKNOWN: the first pass left the record %v (%v) without %s, so it leaves no repair to the next pass", record.Topics, err, removed)
+	}
+	pruneEdgeInterests(testwait.Context(t), rig.deps, "test-machine")
+	requireEdgeRemovalRepaired(t, rig, target, kept, removed)
+}
+
 func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const ended = "listener: the relay socket decides its session's GitHub frames by a fresh repository answer again"

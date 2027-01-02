@@ -1460,12 +1460,20 @@ each machine's keys runs this listener as it is; the update narrows them.
 A listener elsewhere started with `ENVOY_MACHINE_ID=<h>` would share the hub listener's lease and
 become its standby, or its deliverer, so no other listener takes the hub's `hostname` as its id.
 
-A grant acts on subjects alone, so every listener user can still purge `envoy_listener`
+The listener's user also holds a grant on the `envoy_last_seen` bucket,
+where a listener of an earlier release keeps each session's last-seen record, `seen.*`.
+Each user may write and read every session's record there (`natsgrant.LastSeen`),
+because a role claim names its holder session and no machine,
+so a record is read across machines.
+A listener of the release that answers a lapsed session's `last_seen` from its known-session record
+(`last_seen` in `envoy_known_sessions`) opens nothing of the bucket.
+The grant stays while a listener of an earlier release runs:
+such a listener opened the bucket once on its connection and reads it through that handle,
+so a grant without it, taken by a reload or at a reconnect, would leave that listener no last-seen time.
+A grant acts on subjects alone, so every listener user can still purge either bucket
 with a `Nats-Rollup: all` write to a key it may write
-and change the bucket's configuration through `$JS.API.STREAM.UPDATE`.
-A lapsed session's `last_seen` comes from its known-session record (`last_seen` in `envoy_known_sessions`),
-whose calls the listener's user holds with the other listener buckets (`bus.ListenerBuckets()`),
-so every listener answers it alike and no grant of its own is needed.
+and change either bucket's configuration through `$JS.API.STREAM.UPDATE`.
+The release that added this grant is in [Updating a hub](#updating-a-hub).
 
 The listener's user also has the refusal-history grant of the listener's user.
 It can request a read or write of its own machine's refusal records by key. A shared host
@@ -1856,8 +1864,8 @@ The release that adds `envoy_known_sessions` to `bus.ListenerBuckets()` adds tha
 `DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
 `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
 replaces its VM once, with the outage below, and a hub with none of them keeps its VM.
-The release that grants `envoy_listener` adds its calls
-(`natsgrant.ListenerState`) to `ListenerPermissions`, and so to
+The release that grants `envoy_listener` and `envoy_last_seen` adds their calls
+(`natsgrant.ListenerState`, `natsgrant.LastSeen`) to `ListenerPermissions`, and so to
 `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions` and
 `DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
 `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
@@ -1985,11 +1993,6 @@ Take `KV_envoy_privacy_answer` out of each `--stores` and `topology.stores` list
 Under a login with the rights of `natsgrant.Topology()`, take the grants and that command in any order, on the way back too.
 An `apply` or a `check` from before this release reads the stream's info, and `natsgrant.Topology()` keeps that one right on it.
 A `permissions` user with a list of its own keeps `$JS.API.STREAM.INFO.KV_envoy_privacy_answer` in that list as long as an earlier command runs as it: without it the command stops there, before the stores after it, such as `ENVOY_CI_EVENTS`.
-
-The release that answers a lapsed session's `last_seen` from its known-session record takes the last-seen bucket's calls (its stream's info, create and update, and the direct get and key write of every session's record) out of every set built on the listener grant: `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions`, which held no create or update, and `DispatchPermissions`, and out of the auth service's grant under a `dispatch-listener` entry (`natsgrant.DispatchListener`), which held no create.
-It changes the rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user and replaces such a hub's VM once, with the outage below, and a hub with none of them keeps its VM.
-No user loses a deny, so no clustered hub rolls its pods through its deny digest: one without accounts reloads where it is ([A reload, not a replacement](#a-reload-not-a-replacement)), and one with accounts restarts its servers ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
-The release deletes no bucket: the hub keeps the last-seen bucket, which nothing reads, until an operator deletes it.
 
 The release that lets Dispatch publish the private form of a project's Legion records adds the
 publish `private.*.notifications.dispatch.record.>` to `DispatchPermissions` alone; it changes the

@@ -65,7 +65,11 @@ type edgeRepositories struct {
 	unread    map[string]int
 	unlisted  int
 	unremoved map[string]bool
-	passes    atomic.Uint64
+	// unrepaired are the sessions whose known-session record or consumer filter a removal of their
+	// GitHub interests may have left behind their row: each prune pass repairs them first, since the
+	// row no longer shows what the removal took.
+	unrepaired map[string]bool
+	passes     atomic.Uint64
 }
 
 func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects []string, withheld *metrics.Counter, logger *logging.Logger) *edgeRepositories {

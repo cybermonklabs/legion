@@ -832,9 +832,10 @@ With two or more pods, one is active and the others are Ready standbys when:
 
 - The listener's NATS user may read and write its machine's keys in the bucket `envoy_listener`:
   the lease, the hand-back and standby marks, the delivery ledger and the renewal records (`natsgrant.ListenerState`).
-  The hub's renderer gives this grant to a static user, and the NATS auth service gives it to a pod behind it under a `dispatch` entry (`natsgrant.Dispatch`), since both read `natsgrant`;
+  It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`), which a listener of an earlier release uses: a listener of this release opens nothing of it.
+  The hub's renderer gives these grants to a static user, and the NATS auth service gives them to a pod behind it under a `dispatch` entry (`natsgrant.Dispatch`), since both read `natsgrant`;
   the envoy image does not (`packages/envoy/infra/docs/nats-hub.md`, "Updating a hub").
-  Under a `dispatch-listener` entry the auth service's grant (`natsgrant.DispatchListener`) holds the same calls of that bucket.
+  Under a `dispatch-listener` entry the auth service's grant (`natsgrant.DispatchListener`) holds the same calls of both buckets but the create of `envoy_last_seen`.
   No session registers at this listener.
   A role claim sent to it refreshes the claimant's entry.
   A lapsed session's `last_seen` comes from its known-session record (`last_seen` in `envoy_known_sessions`), so every pod answers it alike.

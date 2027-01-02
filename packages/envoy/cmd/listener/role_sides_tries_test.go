@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -323,6 +324,88 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 						t.Errorf("the lookup of a role whose holder is %s carries the time that is %s: %s", state, whose, answer.Body)
 					}
 				}
+			}
+		})
+	}
+}
+
+// holderCopyKV answers a read of key from a copy of the session bucket with copyAnswer, and a read
+// of it from the bucket's leader with leaderAnswer, or with the leader's own answer where
+// leaderAnswer is nil.
+type holderCopyKV struct {
+	natsgo.KeyValue
+	leader                   bus.KeyValue
+	key                      string
+	copyAnswer, leaderAnswer error
+}
+
+func (kv holderCopyKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.key {
+		return nil, kv.copyAnswer
+	}
+	return kv.KeyValue.Get(key)
+}
+
+func (kv holderCopyKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.key && kv.leaderAnswer != nil {
+		return nil, kv.leaderAnswer
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+// The holder registered a second process, which the session bucket's leader holds, and the service
+// names the first. A copy of the bucket that has not got the registration yet, or a read of it
+// that this listener refuses, is no word that the holder has none, so neither gives the time of
+// the holder's known record, which is the second process's registration's.
+func TestALookupOfARoleOfTheServiceTakesNoKnownTimeFromACopyThatMissesTheRegistrationOrARefusedRead(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		copyAnswer, leaderAnswer error
+		status                   int
+	}{
+		"a copy that has not got the registration": {copyAnswer: natsgo.ErrKeyNotFound, status: http.StatusOK},
+		"a read that the listener refuses":         {copyAnswer: bus.ErrTooLarge, leaderAnswer: bus.ErrTooLarge, status: http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			ask := rig.services(t)["the shared bearer"]
+			for _, process := range []string{"epoch-1", "epoch-2"} {
+				rig.harness.sessionClock.Advance(time.Second)
+				token := signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, native.TokenMemberFull, "INFRA")
+				rig.heartbeat(t, token, sidesHolder, process)
+			}
+			live, _ := rig.deps.sessions.Windows()
+			rig.harness.sessionClock.Advance(live + time.Second)
+			if _, state := rig.deps.sessions.Lookup(sidesHolder); state == session.Live {
+				t.Fatal("UNKNOWN: the holder's registration is live in the listener's copy, so the lookup reads no bucket")
+			}
+			known := rig.deps.sessions.RecordedLastSeenEntry(rig.deps.known, sidesHolder).UpdatedAt
+			if known == 0 {
+				t.Fatal("UNKNOWN: the holder's known record gives no time, so no answer tells whether the lookup took it")
+			}
+			swapWatcherHandle(t, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
+				return bus.NewKeyValue(holderCopyKV{KeyValue: old.Legacy(), leader: old, key: sidesHolder, copyAnswer: row.copyAnswer, leaderAnswer: row.leaderAnswer}, old.WatchHandle(), old.Streams())
+			})
+			rig.stopService(t)
+			end := rig.answersInPlaceOfTheService(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{
+				Session: sidesHolder, ClientInstanceID: "epoch-1", HolderState: native.HolderLive,
+			}}, native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: 1000})
+			answer := ask(http.MethodGet, "/v1/roles/"+sidesRole, "")
+			end()
+			requireStatus(t, answer, row.status, "the lookup of the role")
+			if strings.Contains(answer.Body.String(), strconv.FormatInt(known, 10)) {
+				t.Errorf("the lookup answers %s, which carries the known record's time %d", answer.Body, known)
+			}
+			if row.status != http.StatusOK {
+				return
+			}
+			var held listenerwire.RoleHolder
+			if err := json.Unmarshal(answer.Body.Bytes(), &held); err != nil {
+				t.Fatal(err)
+			}
+			if held.Holder != sidesHolder || held.LastSeen != nil && *held.LastSeen != 0 {
+				t.Errorf("the lookup answers %s, want the holder %s with no time", answer.Body, sidesHolder)
 			}
 		})
 	}

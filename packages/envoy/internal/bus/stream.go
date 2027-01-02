@@ -95,6 +95,13 @@ const (
 	// than KVWrite (natsgrant.ListenerState). The topology table owns its name and declares the
 	// same retention policy.
 	ListenerStateBucket = topology.ListenerStateBucket
+	// LastSeenBucket holds the `seen.<session token>` records (LastSeenPrefix) in which a listener
+	// of an earlier release records each session's last-seen time and answers a lapsed session's
+	// last_seen. No code of this release opens it: a lapsed session's last_seen comes from its
+	// known-session record (KnownSessionBucket). The grants keep its calls (natsgrant.LastSeen)
+	// and the NATS layout keeps its account (natslayout) so that such a listener, which reads its
+	// records through a handle it opened and keeps, still answers while a fleet moves to this release.
+	LastSeenBucket = "envoy_last_seen"
 	// RefusalsBucket holds refusal history by machine. It is outside ListenerBuckets because
 	// its grant permits only the machine's own record subjects.
 	RefusalsBucket = "envoy_refusals"
@@ -212,6 +219,11 @@ func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool)
 	}
 	return config, true
 }
+
+// LastSeenPrefix begins each session's record in LastSeenBucket. The grant allows a read and a
+// write of these keys for every session, whichever machine registered it, since a role claim names
+// its holder session and no machine.
+const LastSeenPrefix = "seen."
 
 // ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
 // key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
