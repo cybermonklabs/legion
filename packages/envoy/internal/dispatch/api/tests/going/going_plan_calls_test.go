@@ -292,6 +292,43 @@ func TestACallRowWhoseFirstAnswerWasNotKeptIsWhatThatAnswersStatusSays(t *testin
 	}
 }
 
+// The Undo of a call row whose reversal is answered ANSWER_NOT_KEPT is what the status of the first
+// answer under the reversal's key says: at 2xx the reversal put the change back, and at any other
+// status it did not, so the row's field stays as the run made it.
+func TestAnUndoWhoseFirstAnswerWasNotKeptIsWhatThatAnswersStatusSays(t *testing.T) {
+	t.Parallel()
+	const words, refused = "The ferry keeps its winter timetable.", "Dispatch answered 422 to this request, but that answer is not kept"
+	for _, tc := range []struct {
+		name     string
+		status   int
+		reversed bool
+	}{
+		{"a_first_answer_of_200", http.StatusOK, true},
+		{"a_first_answer_of_422", http.StatusUnprocessableEntity, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := startCommandCall(t, words)
+			if answer := c.CarryOut(t, c.Step); answer.Status != http.StatusCreated {
+				t.Fatalf("the approved comment answered %d %s", answer.Status, answer.Body)
+			}
+			routes, notKept := testserver.GoingWritesOf(c.W.Server).Handler(), http.NewServeMux()
+			notKept.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+				if tc.reversed {
+					routes.ServeHTTP(httptest.NewRecorder(), r)
+				}
+				apirefusal.WriteAt(out, r, core.RequestRefusalForm(r), apicode.AnswerNotKept, tc.status, refused)
+			})
+			testserver.GoingWritesOf(c.W.Server).Put(notKept)
+			field, left := c.Undo(t).Fields[0], c.Comments(t, words)
+			if field.OK != tc.reversed || (left == 0) != tc.reversed {
+				t.Fatalf("the Undo answered ANSWER_NOT_KEPT at %d reads the field reversed %t (%q) and leaves %d comments; want reversed %t",
+					tc.status, field.OK, field.Message, left, tc.reversed)
+			}
+		})
+	}
+}
+
 func TestARowThatLandsAfterALostRowLeavesTheLostRowToBeReportedPossiblyDone(t *testing.T) {
 	t.Parallel()
 	const lost, later = "The ferry is late.", "The ferry is back."
