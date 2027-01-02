@@ -36,18 +36,18 @@ var benchmarkStatements = []string{
 	`
 		with recursive
 	direct_roots as (
-		select id as root_id, substr(target, length('session:') + 1) as session_id
-		from messages
-		where issue_key is null and in_reply_to is null and target like 'session:%'
+		select id as root_id, direct_session_id as session_id
+		from comments
+		where reply_to is null and direct_session_id is not null
 		  and author->>'kind' = 'user' and lower(author->>'id') = $1
-		  and ($3::text is null or target = 'session:' || $3::text)
+		  and ($3::text is null or direct_session_id = $3::text)
 	),
 	direct_thread as (
 		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
-		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id
+		from comments m join direct_roots on m.answers = direct_roots.root_id
 		union all
 		select m.id, m.author, m.created_at, direct_thread.root_id, direct_thread.session_id
-		from messages m join direct_thread on m.in_reply_to = direct_thread.id
+		from comments m join direct_thread on m.answers = direct_thread.id
 	),
 	-- $1 (canonical) keys user_agent_read and $2 (raw) keys user_agent_state: the deliberate
 	-- asymmetry between 0048's convention and 0033's, which nothing here is free to swap. Swapping
@@ -83,18 +83,18 @@ var benchmarkStatements = []string{
 		  )
 	),
 		-- Two indexed branches rather than one scan with an OR across two tables: the roots
-		-- targeted at this session (messages_session_roots) and the roots one of its deliveries
-		-- names (message_deliveries_session). An OR spanning messages and message_deliveries can
+		-- of this session's conversation (comments_direct_roots) and the roots one of its deliveries
+		-- names (comment_deliveries_session). An OR spanning comments and comment_deliveries can
 		-- use neither index, and Postgres reads every root there is.
 		candidates as (
-			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
-			from messages m
-			where m.in_reply_to is null and m.target = 'session:' || $3::text
+			select m.id, m.issue_key, m.author, m.body, m.direct_session_id, m.answers, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+			from comments m
+			where m.reply_to is null and m.direct_session_id = $3::text
 			union
-			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
-			from messages m
-			join message_deliveries d on d.message_id = m.id
-			where m.in_reply_to is null and d.session_id = $3::text
+			select m.id, m.issue_key, m.author, m.body, m.direct_session_id, m.answers, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+			from comments m
+			join comment_deliveries d on d.comment_id = m.id
+			where m.reply_to is null and d.session_id = $3::text
 		),
 		-- One walk down every candidate's replies, not one per candidate. A lateral per root
 		-- estimates at the recursive walk's cost times the number of roots, which put the plan
@@ -102,17 +102,17 @@ var benchmarkStatements = []string{
 		-- compiling and 3 ms running (LEGION-301).
 		descendants as (
 			select candidates.id as root_id, reply.id, reply.created_at
-			from messages reply join candidates on reply.in_reply_to = candidates.id
+			from comments reply join candidates on reply.answers = candidates.id
 			union all
 			select descendants.root_id, reply.id, reply.created_at
-			from messages reply join descendants on reply.in_reply_to = descendants.id
+			from comments reply join descendants on reply.answers = descendants.id
 		),
 		activity as (
 			select root_id, max(created_at) as latest from descendants group by root_id
 		),
 		roots as (
-			select c.id::text as id, c.issue_key, c.author, c.body, c.target,
-			       c.in_reply_to::text as in_reply_to, c.broadcast_id, c.created_at, c.replies_to_block,
+			select c.id::text as id, c.issue_key, c.author, c.body, c.direct_session_id,
+			       c.answers::text as answers, c.broadcast_id, c.created_at, c.replies_to_block,
 			       c.edited_at, c.deleted_at, c.deleted_by,
 			       greatest(c.created_at, activity.latest) as moved,
 			       unread.root_id is not null as unread
@@ -124,20 +124,20 @@ var benchmarkStatements = []string{
 		ranked as (
 			select *, row_number() over (order by moved desc, id desc) as rank from roots
 		)
-		select id::text, issue_key, author, body, target, in_reply_to::text, broadcast_id::text, created_at, replies_to_block, edited_at, deleted_at, deleted_by, unread
+		select id::text, issue_key, author, body, direct_session_id, answers::text, broadcast_id::text, created_at, replies_to_block, edited_at, deleted_at, deleted_by, unread
 		from ranked
 		where rank <= 50 or unread
 		order by moved desc, id desc
 	`,
 	`
 		with recursive thread as (
-			select id, target, in_reply_to from messages where id = $1
+			select id, direct_session_id, answers from comments where id = $1
 			union all
-			select m.id, m.target, m.in_reply_to from messages m join thread t on m.id = t.in_reply_to
+			select m.id, m.direct_session_id, m.answers from comments m join thread t on m.id = t.answers
 		) search depth first by id set ordering cycle id set looped to 'Y' default 'N' using path
 		select
-			(select target from thread where in_reply_to is null),
-			(select d.delivery from message_deliveries d join thread t on d.message_id = t.id
+			(select direct_session_id from thread where answers is null),
+			(select d.delivery from comment_deliveries d join thread t on d.comment_id = t.id
 			 order by d.created_at desc, d.attempt desc limit 1)
 	`,
 	`select case

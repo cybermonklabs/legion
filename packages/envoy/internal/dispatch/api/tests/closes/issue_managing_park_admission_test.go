@@ -129,13 +129,13 @@ func TestManagingParentCannotParkAnUnadmittedChild(t *testing.T) {
 
 // TestTheManagingParentCancelsAChildWaitingInTodoAndKeepsItsAdmission is the close route's half of
 // the unadmitted child: the park above is refused, and a close request with a reason is not. The
-// child reached its parent by a person's reparent, so the former parent's request is refused first,
-// then the current parent's request without a reason; neither changes an issue or an event. With a
-// reason the child is done, its close is a cancellation that carries the reason, the parent's own
-// close no longer counts it as an open child, and a dependent stays blocked, as a cancellation
-// delivers nothing. The parent's admission slot is the daemon's; what Dispatch holds of it is the
-// parent's own row, which the cancellation leaves as it was: the one event it writes to the parent
-// is the child's status change.
+// child reached its parent by a person's reparent, so the former parent's request is refused first.
+// The current parent's request without a reason is a verified close, which the child's missing
+// delivery stops; neither changes an issue or an event. With a reason the child is done, its close
+// is a cancellation that carries the reason, the parent's own close no longer counts it as an open
+// child, and a dependent stays blocked, as a cancellation delivers nothing. The parent's admission
+// slot is the daemon's; what Dispatch holds of it is the parent's own row, which the cancellation
+// leaves as it was: the one event it writes to the parent is the child's status change.
 func TestTheManagingParentCancelsAChildWaitingInTodoAndKeepsItsAdmission(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ChildStatusRig(t)
@@ -166,7 +166,7 @@ func TestTheManagingParentCancelsAChildWaitingInTodoAndKeepsItsAdmission(t *test
 	keys := []string{waiting, parent, former}
 	before := issuestatetest.ChildStatusSnapshotOf(t, rig, keys...)
 	testserver.WantCloseError(t, rig.ProvenSession(t, formerArchitect).Send(t, http.MethodPost, path, request(reason)), apicode.CloseCallerForbidden)
-	testserver.WantCloseError(t, managing.Send(t, http.MethodPost, path, request("")), apicode.CloseCallerForbidden)
+	testserver.WantCloseError(t, managing.Send(t, http.MethodPost, path, request("")), apicode.CloseDeliveryMissing)
 	issuestatetest.RequireChildStatusUnchanged(t, rig, before, keys...)
 	openChildren := func() []string {
 		t.Helper()

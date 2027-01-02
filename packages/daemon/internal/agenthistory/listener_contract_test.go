@@ -73,6 +73,11 @@ func TestTheMirrorsWritesAreTheOnesTheFixtureHolds(t *testing.T) {
 		Harness: runtime.BackendOmp, Location: "/sessions/ses-controller.jsonl",
 		StartedAt: time.Date(2026, 10, 20, 9, 10, 0, 0, time.UTC), Source: store.ConversationRegistered,
 	})
+	mirror.Put(store.AgentConversation{
+		Session: "ses-retro-in-place", Project: legionProject, Issue: "LEGION-7", Role: "retro", Token: "legion-sjawharlegion-legion-7-place-1",
+		Harness: runtime.BackendOmp, Location: "/sessions/ses-retro-in-place.jsonl",
+		StartedAt: time.Date(2026, 10, 20, 9, 15, 0, 0, time.UTC), Source: store.ConversationRegistered,
+	})
 
 	registeredAt := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 	mirror.beat(ctx, registeredAt)

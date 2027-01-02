@@ -73,20 +73,6 @@ func FenceRefusal(ctx context.Context) error {
 	return nil
 }
 
-// WithFenceRefusalSoFar returns ctx, whose FenceRefusal stays what it is now. A handler answers
-// under it where the outcome of its write stands before a record that follows the write: the fence
-// still refuses that record, and the refusal does not change the answer.
-func WithFenceRefusalSoFar(ctx context.Context) context.Context {
-	write, ok := ctx.Value(FencedWriteKey{}).(*FencedWrite)
-	if !ok {
-		return ctx
-	}
-	decided := &FencedWrite{Project: write.Project, Epoch: write.Epoch}
-	decided.Refused.Store(write.Refused.Load())
-	decided.CallerEnded.Store(write.CallerEnded.Load())
-	return context.WithValue(ctx, FencedWriteKey{}, decided)
-}
-
 func staleAtOwnEpoch(r *http.Request, stale *legion.StaleEpochError) bool {
 	if r == nil {
 		return false
