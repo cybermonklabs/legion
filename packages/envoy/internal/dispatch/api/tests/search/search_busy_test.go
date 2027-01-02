@@ -196,31 +196,36 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 	testserver.AwaitBackgroundWrites(t, srv)
 	release := holdEverySlot(t, srv)
 
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+	for _, target := range []string{"/api/v1/search?q=sextant", "/api/v2/search-results?q=sextant", "/api/v1/search?q=sextant&count=none", "/api/v2/search-results?q=sextant&count=none"} {
+		path, _, _ := strings.Cut(target, "?")
 		started := time.Now()
-		response := apitest.ServeSearch(handler, apitest.SearchAs(path+"?q=sextant", "alice", ""))
+		response := apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", ""))
 		took := time.Since(started)
 		if response.Code != http.StatusOK {
-			t.Fatalf("%s answered %d Retry-After=%q %s, want 200 with its keyword hits", path, response.Code, response.Header().Get("Retry-After"), response.Body)
+			t.Fatalf("%s answered %d Retry-After=%q %s, want 200 with its keyword hits", target, response.Code, response.Header().Get("Retry-After"), response.Body)
 		}
 		id := apitest.SearchIDOf(t, path, response)
 		answer := apitest.DecodeBody[struct {
 			Results  []displaymodel.SearchResult `json:"results"`
 			Items    []displaymodel.SearchResult `json:"items"`
 			Degraded string                      `json:"degraded"`
+			Total    *int                        `json:"total"`
 		}](t, response)
 		if answer.Degraded != contracts.SearchDegradedEmbedderUnavailable {
-			t.Errorf("%s answered degraded %q, want %q, which released clients print as keyword-only", path, answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+			t.Errorf("%s answered degraded %q, want %q, which released clients print as keyword-only", target, answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+		}
+		if uncounted := strings.HasSuffix(target, "count=none"); uncounted != (answer.Total == nil) {
+			t.Errorf("%s answered total %v, want a number only where the search asked for one", target, answer.Total)
 		}
 		hits := append(answer.Results, answer.Items...)
 		if !slices.ContainsFunc(hits, func(r displaymodel.SearchResult) bool { return r.Kind == "issue" && r.ID == issue.Key }) {
-			t.Errorf("%s answered %+v, want the keyword hit %s", path, hits, issue.Key)
+			t.Errorf("%s answered %+v, want the keyword hit %s", target, hits, issue.Key)
 		}
 		if took < busySlotWait {
-			t.Errorf("%s answered in %s, want it to wait %s in line for a slot first", path, took, busySlotWait)
+			t.Errorf("%s answered in %s, want it to wait %s in line for a slot first", target, took, busySlotWait)
 		}
-		requireNoEmbedding(t, e, path, "sextant")
-		requireKeywordBusyRecord(t, srv, database, path, id, core.SearchOutcomeOK)
+		requireNoEmbedding(t, e, target, "sextant")
+		requireKeywordBusyRecord(t, srv, database, target, id, core.SearchOutcomeOK)
 	}
 
 	keywordsOnly := apitest.SearchRequest(t, handler, "q=sextant&keywords_only=true")
