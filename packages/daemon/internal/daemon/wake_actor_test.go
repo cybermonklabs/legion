@@ -30,6 +30,10 @@ const sharedWakeSubject = "notifications.legion.wake"
 
 var sharedWakeConsumer = "legion-go-" + testpg.Project + "-wake"
 
+// wakeAckSpan bounds the wait for the daemon's acknowledgement of one wake, which takes well under a second: a daemon
+// that never reads the subject fails the test in this span, not at the case's cap.
+const wakeAckSpan = testwait.Span(30 * time.Second)
+
 // wakingActor is the daemon's actor runtime and quiet decision over atefake (quietActors), with the daemon's intake
 // of a real NATS server: its consumers read the wake lanes and apply each wake through the workflow engine, whose
 // listener wake writes the wake into the actor's owner record (issueWake). The issue's tester runs in its actor and
@@ -136,7 +140,7 @@ func (a *wakingActor) publish(t *testing.T, id string, report map[string]any) {
 		sharedWakeConsumer, id, ack.Sequence, sharedWakeSubject), func() bool {
 		consumer, err := a.stream.Consumer(ctx, sharedWakeConsumer)
 		return err == nil && consumer.CachedInfo().AckFloor.Stream >= ack.Sequence
-	})
+	}, wakeAckSpan)
 	a.d.Wait()
 }
 
