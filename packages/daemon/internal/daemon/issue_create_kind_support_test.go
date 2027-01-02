@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -558,6 +559,50 @@ func (s *issueCreateStandin) results(token claim.Token) map[string]issueCreateSt
 	return results
 }
 
+func TestIssueCreateStandinRoutesOwnRole(t *testing.T) {
+	t.Parallel()
+
+	const architect = "legion-icprobe-icprobe-1-architect"
+	const controller = "legion-icprobe-controller"
+	s := &issueCreateStandin{scripts: map[string]*issueCreateScript{}}
+	s.script(architect, "architect", "", []issueCreateStep{{id: "icp-architect-whoami"}})
+	s.script(controller, "controller", "", nil)
+
+	for _, test := range []struct {
+		name string
+		msg  roleProfileMessages
+		want string
+	}{
+		{
+			name: "unregistered placement",
+			msg: roleProfileMessages{System: json.RawMessage(
+				"\"Legion addressing: your role topic is `notifications.role.legion-icprobe-icprobe-1-place-1`; " +
+					"the architect that owns your issue is `notifications.role." + architect + "`.\"",
+			)},
+		},
+		{
+			name: "architect",
+			msg: roleProfileMessages{System: json.RawMessage(
+				"\"Legion addressing: your role topic is `notifications.role." + architect + "`.\"",
+			)},
+			want: architect,
+		},
+		{
+			name: "controller start",
+			msg: roleProfileMessages{Messages: []json.RawMessage{
+				json.RawMessage(fmt.Sprintf(`{"role":"user","content":%q}`, ControllerStartMessage)),
+			}},
+			want: controller,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := s.launch(test.msg); got != test.want {
+				t.Errorf("routed to script %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodPost {
 		w.Header().Set("Content-Type", "application/json")
@@ -620,8 +665,13 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 func (s *issueCreateStandin) launch(m roleProfileMessages) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if token := ownTopic(m.systemText(), func(token string) bool { _, ok := s.scripts[token]; return ok }); token != "" {
-		return token
+	const ownRoleTopic = "Legion addressing: your role topic is `" + notify.RoleTopicPrefix
+	if _, rest, found := strings.Cut(m.systemText(), ownRoleTopic); found {
+		token, _, quoted := strings.Cut(rest, "`")
+		if _, scripted := s.scripts[token]; quoted && scripted {
+			return token
+		}
+		return ""
 	}
 	if !strings.Contains(m.userText(), ControllerStartMessage) {
 		return ""
