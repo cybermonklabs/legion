@@ -35,6 +35,7 @@ import {
 import { PageControls } from "../../components/Pager";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors } from "./DispatchPicture";
+import type { DecorateMarkdown } from "./markdown-anchors";
 import { citedReferences } from "./markdown-engine";
 import { MarkdownPortals } from "./markdown-portals";
 import { cellText, readMarkdownTable, tableColumnKeys } from "./markdown-table-cells";
@@ -60,6 +61,7 @@ interface FrameEntry {
 }
 
 interface FrameProps extends FrameEntry {
+  readonly decorateRows?: DecorateMarkdown;
   readonly engine: TableClipboardEngine;
   readonly stable: boolean;
   readonly takeSearchFocus: (frame: TableFrameHost) => boolean;
@@ -164,6 +166,7 @@ function TableColumnsMenu({
 
 function MarkdownTableFrame({
   columns = NO_COLUMNS,
+  decorateRows,
   engine,
   frame,
   model,
@@ -207,6 +210,7 @@ function MarkdownTableFrame({
     const rows = tableProjection(frame, projectedOrder, engine);
     const body = frame.table.ownerDocument.createElement("tbody");
     body.append(rows);
+    decorateRows?.(body);
     const words = projectedOrder
       .map((index) => {
         const row = node.maybeChild(index + 1);
@@ -219,7 +223,7 @@ function MarkdownTableFrame({
       references: collectReferenceAnchors(body),
       rows: Array.from(body.childNodes),
     };
-  }, [engine, frame, node, projectedOrder]);
+  }, [decorateRows, engine, frame, node, projectedOrder]);
 
   useLayoutEffect(() => {
     const keys = widths.size === 0 ? [] : tableColumnKeys(node, stable);
@@ -435,12 +439,14 @@ function MarkdownTableFrame({
 }
 
 export function MarkdownTableFrames({
+  decorateRows,
   engine,
   frames,
   stable,
   takeSearchFocus,
   views,
 }: {
+  readonly decorateRows?: DecorateMarkdown;
   readonly engine: TableClipboardEngine;
   readonly frames: readonly FrameEntry[];
   readonly stable: boolean;
@@ -460,6 +466,7 @@ export function MarkdownTableFrames({
     const Frame = modeled ? ModeledTableFrame : MarkdownTableFrame;
     return (
       <Frame
+        decorateRows={decorateRows}
         engine={engine}
         frame={frame}
         key={frame.key}
