@@ -16,24 +16,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const plansBaseCommit = "fa1a7917"
-
-const baseIssuesPlansStatement = `
+const joinedPlansStatement = `
 		select t.to_id, n.id,
 			n.attributes || coalesce(jsonb_build_object('tasks', v.to_id::jsonb), '{}'::jsonb)
-				|| coalesce(jsonb_build_object('version', w.to_id::bigint), '{}'::jsonb),
+				|| coalesce(jsonb_build_object('version', w.to_id::bigint), '{}'::jsonb)
+				|| jsonb_strip_nulls(jsonb_build_object('source', s.to_id, 'artifact_id', d.to_id)),
 			coalesce(v.at, n.made_at)
 		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.kind = 'tasks'
 			and v.to_kind = 'value' and v.asserted
 		left join workflow_tuples w on w.from_kind = n.kind and w.from_id = n.id and w.kind = 'version'
 			and w.to_kind = 'value' and w.asserted and w.at = v.at
+		left join lateral (select to_id from workflow_tuples where from_kind = n.kind and from_id = n.id
+			and kind = 'source' and to_kind = 'value' and asserted and at <= v.at order by at desc, seq desc limit 1) s on true
+		left join lateral (select to_id from workflow_tuples where from_kind = n.kind and from_id = n.id
+			and kind = 'artifact_id' and to_kind = 'value' and asserted and at <= v.at order by at desc, seq desc limit 1) d on true
 		where t.to_kind = 'issue' and t.to_id = any($1) and t.kind = 'part_of'
 			and t.from_kind = 'plan' and t.asserted
 	`
 
-func baseIssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[string]IssuePlans, error) {
-	rows, err := q.Query(ctx, baseIssuesPlansStatement, keys)
+func joinedPlans(ctx context.Context, q store.Queryer, keys []string) (map[string]IssuePlans, error) {
+	rows, err := q.Query(ctx, joinedPlansStatement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the plans of %d issues: %w", len(keys), err)
 	}
@@ -102,7 +105,7 @@ func groupsText(groups []versionGroup) string {
 	return strings.Join(lines, "\n    ")
 }
 
-func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
+func TestIssuesPlansAnswersTheVersionsOfOneJoinedRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
@@ -131,15 +134,19 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 		return string(text)
 	}
 
-	first, document := uuid.NewString(), uuid.NewString()
+	first, replaced, document := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	for version, steps := range [][]string{
 		{"implementer"},
 		{"implementer", "tester"},
 		{"implementer", "tester", "reviewer"},
 		{"implementer", "reviewer", "tester"},
 	} {
+		held := document
+		if version < 2 {
+			held = replaced
+		}
 		putPlan(t, pool, PlanWrite{ID: first, Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceOwner),
-			Document: PlanDocument{ArtifactID: document, Version: version + 1},
+			Document: PlanDocument{ArtifactID: held, Version: version + 1},
 			Tasks:    []PlanTask{{ID: "a", Steps: steps}}}, minute(10*(version+1)))
 	}
 	second := uuid.NewString()
@@ -168,14 +175,14 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 	putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-4", 1), minute(6))
 
 	keys := []string{"LEG-1", "LEG-2", "LEG-3"}
-	want, err := baseIssuesPlans(ctx, pool, keys)
+	want, err := joinedPlans(ctx, pool, keys)
 	if err != nil {
-		t.Fatalf("the base's read (%s): %v", plansBaseCommit, err)
+		t.Fatalf("the joined read: %v", err)
 	}
 	leg1 := versionGroups(t, want["LEG-1"].Versions)
 	if len(want) != 2 || len(want["LEG-1"].Versions) != 10 || len(leg1) != 9 || len(want["LEG-2"].Versions) != 1 {
-		t.Fatalf("the base's read (%s) answers %d issues, %d versions of LEG-1 in %d places and %d of LEG-2, and the fixture states 2 issues, 10 versions of LEG-1 in 9 places (two at one) and 1 of LEG-2:\n    %s",
-			plansBaseCommit, len(want), len(want["LEG-1"].Versions), len(leg1), len(want["LEG-2"].Versions), groupsText(leg1))
+		t.Fatalf("the joined read answers %d issues, %d versions of LEG-1 in %d places and %d of LEG-2, and the fixture states 2 issues, 10 versions of LEG-1 in 9 places (two at one) and 1 of LEG-2:\n    %s",
+			len(want), len(want["LEG-1"].Versions), len(leg1), len(want["LEG-2"].Versions), groupsText(leg1))
 	}
 
 	got, err := IssuesPlans(ctx, pool, keys)
@@ -183,12 +190,12 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 		t.Fatalf("IssuesPlans: %v", err)
 	}
 	if gotKeys, wantKeys := slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)); !slices.Equal(gotKeys, wantKeys) {
-		t.Errorf("IssuesPlans answers the issues %v, and the base's read (%s) answers %v", gotKeys, plansBaseCommit, wantKeys)
+		t.Errorf("IssuesPlans answers the issues %v, and the joined read answers %v", gotKeys, wantKeys)
 	}
 	for _, key := range keys {
 		gotGroups, wantGroups := versionGroups(t, got[key].Versions), versionGroups(t, want[key].Versions)
 		if gotText, wantText := groupsText(gotGroups), groupsText(wantGroups); gotText != wantText {
-			t.Errorf("IssuesPlans answers %s's versions\n    %s\nand the base's read (%s) answers\n    %s", key, gotText, plansBaseCommit, wantText)
+			t.Errorf("IssuesPlans answers %s's versions\n    %s\nand the joined read answers\n    %s", key, gotText, wantText)
 		}
 	}
 	t.Logf("both reads answer LEG-1's %d versions in %d places:\n    %s",

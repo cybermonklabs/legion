@@ -34,6 +34,7 @@ type seededReport struct {
 
 type seededAttempt struct {
 	id, task, role, team, plan string
+	planVersion                int
 	started                    time.Time
 	launches                   []seededLaunch
 	report                     *seededReport
@@ -62,8 +63,8 @@ func seedAttempt(t *testing.T, pool *store.Pool, issue string, run seededAttempt
 	exec("the slot", `insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $3) on conflict do nothing`, issue, task, slug)
 	exec("the attempt", `insert into workflow_task_attempts
 		(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
-		values ($1, $2::uuid, $3, $8, gen_random_uuid(), $4, $5, case when $5 = '' then 0 else 3 end, $6, $7)`,
-		issue, id, task, run.team, run.plan, map[string]string{"id": slug, "role": run.role, "type": "testing"}, run.started, slug)
+		values ($1, $2::uuid, $3, $8, gen_random_uuid(), $4, $5, case when $5 = '' then 0 else $9::int end, $6, $7)`,
+		issue, id, task, run.team, run.plan, map[string]string{"id": slug, "role": run.role, "type": "testing"}, run.started, slug, cmp.Or(run.planVersion, 3))
 	for i, launch := range run.launches {
 		exec("a launch", `insert into workflow_run_launches
 			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at, retired, placement, agent_key)
@@ -210,9 +211,11 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 		keys[i] = fmt.Sprintf("LEG-%d", i+1)
 		seedIssues(t, pool, "LEG", seededIssue{key: keys[i], status: "todo"})
 	}
-	write := defaultPlan(plan, "LEG-1", 2)
-	write.Source, write.Document = new(PlanSourceOwner), PlanDocument{ArtifactID: "4f1c3a52-6d8e-4b07-9a31-2c5e8f0d7b64", Version: 4}
-	putPlan(t, pool, write, minute(0))
+	for version := 3; version <= 4; version++ {
+		write := defaultPlan(plan, "LEG-1", 2)
+		write.Source, write.Document = new(PlanSourceOwner), PlanDocument{ArtifactID: "4f1c3a52-6d8e-4b07-9a31-2c5e8f0d7b64", Version: version}
+		putPlan(t, pool, write, minute(version-4))
+	}
 	for i, test := range cases {
 		id := uuid.NewString()
 		if test.node != nil {
@@ -240,6 +243,70 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 		}
 		if text := strings.Join(got, "\n"); text != test.want {
 			t.Errorf("%s reads\n%s\nwant\n%s", test.name, text, test.want)
+		}
+	}
+}
+
+func TestARunNamesTheDocumentOfThePlanVersionItBeganWith(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const issue, other = "LEG-1", "LEG-2"
+	seedIssues(t, pool, "LEG", seededIssue{key: issue, status: "todo"}, seededIssue{key: other, status: "todo"})
+	first, second := uuid.NewString(), uuid.NewString()
+	selections := map[string][]PlanDocument{
+		issue: {{ArtifactID: first, Version: 1}, {ArtifactID: second, Version: 2}, {ArtifactID: second, Version: 5}},
+		other: {{}, {ArtifactID: first, Version: 2}, {}, {ArtifactID: second, Version: 2}},
+	}
+	want := map[string]string{}
+	for key, documents := range selections {
+		plan := uuid.NewString()
+		for at, document := range documents {
+			write := defaultPlan(plan, key, 1)
+			write.PassesOverOwner = document.Version == 0
+			if document.Version != 0 {
+				write.Source, write.Document = new(PlanSourceOwner), document
+			}
+			putPlan(t, pool, write, minute(at))
+			if key == other && at < len(documents)-1 {
+				continue
+			}
+			run := seedAttempt(t, pool, key, seededAttempt{role: "tester", team: "LEG", plan: plan, planVersion: document.Version,
+				started: minute(at), launches: []seededLaunch{{session: "one"}}})
+			want[run] = fmt.Sprintf("%s %d", document.ArtifactID, document.Version)
+		}
+		unrecorded := seedAttempt(t, pool, key, seededAttempt{role: "tester", team: "LEG", plan: plan, planVersion: 4,
+			started: minute(9), launches: []seededLaunch{{session: "one"}}})
+		want[unrecorded] = "none"
+	}
+
+	runs, err := IssuesRuns(t.Context(), pool, []string{issue, other}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans, err := IssuesPlans(t.Context(), pool, []string{issue, other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := map[string][]StepRead{"the runs of many issues": append(runs[issue], runs[other]...)}
+	for _, key := range []string{issue, other} {
+		native, _, err := IssueNativeRuns(t.Context(), pool, key, "LEG", nil, plans[key].Versions, func(string) bool { return true })
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads["the runs of one issue"] = append(reads["the runs of one issue"], native...)
+	}
+	for read, answered := range reads {
+		if len(answered) != len(want) {
+			t.Errorf("%s holds %d runs, want %d", read, len(answered), len(want))
+		}
+		for _, run := range answered {
+			got := "none"
+			if run.Document != nil {
+				got = fmt.Sprintf("%s %d", run.Document.ArtifactID, run.Document.Version)
+			}
+			if got != want[run.ID] {
+				t.Errorf("%s: the run that began at %s names the plan document %s, want %s", read, run.StartedAt, got, want[run.ID])
+			}
 		}
 	}
 }

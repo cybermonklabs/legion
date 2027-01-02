@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -136,32 +137,29 @@ func (plans IssuePlans) SelectedPlan() *MadePlan {
 
 // IssuesPlans answers, by issue, each version of the plan of each run of each issue of keys, with
 // the moment that version's write made it, oldest first in compare's order. One run keeps one plan node, whose made_at is its first
-// write's, and a later version replaces the node's tasks whole (planFact); every write of the
-// tasks appends a value tuple of them, stamped with the write's moment (putNode). So each version
-// is read from its tuple, with its document version from the tuple the same write appended. An
-// issue Legion never ran answers none.
+// write's, and a later version replaces the node's source, document and tasks (planFact); every write of
+// them appends a value tuple of each, stamped with the write's moment (putNode). So each version
+// is read from its `tasks` tuple, with its document version from the tuple the same write appended, and
+// with the source and the document the node held at that moment. An issue Legion never ran answers none.
 //
 // It answers each `part_of` tuple of a plan node into an issue of keys (workflow_tuples_inbound,
-// whose predicate the literal to_kind implies) with its node's row and each of the node's `tasks`
-// and `version` value tuples (workflow_tuples_values, keyed by the node and the two literal kinds),
-// or one row with no tuple for a node that holds neither, each tuple's value cast to what it holds.
+// whose predicate the literal to_kind implies) with its node's row and each of the node's value
+// tuples of planVersionKinds (workflow_tuples_values, keyed by the node and the kind),
+// or one row with no tuple for a node that holds none.
 // Go pairs a `tasks` tuple with the `version` tuples of its moment (pairedVersions): a join of the
 // two in the statement read a node's `version` tuples once for each of its `tasks` tuples, and a
 // join of them through common table expressions made the planner scan an expression again for each
 // row.
 //
 // Its bound, in rows read: of workflow_tuples, the `part_of` tuples of the issues' plan nodes
-// (one for each node answered) and each answered node's `tasks` and `version` tuples once; of
+// (one for each node answered) and each answered node's tuples of planVersionKinds once; of
 // workflow_nodes, one row for each node answered, by its key.
 func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[string]IssuePlans, error) {
 	rows, err := q.Query(ctx, `
-		select t.seq, t.to_id, n.id, n.attributes, n.made_at,
-			case when v.kind = '`+AttributeTasks+`' then v.to_id::jsonb end,
-			case when v.kind = '`+AttributeVersion+`' then v.to_id::bigint end,
-			v.at
+		select t.seq, t.to_id, n.id, n.attributes, n.made_at, v.seq, v.kind, v.to_id, v.at
 		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id
-			and v.kind in ('`+AttributeTasks+`', '`+AttributeVersion+`') and v.to_kind = '`+KindValue+`' and v.asserted
+			and v.kind in `+planVersionKinds+` and v.to_kind = '`+KindValue+`' and v.asserted
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
 			and t.from_kind = '`+KindPlan+`' and t.asserted
 	`, keys)
@@ -173,11 +171,10 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 	for rows.Next() {
 		var part int64
 		var issue, id string
-		var attributes, tasks []byte
+		var attributes []byte
 		var made time.Time
-		var version pgtype.Int8
-		var at pgtype.Timestamptz
-		if err := rows.Scan(&part, &issue, &id, &attributes, &made, &tasks, &version, &at); err != nil {
+		var tuple scannedPlanTuple
+		if err := rows.Scan(&part, &issue, &id, &attributes, &made, &tuple.seq, &tuple.kind, &tuple.value, &tuple.at); err != nil {
 			return nil, fmt.Errorf("read the plans of %d issues: %w", len(keys), err)
 		}
 		node := nodes[part]
@@ -189,24 +186,20 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 			node = &planNode{issue: issue, plan: plan, made: made}
 			nodes[part] = node
 		}
-		switch {
-		case tasks != nil:
-			var steps []PlanTask
-			if err := json.Unmarshal(tasks, &steps); err != nil {
-				return nil, fmt.Errorf("decode the tasks of plan %s: %w", id, err)
-			}
-			node.tasks = append(node.tasks, tasksTuple{tasks: steps, at: at.Time})
-		case version.Valid:
-			node.versions = append(node.versions, versionTuple{version: int(version.Int64), at: at.Time})
-		}
+		node.history.add(tuple)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the plans of %d issues: %w", len(keys), err)
 	}
 	plans := map[string]IssuePlans{}
 	for _, node := range nodes {
+		node.history.sort()
+		versions, err := node.pairedVersions()
+		if err != nil {
+			return nil, err
+		}
 		held := plans[node.issue]
-		held.Versions = node.pairedVersions(held.Versions)
+		held.Versions = append(held.Versions, versions...)
 		if candidate := (MadePlan{Plan: node.plan, Made: node.made}); candidate.newerThan(held.newest) {
 			held.newest = &candidate
 			held.selectedAt = node.selectionAt()
@@ -220,19 +213,18 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 }
 
 type planNode struct {
-	issue    string
-	plan     Plan
-	made     time.Time
-	tasks    []tasksTuple
-	versions []versionTuple
+	issue   string
+	plan    Plan
+	made    time.Time
+	history planHistory
 }
 
 func (node *planNode) selectionAt() time.Time {
 	selected := node.made
 	if node.plan.Document == nil {
 		var heldOwner bool
-		for _, version := range node.versions {
-			if version.version != 0 {
+		for _, version := range node.history[AttributeVersion] {
+			if version.value != "0" {
 				heldOwner = true
 			} else if heldOwner {
 				selected, heldOwner = version.at, false
@@ -242,56 +234,109 @@ func (node *planNode) selectionAt() time.Time {
 	return selected.UTC()
 }
 
-// tasksTuple is one `tasks` value tuple of a plan node: the tasks one write gave it, and the
-// moment of that write.
-type tasksTuple struct {
-	tasks []PlanTask
+const planDocumentKinds = `('` + AttributeArtifactID + `', '` + AttributeVersion + `')`
+
+const planVersionKinds = `('` + AttributeTasks + `', '` + AttributeVersion + `', '` + AttributeArtifactID + `', '` + AttributeSource + `')`
+
+type planTuple struct {
+	seq   int64
+	value string
 	at    time.Time
 }
 
-// versionTuple is one `version` value tuple of a plan node: the document version one write gave
-// it, and the moment of that write.
-type versionTuple struct {
-	version int
-	at      time.Time
+type scannedPlanTuple struct {
+	seq         pgtype.Int8
+	kind, value pgtype.Text
+	at          pgtype.Timestamptz
 }
 
-// pairedVersions appends to versions each version of node's plan: one for each `tasks` tuple and
+type planHistory map[string][]planTuple
+
+func (history *planHistory) add(tuple scannedPlanTuple) {
+	if !tuple.seq.Valid {
+		return
+	}
+	if *history == nil {
+		*history = planHistory{}
+	}
+	(*history)[tuple.kind.String] = append((*history)[tuple.kind.String], planTuple{tuple.seq.Int64, tuple.value.String, tuple.at.Time})
+}
+
+func (history planHistory) sort() {
+	for _, tuples := range history {
+		slices.SortFunc(tuples, func(left, right planTuple) int {
+			return cmp.Or(left.at.Compare(right.at), cmp.Compare(left.seq, right.seq))
+		})
+	}
+}
+
+func (history planHistory) heldAt(kind string, at time.Time) string {
+	var held string
+	for _, tuple := range history[kind] {
+		if tuple.at.After(at) {
+			break
+		}
+		held = tuple.value
+	}
+	return held
+}
+
+func (history planHistory) documentOf(version planTuple) (*PlanDocument, error) {
+	artifact := history.heldAt(AttributeArtifactID, version.at)
+	if artifact == "" {
+		return nil, nil
+	}
+	number, err := strconv.Atoi(version.value)
+	if err != nil {
+		return nil, fmt.Errorf("decode the version %q of a plan: %w", version.value, err)
+	}
+	return &PlanDocument{ArtifactID: artifact, Version: number}, nil
+}
+
+// pairedVersions answers each version of node's plan: one for each `tasks` tuple and
 // `version` tuple of one moment, one for a `tasks` tuple with no `version` tuple at its moment,
 // none for a `version` tuple with no `tasks` tuple at its moment, and, for a node with no `tasks`
 // tuple, one from the node's row at its made_at. A version holds the node's row with the tasks of
-// its `tasks` tuple and the document version of its `version` tuple, and none of either where it
-// has no such tuple: the row's own are its newest write's, and would give an older version the
-// newest's. A plan with no document holds no document version (planFrom).
-func (node *planNode) pairedVersions(versions []MadePlan) []MadePlan {
+// its `tasks` tuple, the document version of its `version` tuple, and the source and the document that
+// the tuples gave the node by its moment: the row's own are its newest write's, and would give an
+// older version the newest's. A plan with no document holds no document version.
+func (node *planNode) pairedVersions() ([]MadePlan, error) {
 	base := node.plan
 	base.Tasks = nil
 	if base.Document != nil {
 		base.Document = &PlanDocument{ArtifactID: base.Document.ArtifactID}
 	}
-	if len(node.tasks) == 0 {
-		return append(versions, MadePlan{Plan: base, Made: node.made.UTC()})
+	if len(node.history[AttributeTasks]) == 0 {
+		return []MadePlan{{Plan: base, Made: node.made.UTC()}}, nil
 	}
-	byMoment := func(tuple versionTuple, at time.Time) int { return tuple.at.Compare(at) }
-	slices.SortFunc(node.versions, func(left, right versionTuple) int { return left.at.Compare(right.at) })
-	for _, tasks := range node.tasks {
+	var versions []MadePlan
+	for _, tasks := range node.history[AttributeTasks] {
 		plan := base
-		plan.Tasks = tasks.tasks
-		first, paired := slices.BinarySearchFunc(node.versions, tasks.at, byMoment)
-		if !paired {
-			versions = append(versions, MadePlan{Plan: plan, Made: tasks.at.UTC()})
-			continue
+		var stored []storedPlanTask
+		if err := json.Unmarshal([]byte(tasks.value), &stored); err != nil {
+			return nil, fmt.Errorf("decode the tasks of plan %s: %w", plan.ID, err)
 		}
-		for _, tuple := range node.versions[first:] {
-			if !tuple.at.Equal(tasks.at) {
-				break
+		plan.Tasks = restorePlanTasks(stored)
+		plan.Source, plan.Document = node.history.heldAt(AttributeSource, tasks.at), nil
+		if artifact := node.history.heldAt(AttributeArtifactID, tasks.at); artifact != "" {
+			plan.Document = &PlanDocument{ArtifactID: artifact}
+		}
+		paired := false
+		for _, version := range node.history[AttributeVersion] {
+			if !version.at.Equal(tasks.at) {
+				continue
+			}
+			document, err := node.history.documentOf(version)
+			if err != nil {
+				return nil, fmt.Errorf("read the versions of plan %s: %w", plan.ID, err)
 			}
 			versioned := plan
-			if plan.Document != nil {
-				versioned.Document = &PlanDocument{ArtifactID: plan.Document.ArtifactID, Version: tuple.version}
-			}
+			versioned.Document, paired = document, true
 			versions = append(versions, MadePlan{Plan: versioned, Made: tasks.at.UTC()})
 		}
+		if !paired {
+			versions = append(versions, MadePlan{Plan: plan, Made: tasks.at.UTC()})
+		}
 	}
-	return versions
+	return versions, nil
 }

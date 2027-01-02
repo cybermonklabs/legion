@@ -352,20 +352,22 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 func readRunPlans(ctx context.Context, q store.Queryer, runs []storedTaskRun) error {
 	type runPlan struct {
 		generation int64
-		artifact   string
+		history    planHistory
 	}
-	plans := map[string]runPlan{}
+	plans := map[string]*runPlan{}
 	for i := range runs {
 		if id := runs[i].attempt.PlanID; id != "" {
-			plans[id] = runPlan{}
+			plans[id] = &runPlan{}
 		}
 	}
 	if len(plans) == 0 {
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select id, coalesce((attributes->>'`+AttributeGeneration+`')::bigint, 0), coalesce(attributes->>'`+AttributeArtifactID+`', '')
-		from workflow_nodes where kind = '`+KindPlan+`' and id = any($1)
+		select n.id, coalesce((n.attributes->>'`+AttributeGeneration+`')::bigint, 0), v.seq, v.kind, v.to_id, v.at
+		from workflow_nodes n left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id
+			and v.kind in `+planDocumentKinds+` and v.to_kind = '`+KindValue+`' and v.asserted
+		where n.kind = '`+KindPlan+`' and n.id = any($1)
 	`, slices.Collect(maps.Keys(plans)))
 	if err != nil {
 		return fmt.Errorf("read the plans of runs: %w", err)
@@ -373,24 +375,43 @@ func readRunPlans(ctx context.Context, q store.Queryer, runs []storedTaskRun) er
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		var plan runPlan
-		if err := rows.Scan(&id, &plan.generation, &plan.artifact); err != nil {
+		var generation int64
+		var tuple scannedPlanTuple
+		if err := rows.Scan(&id, &generation, &tuple.seq, &tuple.kind, &tuple.value, &tuple.at); err != nil {
 			return fmt.Errorf("read the plans of runs: %w", err)
 		}
-		plans[id] = plan
+		plans[id].generation = generation
+		plans[id].history.add(tuple)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the plans of runs: %w", err)
 	}
-	for i := range runs {
-		attempt := &runs[i].attempt
-		plan := plans[attempt.PlanID]
-		runs[i].generation = plan.generation
-		if plan.artifact != "" && attempt.PlanVersion > 0 {
-			runs[i].document = &report.StepPlanDocument{ArtifactID: plan.artifact, Version: attempt.PlanVersion}
+	documents := map[planVersion]*report.StepPlanDocument{}
+	for id, plan := range plans {
+		plan.history.sort()
+		for _, version := range plan.history[AttributeVersion] {
+			document, err := plan.history.documentOf(version)
+			if err != nil {
+				return fmt.Errorf("read the versions of plan %s: %w", id, err)
+			}
+			if document != nil {
+				documents[planVersion{id, document.Version}] = &report.StepPlanDocument{ArtifactID: document.ArtifactID, Version: document.Version}
+			}
 		}
 	}
+	for i := range runs {
+		attempt := &runs[i].attempt
+		if plan := plans[attempt.PlanID]; plan != nil {
+			runs[i].generation = plan.generation
+		}
+		runs[i].document = documents[planVersion{attempt.PlanID, attempt.PlanVersion}]
+	}
 	return nil
+}
+
+type planVersion struct {
+	id      string
+	version int
 }
 
 func acceptRunReports(ctx context.Context, q store.Queryer, runs []storedTaskRun) error {
@@ -473,10 +494,6 @@ func nativeRuns(attempts []storedTaskRun, plans []MadePlan) []StepRead {
 }
 
 func numberedRuns(attempts []storedTaskRun, plans []MadePlan, read func(*storedTaskRun) (StepRead, bool)) []StepRead {
-	type planVersion struct {
-		id      string
-		version int
-	}
 	generations := planGenerations(plans)
 	documents := make(map[planVersion]*report.StepPlanDocument)
 	for _, made := range plans {
