@@ -27,6 +27,7 @@ go_library(
 
 go_test(
     name = "envoytools_test",
+    size = "small",
     srcs = [
         "broadcast_test.go",
         "catalogue_test.go",
