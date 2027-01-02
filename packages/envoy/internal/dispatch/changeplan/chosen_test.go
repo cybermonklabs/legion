@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -572,5 +573,91 @@ func TestAStateTheRouteChoseIsKeptWhenTheIssueChangeStandsInForItsWrite(t *testi
 				t.Errorf("plan = %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+const stateTodo = "PUT /api/v2/issues/{key}/state state=todo"
+
+func heldCatalogue(t *testing.T) goingapi.Catalogue {
+	t.Helper()
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: changeIssue, Method: "PATCH", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Change an issue.", Kept: goingapi.KeptFields, Row: "Change",
+			Body: json.RawMessage(`{"type":"object","properties":{"status":{"type":["null","string"],"enum":["todo","in_progress","done",null]},"labels_add":{"type":"array","items":{"type":"string"}}}}`)},
+		{Name: stateTodo, Method: "PUT", Pattern: "/api/v2/issues/{key}/state", Group: "issues", Description: "Move an issue to a state.", Picks: map[string]any{"state": "todo"},
+			Row: "Set the state of", Same: changeIssue, Beyond: []string{"include_children"}, Words: map[string]string{"include_children": "with its sub-issues"}},
+		{Name: reviewIssue, Method: "POST", Pattern: "/api/v2/issues/{key}/reviews", Group: "issues", Description: "Review an issue's change.", Row: "Review"},
+		{Name: readIssue, Method: "GET", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Read an issue."},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catalogue
+}
+
+func TestAFurtherChangeThePlanAlreadyHoldsIsNotAskedAndOneItLacksIs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, words, status string
+		yes                 map[string]bool
+		choices             map[string]string
+		offered             string
+		rows                []string
+		asked               string
+	}{
+		{"the same field of the same issue a second time", "reopen this as todo and make it P0", "done", map[string]bool{"op:status": true}, map[string]string{"status:DEMO-1": "todo"},
+			stateTodo, []string{`PATCH DEMO-1 {"status":"todo"}`}, ""},
+		{"another field of the same issue", "label it legion and set it to todo", "in_progress", map[string]bool{"op:label_add": true}, map[string]string{"add:DEMO-1": "legion"},
+			stateTodo, []string{`PATCH DEMO-1 {"labels_add":["legion"]}`}, "Should I also set the state of an issue, or is that all?"},
+		{"a write of another kind", "reopen this as todo and approve it", "done", map[string]bool{"op:status": true}, map[string]string{"status:DEMO-1": "todo"},
+			reviewIssue, []string{`PATCH DEMO-1 {"status":"todo"}`}, "Should I also review an issue, or is that all?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			choices := map[string]string{"route": changeIssue}
+			maps.Copy(choices, tc.choices)
+			source := scripted{issues: board(demo("DEMO-1", func(i *Issue) { i.Status, i.Labels = tc.status, []string{"backup"} })), labels: []string{"backup", "legion"},
+				yes: tc.yes, choices: choices, odds: map[string]map[string]float64{"change:2": {none: 0.5, tc.offered: 0.45}}, notes: &[]string{}}
+			outcome, err := PlanChosen(t.Context(), source, Request{Words: tc.words, Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, heldCatalogue(t))
+			var rows []string
+			if err == nil && outcome.Proposal != nil {
+				for _, change := range outcome.Proposal.Changes {
+					rows = append(rows, shownCall(t, change))
+				}
+			}
+			var asked []string
+			for _, note := range *source.notes {
+				if question, further := strings.CutPrefix(note, "Left out: a further change, as I still need to know: "); further {
+					asked = append(asked, question)
+				}
+			}
+			want := slices.DeleteFunc([]string{tc.asked}, func(said string) bool { return said == "" })
+			if err != nil || !slices.Equal(rows, tc.rows) || !slices.Equal(asked, want) {
+				t.Errorf("%q: rows %s, asked %q, %v; want rows %s and asked %q: a further change is asked unless the plan's rows already hold it", tc.words, rows, asked, err, tc.rows, want)
+			}
+		})
+	}
+}
+
+func TestAWriteIsHeldOnlyWhenARowOfEveryIssueTheRequestNamesHoldsWhatItSets(t *testing.T) {
+	t.Parallel()
+	catalogue := heldCatalogue(t)
+	patch := func(key, body string) agentwire.PlanChange {
+		return agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: json.RawMessage(`{"method":"PATCH","path":"/api/v2/issues/` + key + `","body":` + body + `}`)}
+	}
+	for _, tc := range []struct {
+		name, words, write string
+		rows               []agentwire.PlanChange
+		held               bool
+	}{
+		{"the same field of the same issue a second time", "reopen this as todo and make it P0", stateTodo, []agentwire.PlanChange{patch("DEMO-1", `{"status":"todo","priority":0}`)}, true},
+		{"the same write on another issue", "close DEMO-1 and set DEMO-2 to todo", stateTodo, []agentwire.PlanChange{patch("DEMO-1", `{"status":"done"}`)}, false},
+		{"the same value on one issue of two", "set DEMO-1 and DEMO-2 to todo", stateTodo, []agentwire.PlanChange{patch("DEMO-1", `{"status":"todo"}`)}, false},
+		{"the same value on each issue named", "set DEMO-1 and DEMO-2 to todo", stateTodo, []agentwire.PlanChange{patch("DEMO-1", `{"status":"todo"}`), patch("DEMO-2", `{"status":"todo"}`)}, true},
+		{"another field of the same issue", "assign it to Ann and set it to todo", stateTodo, []agentwire.PlanChange{patch("DEMO-1", `{"assignee":"ann@example.com"}`)}, false},
+		{"a write that sets no field of the change", "reopen this as todo and approve it", reviewIssue, []agentwire.PlanChange{patch("DEMO-1", `{"status":"todo"}`)}, false},
+	} {
+		if held := heldBy(catalogue, Request{Words: tc.words, Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, tc.rows)(tc.write); held != tc.held {
+			t.Errorf("%s: after %q the plan holds %s: %v, want %v", tc.name, tc.words, tc.write, held, tc.held)
+		}
 	}
 }

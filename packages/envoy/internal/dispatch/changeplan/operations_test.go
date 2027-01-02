@@ -439,7 +439,7 @@ func TestANearEvenQuestionNamesEachWriteOnce(t *testing.T) {
 	}
 	source := scripted{choices: map[string]string{"route": changeIssue}, odds: map[string]map[string]float64{"change:2": {none: 0.5, setState: 0.25, setPhase: 0.2}}}
 	_, _, further, err := chooseWrites(t.Context(), source, Request{Words: "move DEMO-1 on", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
-	if want := "Should I also set the state of an issue, or is that all?"; err != nil || further != want {
-		t.Fatalf("asked %q, %v; want %q: two writes whose rows read the same are named once", further, err, want)
+	if want := "Should I also set the state of an issue, or is that all?"; err != nil || further(func(string) bool { return false }) != want {
+		t.Fatalf("asked %q, %v; want %q: two writes whose rows read the same are named once", further(func(string) bool { return false }), err, want)
 	}
 }

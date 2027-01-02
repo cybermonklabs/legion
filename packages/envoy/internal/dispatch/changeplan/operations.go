@@ -69,10 +69,10 @@ const changeQuestion = "Count the changes in Dispatch that `request` asks the as
 
 const fewerChanges = "None: `request` asks for fewer than %d changes."
 
-func chooseWrites(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, []string, string, error) {
+func chooseWrites(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, []string, func(held func(string) bool) string, error) {
 	c, err := newChooser(ctx, source, request, catalogue)
 	if err != nil || len(c.writes) == 0 {
-		return nil, nil, "", err
+		return nil, nil, nothingFurther, err
 	}
 	return c.choose()
 }
@@ -99,16 +99,18 @@ type chooser struct {
 	groups    map[string][]goingapi.Operation
 }
 
-func (c chooser) choose() ([]string, []string, string, error) {
+func nothingFurther(func(string) bool) string { return "" }
+
+func (c chooser) choose() ([]string, []string, func(held func(string) bool) string, error) {
 	found, err := c.decide(map[string]agentloop.Question{
 		"route": c.choice(c.options(nil, none, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
 	})
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, nil, err
 	}
 	route := chosenWrite(found["route"])
 	if route == "" {
-		return nil, nil, "", nil
+		return nil, nil, nothingFurther, nil
 	}
 	changes := []string{route}
 	questions := map[string]agentloop.Question{}
@@ -117,7 +119,7 @@ func (c chooser) choose() ([]string, []string, string, error) {
 	}
 	later, err := c.decide(questions)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, nil, err
 	}
 	var unpicked []int
 	for number := 2; number <= maxWrites; number++ {
@@ -127,20 +129,22 @@ func (c chooser) choose() ([]string, []string, string, error) {
 			unpicked = append(unpicked, number)
 		}
 	}
-	further := ""
-	for _, number := range unpicked {
-		if further = c.nearEven(later[changeID(number)], changes); further != "" {
-			break
+	further := func(held func(string) bool) string {
+		for _, number := range unpicked {
+			if question := c.nearEven(later[changeID(number)], changes, held); question != "" {
+				return question
+			}
 		}
+		return ""
 	}
 	kept, folded, err := c.beyondAsked(c.named(changes))
 	return kept, folded, further, err
 }
 
-func (c chooser) nearEven(answer agentloop.Decision, changes []string) string {
+func (c chooser) nearEven(answer agentloop.Decision, changes []string, held func(string) bool) string {
 	fresh, writes := map[string]float64{}, 0.0
 	for name, share := range answer.Probabilities {
-		if name != none && !slices.Contains(changes, name) {
+		if name != none && !slices.Contains(changes, name) && !held(name) {
 			fresh[name], writes = share, writes+share
 		}
 	}

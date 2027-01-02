@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -23,9 +24,11 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 	if err != nil {
 		return Outcome{}, err
 	}
-	var unsure []leftOut
-	if further != "" {
-		unsure = []leftOut{{what: "a further change", question: further}}
+	unsure := func(changes []agentwire.PlanChange) []leftOut {
+		if question := further(heldBy(catalogue, request, changes)); question != "" {
+			return []leftOut{{what: "a further change", question: question}}
+		}
+		return nil
 	}
 	request.Routed = sameValues(catalogue, folded)
 	var operations []goingapi.Operation
@@ -39,7 +42,11 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 	if !filled {
 		outcome, err := Plan(ctx, source, request)
 		if err == nil {
-			err = noteLeft(ctx, source, unsure)
+			var rows []agentwire.PlanChange
+			if outcome.Proposal != nil {
+				rows = outcome.Proposal.Changes
+			}
+			err = noteLeft(ctx, source, unsure(rows))
 		}
 		if err != nil || len(chosen) != 0 || !outcome.NoChange {
 			return outcome, err
@@ -93,7 +100,7 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 			request.suggested = append(request.suggested, suggestion{Head: said, Blocks: blocks})
 		}
 	}
-	left = append(left, unsure...)
+	left = append(left, unsure(changes)...)
 	if len(changes) == 0 && len(left) != 0 {
 		if err := noteLeft(ctx, source, left[1:]); err != nil {
 			return Outcome{}, err
@@ -110,6 +117,35 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 }
 
 type leftOut struct{ what, question string }
+
+func heldBy(catalogue goingapi.Catalogue, request Request, changes []agentwire.PlanChange) func(string) bool {
+	keys := issueKeys(request.Words)
+	if len(keys) == 0 {
+		keys = []string{request.Page.Issue}
+	}
+	return func(name string) bool {
+		values := sameValues(catalogue, []string{name})
+		return len(values) != 0 && !slices.ContainsFunc(keys, func(key string) bool {
+			return !slices.ContainsFunc(changes, func(change agentwire.PlanChange) bool { return holds(change, key, values) })
+		})
+	}
+}
+
+func holds(change agentwire.PlanChange, key string, values map[string]string) bool {
+	var call struct {
+		Path string         `json:"path"`
+		Body map[string]any `json:"body"`
+	}
+	if json.Unmarshal(change.Arguments, &call) != nil || call.Path != issuesPath+"/"+key {
+		return false
+	}
+	for member, value := range values {
+		if call.Body[member] != value {
+			return false
+		}
+	}
+	return true
+}
 
 func noteLeft(ctx context.Context, source Source, left []leftOut) error {
 	for _, out := range left {
