@@ -42,3 +42,10 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 - #22472 at b6191e1f6 leaves the forms of both calls as they were.
 - Jobs at 17951a4f7: `daemon_test_shard_1` with a filter on the daemon's stop tests passed in 5.6 s (`builds/legion-rt-qhz8h`; its log does not name the tests that ran), and `notify_test`, Gazelle and changelog passed (`builds/legion-rt-njcqm`). The reviewer has no finding open at this head.
 - 06:33Z: #22220 (eb7f9dc0f) and #22472 (b6191e1f6) are approved and not yet merged.
+
+## Trial merge on today's main, 2 January 06:50Z
+- #22269 and #22571 conflict with `main` (GitHub says so too). Cause: #22498 moved the first-attempt time from the claim to the first publish. Only notices read that time, and the lanes never wrote it on `main` either.
+- `scratch/INFRA-8524-lanes-on-main` at `2c88bd6f5102035282901a430ea8776d04f00325`: main 81aa4dd52 + #22220 (eb7f9dc0f) as one commit 60e2696c9 + PR A (876c1a546). It settles every conflict. For the real merge, take these files from it: `packages/daemon/internal/record/store.go`, `packages/envoy/ARCHITECTURE.md`, `docs/site/src/content/docs/dispatch/envoy.md`, `packages/daemon/internal/intake/auth_service_grant_test.go`.
+- Jobs at that commit: `job-main-suite.log` (the daemon's whole suite) and `job-main-rest.log` (record, store, store check, notify, intake, publish, Gazelle, changelog).
+- With PR A in place, #22472 (b6191e1f6) and PR B (17951a4f7) merge onto it with no conflict.
+- I am now subscribed to #22220, #22472, #22269 and #22571. I was not before.
