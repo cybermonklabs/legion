@@ -27,7 +27,7 @@ GO_CONTINUATION = " " * 8
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
 BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
 ABSENCE = {"UNMAPPED", "ABSENT", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED", "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
-SUBTEST_ASSERTION_LIMIT = 300
+SUBTEST_NAME_LIMIT = 300
 
 
 class Refusal(ValueError):
@@ -367,17 +367,14 @@ def no_own_failure_detail(observed, names, go):
             continue
         detail = f"{name} has no assertion of its own."
         if go:
-            failed = ((case, messages) for case, (end, messages) in observed.cases.items()
+            failed = (case for case, (end, _) in observed.cases.items()
                       if end == "fail" and case.startswith(f"{name}/"))
-            subtest = min(failed, key=lambda item: not item[1], default=None)
+            subtest = min(failed, key=lambda case: not observed.cases[case][1], default=None)
             if subtest is not None:
-                case, messages = subtest
-                detail += f" {case} failed."
-                if messages:
-                    line = redact_output(messages[0].splitlines()[0])
-                    if len(line) > SUBTEST_ASSERTION_LIMIT:
-                        line = line[:SUBTEST_ASSERTION_LIMIT - 1] + "…"
-                    detail += f" {line}"
+                subtest = redact_output(subtest)
+                if len(subtest) > SUBTEST_NAME_LIMIT:
+                    subtest = subtest[:SUBTEST_NAME_LIMIT - 1] + "…"
+                detail += f" {subtest} failed."
         details.append(detail)
     return " ".join(details)
 

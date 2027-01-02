@@ -243,14 +243,18 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("TestProof has no assertion of its own", receipt["detail"])
         self.assertIsNone(receipt["faults"][0]["first_failing_line"])
 
-    def test_control_on_parent_reports_the_subtests_own_failure(self):
+    def test_control_on_parent_names_the_failed_subtest_without_its_assertion(self):
         self.proof()
-        self.output("fault", "FAILED", GO_MESSAGES["real"], 3)
+        assertion = "unregistered assertion text"
+        log = GO_MESSAGES["real"].replace("fixture rejected the planted fault", assertion)
+        self.output("fault", "FAILED", log, 3)
         receipt = self.verify("CONTROL_NO_OWN_FAILURE")
         self.assertIn("TestProof has no assertion of its own", receipt["detail"])
-        self.assertIn("TestProof/selected", receipt["detail"])
-        self.assertIn("proof_test.go:6: fixture rejected the planted fault", receipt["detail"])
+        self.assertIn("TestProof/selected failed.", receipt["detail"])
         self.assertIsNone(receipt["faults"][0]["first_failing_line"])
+        for suffix in ("json", "md"):
+            published = (self.root / "out" / f"example.{suffix}").read_text()
+            self.assertNotIn(assertion, published)
 
     def test_control_on_parent_reports_a_failed_subtest_without_an_assertion(self):
         self.proof()
@@ -277,23 +281,14 @@ class RunnerTest(unittest.TestCase):
         for value in (private_host, private_token):
             self.assertNotIn(json.dumps(value)[1:-1], published)
 
-    def test_control_on_parent_redacts_and_bounds_the_subtest_assertion(self):
+    def test_control_on_parent_bounds_the_failed_subtest_name(self):
         self.proof()
-        build_service = self.root / "build-service"
-        build_service.mkdir()
-        self.env["RUNNER_TEMP"] = str(self.root)
-        token = "fixture-token-" + "p" * 50
-        (build_service / "token").write_text(token + "\n")
-        prefix = "x" * 260
-        log = GO_MESSAGES["real"].replace("fixture rejected the planted fault", prefix + token + "y" * 1000)
-        self.output("fault", "FAILED", log, 3)
+        subtest = "TestProof/" + "x" * 1000
+        self.output("fault", "FAILED", GO_MESSAGES["real"].replace("TestProof/selected", subtest), 3)
         receipt = self.verify("CONTROL_NO_OWN_FAILURE")
-        excerpt = receipt["detail"].split("TestProof/selected failed. ")[1]
-        self.assertEqual(len(excerpt), 300)
-        self.assertTrue(excerpt.startswith("proof_test.go:6: " + prefix + "[redacted]"))
-        summary = (self.root / "out" / "example.md").read_text()
-        self.assertIn(excerpt, summary)
-        self.assertNotIn("y" * 40, summary)
+        name = receipt["detail"].rsplit(". ", 1)[1].removesuffix(" failed.")
+        self.assertEqual(name, subtest[:299] + "…")
+        self.assertIn(name, (self.root / "out" / "example.md").read_text())
 
     def test_control_failure_must_match_the_patch_expectation(self):
         self.proof()
