@@ -7846,11 +7846,12 @@ function installAgentStream(
     storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
   });
   const agentStreamWork = new SessionWork({
-    publish: (plan, subagents) => {
+    publish: (plan, subagents, children = []) => {
       const session = vars.sessionID;
       if (session === "") return;
       const ring = agentStreamOf(session);
       ring.setPlan(agentStreamFramesSubject(session), plan);
+      ring.noteSubagents(children);
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
     sessionFile,
@@ -7858,7 +7859,7 @@ function installAgentStream(
     failed: (action, error) =>
       logger.warn(
         action === "read"
-          ? "envoy: could not read the session's to-do list for the agent stream"
+          ? "envoy: could not read the session's to-do list and subagents for the agent stream"
           : "envoy: could not publish the agent stream's to-do list and subagents",
         { error: messageFor(error), sessionID: vars.sessionID }
       ),
@@ -7867,6 +7868,7 @@ function installAgentStream(
       agentStreamChildren.clear();
       subagentTranscripts.clear();
     },
+    agents: () => hostAgentRoster().filter(({ kind }) => kind === "sub"),
   });
   later.agentStreamWork = agentStreamWork;
   const rereadPlanSoon = (context: SessionContext): void => {
@@ -7885,10 +7887,13 @@ function installAgentStream(
     );
   };
   later.rereadPlanSoon = rereadPlanSoon;
-  const subagentEvents = [
-    pi.events?.on(SUBAGENT_LIFECYCLE, (data) => agentStreamWork.lifecycle(data)),
-    pi.events?.on(SUBAGENT_PROGRESS, (data) => agentStreamWork.progress(data)),
-  ];
+  const subagentEvents = [SUBAGENT_LIFECYCLE, SUBAGENT_PROGRESS].map((channel) =>
+    pi.events?.on(channel, (data) => {
+      const parent = vars.subagentID === "" ? undefined : vars.parentTopicRelay;
+      if (parent?.subagentEvent === undefined) agentStreamWork.heard(channel, data);
+      else parent.subagentEvent(channel, data);
+    })
+  );
   const stopAgentStreamWork = (): void => {
     agentStreamWork.stop();
     for (const off of subagentEvents) off?.();
@@ -11665,6 +11670,7 @@ function installSubagentRelays(
   const directAddressError = "Envoy could not register the task subagent's direct reply address";
 
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
+    subagentEvent: (channel, data) => later.agentStreamWork.heard(channel, data),
     directAddress: async (target, childID, saves = new FollowSaves()) => {
       const parentID = vars.sessionID;
       const parentOpen = () => !vars.shuttingDown && parentID !== "" && sessionOpen(parentID);

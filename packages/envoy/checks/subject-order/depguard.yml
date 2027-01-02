@@ -41,6 +41,8 @@
 # An independent evaluation imports nothing of the code that it evaluates: nothing of the
 # Envoy module but its own package.
 # revive refuses each import of test support from production code.
+# A package that stands in dispatch/internal keeps its rows here: they name it by the path internal/dispatch/<package>,
+# and the tests put it there before they run.
 version: "2"
 run:
   tests: false
@@ -2765,6 +2767,7 @@ linters:
             - "**/internal/dispatch/itemblocks/**"
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
+            - "**/internal/dispatch/credentialtext/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/processor/**"
@@ -2824,6 +2827,7 @@ linters:
             - "github.com/sjawhar/envoy/dispatchwire/report$"
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
+            - "github.com/sjawhar/envoy/internal/dispatch/credentialtext$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
             - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
@@ -2858,6 +2862,7 @@ linters:
             - "**/internal/dispatch/itemblocks/**"
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
+            - "**/internal/dispatch/credentialtext/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/processor/**"
@@ -2904,6 +2909,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/contracts/keyshape$"
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
+            - "github.com/sjawhar/envoy/internal/dispatch/credentialtext$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
             - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"

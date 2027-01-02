@@ -28,6 +28,7 @@ import {
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
+import { MAX_REFERENCE_TARGET_BYTES } from "@legion/contracts/dispatch-text-rules";
 import {
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
@@ -731,12 +732,16 @@ describe("executeDispatchTool", () => {
       const body = JSON.parse(String(init?.body));
       requests.push(body);
       return response(
-        routeAnswer("POST /api/v2/issues/{key}/asks", {
-          id: "ask-1",
-          issue_key: "DSP-41",
-          question: body.question,
-          urgency: "med",
-        })
+        routeAnswer(
+          "POST /api/v2/issues/{key}/asks",
+          {
+            id: "ask-1",
+            issue_key: "DSP-41",
+            question: body.question,
+            urgency: "med",
+          },
+          201
+        )
       );
     };
 
@@ -828,6 +833,22 @@ describe("executeDispatchTool", () => {
       "--body is required (string)",
       "unknown flag --message",
     ]);
+  });
+
+  test.each([
+    ["due", "due needs --due-date. Use --due-date '' to clear the deadline."],
+    ["set", "Give at least one of --name, --order, --task or --clear-tasks."],
+  ])("milestone %s names the missing flag and how to proceed", async (action, problem) => {
+    const rejected = executeDispatchTool({
+      tool: "dispatch_milestone",
+      args: { action, issue: "DSP-42", id: "first-eval" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+    });
+    await expect(rejected).rejects.toMatchObject({ problems: [problem] });
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1208,12 +1229,16 @@ describe("executeDispatchTool", () => {
                 { artifact_id: null, issue_key: "DSP-41" },
               ] as const);
           return response(
-            routeAnswer(route, {
-              ...owner,
-              id: "ask-1",
-              question: body["question"],
-              urgency: body["urgency"] ?? "med",
-            })
+            routeAnswer(
+              route,
+              {
+                ...owner,
+                id: "ask-1",
+                question: body["question"],
+                urgency: body["urgency"] ?? "med",
+              },
+              201
+            )
           );
         }
         throw new Error(`unexpected request for ${field}: ${target.pathname}`);
@@ -4611,30 +4636,35 @@ describe("executeDispatchTool", () => {
     expect(result.text).not.toContain("not running");
   });
 
-  describe("dispatch_issues of more claims than one read of states names", () => {
+  describe("dispatch_issues names the sessions that hold its rows", () => {
+    const rowsHeldBy = (sessions: readonly string[]) =>
+      sessions.map((id, at) => ({
+        key: `ACME-${at}`,
+        title: "Claimed work",
+        status: "doing",
+        priority: null,
+        rank: "a",
+        labels: [],
+        parent: null,
+        assignee: null,
+        updated_at: "2026-09-24T06:00:00Z",
+        last_seq: 1,
+        open_asks: 0,
+        progress: { tasks: null, children: null },
+        claim: {
+          actor: { kind: "session", id, origin: { session_title: `Stamped ${id}` } },
+          at: "2026-09-24T06:00:00Z",
+        },
+        route: null,
+        route_status: null,
+        route_holder: null,
+      }));
     const holders = Array.from({ length: KNOWN_SESSIONS_MAX + 50 }, (_, at) => `ses-${at}`);
-    const rows = [...holders, "ses-0"].map((id, at) => ({
-      key: `ACME-${at}`,
-      title: "Claimed work",
-      status: "doing",
-      priority: null,
-      rank: "a",
-      labels: [],
-      parent: null,
-      assignee: null,
-      updated_at: "2026-09-24T06:00:00Z",
-      last_seq: 1,
-      open_asks: 0,
-      progress: { tasks: null, children: null },
-      claim: {
-        actor: { kind: "session", id, origin: { session_title: `Stamped ${id}` } },
-        at: "2026-09-24T06:00:00Z",
-      },
-      route: null,
-      route_status: null,
-      route_holder: null,
-    }));
-    const listed = async (statesOf: (ids: readonly string[]) => Response) => {
+    const moreThanOneRead = rowsHeldBy([...holders, "ses-0"]);
+    const listed = async (
+      rows: ReturnType<typeof rowsHeldBy>,
+      statesOf: (ids: readonly string[]) => Response
+    ) => {
       const asked: string[][] = [];
       const result = await executeDispatchTool({
         tool: "dispatch_issues",
@@ -4658,7 +4688,7 @@ describe("executeDispatchTool", () => {
     };
 
     test("each holder is named once, and only one without a state has an unknown liveness", async () => {
-      const { asked, lines } = await listed((ids) =>
+      const { asked, lines } = await listed(moreThanOneRead, (ids) =>
         agentStates(
           ...ids
             .filter((id) => id !== "ses-7")
@@ -4669,7 +4699,7 @@ describe("executeDispatchTool", () => {
       expect(asked.map((ids) => ids.length)).toEqual([KNOWN_SESSIONS_MAX, 50]);
       expect(asked.flat()).toEqual(holders);
       expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual(
-        rows.map(({ claim }) =>
+        moreThanOneRead.map(({ claim }) =>
           claim.actor.id === "ses-7"
             ? "claimed by Stamped ses-7 since 2026-09-24T06:00:00Z · liveness unknown"
             : `claimed by Running ${claim.actor.id} since 2026-09-24T06:00:00Z`
@@ -4678,14 +4708,14 @@ describe("executeDispatchTool", () => {
     });
 
     test("one refused read leaves every liveness unknown, and calls no holder gone", async () => {
-      const { lines } = await listed((ids) =>
+      const { lines } = await listed(moreThanOneRead, (ids) =>
         ids.includes("ses-0")
           ? agentStates(...ids.map((id) => ({ session_id: id, title: `Running ${id}` })))
           : response({ code: "ENVOY_UNAVAILABLE", error: "no answer" }, 503)
       );
 
       expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual(
-        rows.map(
+        moreThanOneRead.map(
           ({ claim }) =>
             `claimed by Stamped ${claim.actor.id} since 2026-09-24T06:00:00Z · liveness unknown`
         )
@@ -4694,7 +4724,7 @@ describe("executeDispatchTool", () => {
 
     test("an absence nobody can tell leaves only the live holders judged", async () => {
       const silentSince = Date.parse("2026-09-24T06:30:00Z");
-      const { lines } = await listed((ids) =>
+      const { lines } = await listed(moreThanOneRead, (ids) =>
         response({
           ...agentStatePage(
             ids
@@ -4710,12 +4740,28 @@ describe("executeDispatchTool", () => {
       );
 
       expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual(
-        rows.map(({ claim }) =>
+        moreThanOneRead.map(({ claim }) =>
           claim.actor.id === "ses-0"
             ? "claimed by Running ses-0 since 2026-09-24T06:00:00Z"
             : `claimed by ${claim.actor.id === "ses-7" ? "Stamped" : "Running"} ${claim.actor.id} since 2026-09-24T06:00:00Z · liveness unknown (Envoy can't tell right now whether it is running, so no other agent can take the claim; try again in a few minutes)`
         )
       );
+    });
+
+    test("an id too long to ask for stays out of the one request, and the running holder beside it keeps its title", async () => {
+      const tooLong = "s".repeat(MAX_REFERENCE_TARGET_BYTES + 1);
+
+      const { asked, lines } = await listed(rowsHeldBy([tooLong, "ses-running"]), (ids) =>
+        ids.includes(tooLong)
+          ? response({ code: "INVALID_QUERY", error: "an id is too long" }, 400)
+          : agentStates(...ids.map((id) => ({ session_id: id, title: `Running ${id}` })))
+      );
+
+      expect(asked).toEqual([["ses-running"]]);
+      expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual([
+        `claimed by Stamped ${tooLong} since 2026-09-24T06:00:00Z · liveness unknown`,
+        "claimed by Running ses-running since 2026-09-24T06:00:00Z",
+      ]);
     });
   });
 
@@ -4832,10 +4878,14 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_read says whether the issue's route reaches anyone", async () => {
-    const read = async ({ route, progress, ...reach }: Record<string, unknown>) => {
+    const read = async ({ route, progress, claim = null, ...reach }: Record<string, unknown>) => {
       const agentCalls: string[] = [];
+      const titles: Readonly<Record<string, string>> = {
+        "ses-claimer": "Implementer",
+        "ses-sre": "SRE on call",
+      };
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-        const pathname = new URL(String(url)).pathname;
+        const { pathname, search, searchParams } = new URL(String(url));
         if (pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
@@ -4843,7 +4893,7 @@ describe("executeDispatchTool", () => {
             status: "todo",
             priority: 2,
             assignee: null,
-            claim: null,
+            claim,
             components: {
               mode: "inherit",
               ids: [],
@@ -4866,8 +4916,10 @@ describe("executeDispatchTool", () => {
           });
         }
         if (pathname === "/api/v2/agents/states") {
-          agentCalls.push(pathname);
-          return agentStates({ session_id: "ses-sre", title: "SRE on call" });
+          agentCalls.push(pathname + search);
+          return agentStates(
+            ...searchParams.getAll("id").map((id) => ({ session_id: id, title: titles[id] }))
+          );
         }
         if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
         if (pathname === "/api/v2/issues/DSP-42/reference-summary") return response(EMPTY_SUMMARY);
@@ -4886,12 +4938,12 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
       });
-      return { text: result.text, agentCalls: agentCalls.length };
+      return { text: result.text, agentCalls };
     };
 
     const unheld = await read({ route: "role:sre", route_status: "no_holder", route_holder: null });
     expect(unheld.text).toContain("Route: role:sre (nobody holds it right now)\n");
-    expect(unheld.agentCalls).toBe(0);
+    expect(unheld.agentCalls).toEqual([]);
     const gone = await read({
       route: "session:ses-gone",
       route_status: "no_holder",
@@ -4928,7 +4980,25 @@ describe("executeDispatchTool", () => {
     );
     const held = await read({ route: "role:sre", route_status: "live", route_holder: "ses-sre" });
     expect(held.text).toContain("Route: role:sre (held by SRE on call)\n");
-    expect(held.agentCalls).toBe(1);
+    expect(held.agentCalls).toEqual(["/api/v2/agents/states?id=ses-sre"]);
+    const heldByTwo = await read({
+      claim: { actor: { kind: "session", id: "ses-claimer" }, at: "2026-09-24T06:00:00Z" },
+      route: "role:sre",
+      route_status: "live",
+      route_holder: "ses-sre",
+    });
+    expect(heldByTwo.text).toContain("Claimed by: Implementer since 2026-09-24T06:00:00Z\n");
+    expect(heldByTwo.text).toContain("Route: role:sre (held by SRE on call)\n");
+    expect(heldByTwo.agentCalls).toEqual(["/api/v2/agents/states?id=ses-claimer&id=ses-sre"]);
+    const unresponsive = await read({
+      route: "role:sre",
+      route_status: "holder_unresponsive",
+      route_holder: "ses-sre",
+    });
+    expect(unresponsive.text).toContain(
+      "Route: role:sre (its holder ses-sre is unresponsive: messages wait for it)\n"
+    );
+    expect(unresponsive.agentCalls).toEqual([]);
     const unrouted = await read({ route: null, route_status: null, route_holder: null });
     expect(unrouted.text).toContain("Route: none\n");
     expect(unrouted.text).toContain(
@@ -16049,13 +16119,17 @@ describe("executeDispatchTool", () => {
       if (request.pathname.endsWith("/asks")) {
         return init?.method === "POST"
           ? response(
-              routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-                id: "ask-42",
-                issue_key: null,
-                artifact_id: artifact.id,
-                question: runbookQuestion,
-                urgency: "med",
-              })
+              routeAnswer(
+                "POST /api/v2/artifacts/{id}/asks",
+                {
+                  id: "ask-42",
+                  issue_key: null,
+                  artifact_id: artifact.id,
+                  question: runbookQuestion,
+                  urgency: "med",
+                },
+                201
+              )
             )
           : response([]);
       }
@@ -16143,13 +16217,17 @@ describe("executeDispatchTool", () => {
         if (request.pathname.endsWith("/asks")) {
           return init?.method === "POST"
             ? response(
-                routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-                  id: "ask-42",
-                  issue_key: null,
-                  artifact_id: artifact.id,
-                  question: runbookQuestion,
-                  urgency: "med",
-                })
+                routeAnswer(
+                  "POST /api/v2/artifacts/{id}/asks",
+                  {
+                    id: "ask-42",
+                    issue_key: null,
+                    artifact_id: artifact.id,
+                    question: runbookQuestion,
+                    urgency: "med",
+                  },
+                  201
+                )
               )
             : response([]);
         }

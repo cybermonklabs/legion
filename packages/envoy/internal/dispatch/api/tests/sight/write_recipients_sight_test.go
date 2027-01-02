@@ -325,12 +325,14 @@ func TestAWritesAnswerCountsNoAgentWhosePersonMayNotSeeTheItem(t *testing.T) {
 	w.roles.Silence(silentAgent, time.Now().Add(-30*time.Minute).UnixMilli())
 	w.roles.Hold(unrecordedRole, unrecorded)
 	w.roles.Silence(unrecorded, 0)
-	outsiders := []string{agentOfSeen, silentAgent, unrecorded}
+	api.ServerDepsForTest(w.Rig.Served).NativeFollowers = fanoutNames{sessions: []string{nativeOfSeen, nativeOfHidden}}
+	outsiders := []string{agentOfSeen, nativeOfSeen, silentAgent, unrecorded}
 	apitest.SeedExec(t, w.Rig.Database, "place the outsider's agents in SEEN",
 		`insert into session_projects (session_id, project_key) select unnest($1::text[]), $2 on conflict do nothing`, outsiders, apitest.SightSeen)
 	for session, used := range map[string][2]string{
 		agentOfSeen: {apitest.SightOutsider, apitest.SightSeen}, silentAgent: {apitest.SightOutsider, apitest.SightSeen},
 		unrecorded: {apitest.SightOutsider, apitest.SightSeen}, agentOfHidden: {apitest.SightControl, apitest.SightHidden},
+		nativeOfSeen: {apitest.SightOutsider, apitest.SightSeen}, nativeOfHidden: {apitest.SightControl, apitest.SightHidden},
 	} {
 		if _, err := access.TieSession(t.Context(), w.Rig.Database.Pool, session, used[0], access.ProofHeld); err != nil {
 			t.Fatal(err)
@@ -344,6 +346,7 @@ func TestAWritesAnswerCountsNoAgentWhosePersonMayNotSeeTheItem(t *testing.T) {
 		want        model.WriteRecipient
 	}{
 		{name: "a comment to who follows", want: model.WriteRecipient{Kind: "session", ID: agentOfHidden, State: "subscribed"}},
+		{name: "a comment to who follows on Envoy's native path", want: model.WriteRecipient{Kind: "session", ID: nativeOfHidden, State: "subscribed"}},
 		{name: "a comment on an issue with the outsider's agent as its route", route: "session:" + agentOfSeen,
 			want: model.WriteRecipient{Kind: "session", ID: agentOfHidden, State: "subscribed"}},
 		{name: "a comment on an issue with a route to a role of the outsider's agent", route: "role:" + outsidersRole,
@@ -370,19 +373,23 @@ func TestAWritesAnswerCountsNoAgentWhosePersonMayNotSeeTheItem(t *testing.T) {
 			}
 			answer = recipientsOf(t, apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", body, apitest.SightControl, uuid.NewString()))
 			for _, item := range answer.Items {
-				if item.ID == agentOfSeen && (item.State == "subscribed" || item.State == "routed") ||
+				if item.Kind == "session" && slices.Contains([]string{agentOfSeen, nativeOfSeen}, item.ID) && (item.State == "subscribed" || item.State == "routed") ||
 					item.Kind == model.RecipientKindRole && item.SessionID != nil && slices.Contains(outsiders, *item.SessionID) {
 					reached = append(reached, item.ID+" "+item.State)
 				}
 			}
 			return answer, reached
 		}
-		if answer, reached := written(w.Seen.Issue); len(reached) == 0 {
-			t.Errorf("%s: the answer of a write in the public project is %s, want the outsider's agent in it", row.name, asJSON(t, answer))
+		public, reached := written(w.Seen.Issue)
+		if len(reached) < 2 || !slices.Contains(reached, nativeOfSeen+" subscribed") {
+			t.Errorf("%s: the answer of a write in the public project is %s, want the outsider's agent and their native one in it", row.name, asJSON(t, public))
 		}
 		answer, reached := written(w.Hidden.Issue)
 		if len(reached) != 0 {
 			t.Errorf("%s: the answer of a write in the private project counts an agent that may not see it: %q", row.name, reached)
+		}
+		if len(row.targets) == 0 && !answer.Known {
+			t.Errorf("%s: the answer of a write in the private project is %s, want known true, since false tells that it leaves somebody out", row.name, asJSON(t, answer))
 		}
 		if want := row.want; want.ID != "" && !slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return reflect.DeepEqual(item, want) }) {
 			t.Errorf("%s: the answer of a write in the private project is %s, want %s in it", row.name, asJSON(t, answer), asJSON(t, want))
