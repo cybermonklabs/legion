@@ -5,9 +5,11 @@ package documents_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -82,5 +84,32 @@ func TestTwoEqualKeepsAtOnceAppendOneEvent(t *testing.T) {
 				t.Errorf("two equal keeps at once appended %d decision.kept events, want %d", appended, row.events)
 			}
 		})
+	}
+}
+
+func TestAKeepSentAgainUnderItsKeyIsWrittenOnce(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateReferenceAPIProject(t, handler, "ONCE")
+	issue := apitest.CreateSpecIssue(t, handler, "ONCE", "# Spec\n\nThe store holds the corpus.\n")
+	testserver.UploadIssueDocument(t, handler, issue.Key, "choices.md", ":::decision{#d1}\nUse one transport.\n:::\n")
+	body := map[string]string{"state": "kept", "text_sha256": testserver.ReadIssueDecisions(t, handler, issue.Key).Decisions[0].TextSHA256}
+	const key = "a-decision-kept-once"
+	keep := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue.Key+"/decisions/d1/state", body, "alice", key)
+	}
+	first := keep()
+	if first.Code != http.StatusOK || !apitest.CommittedAt(t, database, key) {
+		t.Fatalf("the keep: %d %s, want 200 and its key marked committed", first.Code, first.Body.String())
+	}
+	events := apitest.IssueEventTypes(t, handler, issue.Key)
+	apitest.RequireAnswerAgain(t, "the keep sent again", first, keep())
+	apitest.LoseAnswer(t, database, key)
+	lost := keep()
+	if code, _ := testserver.RefusalOf(t, lost); lost.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
+		t.Errorf("the keep sent again after its answer was lost: %d %s, want 409 %s", lost.Code, lost.Body.String(), contracts.IdempotencyKeyCommitted)
+	}
+	if after := apitest.IssueEventTypes(t, handler, issue.Key); !slices.Equal(after, events) {
+		t.Errorf("the repeats moved the issue's events from %v to %v", events, after)
 	}
 }

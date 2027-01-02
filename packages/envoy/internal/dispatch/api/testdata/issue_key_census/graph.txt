@@ -24,8 +24,8 @@ nodes.constraintInput taken_where none
 nodes.constraintInput value none
 nodes.constraintInput visibility none
 documents.keepDecisionInput text_sha256 none
-issues.keepDecisionStateInput state none
-issues.keepDecisionStateInput text_sha256 none
+decisions.KeepDecisionStateInput state none
+decisions.KeepDecisionStateInput text_sha256 none
 nodes.lensFindingInput actor.act.agent none
 nodes.lensFindingInput actor.act.run none
 nodes.lensFindingInput actor.act.scopes[] none

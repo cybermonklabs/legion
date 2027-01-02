@@ -15,13 +15,14 @@ import (
 )
 
 func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, error) {
-	documents, err := documentkit.Of(s.Server).LoadDocumentReferences(ctx, s.Deps.Store.Pool, core.ArtifactTarget{IssueKey: &key})
+	pool := s.StoreOf(ctx).Pool
+	documents, err := documentkit.Of(s.Server).LoadDocumentReferences(ctx, pool, core.ArtifactTarget{IssueKey: &key})
 	if err != nil {
 		return model.Artifact{}, displaymodel.Decision{}, err
 	}
 	var deleted *model.Artifact
 	for index, document := range documents {
-		decision, err := issuekit.Of(s.Server).KeptDecision(ctx, s.Deps.Store.Pool, who, document, blockID)
+		decision, err := issuekit.Of(s.Server).KeptDecision(ctx, pool, who, document, blockID)
 		if refused, ok := errors.AsType[*apicode.Refused](err); ok && refused.Code == apicode.BlockNotFound {
 			continue
 		}
