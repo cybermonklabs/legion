@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func marksListed(t *testing.T, handler http.Handler, login, query string) (marks []string, total int) {
+func marksListed(t *testing.T, send func(method, path string, body any) *httptest.ResponseRecorder, query string) (marks []string, total int) {
 	t.Helper()
 	page := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, apitest.WantStatus(t, "GET /api/v2/me/marks?"+query,
-		apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks?"+query, nil, login), http.StatusOK))
+		send(http.MethodGet, "/api/v2/me/marks?"+query, nil), http.StatusOK))
 	for _, mark := range page.Items {
 		marks = append(marks, string(mark))
 	}
@@ -59,6 +59,7 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 				'{"kind":"user","id":"alice"}', 'Ready?'`+targets,
 		`insert into session_projects (session_id, project_key) values
 			('`+agentsOf[countsPrivateProject]+`', '`+countsPrivateProject+`'), ('`+agentsOf[countsPublicProject]+`', '`+countsPublicProject+`')`,
+		`insert into session_projects (session_id, project_key) select 'agent ' || n, `+project+targets,
 		`insert into session_owners (session_id, login) select session_id, 'alice' from session_projects`,
 		`insert into session_projects_filled default values on conflict do nothing`,
 		`insert into user_issue_state (login, issue_key, project_key) select login, `+project+` || '-' || (n + 1000), `+project+marks,
@@ -73,18 +74,19 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 		"issue": {"user_issue_state"}, "agent": {"user_agent_read", "user_agent_state", "user_agent_pin"}, "document": {"user_document_reads"},
 		"thread": {"user_threads"}, "message": {"user_agent_comment_thread_dismissed"}, "ask": {"user_ask_snooze"},
 	}
-	for _, table := range append(slices.Concat(slices.Collect(maps.Values(tablesOf))...), "artifacts", "asks", "comments") {
+	for _, table := range append(slices.Concat(slices.Collect(maps.Values(tablesOf))...), "artifacts", "asks", "comments", "session_projects", "session_owners") {
 		apitest.VacuumUntilAllVisible(t, rig.database, table)
 	}
-	require := func(when string, seen int) {
+	person := func(method, path string, body any) *httptest.ResponseRecorder { return rig.send(t, method, path, body) }
+	require := func(when string, send func(method, path string, body any) *httptest.ResponseRecorder, seen, seenAgents int) {
 		t.Helper()
 		for kind, tables := range tablesOf {
 			seen := seen
 			if kind == "agent" {
-				seen = held
+				seen = seenAgents
 			}
 			before, reads := sent.StatementCount(), 0
-			if page, total := marksListed(t, rig.handler, seenReader, fmt.Sprintf("kind=%s&limit=%d&offset=%d", kind, limit, offset)); len(page) != limit || total != seen {
+			if page, total := marksListed(t, send, fmt.Sprintf("kind=%s&limit=%d&offset=%d", kind, limit, offset)); len(page) != limit || total != seen {
 				t.Errorf("%s, a page of %d %s marks holds %d and a total of %d, want %d and %d", when, limit, kind, len(page), total, limit, seen)
 			}
 			for _, statement := range sent.StatementsSince(before) {
@@ -113,14 +115,15 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 			}
 		}
 	}
-	require("with no private project", held)
+	require("with no private project", person, held, held)
 	rig.makePrivate(t)
-	require("for a member of the private project", held)
+	require("for a member of the private project", person, held, held)
+	require("for their agent in the public project", rig.agentOf(t, seenReader, countsPublicProject), held/2, held/2)
 	rig.revoke(t)
-	require("for a person outside the private project", held/2)
+	require("for a person outside the private project", person, held/2, held)
 
 	storetest.LetThreadRowsLackAPart(t, rig.database)
-	require("where a row may have no part", held/2)
+	require("where a row may have no part", person, held/2, held)
 }
 
 var goneThroughForEachRow = regexp.MustCompile(`ANY \([^"]*?= \(SubPlan \d+\)`)
@@ -201,12 +204,16 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 			('alice', '`+laterMessage+`', '2026-01-05T00:00:00Z'), ('alice', '`+message+`', '2026-01-06T00:00:00Z'), ('bob', '`+message+`', now())`,
 		`insert into user_ask_snooze (login, ask_id, snoozed_until) values
 			('alice', '`+laterAsk+`', '2026-01-07T00:00:00Z'), ('alice', '`+ask+`', '2126-01-07T00:00:00Z'), ('bob', '`+ask+`', now())`)
+	storetest.SeedWithoutTriggers(t, database,
+		`insert into comments (id, direct_session_id, author, body) values ('`+message+`', 'ses-aa', '{"kind":"user","id":"alice"}', 'Ready?')`,
+		`insert into comments (direct_session_id, author, body, reply_to) values ('ses-aa', '{"kind":"session","id":"ses-aa"}', 'Yes.', '`+message+`')`)
 	issueMarks := []string{
 		`{"kind":"issue","id":"MARK-1","pinned":true,"last_read_seq":3,"pinned_items":["event:7"],"seq":5}`,
 		`{"kind":"issue","id":"MARK-2","pinned":false,"last_read_seq":0,"pinned_items":[],"seq":0}`,
 	}
 	agentMarks := []string{
 		`{"kind":"agent","id":"ses-a","pinned":true,"unread_replies":0,"pinned_at":"2026-01-02T03:04:06Z"}`,
+		`{"kind":"agent","id":"ses-aa","pinned":false,"unread_replies":1}`,
 		`{"kind":"agent","id":"ses-b","pinned":true,"unread_replies":0,"pinned_at":"2026-01-02T03:04:05Z"}`,
 	}
 	documentMarks := []string{
@@ -226,9 +233,12 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		`{"kind":"ask","id":"` + laterAsk + `","snoozed_until":"2026-01-07T00:00:00Z"}`,
 	}
 	whole := slices.Concat(issueMarks, agentMarks, documentMarks, threadMarks, messageMarks, askMarks)
+	alice := func(method, path string, body any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, method, path, body, "Alice")
+	}
 	wantListed := func(query string, want []string, wantTotal int) {
 		t.Helper()
-		if marks, total := marksListed(t, handler, "Alice", query); !slices.Equal(marks, want) || total != wantTotal {
+		if marks, total := marksListed(t, alice, query); !slices.Equal(marks, want) || total != wantTotal {
 			t.Errorf("GET /api/v2/me/marks?%s answers %q and a total of %d, want %q and %d", query, marks, total, want, wantTotal)
 		}
 	}
