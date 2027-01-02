@@ -163,8 +163,9 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 				}
 			}
 		}
-		settle := refusal == nil && len(settled) > 0
-		if settle {
+		named := len(settled) > 0 && unrecordable == ""
+		settle := named && refusal == nil
+		if named {
 			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.undecided && settledColumns[change.evaluated] })
 		}
 		domains := domainTypes(stmt)
@@ -207,7 +208,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 			if domains != "" && unrecordable == "" {
 				refusal = fmt.Errorf("%w; the statement also %s", refusal, domains)
 			}
-			if len(settled) > 0 && unrecordable == "" {
+			if named {
 				refusal = fmt.Errorf("%w; the statement also adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", refusal, strings.Join(settled, ", "), unsettled)
 			}
 			problem := fmt.Errorf("%w: %s\nrecord finding: %s", refusal, text, finding)

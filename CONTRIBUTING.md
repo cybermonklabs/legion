@@ -297,6 +297,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Such a relation is a table, also from `CREATE TABLE AS` or `SELECT INTO`, or from `EXPLAIN` with `ANALYZE` on, a view, a materialized view or a foreign table, and such a type is a composite, enum, range, multirange, base or shell type or a domain; after `IMPORT FOREIGN SCHEMA` into `pg_temp`, whose table names the text does not show, it refuses a CHECK on any column whose type has no schema.
   It also refuses a CHECK on an added column that comes after a refused statement other than a CREATE TRIGGER, earlier in the same migration or, unless that statement is a `SET`, in an earlier new migration in version order: once a record accepts that statement, it can change how PostgreSQL reads the CHECK.
   That refusal replaces the evaluator's refusal of a CHECK it cannot decide, and its finding is the `ALTER TABLE` statement's, so a record can accept it after an audit of the CHECK.
+  Where the statement also refuses for another reason that a record can accept, that refusal names the CHECK under the same finding and replaces the evaluator's refusal the same way.
   A CHECK the evaluator decides is false for its default stays refused, with no finding a record can list, whatever comes before it; so does a refusal for what the CHECK reads or for its type.
 
 - The static check refuses, with no finding a record can list, two more kinds of statement that its rule for a CHECK on an added column assumes no new migration has.
