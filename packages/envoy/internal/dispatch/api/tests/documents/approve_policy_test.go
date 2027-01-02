@@ -26,7 +26,18 @@ func TestTheApprovePolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 			"approved": reflect.TypeFor[struct{}](), "denied": reflect.TypeFor[struct{}](), "dismissed": reflect.TypeFor[struct{}](),
 		}},
 	}
-	const reviewRoute, stateRoute = "POST /api/v2/things/{id}/reviews", "PUT /api/v2/things/{id}/state"
+	type decision struct {
+		State string  `json:"state" required:"true" enum:"approved,denied,dismissed"`
+		Code  *string `json:"code"`
+	}
+	change := core.RouteRowForTest{
+		Method: http.MethodPatch, Pattern: "/things/{id}", Versions: routing.OnlyV2, ApproveOnly: true, ApproveStates: []string{"approved", "denied"},
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: decision{}},
+	}
+	const (
+		reviewRoute, stateRoute = "POST /api/v2/things/{id}/reviews", "PUT /api/v2/things/{id}/state"
+		changeRoute             = "PATCH /api/v2/things/{id}"
+	)
 	with := func(row core.RouteRowForTest, change func(*core.RouteRowForTest)) core.RouteRowForTest {
 		change(&row)
 		return row
@@ -38,6 +49,19 @@ func TestTheApprovePolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 		faults []string
 	}{
 		{"grants their routes hold", []core.RouteRowForTest{review, state, with(state, func(row *core.RouteRowForTest) { row.ApproveApprovalAsks = true })}, nil},
+		{"a grant by the required state of a plain body", []core.RouteRowForTest{change}, nil},
+		{"no state for a plain body that requires one", []core.RouteRowForTest{with(change, func(row *core.RouteRowForTest) { row.ApproveStates = nil })}, []string{changeRoute}},
+		{"a state that the plain body does not list", []core.RouteRowForTest{with(change, func(row *core.RouteRowForTest) { row.ApproveStates = []string{"approved", "settled"} })}, []string{changeRoute}},
+		{"a state that the plain body may leave out", []core.RouteRowForTest{with(change, func(row *core.RouteRowForTest) {
+			row.Body.Type = struct {
+				State string `json:"state" enum:"approved,denied"`
+			}{}
+		})}, []string{changeRoute}},
+		{"a state that the plain body takes in any words", []core.RouteRowForTest{with(change, func(row *core.RouteRowForTest) {
+			row.Body.Type = struct {
+				State string `json:"state" required:"true"`
+			}{}
+		})}, []string{changeRoute}},
 		{"routes with no grant", []core.RouteRowForTest{
 			with(review, func(row *core.RouteRowForTest) { row.ApproveOnly = false }), with(stateless, func(row *core.RouteRowForTest) { row.ApproveOnly = false }),
 		}, nil},
