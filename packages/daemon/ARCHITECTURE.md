@@ -337,15 +337,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
   A Dispatch without the route has no order to give, so there the daemon writes no warning.
 
-- Three cases can cost an issue its place for one slot.
+- An issue can lose its place for one slot.
   Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
   A slot that comes free between the read of the order and the transaction goes by the order that was read.
-  An issue that goes to `todo` is not in the line until its listing has read the order, and the listing that runs before it: at most about two seconds, however many issues wait, because one listing takes all of them.
+  After a read that failed or took too long, it goes by the order that the daemon has.
+  An issue that goes to `todo` is in the line once its listing is done, and that listing waits for the one that runs before it.
+  The two reads of the order add at most twice `listingOrderLimit`, however many issues wait, because one listing takes all of them.
   A slot that comes free in that time can go to an issue below it.
   An issue that becomes ready after the owed pass has read the issues, by a person's answer or because its blocker ended, can be passed over by that pass.
 
-- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
-  The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass, if its listing records it in that time.
+  The listing is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+  If the listing waits for the order too, the owed pass can end first and give the slot to an issue below it, which is the same cost as above.
   Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
   So does the owed pass that reads every issue again because Dispatch asked for it, also where another pass ran meanwhile.
 
