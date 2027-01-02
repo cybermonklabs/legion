@@ -47,7 +47,7 @@ export function parseGateArgs(args) {
     else if (flag === "--unchanged-from") opts.unchangedFrom = value();
     else if (flag === "--label") opts.label = value();
     else if (flag === "--image") opts.image = value();
-    else throw new Usage(`unknown argument ${flag}`);
+    else throw new Usage(`unknown argument at position ${i + 1}`);
   }
   if (!opts.role) throw new Usage("name the bucket pair: --production-buckets or --test-buckets");
   for (const name of ["unchangedFrom", "label"])
@@ -271,7 +271,7 @@ export async function engineMain(args, env = process.env) {
     if (args[i] === "--env-file" && i + 1 < args.length) envFile = args[++i];
     else if (args[i] === "--hash") hashOnly = true;
     else {
-      process.stderr.write(`codegraph-base engine: unknown argument ${args[i]}\n`);
+      process.stderr.write(`codegraph-base engine: unknown argument at position ${i + 1}\n`);
       return 2;
     }
   }

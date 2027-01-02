@@ -304,7 +304,7 @@ export function parseCountArgs(args) {
       if (!/^sha256:[0-9a-f]{64}$/.test(digest ?? "") || !validEngineHash(hash ?? ""))
         throw new Usage("--engine-map takes sha256:<64 hex>=<engine hash>");
       opts.engineMap.set(digest, hash);
-    } else throw new Usage(`unknown argument ${flag}`);
+    } else throw new Usage(`unknown argument at position ${i + 1}`);
   }
   if (!Array.isArray(opts.consumers) || opts.consumers.length === 0)
     throw new Usage("--consumers names a JSON list of { context, namespace, kind, selector? }");

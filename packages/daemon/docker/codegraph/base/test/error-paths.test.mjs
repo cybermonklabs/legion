@@ -187,6 +187,21 @@ describe("errors print a stable code, never an absolute path", { concurrency: 4 
     assertNoPath(result.stdout + result.stderr, argument, "build");
   });
 
+  // withdraw (which the trigger's Jobs run with --reason), gate, engine, count-engines and marks: an unknown argument
+  // is refused by its position, never by its text.
+  for (const command of ["withdraw", "gate", "engine", "count-engines", "marks"])
+    test(`${command}'s argument error: an unknown argument that is a path`, () => {
+      const argument = path.join(tmpdir("cgb-absent."), "nowhere", "flag");
+      const result = run([command, argument], env());
+      assert.equal(result.code, 2, `CONTROL: ${command} refuses the argument: ${result.stderr}`);
+      assert.match(
+        result.stderr,
+        /unknown argument at position 1/,
+        "CONTROL: the refusal is the argument's"
+      );
+      assertNoPath(result.stdout + result.stderr, argument, command);
+    });
+
   test("classify's reason: a checkout path that is a file", () => {
     const file = path.join(tmpdir("cgb-file."), "checkout");
     fs.writeFileSync(file, "");

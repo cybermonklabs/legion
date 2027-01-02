@@ -53,7 +53,7 @@ export function parseWithdrawArgs(args) {
       if (pair.length !== 2 || !pair[0] || !pair[1] || pair[0] === pair[1])
         throw new Usage(`${flag} takes <us-west1 bucket>,<us-central1 bucket>`);
       opts.buckets = pair;
-    } else throw new Usage(`unknown argument ${flag}`);
+    } else throw new Usage(`unknown argument at position ${i + 1}`);
   }
   if (!opts.role) throw new Usage("name the bucket pair: --production-buckets or --test-buckets");
   if (opts.engines.length === 0 || !opts.engines.every(validEngineHash))

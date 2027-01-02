@@ -112,7 +112,7 @@ export async function marksMain(args, env = process.env) {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--max-age" && i + 1 < args.length) maxAgeMs = Number(args[++i]) * 1000;
     else {
-      process.stderr.write(`codegraph-base marks: unknown argument ${args[i]}\n`);
+      process.stderr.write(`codegraph-base marks: unknown argument at position ${i + 1}\n`);
       return 2;
     }
   }
