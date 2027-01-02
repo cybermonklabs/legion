@@ -66,7 +66,7 @@ The reader's own count of what is left can be wrong, so it only says how much on
 `ErrReadCutShort` means that the caller drops what the pass gave and starts another.
 A value that does not decode comes with its error, session and revision, and does not end the pass.
 Only a reader's leader answers its set-back, and a question from before the reader has one never gets an answer, so the pass asks once a second.
-A server that is only slow takes each question, and one that it took during the pass would set the reader back again: the first answer ends the asking, and the newest question's answer counts.
+A server that is only slow takes each question, and one that it took during the pass would set the reader back again: the first answer ends the asking, and the newest question's answer counts, for which the server has five seconds from when it was asked.
 Where the reader is missing or gets no leader, the pass ends with `context.DeadlineExceeded` after five seconds.
 
 ## What a row names
