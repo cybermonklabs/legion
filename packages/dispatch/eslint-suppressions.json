@@ -780,11 +780,6 @@
       "count": 2
     }
   },
-  "packages/dispatch/web/src/features/doc/readers-place.ts": {
-    "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/features/going/run-states.ts": {
     "@typescript-eslint/switch-exhaustiveness-check": {
       "count": 1
@@ -1885,11 +1880,6 @@
       "count": 6
     }
   },
-  "packages/dispatch/web/src/features/shell/keymap.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/features/shell/package-dialog.test.tsx": {
     "react-hooks/refs": {
       "count": 1
@@ -1898,19 +1888,6 @@
   "packages/dispatch/web/src/features/shell/shell-navigation.tsx": {
     "react-hooks/refs": {
       "count": 3
-    }
-  },
-  "packages/dispatch/web/src/features/shell/useDialog.test.tsx": {
-    "react-hooks/immutability": {
-      "count": 1
-    },
-    "react-hooks/refs": {
-      "count": 18
-    }
-  },
-  "packages/dispatch/web/src/features/shell/useDialog.ts": {
-    "react-hooks/refs": {
-      "count": 10
     }
   },
   "packages/dispatch/web/src/features/shell/useDwell.ts": {
@@ -1990,9 +1967,27 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/hooks/keymap.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/hooks/textarea-history.ts": {
     "react-hooks/refs": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/hooks/useDialog.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 18
+    }
+  },
+  "packages/dispatch/web/src/hooks/useDialog.ts": {
+    "react-hooks/refs": {
+      "count": 10
     }
   },
   "packages/dispatch/web/src/hooks/useMarkedKeys.ts": {
@@ -2023,6 +2018,11 @@
   "packages/dispatch/web/src/lib/near-cards.ts": {
     "react-hooks/refs": {
       "count": 2
+    }
+  },
+  "packages/dispatch/web/src/lib/readers-place.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/route-table.test.ts": {
