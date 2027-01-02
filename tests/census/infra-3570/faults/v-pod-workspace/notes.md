@@ -12,22 +12,62 @@ patch (named test red at the named assertion) and without it (same test green).
   names the wrong directory in all four of its cases.
 - 4 (revisions no longer match their tasks) is shown as a task copy opened at another revision than
   the one assigned to it: a launch carries one placement for one attempt, so no single product change
-  can exchange the revisions of two tasks. The failing assertion is the revision one ("native worktree
-  heads A=... B=..."), and the directory and start assertions stay green, so the detection is the
-  revision alone.
+  can exchange the revisions of two tasks. One patch, two control rows: in
+  `TestNativeTaskLaunchUsesSeparateWorkingCopies` only the revision assertion fails ("native worktree
+  heads A=... B=..."), the directory and start assertions stay green; in the pod copy test
+  `TestAPodTaskCopyStartedAgainAtAnotherRevisionKeepsItsWork` (added as a `treatment` row) it fails at
+  "the new copy starts at ..., want the named revision ...". The patch's `Expect` is the alternation of
+  the two messages. An earlier row for 4 named the workspace test
+  `TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone`, which this patch leaves green; that row was
+  corrected.
 - 5 (shared directory on failure) leaves the directory and revision assertions green and fails only the
   start assertion: the unavailable checkout starts a process instead of reporting the mismatch.
 - 6 (the earlier pod initialization) is not caught by any test of the check's own map; it is caught by
   `TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod` in the sandbox runtime, which is therefore
   added as a `treatment` row beside the `control` row. The two "earlier launcher" cases of that test
   fail with the patch.
-- 7 (only a shared placement, no pod launch) needs no patch: the case `a pod placement` of
-  `TestAPodPlacementTheRuntimeCannotGiveIsRefusedToTheArchitect` plants that fault itself (a pod the
-  runtime cannot give) and requires the refusal to the architect with no start in the issue's shared
-  copy. The case runs and passes, so the row is `control_case`.
-- 8 (only a tmux trace, pod launches missing) is shown on the pod side: with its patch the pod start
-  puts the agent of a separate task in the pod's shared copy, and the check's own tmux test
-  (`TestNativeTaskLaunchUsesSeparateWorkingCopies`) stays green, while the sandbox test fails. That is
-  why the sandbox test (the treatment row added for 6) belongs to this check's proof.
+- 7 and 8 ("Supply only a shared placement or a tmux trace. Detect the missing pod launches.") are
+  omission faults: the evidence lacks the pod launches, so no product change is the fault and neither
+  has a patch. Each has a `treatment` row, with its fault id and no patch, that names the pod-launch
+  cases the words require in `TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod`: for 7 the
+  separate-placement pod launches `worktree_launcher`, `worktree_launcher_with_no_recorded_revision`
+  and `assigned_Claude_program`; for 8 those and the shared-placement pod launches
+  `shared_legacy_role` and `shared_Claude_program`, so a tmux trace stands for neither placement in the
+  pod.
+- The refusal that fires: the proof job's runner (`scripts/check-proofs/check_proofs.py`, function
+  `expected_cases`) ends a treatment row `ABSENT` when a case the row names did not run, and `SKIPPED`
+  when it was skipped; both fail the check. This was run with the job's own `go_cases` and
+  `expected_cases` on real logs: a run of only the `shared_` cases (only a shared placement) and a run of
+  the tmux test alone (only a tmux trace) each end `ABSENT` for the rows of 7 and 8, and the full run of
+  the sandbox test is accepted.
+- Removed at the second reader's word: a `control_case` row for 7 on `a_pod_placement` of
+  `TestAPodPlacementTheRuntimeCannotGiveIsRefusedToTheArchitect` (it plants a pod the runtime cannot
+  give, not a missing pod launch), a pod-side directory patch for 8, and a patch that made the pod
+  launch send no start (numbered 9). The three cases of that daemon test still run under its treatment
+  row.
+- Gaps on the opposite runtime case. The tmux case (opposite of 8) is mapped:
+  `TestNativeTaskLaunchUsesSeparateWorkingCopies`. The live pod test the words name,
+  `TestFirstMessageInIssuePod`, is a test gap and a map gap: it has the shared default only (every
+  role must run in the issue's shared worktree) and no case with separate placements; and it has build
+  tag `e2e`, so no Bazel target runs it (check_targets.py: NO_TARGET), and the proof job would end its
+  treatment row at `daemon_test_shard_36` `ABSENT`.
 - The run of `TestNativeTaskLaunchUsesSeparateWorkingCopies` under the patches for 1 and 2 is the same
   run used for the same two faults of v-launch-workspace, which maps the same test.
+- Second exception (two real pod processes, their revisions and their own files): the test that starts
+  two pod tasks at distinct revisions, reads each one's directory, revision and file, and requires the
+  issue's shared copy untouched is `TestTwoTaskCopiesInOnePodKeepTheirOwnFiles`
+  (`//packages/daemon/internal/launcher:launcher_task_copy_test`); it is added as a `treatment` row.
+  This pod cannot run it: the role's namespace cannot mount its own /proc here ("mount the role's own
+  /proc: operation not permitted"; a plain `unshare --user --mount --pid` mount of proc is refused
+  too), so it fails on the unchanged tree for that reason alone and no red/green pair for it comes from
+  this session; it has no control row. The pod-side control that was run is 4's second row above, on
+  the pod task copy.
+- Tests searched for the two-pod-process observation (every `_test.go` under packages/daemon/internal
+  that sets a `runtime.TaskWorktree` or asserts a task's own copy or revision): the sandbox runtime tests
+  (`task_launch_recovery_test.go`, `actor_start_parity_test.go`) and `actors/actorstart` check one task
+  worktree per start frame or start spec and make no working copies; the workspace package makes task
+  copies with no processes; the live pod test already mapped here, `TestFirstMessageInIssuePod` (build
+  tag `e2e`, run by its script under scripts/e2e, so no Bazel target runs it), starts real roles in one
+  issue pod but requires each of them in the issue's shared worktree, not in a task copy of its own;
+  the launcher package holds the one test that starts two pod tasks and reads each one's revision and
+  files.
