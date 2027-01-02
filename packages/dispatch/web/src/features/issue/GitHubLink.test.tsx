@@ -1,13 +1,12 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { ExternalLink } from "@legion/contracts";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
-
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
-import type { ExternalLink } from "../../api/types";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 
 function renderLink(link: ExternalLink) {

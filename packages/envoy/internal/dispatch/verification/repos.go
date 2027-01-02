@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // RepoEntry binds a repository to the Dispatch project that owns its pull requests no issue owns.
@@ -55,7 +55,7 @@ func parseRepoEntries(raw string, inWindow func(repo string) bool) (RepoEntries,
 			return nil, fmt.Errorf("entry %q must be owner/name=PROJECT", entry)
 		}
 		repo = strings.ToLower(strings.TrimSpace(repo))
-		if err := conflicts.CheckRepo(repo); err != nil {
+		if err := dispatchsettings.CheckRepo(repo); err != nil {
 			return nil, fmt.Errorf("entry %q: repository %q: %w", entry, repo, err)
 		}
 		if inWindow != nil && !inWindow(repo) {

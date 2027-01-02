@@ -21,9 +21,7 @@ func FlowControlDenyForms() []string {
 	return slices.Clone(flowControlForms[:])
 }
 
-// OverlapsFlowControlForm reports whether some subject matches both subject and a flow-control
-// form (SubjectsOverlap), so a grant that allows subject could answer that flow control.
-func OverlapsFlowControlForm(subject string) bool {
+func overlapsFlowControlForm(subject string) bool {
 	return slices.ContainsFunc(flowControlForms[:], func(form string) bool { return SubjectsOverlap(subject, form) })
 }
 
@@ -34,7 +32,7 @@ func OverlapsFlowControlForm(subject string) bool {
 // builds goes through it but HeldAPI's, which keeps the denies of the grant it is given (built).
 // It returns a deny list of its own, so p's is never changed.
 func WithFlowControlDeny(p Permissions) Permissions {
-	if len(p.Publish) > 0 && !slices.ContainsFunc(p.Publish, OverlapsFlowControlForm) {
+	if len(p.Publish) > 0 && !slices.ContainsFunc(p.Publish, overlapsFlowControlForm) {
 		return p
 	}
 	deny := slices.Clone(p.PublishDeny)

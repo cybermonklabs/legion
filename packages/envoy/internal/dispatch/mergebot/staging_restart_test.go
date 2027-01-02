@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func TestStagingBuildChangedMayRestartAtTheSameContents(t *testing.T) {
@@ -222,9 +223,10 @@ func TestStagingALayerOnALowerLayerThatWaitsLongerGivesTheLaterDeadline(t *testi
 // A green land staging in flight across a restart concludes and lands on the window's views of
 // its members that the process before the restart stored: the new process serves each stored view
 // as stored, so each member's checks are read at its head, the staging passes with every member
-// ready, and the landing merges each member at its tested head. Mutant: a stored view the new
-// process does not serve until a later pass takes it again (a view with no projection read
-// unread): every member's checks read unread, the staging ends not_ready and nothing lands.
+// ready, and, with each check the rules require passed at the staging commit, the landing merges
+// each member at its tested head. Mutant: a stored view the new process does not serve until a
+// later pass takes it again (a view with no projection read unread): every member's checks read
+// unread, the staging ends not_ready and nothing lands.
 func TestAGreenStagingInFlightAcrossARestartLandsOnTheStoredWindowViews(t *testing.T) {
 	r := newStagingRig(t)
 	g := wireLandingGitHub(r)
@@ -276,8 +278,11 @@ func TestAGreenStagingInFlightAcrossARestartLandsOnTheStoredWindowViews(t *testi
 	}
 
 	before := r.b
-	r.b = &mergebot.Bot{Modes: before.Modes, Store: before.Store, Stagings: before.Stagings, StagingGitHub: before.StagingGitHub, Builder: before.Builder,
-		Tokens: before.Tokens, Teller: before.Teller, Writes: before.Writes, WindowLease: before.WindowLease, Log: before.Log}
+	r.b = &mergebot.Bot{Modes: before.Modes, GroupSizes: before.GroupSizes, Stacks: before.Stacks, Store: before.Store, GitHub: before.GitHub,
+		Stagings: before.Stagings, StagingGitHub: before.StagingGitHub, Results: before.Results, OwnCI: before.OwnCI, GroupTargets: before.GroupTargets,
+		Log: before.Log, Now: before.Now, Builder: before.Builder, Tokens: before.Tokens, Teller: before.Teller, Writes: before.Writes,
+		WindowLease: before.WindowLease, TimeoutClock: before.TimeoutClock, Intervals: before.Intervals, BuildTester: before.BuildTester,
+		NewStagingTester: before.NewStagingTester, Rules: before.Rules}
 	read, err := delivery.ReadWindow(ctx, r.p, stagingRepo)
 	if err != nil {
 		t.Fatalf("ReadWindow after the restart: %v", err)
@@ -293,6 +298,9 @@ func TestAGreenStagingInFlightAcrossARestartLandsOnTheStoredWindowViews(t *testi
 		pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.SuccessfulChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks
 	}
 
+	runs, statuses := passedStagingCommit()
+	g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
+	g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
 	r.g.jobs[100] = greenStagingJobs()
 	r.step(t)
 	st := r.first(t)
@@ -300,7 +308,7 @@ func TestAGreenStagingInFlightAcrossARestartLandsOnTheStoredWindowViews(t *testi
 		t.Fatalf("the staging concluded after the restart = %+v, departures %+v; want passed with every member; facts %+v; %s",
 			st, departures(t, r, st.ID), r.readiness.Snapshot.PullRequests, r.logs.String())
 	}
-	r.step(t)
+	r.landSteps(t, g, 4)
 	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 	if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 		t.Fatalf("merges after the restart = %v, landed %t, failure %q; want %v; %s", got, landed(t, r), landingFailure(t, r), want, r.logs.String())

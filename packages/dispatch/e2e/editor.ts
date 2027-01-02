@@ -1,3 +1,4 @@
+import type { Ask } from "@legion/contracts";
 import type { ParagraphReading } from "@legion/proof-editor/reading";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import {
@@ -10,7 +11,6 @@ import {
   type WebSocketRoute,
 } from "@playwright/test";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import type { Ask } from "../web/src/api/types";
 import type { EditorHandle } from "../web/src/features/doc/editor";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
@@ -314,7 +314,8 @@ export function tableCell(editor: Locator, text: string): Locator {
 export async function dragAcrossCells(page: Page, from: Locator, to: Locator): Promise<void> {
   const middle = async (cell: Locator) => {
     await expect(cell).toBeVisible();
-    const box = await cell.boundingBox();
+    const words = cell.locator("[data-markdown-table-header-text]");
+    const box = await ((await words.count()) === 0 ? cell : words).boundingBox();
     if (box === null) throw new Error(`the cell ${cell} has no layout`);
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
@@ -386,6 +387,18 @@ export function threadCard(page: Page, rootId: string): Locator {
   return page.locator(`[data-turn="comment:${rootId}"]`).locator(`[data-margin-item="${rootId}"]`);
 }
 
+export async function openedTurnThread(page: Page, turn: Locator): Promise<Locator> {
+  await clickWithRendererDiagnosis(
+    "the turn's Expand thread",
+    turn.getByRole("button", { exact: true, name: "Expand thread" })
+  );
+  const dialog = page.getByRole("dialog", { name: "Thread" });
+  const opened = await settledState("the turn's opened thread", [
+    ["dialog", dialog],
+    ["in place", turn.getByRole("button", { exact: true, name: "Collapse thread" })],
+  ]);
+  return opened === "dialog" ? dialog : turn;
+}
 export type { ParagraphReading };
 
 export async function expectParagraphReadings(

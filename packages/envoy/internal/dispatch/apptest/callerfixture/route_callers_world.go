@@ -23,13 +23,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -181,7 +182,7 @@ type CallerWorld struct {
 	Session                        string
 	claimed                        map[string]bool
 	said                           map[string]bool
-	Drive                          *testserver.DriveWorld
+	Drive                          *routedrives.DriveWorld
 	Tour                           *testserver.RouteTour
 	listener                       *httptest.Server
 	SignIns                        map[string]*CallerWorld
@@ -317,7 +318,7 @@ func NewCallerWorld(t *testing.T, server CallerServer, mount CallerMount, servic
 func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *CallerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
-	drive := &testserver.DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &testserver.DriveGitHub{}, Values: map[string]string{}}
+	drive := &routedrives.DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &testserver.DriveGitHub{}, Values: map[string]string{}}
 	githubBase := drive.Github.Serve(t)
 	broker := ciphertokentest.NewStubBroker(t)
 	fakes := CallerFakes{
@@ -498,12 +499,11 @@ func (w *CallerWorld) ForCaller(t *testing.T, mount CallerMount, kind CapturedCa
 
 func CallerHookedDocuments(t *testing.T, served *api.ServerForTest, deps *core.Deps, database *store.Store) {
 	t.Helper()
-	documentDeps := docs.Deps{
+	service := docs.New(docs.Deps{
 		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(apitest.TestServerURL, nil, nil),
 		Logger: deps.Logger, TestHooks: true, RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut,
-	}
-	documentDeps.NoCompactionQueue = true
-	service := docs.New(documentDeps)
+	})
+	service.ShutCompactionQueueForTest()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

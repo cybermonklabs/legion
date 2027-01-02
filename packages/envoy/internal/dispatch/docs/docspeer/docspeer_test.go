@@ -2,8 +2,12 @@ package docspeer
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
@@ -67,6 +71,52 @@ func TestPeersRecordUpdatesOnlyOnRequest(t *testing.T) {
 	}
 	if got := peer.Doc.GetText("text").ToString(); got != "before recorded" {
 		t.Fatalf("the recording peer applied %q, want before recorded despite the duplicate", got)
+	}
+}
+
+func TestAPeerKeepsTheMarkOfDeletedTextAsARoomDoes(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connection, err := new(gws.Upgrader).Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade the peer: %v", err)
+			return
+		}
+		defer connection.Close()
+		for err == nil {
+			_, _, err = connection.ReadMessage()
+		}
+	}))
+	t.Cleanup(server.Close)
+	peer, err := DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil, "document", crdt.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(peer.Close)
+
+	bolds, deletes, room := crdt.New(), crdt.New(), crdt.New(crdt.WithFormatCleanup(false))
+	bolded, deleted := bolds.GetText("text"), deletes.GetText("text")
+	room.GetText("text")
+	peer.Doc.GetText("text")
+	written := Transact(bolds, func(txn *crdt.Transaction) { bolded.Insert(txn, 0, "abcd", nil) })
+	if err := crdt.ApplyUpdateV1(deletes, written, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, update := range [][]byte{
+		written,
+		Transact(bolds, func(txn *crdt.Transaction) { bolded.Format(txn, 2, 1, crdt.Attributes{"bold": true}) }),
+		Transact(deletes, func(txn *crdt.Transaction) { deleted.Delete(txn, 0, 3) }),
+	} {
+		if err := crdt.ApplyUpdateV1(room, update, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := peer.applySync(ygsync.EncodeUpdate(update), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, want := crdt.EncodeStateAsUpdateV1(peer.Doc, nil), crdt.EncodeStateAsUpdateV1(room, nil)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("the peer holds %x after the edits, want what the room holds, %x", got, want)
 	}
 }
 

@@ -62,7 +62,7 @@ func newMentionRetryBehindADelete(t *testing.T, title string) mentionRetryBehind
 	}
 }
 
-func (m mentionRetryBehindADelete) retry(t *testing.T) <-chan *httptest.ResponseRecorder {
+func (m mentionRetryBehindADelete) Retry(t *testing.T) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	retried := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -100,7 +100,7 @@ func TestAMentionSendWhoseClaimADeleteSettledSendsNothing(t *testing.T) {
 	mention := newMentionRetryBehindADelete(t, "A delete inside a send's resolution")
 	letResolve := mention.listener.HoldLookups("/v1/registry/s1")
 	testcleanup.Add(t, letResolve)
-	retried := mention.retry(t)
+	retried := mention.Retry(t)
 	testserver.WaitForCommentDeliveries(t, mention.database, mention.comment.ID, "the Retry's claim of attempt 2",
 		func(attempts []model.CommentDelivery) bool { return len(attempts) == 2 })
 	apitest.DeleteThreadComment(t, mention.handler, mention.comment.ID, "alice")
@@ -122,7 +122,7 @@ func TestAMentionWhoseFrameLeftBeforeTheDeleteReadsEndedByThePostsDelete(t *test
 	mention := newMentionRetryBehindADelete(t, "A delete after a send left")
 	landed, answer := mention.listener.HoldAnswer("s1")
 	testcleanup.Add(t, answer)
-	retried := mention.retry(t)
+	retried := mention.Retry(t)
 	testwait.Receive(t, "the Retry's frame at the listener", landed)
 	apitest.DeleteThreadComment(t, mention.handler, mention.comment.ID, "alice")
 	answer()

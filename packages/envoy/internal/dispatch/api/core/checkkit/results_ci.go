@@ -1114,11 +1114,18 @@ func ciRunOfLine(name string) string {
 	return "CI run " + strings.Join(fields, " ")
 }
 
+// ciVerdictLine is ci's line for a check whose CI run concluded: the verdict, the head and the run,
+// then the check's text as a result line carries it (LineText). Where every word of that text is
+// left out, one lineMark stands for them, as the routes that answer the line promise one for each
+// run of dropped words.
 func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string) string {
 	line := fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, verdict, sha, ciRunOfLine(name))
 	tail := LineText(check.Text)
 	if tail == "" {
-		return line
+		if strings.TrimSpace(check.Text) == "" {
+			return line
+		}
+		tail = lineMark
 	}
 	return line + " " + tail
 }

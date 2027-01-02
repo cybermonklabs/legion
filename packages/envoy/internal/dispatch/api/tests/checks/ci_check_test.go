@@ -45,9 +45,9 @@ func ciCheckSelfDependentMarkdown(name string) string {
 // Legion's own processes post, as one list (checknames.DispatchWrittenList), so a spec that leaves a
 // name out of its list fails even where it names that check elsewhere: the tool specs that carry the
 // ci_check rule or the CHECK_PROVED_BY_CI rule, in their own description or an argument's. Those
-// specs are generated from a second copy of the names (SELF_POSTED_CHECKS in
-// packages/contracts/src/dispatch-tools.ts), which this test holds to checknames; the route texts
-// are built from checknames.DispatchWrittenList itself.
+// specs are generated from a second copy of the names (DISPATCH_WRITTEN_CHECKS in
+// packages/contracts/src/dispatch-tools-constants.ts), which this test holds to checknames; the
+// route texts are built from checknames.DispatchWrittenList itself.
 func TestTheToolDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 	t.Parallel()
 	for _, name := range ciCheckSelfDependentNames {
@@ -144,7 +144,7 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 			return apitest.ApplyOp(t, handler, id, map[string]any{"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c2", markdown)})
 		}},
 		{"a retype setting its attributes", "c1", func(t *testing.T, _ string, attributes map[string]any) *httptest.ResponseRecorder {
-			return apitest.ApplyOp(t, handler, id, map[string]any{"op": "retype", "block": "c1", "type": "check", "attributes": attributes})
+			return apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{"op": "retype", "block": "c1", "type": "check", "attributes": attributes})
 		}},
 		{"a rebuild from markdown", "c2", func(t *testing.T, markdown string, _ map[string]any) *httptest.ResponseRecorder {
 			broken.FailNextLoad(id)
@@ -218,7 +218,7 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 				"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c2", markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
+			apitest.RequireRefused(t, apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 				"op": "retype", "block": "c1", "type": "check",
 				"attributes": map[string]any{"negative_control": apitest.CiCheckNegativeControl, "ci_check": ciOK},
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
@@ -250,7 +250,7 @@ func TestACICheckOnACheckHoldingAResultIsRefused(t *testing.T) {
 
 	apitest.RequireRefused(t, apitest.UploadVerification(t, handler, issue.Key, apitest.CiCheckBlock("c1", apitest.CiCheckKept)),
 		http.StatusBadRequest, "INVALID_CI_CHECK", want)
-	apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
+	apitest.RequireRefused(t, apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 		"op": "retype", "block": "c1", "type": "check",
 		"attributes": map[string]any{"negative_control": apitest.CiCheckNegativeControl, "ci_check": apitest.CiCheckRun},
 	}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
@@ -270,7 +270,7 @@ func TestACICheckOnACheckHoldingAResultIsRefused(t *testing.T) {
 		t.Fatalf("the fresh check reads %+v, want ci_check %q and no result", check, apitest.CiCheckRun)
 	}
 
-	if response := apitest.ApplyOp(t, handler, id, map[string]any{"op": "delete", "block": "c1"}); response.Code != http.StatusOK {
+	if response := apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{"op": "delete", "block": "c1"}); response.Code != http.StatusOK {
 		t.Fatalf("delete c1: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
 	apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
@@ -300,7 +300,7 @@ func TestAnEditBesideABrokenCICheckIsNotRefused(t *testing.T) {
 		t.Fatalf("a replacement carrying the broken check on: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 
-	apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
+	apitest.RequireRefused(t, apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 		"op": "retype", "block": "c1", "type": "check",
 		"attributes": map[string]any{"run": "go test ./internal/...", "negative_control": apitest.CiCheckNegativeControl, "ci_check": apitest.CiCheckRun},
 	}), http.StatusBadRequest, "INVALID_CI_CHECK", ciCheckRefusal("c1", ciCheckBreaks[0].rule))
@@ -481,7 +481,7 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 				"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c2", test.markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
+			apitest.RequireRefused(t, apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 				"op": "retype", "block": "c1", "type": "check", "attributes": test.attributes,
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", ciRepoRefusal("c1", test.repo, test.rule))
 			broken.FailNextLoad(id)
@@ -522,7 +522,7 @@ func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
 	if response := apitest.ApplyOp(t, handler, id, map[string]any{"op": "replace", "find": "Intro.", "with": "Introduction."}); response.Code != http.StatusOK {
 		t.Fatalf("edit beside scoped check: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if response := apitest.ApplyOp(t, handler, id, map[string]any{
+	if response := apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 		"op": "retype", "block": "c2", "type": "check",
 		"attributes": map[string]any{"run": "Read the source head.", "negative_control": apitest.CiCheckNegativeControl, "ci_repo": "acme/widgets"},
 	}); response.Code != http.StatusOK {

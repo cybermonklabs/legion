@@ -7,7 +7,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
+	"github.com/sjawhar/envoy/dispatchsettings/settingstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -599,7 +599,7 @@ func TestMergeBotProfilesRender(t *testing.T) {
 
 func TestMergeWindowRepositoryRule(t *testing.T) {
 	t.Parallel()
-	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {
+	settingstest.RepositoryRule(t, func(t *testing.T, repo, want string) {
 		inputs := dispatchConstructBaseInputs()
 		inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
 		inputs["mergeWindowRepos"] = stringArray(repo)

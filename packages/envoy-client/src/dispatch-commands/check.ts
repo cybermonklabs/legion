@@ -648,8 +648,8 @@ export async function resolveOwnerArguments(
   const { reply_to: replyTo } = args;
   if (
     tool === "dispatch_comment" &&
-    isBareCommentReply(args) &&
-    normalizeUUID(replyTo as string) !== undefined
+    (typeof args["session"] === "string" ||
+      (isBareCommentReply(args) && normalizeUUID(replyTo as string) !== undefined))
   ) {
     return { args, ref, owner: null };
   }

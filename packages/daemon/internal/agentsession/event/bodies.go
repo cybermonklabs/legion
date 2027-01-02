@@ -20,10 +20,11 @@ type Input struct {
 type Source string
 
 const (
-	SourceACP      Source = "acp"
-	SourceEnvoy    Source = "envoy"
-	SourceDispatch Source = "dispatch"
-	SourceChildEnd Source = "child_end"
+	SourceACP              Source = "acp"
+	SourceEnvoy            Source = "envoy"
+	SourceDispatch         Source = "dispatch"
+	SourceChildEnd         Source = "child_end"
+	SourceChildQuarantined Source = "child_quarantined"
 	// SourceParent is the task a parent's driver gives its child.
 	SourceParent Source = "parent"
 )
@@ -36,7 +37,7 @@ type TurnStarted struct {
 
 // ModelReply is the body of KindModelReply: one complete reply. Model is the model the driver
 // asked for, ServedModel the one the provider says served it. Its raw provider output is the
-// event's Raw, replayed only to the same API kind and model.
+// event's Raw. ReplayScope binds opaque history to the route that received it.
 type ModelReply struct {
 	Turn        int    `json:"turn"`
 	Step        int    `json:"step"`
@@ -45,6 +46,8 @@ type ModelReply struct {
 	Model       string `json:"model"`
 	ServedModel string `json:"served_model"`
 	APIVersion  string `json:"api_version"`
+	ReplayScope string `json:"replay_scope,omitempty"`
+	ReplayHead  string `json:"replay_head,omitempty"`
 	Items       []Item `json:"items"`
 	Usage       Usage  `json:"usage"`
 	Finish      string `json:"finish"`
@@ -61,14 +64,24 @@ type Usage struct {
 	Reasoning  int     `json:"reasoning"`
 	CostUSD    float64 `json:"cost_usd"`
 	Metered    bool    `json:"metered"`
+	Estimated  bool    `json:"estimated,omitempty"`
 }
 
 // Fault is a provider's failure of a model call.
 type Fault struct {
-	Detail       string `json:"detail"`
-	Status       int    `json:"status"`
-	RetryAfterMS int64  `json:"retry_after_ms"`
+	Detail         string         `json:"detail"`
+	Status         int            `json:"status"`
+	RetryAfterMS   int64          `json:"retry_after_ms"`
+	HistoryRefusal HistoryRefusal `json:"history_refusal,omitempty"`
 }
+
+// HistoryRefusal records what the provider rejected, so another driver does not repeat it.
+type HistoryRefusal string
+
+const (
+	HistoryRefusedOpaque HistoryRefusal = "opaque"
+	HistoryRefusedPlain  HistoryRefusal = "plain"
+)
 
 // ToolPlanned is the body of KindToolPlanned: the call as the model wrote it, recorded before it
 // runs. EndsTurn marks a call whose result ends the turn once every result of its step is in.
@@ -90,17 +103,20 @@ const (
 	PlacementDriver   Placement = "driver"
 )
 
-// ToolStarted is the body of KindToolStarted, which the executor writes fenced by its Run's epoch
-// before it starts the process.
+// ToolStarted records a start before the tool runs. Executor authors must name their live
+// registration and the claimed workspace; a driver starting a compiled tool only names the call.
 type ToolStarted struct {
-	CallID     string `json:"call_id"`
-	ExecutorID string `json:"executor_id"`
-	PID        int    `json:"pid"`
-	PGID       int    `json:"pgid"`
+	CallID              string `json:"call_id"`
+	ExecutorID          string `json:"executor_id"`
+	PID                 int    `json:"pid"`
+	PGID                int    `json:"pgid"`
+	WorkspaceDir        string `json:"workspace_dir,omitempty"`
+	ExecutorIncarnation string `json:"executor_incarnation,omitempty"`
+	Namespace           bool   `json:"namespace,omitempty"`
 }
 
 // ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that
-// hold the call's exact output.
+// hold the call's exact output, or as much of it as the log keeps.
 type ToolResult struct {
 	CallID    string         `json:"call_id"`
 	Status    ResultStatus   `json:"status"`
@@ -125,10 +141,14 @@ const (
 	StatusMayHaveRun ResultStatus = "may_have_run"
 )
 
-// OutputRef is a range of output chunk numbers, From included and To excluded.
+// OutputRef is a range of output chunk numbers, From included and To excluded. Omitted counts the
+// bytes of the call's output after chunk To-1 that the log does not hold: the executor keeps at
+// most its cap of one call's output as chunks, and the result's text shows the model the output's
+// end and says how much the log left out.
 type OutputRef struct {
-	From int `json:"from"`
-	To   int `json:"to"`
+	From    int   `json:"from"`
+	To      int   `json:"to"`
+	Omitted int64 `json:"omitted,omitempty"`
 }
 
 // OutputChunk is the body of KindOutputChunk: chunk N (from 0) of a call's output, whose exact
@@ -148,15 +168,19 @@ type CancelRequested struct {
 // produced a checkpoint: each method's attempt, what they spent together, and why it ended.
 // Every compact_requested ends in a checkpoint or one of these.
 type CompactionFailed struct {
-	Order    []Method  `json:"order"`
-	Attempts []Attempt `json:"attempts"`
-	Usage    Usage     `json:"usage"`
-	Reason   string    `json:"reason"`
+	Order             []Method  `json:"order"`
+	Attempts          []Attempt `json:"attempts"`
+	Usage             Usage     `json:"usage"`
+	Reason            string    `json:"reason"`
+	HistoryRefusalSeq int64     `json:"history_refusal_seq,omitempty"`
 }
 
 // ReasonNothingToCompact is a compaction_failed's reason when the core finds no exchange boundary
 // after the newest checkpoint.
 const ReasonNothingToCompact = "nothing_to_compact"
+
+// HistoryRecoveryNotice accompanies a checkpoint that replaces a refused window.
+const HistoryRecoveryNotice = "The provider refused the previous context window. The harness compacted it before this request. Earlier history may be summarized or shortened; the original remains in the session log."
 
 // Attempt is one compaction method that fell through, why, and what it spent.
 type Attempt struct {
@@ -240,16 +264,19 @@ const (
 	CodeCancelled       TurnCode = "cancelled"
 	CodeCostLimit       TurnCode = "cost_limit"
 	CodeContextOverflow TurnCode = "context_overflow"
+	CodeOutputLimit     TurnCode = "output_limit"
+	CodeStepLimit       TurnCode = "step_limit"
 	CodeModelRefused    TurnCode = "model_refused"
 	CodeProviderError   TurnCode = "provider_error"
 	CodeRefusedLoop     TurnCode = "refused_loop"
+	CodeHistoryRefused  TurnCode = "history_refused"
 	// CodeClosed ends a session that a close request ended: session_ended's code, never a turn's.
 	CodeClosed TurnCode = "closed"
 )
 
 var turnCodes = []TurnCode{
 	CodeDone, CodeCancelled, CodeCostLimit, CodeContextOverflow, CodeModelRefused, CodeProviderError,
-	CodeRefusedLoop,
+	CodeRefusedLoop, CodeOutputLimit, CodeStepLimit, CodeHistoryRefused,
 }
 
 // TurnCodes are the codes a turn_ended may carry, in a copy of the caller's own.
@@ -260,29 +287,37 @@ func TurnCodes() []TurnCode { return slices.Clone(turnCodes) }
 func (c TurnCode) Valid() bool { return slices.Contains(turnCodes, c) }
 
 // Checkpoint is the body of KindCheckpoint. CoreState is the core codec's encoding of the core's
-// State at CoversToSeq, WindowItems are the items that open the next context window, and
+// State at CoversToSeq in layout CoreStateVersion (0, the first layout, when the key is absent),
+// WindowItems are the items that open the next context window, and
 // WindowHead is the system prompt and tools that window's requests start with, fixed for the
 // window so a definition or skill file changed mid-window leaves the prompt cache whole. Provider
 // names the provider call that wrote a remote compaction, whose item is the event's Raw.
 type Checkpoint struct {
-	Method      Method           `json:"method"`
-	CoversToSeq int64            `json:"covers_to_seq"`
-	CoreState   []byte           `json:"core_state"`
-	WindowHead  *WindowHead      `json:"window_head,omitempty"`
-	WindowItems []Item           `json:"window_items"`
-	Provider    *ProviderRef     `json:"provider,omitempty"`
-	Attempts    []Attempt        `json:"attempts,omitempty"`
-	Turn        *CheckpointTurn  `json:"turn,omitempty"`
-	Totals      CheckpointTotals `json:"totals"`
-	Usage       Usage            `json:"usage"`
+	Method            Method           `json:"method"`
+	CoversToSeq       int64            `json:"covers_to_seq"`
+	CoreStateVersion  int              `json:"core_state_version"`
+	CoreState         []byte           `json:"core_state"`
+	WindowHead        *WindowHead      `json:"window_head,omitempty"`
+	WindowItems       []Item           `json:"window_items"`
+	Provider          *ProviderRef     `json:"provider,omitempty"`
+	Attempts          []Attempt        `json:"attempts,omitempty"`
+	Turn              *CheckpointTurn  `json:"turn,omitempty"`
+	Totals            CheckpointTotals `json:"totals"`
+	Usage             Usage            `json:"usage"`
+	HistoryRefusalSeq int64            `json:"history_refusal_seq,omitempty"`
+	ChildEnd          *SessionEnded    `json:"child_end,omitempty"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
 // hex SHA-256 of the JSON of both, which reqctx computes.
 type WindowHead struct {
-	SystemPrompt string     `json:"system_prompt"`
-	Tools        []ToolSpec `json:"tools"`
-	Digest       string     `json:"digest"`
+	SystemPrompt    string     `json:"system_prompt"`
+	Tools           []ToolSpec `json:"tools"`
+	Models          []string   `json:"models,omitempty"`
+	Compaction      []Method   `json:"compaction,omitempty"`
+	WorkspaceAtOpen bool       `json:"workspace_at_open,omitempty"`
+	WorkspaceTools  []string   `json:"workspace_tools,omitempty"`
+	Digest          string     `json:"digest"`
 }
 
 // ToolSpec is one tool as a model request names it.
@@ -294,10 +329,11 @@ type ToolSpec struct {
 
 // CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent.
 type CheckpointTurn struct {
-	Turn    int           `json:"turn"`
-	Model   string        `json:"model"`
-	Usage   Usage         `json:"usage"`
-	Refusal RefusalStreak `json:"refusal,omitzero"`
+	Turn         int           `json:"turn"`
+	Model        string        `json:"model"`
+	Usage        Usage         `json:"usage"`
+	Refusal      RefusalStreak `json:"refusal,omitzero"`
+	FinalMessage []Item        `json:"final_message,omitempty"`
 }
 
 type RefusalStreak struct {

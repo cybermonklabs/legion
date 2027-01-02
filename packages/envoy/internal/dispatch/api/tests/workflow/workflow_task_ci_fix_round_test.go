@@ -43,7 +43,7 @@ func newCIFixRound(t *testing.T, f testserver.TaskSettlementFixture, checks ...s
 	}
 	r.work = take("work")
 	r.implementer = f.Worker(t, "session-ci-fix-implementer")
-	f.ReportFor(t, r.work, f.ConfirmAt(t, r.work, r.implementer, apitest.TaskWorkflowHead), r.implementer,
+	produced := f.ReportFor(t, r.work, f.ConfirmAt(t, r.work, r.implementer, apitest.TaskWorkflowHead), r.implementer,
 		report.Facts{Summary: "Implemented the change", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	for _, check := range checks {
 		r.checks[check] = take(check)
@@ -51,6 +51,7 @@ func newCIFixRound(t *testing.T, f testserver.TaskSettlementFixture, checks ...s
 		r.checkBindings[check] = f.ConfirmAt(t, r.checks[check], r.checkers[check], apitest.TaskWorkflowHead)
 	}
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
+	f.TaskWorkflowRig.TakeReturned(t, "work", "", produced, nil, "build")
 	r.opened = f.Workflow(t)
 	if len(r.opened.CIFailures) != 1 || r.opened.CIFailures[0].Source != r.work || len(r.opened.FailureRounds) != 1 {
 		t.Fatalf("UNKNOWN: the failed job did not start one fix of %s: failures=%+v rounds=%+v", r.work, r.opened.CIFailures, r.opened.FailureRounds)
@@ -152,6 +153,7 @@ func TestAFailedCIFixRetriesTheImplementationWithItsOwnReport(t *testing.T) {
 		t.Fatalf("the failed fix retried work before the round's running test reported: %+v", held.FailureRounds)
 	}
 	r.reportCheck(t, "test", "pass")
+	r.TaskWorkflowRig.TakeReturned(t, "work", "", failed, []string{failed.ID})
 	requireRetry := func(previous, receipt, what string) string {
 		t.Helper()
 		view := r.Workflow(t)
@@ -171,6 +173,7 @@ func TestAFailedCIFixRetriesTheImplementationWithItsOwnReport(t *testing.T) {
 	retry := requireRetry(r.fix, failed.ID, "the fix's failure at the unchanged head")
 	changed := r.ReportFor(t, retry, r.ConfirmAt(t, retry, r.implementer, apitest.TaskWorkflowHead), r.implementer,
 		report.Facts{Summary: "The new commit still fails", Verdict: "fail", Commit: apitest.LifecycleNextHead, Body: "{}"})
+	r.TaskWorkflowRig.TakeReturned(t, "work", "", changed, []string{changed.ID})
 	requireRetry(retry, changed.ID, "the retry's failure with a new commit")
 }
 
@@ -202,11 +205,12 @@ func TestAFailureAtASupersededRevisionStartsNothing(t *testing.T) {
 			map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 		work := f.Take(t, "work", f.Team)
 		implementer := f.Worker(t, "session-superseded-implementer")
-		f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
+		produced := f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
 			report.Facts{Summary: "Implemented the change", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 		review := f.Take(t, "review", f.Team)
 		reviewer := f.Worker(t, "session-superseded-reviewer")
-		f.ReportReview(t, review, f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "fail")
+		failed := f.ReportReview(t, review, f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "fail")
+		f.TaskWorkflowRig.TakeReturned(t, "work", "", produced, []string{failed.ID})
 		returned := apitest.TaskSlotIn(t, f.Workflow(t), "work").Attempt
 		if returned == "" || returned == work {
 			t.Fatalf("UNKNOWN: the failed review did not return work: %s", returned)

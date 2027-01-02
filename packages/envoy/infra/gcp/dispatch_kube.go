@@ -832,6 +832,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.roleService {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", "service"))
 	}
+	if s.sessionsOverEnvoy {
+		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_DELIVERY", "envoy"))
+	}
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
 	}

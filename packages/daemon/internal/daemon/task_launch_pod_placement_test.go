@@ -60,7 +60,7 @@ func TestAPodPlacementTheRuntimeCannotGiveIsRefusedToTheArchitect(t *testing.T) 
 			r.sup.deps.Specs = factory
 			w := &workflowRuntime{bootStore: st, pool: taskImportGatedOutboxPool(t, st.Pool()), records: record.NewStore(),
 				dispatch: placementDispatch{workspace: tc.workspace}, dispatchProject: "LEGION", projectID: r.project,
-				outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: quietLogger(), agentProgramRole: programRole}
+				outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: quietLogger(), agentProgramOf: agentPrograms(programRole, onClaudeCode)}
 			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "probe", 5)
 			if err != nil {
 				t.Fatal(err)

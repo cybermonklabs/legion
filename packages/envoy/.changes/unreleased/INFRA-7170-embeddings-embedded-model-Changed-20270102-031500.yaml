@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `embeddings` table gets one more small index, `embeddings_embedded_model`. On a large database
+  the worker builds it in the background after the start, and no read or write waits for it. Nothing
+  reads it yet. A later release uses it to drop the second copy of every search vector.
+time: 2027-01-02T03:15:00Z
+custom:
+  Issue: INFRA-7170

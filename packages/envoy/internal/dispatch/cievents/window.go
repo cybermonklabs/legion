@@ -24,7 +24,8 @@ const WindowSourceLane = "lane"
 //   - Passed: the deciding conclusion, success, neutral or skipped, and success for a status, so
 //     the strict successes are the names whose detail is success;
 //   - Failed: the failing conclusion, or the failing status's state;
-//   - Running: the deciding run's status, or pending for a status;
+//   - Running: the deciding run's status, or pending for a status, also while the record lacks only
+//     the end of a suite;
 //   - NotPassed: why the name reads neither passed nor failed: "unread: <detail>" where a gap of the
 //     record touches it.
 //
@@ -84,14 +85,15 @@ const windowPending = "pending"
 // cancellation of any App's newest run fails it, though another App's run of it is newer and
 // passed, and it passes only where every App's newest run passed (#11225, #11280); each context's
 // newest status merges with the runs of its name (MergeStatuses); and a name a gap of the record
-// touches reads unread, whatever its runs and status say. A gap of a context alone (Gap.FromStatus
-// with the context's name) hides nothing of a name checknames.DispatchWritten holds: the window
-// reads no status of such a name (spec R32), so no gap in the statuses of that context can hide
-// evidence of it. A hold of the head as a whole hides every name, statuses alone its cause or not:
-// it says the head is older than the CI lane's activation, so a delivery of any run of it may have
-// been lost. No rule of INFRA-7388's selection (cichecks.Select, which the results routes and the
-// settler apply) and no list of the runs Dispatch writes apply here: the window leaves out its own
-// checks by its own rule, and takes the approval check from the trusted App's run.
+// touches reads unread, whatever its runs and status say, but a name that runs still runs where the
+// gaps are suites that run (GapSuiteRunning). A gap of a context alone (Gap.FromStatus with the
+// context's name) hides nothing of a name checknames.DispatchWritten holds: the window reads no
+// status of such a name (spec R32), so no gap in the statuses of that context can hide evidence of
+// it. A hold of the head as a whole hides every name, statuses alone its cause or not: it says the
+// head is older than the CI lane's activation, so a delivery of any run of it may have been lost. No
+// rule of INFRA-7388's selection (cichecks.Select, which the results routes and the settler apply)
+// and no list of the runs Dispatch writes apply here: the window leaves out its own checks by its
+// own rule, and takes the approval check from the trusted App's run.
 func WindowView(h Head, verdictAppID string) WindowChecks {
 	view := WindowChecks{
 		Passed: map[string]string{}, Failed: map[string]string{}, Running: map[string]string{}, NotPassed: map[string]string{},
@@ -113,16 +115,19 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	view.MergeStatuses(statuses)
 	names := slices.Concat(slices.Collect(maps.Keys(view.Passed)), slices.Collect(maps.Keys(view.Failed)), slices.Collect(maps.Keys(view.Running)))
 	for _, name := range names {
-		for _, gap := range h.Touching(name) {
-			if gap.FromStatus && gap.Name == name && checknames.DispatchWritten(name) {
-				continue
-			}
-			delete(view.Passed, name)
-			delete(view.Failed, name)
-			delete(view.Running, name)
-			view.NotPassed[name] = unreadPrefix + gap.words()
-			break
+		gaps := slices.DeleteFunc(h.Touching(name), func(gap Gap) bool {
+			return gap.FromStatus && gap.Name == name && checknames.DispatchWritten(name)
+		})
+		if _, runs := view.Running[name]; runs {
+			gaps = slices.DeleteFunc(gaps, func(gap Gap) bool { return gap.Reason == GapSuiteRunning })
 		}
+		if len(gaps) == 0 {
+			continue
+		}
+		delete(view.Passed, name)
+		delete(view.Failed, name)
+		delete(view.Running, name)
+		view.NotPassed[name] = unreadPrefix + gaps[0].words()
 	}
 	return view
 }

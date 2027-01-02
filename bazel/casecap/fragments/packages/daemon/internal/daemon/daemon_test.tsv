@@ -196,7 +196,6 @@
 ["TestALostMessageReplyPostsOnce"]	120
 ["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]	120
 ["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]	120
-["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120
 ["TestAMarkWrittenMidTurnEndsNoTurn"]	120
 ["TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver"]	120
 ["TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger"]	120
@@ -488,7 +487,7 @@
 ["TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds"]	120
 ["TestAnIssuesCloseCutsTheWorkersTurn"]	120
 ["TestAnOldPodWithDrainingDriftOpensNoRoundAfterARestart"]	120
-["TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox"]	120
+["TestAnOldTreesCleanupBeforeTheNewTreesStartKeepsTheCarriedChildsSandboxForItsImplementer"]	120
 ["TestAnOlderDispatchWithoutTheWebhookAppRouteIsNamed"]	120
 ["TestAnOpenIssueThatIsWorkingHasNoClaimStopped"]	120
 ["TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain"]	120

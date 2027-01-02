@@ -877,6 +877,26 @@ func (w *TaskWorkflow) checksJoinedComponents(check, producer *TaskAttempt, cont
 	return found
 }
 
+// JoinedProofTask reports whether MergeEvidence can prove a launch of task against its review
+// base: task is a joined input (it produces work that it does not merge itself, and another task
+// that produces work needs or attests it: MergeContributors) or a check that attests one
+// (checksJoinedComponents).
+func (w *TaskWorkflow) JoinedProofTask(task PlanTask) bool {
+	if w.Plan == nil {
+		return false
+	}
+	joined := func(t PlanTask) bool {
+		return t.ProducesWork() && !w.SeparatelyMerges(t) && slices.ContainsFunc(w.Plan.Tasks, func(other PlanTask) bool {
+			return other.ID != t.ID && other.ProducesWork() && (slices.Contains(taskNeeds(other), t.ID) || slices.Contains(other.Attests, t.ID) ||
+				slices.ContainsFunc(other.QualifiedNeeds, func(need TaskNeed) bool { return need.Issue == w.Plan.Issue && need.TaskKey == t.TaskKey() }))
+		})
+	}
+	return joined(task) || task.Checking() && slices.ContainsFunc(task.Attests, func(slug string) bool {
+		attested := w.PlanTask(slug)
+		return attested != nil && joined(*attested)
+	})
+}
+
 // reportLaunch returns the launch that made the attempt's report in repo, or nil.
 func reportLaunch(attempt *TaskAttempt, repo string) *AttemptLaunch {
 	if attempt == nil || attempt.Report == nil {

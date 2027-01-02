@@ -710,7 +710,7 @@ See [link](https://example.com/) for details.
 	if len(list) != 1 || list[0] != "carried after" {
 		t.Fatalf("the room holds futureList %v, want the value changed in place", list)
 	}
-	token, err := pmdoctest.EncodeTokenJSON(after, nil)
+	token, err := pmdoctest.EncodeTokenJSON(after)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -43,12 +43,7 @@ const (
 	QueueCommentSite   = "api/core/conversationkit/comment_row.go#QueueCommentRow insert comments"
 	SystemCommentSite  = "api/core/conversationkit/issue_comment.go#QueuePreparedIssueComment QueueCommentRow"
 	SessionCommentSite = "api/conversations/comment_delivery_reply.go#answerCommentDelivery insert comments"
-	MessageSite        = "api/core/conversationkit/messages.go#PrepareStoredMessage insert messages"
-	IssueMessageSite   = "api/conversations/messages.go#postIssueMessage CreateStoredMessage"
-	AgentMessageSite   = "api/conversations/messages.go#sendAgentMessage CreateStoredMessage"
-	SystemMessageSite  = "api/conversations/system_message.go#PostSystemMessage CreateStoredMessage"
-	SessionMessageSite = "api/conversations/message_delivery.go#insertSessionReply insert messages"
-	BroadcastSite      = "api/conversations/broadcasts.go#WriteBroadcast insert messages"
+	OwnDirectPostSite  = "api/core/conversationkit/direct_posts.go#QueueDirectPost QueueCommentRow"
 )
 
 type ReplySeed int

@@ -25,6 +25,10 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 		"before it reads anything; TestTheVerificationRouteShowsAPrivateProjectAsTheCheckRunDoes holds what it shows a caller who cannot see the project",
 })
 
+var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
+	"GET /api/v2/ci-verification",
+})
+
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
 	"GET /api/internal/merge-bot/first-readiness",
 	"GET /api/internal/merge-bot/state",

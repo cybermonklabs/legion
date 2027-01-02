@@ -125,6 +125,7 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
   "AskThreadRow.question",
   "AskWithTrees.question",
   "CheckBlock.text",
+  "CreatedAsk.question",
   "InboxRow.question",
   "IssueAskRow.question",
   "IssueOpenAsk.question",
@@ -139,16 +140,16 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
 ];
 
 const V2_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentComment.body",
+  "AgentCommentRow.body",
   "AgentMessageV2.body",
+  "ArtifactReadV2.markdown",
   "ArtifactReferenceV2.excerpt",
   "ArtifactV2.markdown",
-  "AskCreatedV2.question",
-  "AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "AskEditV2.question",
   "AskThreadV2.question",
   "AskV2.question",
   "AskWriteV2.question",
-  "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "AttemptPlanTaskWithTrees.role_prompt",
   "AttemptPlanTaskWithTrees.text",
   "BroadcastCreated.body",
@@ -160,6 +161,8 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "CommentReadV2.body",
   "CommentThreadLogItemV2.body",
   "CommentWriteResponseWithWriteAdvice.body",
+  "CreatedAskV2.question",
+  "CreatedAskV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "GoingRequest.words",
   "GoingRunWithPlan.words",
   "IssueMessageResponseWithWriteAdvice.body",
@@ -177,6 +180,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "MessageReadV2.body",
   "MessageThreadLogItemV2.body",
   "MessageThreadV2.body",
+  "MyThreadV2.subject",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
   "ReferenceSummaryRowV2.name",
@@ -1003,7 +1007,7 @@ describe("every committed recording answers what the generated contract declares
     const pointer = schemaPointer(v2.id, "/api/v2/projects/{key}/issues", "get", "200");
     const page = ajv.getSchema(pointer);
     expect(page, pointer).toBeDefined();
-    expect(page?.({ items: [], limit: 50, offset: 0, total: 0 })).toBe(true);
+    expect(page?.({ items: [], limit: 50, offset: 0, total: 0, next: null })).toBe(true);
     expect(page?.({ items: [] })).toBe(false);
   });
 
@@ -1307,6 +1311,29 @@ describe("every committed recording answers what the generated contract declares
     expect(recordedWrite(har, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
     expect(recordedWrite(har, "PUT", url, bytes)?.status).toBe(200);
     expect(recordedWrite(har, "PUT", url, Buffer.from(postData.text))).toBeUndefined();
+  });
+
+  test("two loads of a page keep one copy of an answer, and a background read keeps its own", () => {
+    const load = (id: string, read: string): HarEntry => {
+      const entry = answered("GET", `${recordedOrigin}/api/v1/me`, 200, { id });
+      const headers = [
+        { name: "Dispatch-Web-Browser", value: `browser-${id}` },
+        { name: "Dispatch-Web-Read", value: read },
+        { name: "Dispatch-Web-Tab", value: `tab-${id}` },
+      ];
+      return { ...entry, request: { ...entry.request, headers } };
+    };
+    const entries = [
+      load("first", "interactive"),
+      load("second", "interactive"),
+      load("third", "background"),
+    ];
+
+    const kept = normalise({ log: { entries } }, recordedOrigin).log.entries;
+    expect(kept.map(({ request, response }) => [request.headers, response.content.text])).toEqual([
+      [[{ name: "Dispatch-Web-Read", value: "interactive" }], '{"id":"first"}'],
+      [[{ name: "Dispatch-Web-Read", value: "background" }], '{"id":"third"}'],
+    ]);
   });
 
   test("retargeting a recorded write preserves its literal request bytes", () => {
