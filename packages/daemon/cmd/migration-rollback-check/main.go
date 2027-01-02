@@ -3,7 +3,6 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
 	"cmp"
 	"context"
@@ -261,28 +260,101 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 	return errors.Join(problems...)
 }
 
+// daemonSources reads the daemon's Go files at ref, other than tests, as the commit holds their bytes.
+// ls-tree and cat-file read no attributes file, info/attributes in the git directory included, so no
+// filter, encoding or export-ignore attribute changes what the check reads.
 func daemonSources(ref string) (map[string]string, error) {
-	archive, err := gitOutput(gitArchive(ref, daemon), "archive")
+	tree, err := git("ls-tree", "-r", "-z", "--full-tree", ref, "--", daemon)
 	if err != nil {
 		return nil, err
 	}
-	reader := tar.NewReader(bytes.NewReader(archive))
-	sources := map[string]string{}
-	for {
-		file, err := reader.Next()
-		if err == io.EOF {
-			return sources, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") || strings.HasSuffix(file.Name, "_test.go") {
+	var paths, ids []string
+	for entry := range strings.SplitSeq(string(tree), "\x00") {
+		if entry == "" {
 			continue
 		}
-		content, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, err
+		info, name, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(info)
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("git ls-tree: cannot read entry %q", entry)
 		}
-		sources[file.Name] = string(content)
+		if fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") ||
+			!strings.HasPrefix(name, daemon+"/") || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		paths = append(paths, name)
+		ids = append(ids, fields[2])
 	}
+	sources := make(map[string]string, len(paths))
+	if len(ids) == 0 {
+		return sources, nil
+	}
+	if err := fetchMissingBlobs(ids); err != nil {
+		return nil, err
+	}
+	read := exec.Command("git", "cat-file", "--batch")
+	read.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
+	output, err := gitOutput(read, "cat-file")
+	if err != nil {
+		return nil, err
+	}
+	for i, name := range paths {
+		header, rest, _ := bytes.Cut(output, []byte{'\n'})
+		fields := strings.Fields(string(header))
+		if len(fields) != 3 || fields[0] != ids[i] || fields[1] != "blob" {
+			return nil, fmt.Errorf("git cat-file --batch: read %q for %s, want the header of blob %s", header, name, ids[i])
+		}
+		size, err := strconv.Atoi(fields[2])
+		if err != nil || size < 0 || size >= len(rest) || rest[size] != '\n' {
+			return nil, fmt.Errorf("git cat-file --batch: cannot read the %s bytes of %s", fields[2], name)
+		}
+		sources[name] = string(rest[:size])
+		output = rest[size+1:]
+	}
+	return sources, nil
+}
+
+// fetchMissingBlobs fetches the blobs of ids that a partial clone lacks in one request, the request
+// that git's lazy fetch makes when cat-file reads a missing blob, which it makes once for each blob.
+// Unlike the lazy fetch, it starts no background maintenance in the repository. It fetches nothing
+// in a repository with no promisor remote or with each blob.
+func fetchMissingBlobs(ids []string) error {
+	promisors, err := git("config", "--type=bool", "--get-regexp", `^remote\..+\.promisor$`)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var remote string
+	for line := range strings.Lines(string(promisors)) {
+		if key, ok := strings.CutSuffix(strings.TrimSpace(line), " true"); ok {
+			remote = strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".promisor")
+			break
+		}
+	}
+	if remote == "" {
+		return nil
+	}
+	present := exec.Command("git", "cat-file", "--batch-check=%(objectname)")
+	present.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	present.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
+	listed, err := gitOutput(present, "cat-file")
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for line := range strings.Lines(string(listed)) {
+		if id, ok := strings.CutSuffix(strings.TrimSpace(line), " missing"); ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	fetch := exec.Command("git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", remote, "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-auto-maintenance", "--filter=blob:none", "--stdin")
+	fetch.Stdin = strings.NewReader(strings.Join(missing, "\n") + "\n")
+	_, err = gitOutput(fetch, "fetch")
+	return err
 }
