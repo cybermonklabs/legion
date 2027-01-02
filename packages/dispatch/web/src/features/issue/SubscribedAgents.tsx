@@ -1,7 +1,7 @@
+import type { Subscriber } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useId, useState } from "react";
 
-import type { Subscriber } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PagePalette, usePageWords, useTooltips } from "../../components/tooltips";
