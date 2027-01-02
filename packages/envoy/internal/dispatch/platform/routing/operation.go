@@ -13,6 +13,8 @@ import (
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // Operation is one route of a module in Huma's form: the Huma operation, with its unversioned
@@ -31,7 +33,8 @@ import (
 // the status of its success: where it is 0, 200 with a Body and 204 without. An output whose Status is 0
 // answers it.
 //
-// Policy is the declared policy; Declare fills what it leaves out from its module's defaults. Body and
+// Policy is the declared policy; Declare fills what it leaves out from its module's defaults, and adds the
+// refusal of a query key that I does not declare to an operation that /api/v1 does not serve. Body and
 // Answers state what the two types cannot.
 type Operation[I, O any] struct {
 	Huma    huma.Operation
@@ -300,11 +303,16 @@ func NewSet(module string, defaults Policy) *Set {
 	return &Set{module: module, defaults: defaults}
 }
 
+var undeclaredQueryKey = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
+
 // Declare stores op in set with the set's defaults filling what its policy leaves out, and
 // returns the stored operation. It panics where no reader could read op's input or the document could
 // not state its types.
 func Declare[I, O any](set *Set, op Operation[I, O]) Operation[I, O] {
 	op.Policy = op.Policy.WithDefaults(set.defaults)
+	if op.Policy.Versions != 0 && !op.Policy.Undecoded && !op.Policy.TestHook {
+		op.Policy.Refusals = slices.Concat([]apicode.Refusal{undeclaredQueryKey}, op.Policy.Refusals)
+	}
 	op.module, op.defaults = set.module, set.defaults
 	shape := op.input()
 	op.shape = &shape

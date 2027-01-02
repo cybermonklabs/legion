@@ -3,6 +3,7 @@ package documents
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,6 +24,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass:  routing.ScopeProject,
 	ID:          &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: model.Artifact{}, Request: renameArtifactInput{},
+		Status: http.StatusOK, Response: model.Artifact{}, Request: documents.RenameArtifactInput{},
 	},
 })

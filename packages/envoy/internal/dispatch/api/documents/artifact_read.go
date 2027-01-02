@@ -94,7 +94,7 @@ func (s *Server) liveArtifact(r *http.Request, query artifactReadV2Query) (Artif
 		return ArtifactReadV2{}, err
 	}
 	live := ArtifactIncludeOf(query.Include)
-	row, err := s.ArtifactRowV2(ctx, r, rows.artifact, rows.heads, live)
+	row, err := s.ArtifactRowV2(ctx, r.Header, rows.artifact, rows.heads, live)
 	if outside, ok := errors.AsType[*core.OutsideSchemaDocument](err); ok {
 		outside.DeleteCount = &rows.deletes
 	}
@@ -114,7 +114,7 @@ func (s *Server) artifactAtVersion(r *http.Request, query artifactReadV2Query) (
 	if err != nil {
 		return ArtifactReadV2{}, err
 	}
-	row, err := s.ArtifactRowV2(ctx, r, rows.artifact, rows.heads, documentkit.ArtifactV2Include{})
+	row, err := s.ArtifactRowV2(ctx, r.Header, rows.artifact, rows.heads, documentkit.ArtifactV2Include{})
 	if err != nil {
 		return ArtifactReadV2{}, err
 	}

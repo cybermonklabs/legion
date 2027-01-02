@@ -211,7 +211,7 @@ func (r *router) noteCSPReport(report cspReport, format string) {
 		"directive", directive,
 		"format", format,
 		"blocked_origin", cspBlockedOrigin(report.blocked),
-		"page", cspReportPage(report.page),
+		"page", r.cspReportPage(report.page),
 		"disposition", cspDisposition(report.disposition))
 	r.ctx.cspReports.Inc([2]string{"directive", directive}, [2]string{"format", format})
 }
@@ -248,12 +248,12 @@ func cspBlockedOrigin(blocked string) string {
 	return origin
 }
 
-func cspReportPage(page string) string {
+func (r *router) cspReportPage(page string) string {
 	parsed, err := url.Parse(page)
 	if err != nil {
 		return ""
 	}
-	path := addressWords().Path(parsed.EscapedPath())
+	path := r.addressWords().Path(parsed.EscapedPath())
 	if len(path) > maxCSPReportPageBytes {
 		path = path[:maxCSPReportPageBytes]
 	}
