@@ -10,6 +10,7 @@ import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { createDoc, createEditor } from "./editor";
 import {
   EditorTableControls,
+  type EditorTables,
   loadEditorTableFrames,
   useEditorTableFrames,
 } from "./editor-table-frames";
@@ -98,9 +99,11 @@ async function mountTables(
   { stable = true, undo = "shared" }: { stable?: boolean; undo?: "local" | "shared" } = {}
 ) {
   let tableOptions: Parameters<typeof createEditor>[1]["tableFrames"];
+  let tableReports: EditorTables["reports"] | undefined;
   function Controls() {
     const { openTableFrames, tables } = useEditorTableFrames("checklist", undefined, stable);
     tableOptions ??= openTableFrames();
+    tableReports = tables.reports;
     return createElement(EditorTableControls, { tables });
   }
   const react = render(createElement(Controls));
@@ -127,6 +130,11 @@ async function mountTables(
     documentModel,
     editor,
     frames: Array.from(root.querySelectorAll<HTMLElement>("[data-markdown-table-frame]")),
+    tableHost() {
+      const host = tableReports?.read()[0]?.frame;
+      if (host === undefined) throw new Error("Expected the document table host");
+      return host;
+    },
     async cleanUp() {
       react.unmount();
       await editor.destroy();
@@ -903,6 +911,291 @@ test("after Read by page, a caret the page placed since then stays when the writ
     const page = document.getSelection();
     if (page?.anchorNode == null) throw new Error("the page has no selection");
     expect(view.posAtDOM(page.anchorNode, page.anchorOffset)).toBe(placed);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("the first draw has an empty colgroup and a resize slot in each header", async () => {
+  const { cleanUp, frames, tableHost } = await mountTables(TABLE);
+  try {
+    const [frame] = frames;
+    const colgroup = frame.querySelector<HTMLTableColElement>(
+      "table > colgroup[data-markdown-table-colgroup]"
+    );
+    expect(colgroup).not.toBeNull();
+    expect(colgroup?.childElementCount).toBe(0);
+    const host = tableHost();
+    expect(colgroup).toBe(host.colgroup);
+    const edges = Array.from(
+      frame.querySelectorAll<HTMLElement>(
+        "th [data-markdown-table-header-controls] > [data-markdown-table-resize]"
+      )
+    );
+    expect(edges).toHaveLength(2);
+    expect(host.headers.map(({ resize }) => resize)).toEqual(edges);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("setting widths writes a col per header and clearing widths removes the layout", async () => {
+  const { cleanUp, tableHost } = await mountTables(TABLE);
+  try {
+    const host = tableHost();
+    expect(typeof host.setWidths).toBe("function");
+    host.setWidths([160, 240]);
+    expect(
+      Array.from(host.table.querySelectorAll<HTMLTableColElement>("colgroup > col"), (col) =>
+        col.style.getPropertyValue("width")
+      )
+    ).toEqual(["160px", "240px"]);
+    expect(host.table.hasAttribute("data-markdown-table-resized")).toBe(true);
+    expect(host.table.style.width).toBe("400px");
+
+    host.setWidths(null);
+    expect(host.table.querySelectorAll("colgroup > col")).toHaveLength(0);
+    expect(host.table.hasAttribute("data-markdown-table-resized")).toBe(false);
+    expect(host.table.style.width).toBe("");
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("measuring columns returns their natural widths before and after widths are applied", async () => {
+  const { cleanUp, tableHost } = await mountTables(TABLE);
+  try {
+    const host = tableHost();
+    expect(typeof host.measureColumns).toBe("function");
+    const natural = [112, 176];
+    const applied = [160, 240];
+    for (const [index, { cell }] of host.headers.entries()) {
+      cell.getBoundingClientRect = () => {
+        const col = host.colgroup.children.item(index) as HTMLTableColElement | null;
+        const width = col === null ? natural[index] : Number.parseFloat(col.style.width);
+        return new DOMRect(0, 0, width, 24);
+      };
+    }
+    expect(host.measureColumns()).toEqual(natural);
+
+    host.setWidths(applied);
+    expect(host.headers.map(({ cell }) => cell.getBoundingClientRect().width)).toEqual(applied);
+    expect(host.measureColumns()).toEqual(natural);
+    expect(host.headers.map(({ cell }) => cell.getBoundingClientRect().width)).toEqual(applied);
+    expect(host.table.hasAttribute("data-markdown-table-resized")).toBe(true);
+    expect(host.table.style.width).toBe("400px");
+
+    host.setWidths(null);
+    expect(host.measureColumns()).toEqual(natural);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("the frame revision stays through a node update and changes when the editor is built again", async () => {
+  const { cleanUp, editor, tableHost } = await mountTables(TABLE);
+  let revision: number;
+  try {
+    revision = tableHost().revision;
+    expect(typeof revision).toBe("number");
+    const { view } = editor;
+    await act(async () => view.dispatch(view.state.tr.insertText("new ", cellAt(view, 1, 0) + 2)));
+    const updated = tableHost();
+    expect(updated.node.child(1).child(0).textContent).toBe("new 10");
+    expect(updated.revision).toBe(revision);
+  } finally {
+    await cleanUp();
+  }
+
+  const rebuilt = await mountTables(TABLE);
+  try {
+    expect(rebuilt.tableHost().revision).not.toBe(revision);
+  } finally {
+    await rebuilt.cleanUp();
+  }
+});
+
+function sharedText(element: unknown): string {
+  if (element instanceof Y.XmlText) return element.toString();
+  if (!(element instanceof Y.XmlElement)) throw new Error("Expected shared document text");
+  return element.toArray().map(sharedText).join("");
+}
+
+function sharedRows(table: Y.XmlElement): string[][] {
+  return table.toArray().map((row) => (row as Y.XmlElement).toArray().map(sharedText));
+}
+
+function projectedItems(frame: HTMLElement): (string | null | undefined)[] {
+  return Array.from(
+    frame.querySelectorAll("[data-markdown-table-projected] tr"),
+    (row) => row.querySelector("td")?.textContent
+  );
+}
+
+test.each(["sorted", "searched", "filtered", "paged"] as const)(
+  "shared Undo and Redo outside a %s table preserve its data and view",
+  async (mode) => {
+    const markdown = mode === "paged" ? LONG_TABLE : TABLE;
+    const { cleanUp, documentModel, editor, frames } = await mountTables(`${markdown}\n\nNotes.`);
+    const reader = userEvent.setup();
+    const peer = new Y.Doc();
+    try {
+      const [frame] = frames;
+      const controls = within(frame);
+      const { view } = editor;
+      const fragment = documentModel.getXmlFragment("prosemirror");
+      const table = fragment.get(0) as Y.XmlElement;
+      const paragraph = fragment.get(1) as Y.XmlElement;
+      const originalTable = view.state.doc.child(0);
+      const rows =
+        mode === "paged"
+          ? [
+              ["Milestone", "Status"],
+              ...Array.from({ length: 144 }, (_, index) => [`Checkpoint ${index + 1}`, "Pending"]),
+            ]
+          : [
+              ["Item", "Status"],
+              ["10", "Hold"],
+              ["9", "Ready"],
+            ];
+      let projected: string[];
+      switch (mode) {
+        case "sorted":
+          await reader.click(controls.getByRole("button", { name: "Sort by Item" }));
+          await controls.findByRole("button", { name: "Sorted by Item, A to Z" });
+          projected = ["9", "10"];
+          break;
+        case "searched": {
+          await reader.click(controls.getByRole("button", { name: "Search and filter" }));
+          const search = await controls.findByRole("searchbox", { name: "Search this table" });
+          await reader.type(search, "ready");
+          projected = ["9"];
+          break;
+        }
+        case "filtered":
+          await reader.click(controls.getByRole("button", { name: "Search and filter" }));
+          await reader.click(controls.getByRole("button", { name: "Filter Status" }));
+          await reader.click(await within(document.body).findByRole("option", { name: /^Hold/ }));
+          await reader.keyboard("{Escape}");
+          projected = ["10"];
+          break;
+        case "paged":
+          await controls.findByText("Page 1 of 3");
+          await reader.click(controls.getByRole("button", { name: /Next/ }));
+          await controls.findByText("Page 2 of 3");
+          projected = Array.from({ length: 50 }, (_, index) => `Checkpoint ${index + 51}`);
+          break;
+      }
+      const assertTable = () => {
+        expect(view.state.doc.child(0).eq(originalTable)).toBe(true);
+        expect(sharedRows(table)).toEqual(rows);
+        expect(projectedItems(frame)).toEqual(projected);
+      };
+      await waitFor(assertTable);
+
+      const end = view.state.doc.content.size - 1;
+      caretAt(view, end);
+      act(() => view.dispatch(view.state.tr.insertText(" Local.")));
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(documentModel));
+      const peerParagraph = peer.getXmlFragment("prosemirror").get(1) as Y.XmlElement;
+      (peerParagraph.get(0) as Y.XmlText).insert(0, "Peer: ");
+      act(() => Y.applyUpdate(documentModel, Y.encodeStateAsUpdate(peer)));
+      expect(sharedText(paragraph)).toBe("Peer: Notes. Local.");
+      expect(view.state.doc.lastChild?.textContent).toBe("Peer: Notes. Local.");
+
+      caretAt(view, mode === "sorted" ? cellAt(view, 1, 0) + 2 : view.state.doc.content.size - 1);
+      press(view, { ctrlKey: true, key: "z" });
+      const undone = sharedText(paragraph);
+      const undoneInEditor = view.state.doc.lastChild?.textContent;
+      assertTable();
+
+      press(view, { ctrlKey: true, shiftKey: true, key: "z" });
+      const redone = sharedText(paragraph);
+      const redoneInEditor = view.state.doc.lastChild?.textContent;
+      assertTable();
+      expect([undone, undoneInEditor, redone, redoneInEditor]).toEqual([
+        "Peer: Notes.",
+        "Peer: Notes.",
+        "Peer: Notes. Local.",
+        "Peer: Notes. Local.",
+      ]);
+    } finally {
+      peer.destroy();
+      await cleanUp();
+    }
+  }
+);
+
+test("shared Undo and Redo refuse a frozen table edit and keep it available after clearing the sort", async () => {
+  const { cleanUp, documentModel, editor, frames } = await mountTables(`${TABLE}\n\nNotes.`);
+  const reader = userEvent.setup();
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    const sort = async () => {
+      await reader.click(controls.getByRole("button", { name: "Sort by Item" }));
+      await controls.findByRole("button", { name: "Sorted by Item, A to Z" });
+    };
+    const clearSort = async () => {
+      await reader.click(controls.getByRole("button", { name: "Sorted by Item, A to Z" }));
+      await controls.findByRole("button", { name: "Sort by Item" });
+    };
+    const { view } = editor;
+    const table = documentModel.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
+    caretAt(view, cellAt(view, 1, 1) + 2);
+    act(() => view.dispatch(view.state.tr.insertText("On ")));
+    const firstStatus = () => sharedRows(table)[1][1];
+    expect(firstStatus()).toBe("On Hold");
+
+    await sort();
+    caretAt(view, view.state.doc.content.size - 1);
+    press(view, { ctrlKey: true, key: "z" });
+    expect(firstStatus()).toBe("On Hold");
+    expect(projectedItems(frame)).toEqual(["9", "10"]);
+    await clearSort();
+    press(view, { ctrlKey: true, key: "z" });
+    expect(firstStatus()).toBe("Hold");
+
+    await sort();
+    caretAt(view, view.state.doc.content.size - 1);
+    press(view, { ctrlKey: true, shiftKey: true, key: "z" });
+    expect(firstStatus()).toBe("Hold");
+    expect(projectedItems(frame)).toEqual(["9", "10"]);
+    await clearSort();
+    press(view, { ctrlKey: true, shiftKey: true, key: "z" });
+    expect(firstStatus()).toBe("On Hold");
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("shared Undo preserves a single edit across the paragraph and frozen table until the sort clears", async () => {
+  const { cleanUp, documentModel, editor, frames } = await mountTables(`${TABLE}\n\nNotes.`);
+  const reader = userEvent.setup();
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    const { view } = editor;
+    const fragment = documentModel.getXmlFragment("prosemirror");
+    const table = fragment.get(0) as Y.XmlElement;
+    const paragraph = fragment.get(1) as Y.XmlElement;
+    const end = view.state.doc.content.size - 1;
+    const statusStart = cellAt(view, 1, 1) + 2;
+    act(() =>
+      view.dispatch(view.state.tr.insertText(" Local.", end).insertText("On ", statusStart))
+    );
+    expect([sharedRows(table)[1][1], sharedText(paragraph)]).toEqual(["On Hold", "Notes. Local."]);
+
+    await reader.click(controls.getByRole("button", { name: "Sort by Item" }));
+    const sort = await controls.findByRole("button", { name: "Sorted by Item, A to Z" });
+    caretAt(view, view.state.doc.content.size - 1);
+    press(view, { ctrlKey: true, key: "z" });
+    expect([sharedRows(table)[1][1], sharedText(paragraph)]).toEqual(["On Hold", "Notes. Local."]);
+
+    await reader.click(sort);
+    await controls.findByRole("button", { name: "Sort by Item" });
+    press(view, { ctrlKey: true, key: "z" });
+    expect([sharedRows(table)[1][1], sharedText(paragraph)]).toEqual(["Hold", "Notes."]);
   } finally {
     await cleanUp();
   }

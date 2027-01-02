@@ -1,3 +1,14 @@
+diff --git a/dist/src/utils/UndoManager.d.ts b/dist/src/utils/UndoManager.d.ts
+--- a/dist/src/utils/UndoManager.d.ts
++++ b/dist/src/utils/UndoManager.d.ts
+@@ -59,6 +59,7 @@ export class UndoManager extends ObservableV2<{
+     scope: Array<AbstractType<any> | Doc>;
+     doc: Doc;
+     deleteFilter: (arg0: Item) => boolean;
++    acceptsUndoItems?: (itemsToDelete: readonly Item[], itemsToRedo: ReadonlySet<Item>) => boolean;
+     trackedOrigins: Set<any>;
+     captureTransaction: (arg0: Transaction) => boolean;
+     /**
 diff --git a/dist/yjs.cjs b/dist/yjs.cjs
 index 81a465d69969ade5d3210c15e0c796992d7969a7..e74927921118458f3e58d731ad10ccf155ce91c6 100644
 --- a/dist/yjs.cjs
@@ -42,6 +53,17 @@ index 81a465d69969ade5d3210c15e0c796992d7969a7..e74927921118458f3e58d731ad10ccf1
 -            itemsToDelete.push(struct);
            }
          }
+       });
+@@ -3547,6 +3564,10 @@ const popStackItem = (undoManager, stack, eventType) => {
+           itemsToRedo.add(struct);
+         }
+       });
++      if (undoManager.acceptsUndoItems?.(itemsToDelete, itemsToRedo) === false) {
++        stack.push(stackItem);
++        break;
++      }
+       itemsToRedo.forEach(struct => {
+         performedChange = redoItem(transaction, struct, itemsToRedo, stackItem.insertions, undoManager.ignoreRemoteMapChanges, undoManager) !== null || performedChange;
        });
 @@ -9651,6 +9668,44 @@ const splitItem = (transaction, leftItem, diff) => {
   */
@@ -223,6 +245,17 @@ index 513519b4efa0fee11983baae9c48d6a6be707927..d1b57bdea32d70fe86fd70e91a496752
 -            itemsToDelete.push(struct);
            }
          }
+       });
+@@ -3510,6 +3527,10 @@ const popStackItem = (undoManager, stack, eventType) => {
+           itemsToRedo.add(struct);
+         }
+       });
++      if (undoManager.acceptsUndoItems?.(itemsToDelete, itemsToRedo) === false) {
++        stack.push(stackItem);
++        break;
++      }
+       itemsToRedo.forEach(struct => {
+         performedChange = redoItem(transaction, struct, itemsToRedo, stackItem.insertions, undoManager.ignoreRemoteMapChanges, undoManager) !== null || performedChange;
        });
 @@ -9614,6 +9631,44 @@ const splitItem = (transaction, leftItem, diff) => {
   */
@@ -561,4 +594,15 @@ index e5c4dc82585b811b179ad4d9a7dfd9b25d98bf3f..056542f4c1cf460fc6643ffeec92ceae
 -            itemsToDelete.push(struct)
            }
          }
+       })
+@@ -96,6 +114,10 @@ const popStackItem = (undoManager, stack, eventType) => {
+           itemsToRedo.add(struct)
+         }
+       })
++      if (undoManager.acceptsUndoItems?.(itemsToDelete, itemsToRedo) === false) {
++        stack.push(stackItem)
++        break
++      }
+       itemsToRedo.forEach(struct => {
+         performedChange = redoItem(transaction, struct, itemsToRedo, stackItem.insertions, undoManager.ignoreRemoteMapChanges, undoManager) !== null || performedChange
        })

@@ -643,6 +643,69 @@ async function openChecks(browser: Browser, title: string, closed = false) {
   return { alice, artifactId: issue.primary_artifact_id, issueKey: issue.key, page, table };
 }
 
+test("the table selection bar stays pointer-transparent until primary mouse release", async ({
+  browser,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "this row observes Chromium's native mouse chord");
+  const { alice, page, table } = await openChecks(
+    browser,
+    "Table selection with two mouse buttons"
+  );
+
+  try {
+    const first = cellAt(table, 0, 0).locator("[data-markdown-table-header-text]");
+    const last = cellAt(table, 3, 0);
+    await first.scrollIntoViewIfNeeded();
+    await last.scrollIntoViewIfNeeded();
+    const start = await first.boundingBox();
+    const end = await last.boundingBox();
+    if (start === null || end === null) throw new Error("the column endpoints are not drawn");
+
+    const releases = await page.evaluateHandle(() => {
+      const events: Pick<MouseEvent, "button" | "buttons" | "isTrusted">[] = [];
+      document.addEventListener(
+        "mouseup",
+        ({ button, buttons, isTrusted }) => events.push({ button, buttons, isTrusted }),
+        { capture: true }
+      );
+      document.addEventListener("contextmenu", (event) => event.preventDefault(), {
+        capture: true,
+        once: true,
+      });
+      return events;
+    });
+    const bar = actionBar(page);
+    const pointerEvents = () => bar.evaluate((element) => getComputedStyle(element).pointerEvents);
+    const selected = table.locator(".selectedCell");
+
+    await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 10 });
+    await expect(selected).toHaveText(["Part", "Pumps", "Valves", "Gauges"]);
+    await expect(bar).toBeVisible();
+    expect(await pointerEvents(), "during the primary drag").toBe("none");
+
+    await page.mouse.down({ button: "right" });
+    await page.mouse.up({ button: "right" });
+    const secondaryRelease = { button: 2, buttons: 1, isTrusted: true };
+    expect(await releases.jsonValue(), "the native secondary release still holds primary").toEqual([
+      secondaryRelease,
+    ]);
+    expect(await pointerEvents(), "after secondary button release while primary still held").toBe(
+      "none"
+    );
+
+    await page.mouse.up();
+    expect(await releases.jsonValue(), "the native primary release leaves both buttons up").toEqual(
+      [secondaryRelease, { button: 0, buttons: 0, isTrusted: true }]
+    );
+    expect(await pointerEvents(), "after primary button release").toBe("auto");
+  } finally {
+    await alice.close();
+  }
+});
+
 async function storedAnchor(
   issueKey: string,
   artifactId: string,

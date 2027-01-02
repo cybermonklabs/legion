@@ -297,7 +297,8 @@ export type {
   ReferenceTarget,
 } from "./reference-titles";
 export type { ScrollerLabels } from "./scroller-names";
-export type { EditorTableFrame, TableFrameOptions } from "./table-frames";
+export type { TableFrameHost } from "./table-frame-dom";
+export type { TableFrameOptions } from "./table-frames";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
