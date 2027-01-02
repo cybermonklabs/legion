@@ -22,3 +22,7 @@ Since 2 January, 05:22Z the five rows weigh by how many real searches look back 
 `with_common.py` is the second calculation of the cold limits. The timed cold rounds take only the pages from disk that one form reads alone, so this adds each search's common pages in that form, times the measured time per page: a tenth, half and all of them. "Passed" needs `verdict.py` and this. If `verdict.py` says passed and this says open, the answer is open. `with_common_try.py` makes its controls.
 
 `with_common.py` with `--cold cold.csv` also makes the page time of the two forms equal: if the folded form's time per own page is shorter over all cold rounds of a way, each folded cold time gets the difference times its own pages, because pages found in the system's memory would look like speed. `with_common_try2.py` makes its controls: F finds a quarter of its pages in memory, G reads as fast as today's form, H slower.
+
+`same_rows.py` compares the rows that both forms find, in their order, and counts how many of the searches open a folded version at all.
+
+`share.py` works out how much faster a search may get, in the part that both forms need, before the folded form's loss no longer fits the limits. It decides nothing about the verdict.
