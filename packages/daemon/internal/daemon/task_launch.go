@@ -1290,13 +1290,22 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 		return "", roleType, nil
 	}
 	model := cmp.Or(answeredModel, worker.SessionRun.WorkerModel)
-	if model == requestedModel {
+	if sameModel(requestedModel, model) {
 		return "", roleType, nil
 	}
 	if model == "" || model == runtime.OhMyPiDefaultModel {
 		return fmt.Sprintf("the task requires model %s and the previous session has no matching model recorded", requestedModel), "", nil
 	}
 	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
+}
+
+func sameModel(a, b string) bool {
+	full, bare := a, b
+	if !strings.Contains(full, "/") {
+		full, bare = b, a
+	}
+	_, id, _ := strings.Cut(full, "/")
+	return a == b || id == bare && !strings.Contains(bare, "/")
 }
 
 func taskBindingRoleType(task dispatch.WorkflowTask, roleType string) string {
@@ -1400,6 +1409,9 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 		return input, true
 	}
 	if revision, covered := report.CoveringInputRevision(check.Inputs, repository, lookup); covered {
+		if revision == "" {
+			revision = neededInputRevision(check.Inputs, repository, lookup)
+		}
 		return revision, nil
 	}
 
@@ -1428,6 +1440,20 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 		return "", fmt.Errorf("task %q attests inputs %s in different repositories. Give each repository its own check", task, inputs)
 	}
 	return "", fmt.Errorf("task %q attests inputs %s at different revisions and none contains the others. Add a task that joins them and include it in attests, or set pull_request on the check", task, inputs)
+}
+
+func neededInputRevision(inputs []report.AttemptInput, repository string, lookup func(string) (report.InputRevision, bool)) string {
+	var reported []report.AttemptInput
+	for _, input := range inputs {
+		if source, found := lookup(input.Attempt); found && !input.Attests && !source.Delivered && source.Head != "" {
+			reported = append(reported, report.AttemptInput{Attempt: input.Attempt, Attests: true})
+		}
+	}
+	if len(reported) == 0 {
+		return ""
+	}
+	revision, _ := report.CoveringInputRevision(reported, repository, lookup)
+	return revision
 }
 
 func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {
@@ -2296,6 +2322,12 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 		}
 		if err := w.endReleasedTaskLaunch(ctx, former); err != nil {
 			return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
+		}
+	}
+	left := func(launch store.SavedTaskLaunch) bool { return launch.Task == task && launch.Claim != worker }
+	if slices.ContainsFunc(launches, left) {
+		if err := w.dropTurnsOf(ctx, snapshot, []string{task}, left); err != nil {
+			return false, err
 		}
 	}
 	// Read again: an end can have found the process of a launch that named none.

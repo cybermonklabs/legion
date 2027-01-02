@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch skills say that the person approves a login through the broker on the broker's card
+  for one act, and that an agent uses it for nothing else; asking-well points to that route in
+  using-dispatch.
+time: 2027-01-02T08:51:41Z
+custom:
+  Issue: INFRA-10581

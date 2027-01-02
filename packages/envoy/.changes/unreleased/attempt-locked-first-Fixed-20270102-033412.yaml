@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Each write of a post's place in the delivery queue now waits for a write of the delivery attempt that is under way, and then goes by what that write left. The renewal of the claims on waiting posts takes one attempt at a time, so it can no longer end in a deadlock with a Stop of a session that had posts on several issues.
+time: 2027-01-02T03:34:12Z
+custom:
+    Issue: attempt-locked-first

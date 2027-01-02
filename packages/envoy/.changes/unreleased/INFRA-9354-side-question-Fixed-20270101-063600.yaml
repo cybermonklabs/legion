@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A Define no longer drops its side question to the agent when Envoy gives the send no answer. Dispatch tries
+  it again under the same key, beside the model's call, until the minute for the answer is over. A question
+  that was never sent is told once, in the warning `dispatch: a definition's side question was never sent`,
+  with the session and the reason.
+time: 2027-01-01T06:36:00Z
+custom:
+  Issue: INFRA-9354
