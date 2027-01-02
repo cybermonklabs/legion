@@ -78,6 +78,9 @@ func TestLineLeave(t *testing.T) {
 		{name: "retrolive", stands: "retrolive", plan: owner},
 		{name: "retromerged", stands: "retromerged", plan: owner},
 		{name: "reopenedretro", stands: "reopenedretro", plan: owner},
+		{name: "retrosame", stands: "retrosame", plan: owner},
+		{name: "retrotwice", stands: "retrotwice", plan: owner},
+		{name: "reopenedtwice", stands: "reopenedtwice", plan: owner},
 		{name: "retroqueued", stands: "retroqueued", plan: owner},
 		{name: "retrostopped", stands: "retrostopped", plan: owner},
 		{name: "retronosource", stands: "retronosource", forget: "implementer", plan: owner},
@@ -109,7 +112,8 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	if stands == "linger" {
 		proof.cfg.Linger = 2 * time.Hour
 	}
-	if stands == "reopened" || stands == "reopenedretro" {
+	twice := stands == "retrotwice" || stands == "reopenedtwice"
+	if stands == "reopened" || stands == "reopenedretro" || stands == "reopenedtwice" {
 		proof.cfg.Linger = 3 * time.Second
 	}
 	project := config.Project{}
@@ -356,6 +360,10 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		r.runStep("tester", answerFail, phase.Implementing)
 		last = idle(claim.RoleImplementer)
 	default:
+		if twice || stands == "retrosame" {
+			r.runStep("implementer", answerPass, phase.Testing)
+			r.runStep("tester", answerFail, phase.Implementing)
+		}
 		for i, step := range steps {
 			next := r.lastStepInto()
 			if i+1 < len(steps) {
@@ -373,9 +381,17 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 				busy.waitState(supervise.StateWorking)
 			}
 			switch {
+			case twice && step == "implementer":
+				worker := r.worker(claim.RoleImplementer)
+				worker.take()
+				pushHead(r, lineSecondHead)
+				heads = append(heads, lineSecondHead)
+				r.finish(worker, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: lineSecondHead}, next)
+			case twice && step == "tester":
+				r.work(claim.RoleTester, "test", testCompletion(lineSecondHead), next)
 			case pushed != "" && step == "tester":
 				testsAndMoves(next)
-			case pushed != "" && step == "reviewer":
+			case (pushed != "" || twice) && step == "reviewer":
 				reviewer := r.worker(claim.RoleReviewer)
 				reviewer.take()
 				reviewAt(r, reviewer, record.ReviewApprove, heads[len(heads)-1])
@@ -385,7 +401,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			}
 		}
 		switch stands {
-		case "retroopen", "retrostopped", "retronosource", "retromerged", "reopenedretro":
+		case "retroopen", "retrostopped", "retronosource", "retromerged", "reopenedretro", "retrosame", "retrotwice":
 			idle(claim.RoleImplementer)
 		case "retrolive":
 			r.worker(claim.RoleImplementer).take()
@@ -398,6 +414,13 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 				}
 				return waits
 			})
+		case "reopenedtwice":
+			rating := stepRecordsRating
+			written := r.retroCompletion(&rating)
+			if written.Commit != "" {
+				written.Commit = lineSecondHead
+			}
+			r.work(claim.RoleImplementer, "", written, phase.Merging)
 		default:
 			r.retro()
 		}
@@ -418,7 +441,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			stopTask(t, r, r.worker(claim.RoleArchitect), "a")
 			time.Sleep(3 * time.Second)
 		}
-		if stands == "reopened" || stands == "reopenedretro" {
+		if stands == "reopened" || stands == "reopenedretro" || stands == "reopenedtwice" {
 			mergeAs(r, heads[len(heads)-1], lineMergeCommit)
 			testwait.WithinPolling(t, 90*time.Second, 100*time.Millisecond, "the merged issue to be done", func() bool {
 				return r.d.state().Issues[r.key].Phase == phase.Done
