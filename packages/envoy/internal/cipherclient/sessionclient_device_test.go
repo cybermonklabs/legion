@@ -72,6 +72,10 @@ func TestADeviceLoginWithPersonTradesOffIsRefusedAtEveryEntry(t *testing.T) {
 			_, err := MachineKey(getenv)
 			return err
 		}},
+		{"NewMachineClient", func() error {
+			_, err := NewMachineClient(getenv, sessionTradeName)
+			return err
+		}},
 	} {
 		err := entry.enter()
 		if err == nil || !strings.Contains(err.Error(), "PERSON_SIGNIN_TRADE=off") || !strings.Contains(err.Error(), "AGENT_SECRETS_MACHINE_IDENTITY=device-login") || strings.ContainsAny(err.Error(), "\r\n") {
