@@ -98,17 +98,23 @@ afterEach(() => {
 });
 
 function draw(children: ReactNode, { search = "", width = 1000 } = {}) {
-  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
-  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-    configurable: true,
-    get() {
-      return this.dataset.testid === "deploys-table-scroll" ? 6000 : 0;
-    },
+  const sizes = (["clientHeight", "offsetHeight"] as const).map((name) => {
+    const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get() {
+        return this.dataset.testid?.endsWith("-table-scroll") ? 6000 : 40;
+      },
+    });
+    return () => {
+      if (own) Object.defineProperty(HTMLElement.prototype, name, own);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    };
   });
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    const box = this.getAttribute("data-testid") === "deploys-table-scroll";
+    const box = this.getAttribute("data-testid")?.endsWith("-table-scroll") === true;
     return new DOMRect(0, 0, box ? width : 100, 40);
   });
   const view = render(
@@ -122,8 +128,7 @@ function draw(children: ReactNode, { search = "", width = 1000 } = {}) {
   restores.push(() => {
     view.unmount();
     rect.mockRestore();
-    if (height) Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
-    else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    for (const restore of sizes) restore();
   });
   return view;
 }
@@ -182,7 +187,7 @@ test("a failed read says so in the place of the rows, and its Retry brings them 
     const [rows, setRows] = useState<readonly Deploy[]>();
     const [read, setRead] = useState(FAILED);
     const refetch = async () => {
-      setRead(READ);
+      setRead({ ...READ, errorUpdateCount: FAILED.errorUpdateCount });
       await answer.promise;
       setRows(ROWS);
     };
@@ -293,6 +298,42 @@ test("a wide list gives each fact a column and the acts a cell of their own", as
   const without = screen.getByRole("row", { name: "service-02" });
   expect(within(without).getAllByRole("cell")).toHaveLength(3);
   expect(within(without).queryByRole("button")).toBeNull();
+});
+
+test("a column that leaves width to the one that fills gives up its own first", async () => {
+  const wide = listTable<Deploy>({
+    acts: 120,
+    address: { sorting: [{ desc: false, id: "service" }] },
+    columns: [
+      {
+        by: (deploy) => deploy.service,
+        cell: (deploy) => <NameCell facts={[]} name={deploy.service} />,
+        header: "Service",
+        id: "service",
+        min: 120,
+        size: 240,
+      },
+      {
+        cell: (deploy) => <FactCell>{deploy.region}</FactCell>,
+        header: "Region",
+        id: "region",
+        leaves: 180,
+        min: 140,
+        size: 400,
+      },
+    ],
+    fills: "service",
+    getRowId: (deploy) => deploy.id,
+    id: "deploys",
+    many: "deploys",
+    matches: () => true,
+    one: "deploy",
+  });
+  draw(<Deploys kind={wide} />, { width: 660 });
+  expect(await screen.findByRole("columnheader", { name: /^Region/ })).toHaveStyle({
+    width: "360px",
+  });
+  expect(screen.getByRole("columnheader", { name: /^Service/ })).toHaveStyle({ width: "180px" });
 });
 
 test("on a phone the other facts stand under the name and the acts beside it", async () => {

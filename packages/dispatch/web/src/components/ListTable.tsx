@@ -283,7 +283,7 @@ export function NameCell({
     ) : (
       <Link
         aria-label={name}
-        className={`min-w-0 flex-1 any-pointer-coarse:-m-2 any-pointer-coarse:min-h-11 any-pointer-coarse:p-2 ${linkHoverText}`}
+        className={`min-w-0 flex-1 any-pointer-coarse:-my-2 any-pointer-coarse:-ml-2 any-pointer-coarse:min-h-11 any-pointer-coarse:py-2 any-pointer-coarse:pl-2 ${linkHoverText}`}
         to={to}
         {...link}
       >
@@ -293,7 +293,7 @@ export function NameCell({
   return (
     <div className="flex min-w-0 items-start gap-2">
       {words}
-      {compact ? acts : null}
+      {compact && acts != null ? <div className="-my-2 -mr-2 flex shrink-0">{acts}</div> : null}
     </div>
   );
 }
@@ -380,7 +380,7 @@ export function ListTable<Row>({
         retrying={retrying}
       />
     ) : null;
-  const drawnActs = compact || acts === undefined ? undefined : acts;
+  const drawnActs = compact ? undefined : acts;
   const trailing = drawnActs === undefined ? 0 : kind.acts;
   const link = { [names.linkAttribute]: "" };
   return (
@@ -414,18 +414,21 @@ export function ListTable<Row>({
         unread={unread && failed !== null ? failure : undefined}
         waits={unread ? `once the ${noun.many} are in` : undefined}
       >
-        {({ group, index, measure, row }) =>
-          row === undefined ? (
-            <ListTableGroup
-              columns={model.table.getVisibleLeafColumns().length + (trailing === 0 ? 0 : 1)}
-              group={group}
-              index={index}
-              measure={measure}
-              noun={noun}
-              width={layout.boxWidth}
-            />
-          ) : (
-            <RowPlaceContext.Provider value={{ acts: acts?.(row.original), compact, link }}>
+        {({ group, index, measure, row }) => {
+          if (row === undefined)
+            return (
+              <ListTableGroup
+                columns={model.table.getVisibleLeafColumns().length + (trailing === 0 ? 0 : 1)}
+                group={group}
+                index={index}
+                measure={measure}
+                noun={noun}
+                width={layout.boxWidth}
+              />
+            );
+          const rowActs = acts?.(row.original);
+          return (
+            <RowPlaceContext.Provider value={{ acts: rowActs, compact, link }}>
               <DataTableRow
                 aria-label={rowLabel(row.original)}
                 index={index}
@@ -436,15 +439,13 @@ export function ListTable<Row>({
                   [names.rowAttribute]: row.id,
                 }}
               >
-                {drawnActs === undefined ? undefined : (
-                  <div className="flex justify-end not-any-pointer-coarse:-my-1">
-                    {drawnActs(row.original)}
-                  </div>
+                {drawnActs === undefined ? undefined : rowActs == null ? null : (
+                  <div className="flex justify-end not-any-pointer-coarse:-my-1">{rowActs}</div>
                 )}
               </DataTableRow>
             </RowPlaceContext.Provider>
-          )
-        }
+          );
+        }}
       </DataTable>
     </section>
   );
