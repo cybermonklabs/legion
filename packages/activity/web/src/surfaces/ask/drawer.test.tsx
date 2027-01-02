@@ -417,7 +417,7 @@ test("the exploratory mode says a model writes SQL over the selected rows", () =
 // Fails if the answer hides that it read fewer issues than the selected scope.
 test("an answer that read part of the scope says which issues it read", () => {
   const page = renderAnswer({ ...answer, focus: { named: ["DEMO-5"], issues: 3 } });
-  page.getByText("Read DEMO-5 and its descendants: 3 issues");
+  page.getByText("DEMO-5 and its descendants: 3 issues");
 });
 
 // Fails if an answer that read the whole selection shows a focus line.
@@ -457,7 +457,7 @@ test("each answer's header shows the scope and window from its own receipt", () 
   });
   const scope = page.getByText("DEMO-9");
   expect(scope.closest("details")).toBeNull();
-  const from = page.getByText("2025-01-02 00:00:00.000 UTC");
+  const from = page.getByText("2025-01-02 00:00 UTC");
   expect(from.closest("details")).toBeNull();
   expect(page.queryByText("DEMO-3 + DEMO-11")).toBeNull();
 });
@@ -473,8 +473,8 @@ test("an experiment answer shows its receipt's label and bounds above the collap
     },
   });
   expect(page.getByText("Experiments: exp-beta + exp-alpha").closest("details")).toBeNull();
-  expect(page.getByText("2025-01-01 00:00:00.000 UTC").closest("details")).toBeNull();
-  expect(page.getByText("2025-01-01 18:00:00.000 UTC").closest("details")).toBeNull();
+  expect(page.getByText("2025-01-01 00:00 UTC").closest("details")).toBeNull();
+  expect(page.getByText("2025-01-01 18:00 UTC").closest("details")).toBeNull();
 });
 
 // Fails if an exploratory answer loses its badge or the note that a model wrote its SQL.
@@ -521,7 +521,7 @@ test("a transcript link shows the transcript entries in the answer", async () =>
   await page.findByText("Fix the parser.");
   page.getByText("Parser fixed.");
   page.getByText("assistant");
-  expect(page.getByText("2025-01-01 03:00:00.000 UTC").getAttribute("dateTime")).toBe(
+  expect(page.getByText("2025-01-01 03:00 UTC").getAttribute("dateTime")).toBe(
     "2025-01-01T03:00:00.000Z"
   );
   page.getByText("The transcript has more entries than this page shows.");

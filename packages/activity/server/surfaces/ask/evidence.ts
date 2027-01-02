@@ -522,6 +522,8 @@ export function sessionsEvidence(
 
 function dispatchLink(origin: string | undefined, issue: string, href: string | null) {
   if (!origin || !href) return;
+  // A status change has no item of its own: it links the issue's Dispatch page.
+  if (href === `dispatch://${issue}`) return new URL(`/issues/${issue}`, origin).href;
   const ref = /^dispatch:\/\/([^/]+)\/(comment|ask|artifact)\/([A-Za-z0-9_-]+)$/.exec(href);
   if (!ref || ref[1] !== issue) return;
   const routes: Record<string, string> = {
@@ -583,7 +585,7 @@ export function dispatchEvidence(
   const links: Link[] = [];
   for (const row of rows) {
     const href = dispatchLink(origin, row.issueKey, row.href);
-    if (!href) continue;
+    if (!href || links.some((link) => link.href === href)) continue;
     const label = statusEventKinds.includes(row.kind)
       ? `${row.issueKey} changed to ${newStatus(row)}`
       : `${row.issueKey}: ${row.label === row.kind ? (eventWords[row.kind] ?? row.kind) : row.label}`;

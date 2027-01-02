@@ -22,12 +22,12 @@ const groupLimit = 20;
 const linkLook = "font-medium text-(--activity-link) underline underline-offset-2";
 
 function UtcTime({ value }: { value: string }) {
-  return <time dateTime={value}>{value.replace("T", " ").replace(/Z$/, " UTC")}</time>;
+  return <time dateTime={value}>{`${value.slice(0, 16).replace("T", " ")} UTC`}</time>;
 }
 
 function focusText({ named, issues }: AskFocus) {
   const owner = named.length === 1 ? "its" : "their";
-  return `Read ${named.join(", ")} and ${owner} descendants: ${issues} ${issues === 1 ? "issue" : "issues"}`;
+  return `${named.join(", ")} and ${owner} descendants: ${issues} ${issues === 1 ? "issue" : "issues"}`;
 }
 
 export function AskSelection({

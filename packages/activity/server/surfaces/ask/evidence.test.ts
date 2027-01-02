@@ -45,6 +45,30 @@ test("Dispatch labels keep underscores and number signs and drop only Markdown m
   expect(evidence.text).toContain("needs_review for legion#98153, see the run");
 });
 
+// Fails if a status change, which has no Dispatch item of its own, is left without a link, or if
+// two changes of one issue give two links to the same page.
+test("status changes link the issue's Dispatch page once, labelled with the new status in words", () => {
+  const evidence = dispatchEvidence(
+    statement("dispatch"),
+    {
+      rows: [
+        marker(2, "DEMO-16", "issue.updated", "needs_review", "5T09:30:00.000"),
+        marker(1, "DEMO-16", "issue.updated", "in_progress", "3T08:00:00.000"),
+      ],
+      truncated: false,
+    },
+    "https://dispatch.example.test",
+    window
+  );
+  expect(evidence.links).toEqual([
+    {
+      kind: "dispatch",
+      href: "https://dispatch.example.test/issues/DEMO-16",
+      label: "DEMO-16 changed to needs review",
+    },
+  ]);
+});
+
 // Fails if the issues part lists rows line by line without sentences, drops the done and unknown
 // counts, or leaves any row it read without a link.
 test("the issues part answers in sentences, names the asked issue first and links every row", () => {
