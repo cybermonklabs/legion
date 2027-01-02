@@ -9,12 +9,15 @@ bar_reading() {
       elif $to | endswith("-\($issue | ascii_downcase)-architect") then "architect"
       elif $parent != "" and ($to | endswith("-\($parent | ascii_downcase)-architect")) then "parent" else .to end;
     def starts($until): [$barred[0][] | select(.at <= $until) | .start] | unique | length;
+    [[$published[0][] | select(.at >= $from) | . + {who: who, kind: (.payload.kind? // null), text: "\(.text): \(.payload.reason? // "")",
+        took: (.status != null and .status >= 200 and .status < 300)} |
+        select(.kind == "worker-died" or (.who == "controller" and .kind != "architect-escalation"))] |
+      group_by([.to, (.key // "" | select(. != "")) // .at])[]] as $notices |
     {issue: $issue, messages: ($published[0] | length), limit: ($setting[0].launch_failure_limit // 3),
       starts: starts(infinite), quiet: (([$looks[].at] | max // 0) - ([$barred[0][].at] | max // 0) >= 120), pods: ([$looks[].pods[] | {uid, restarts}] | unique | length),
-      told: [[$published[0][] | select(.at >= $from and .status != null and .status >= 200 and .status < 300) | . + {who: who, kind: (.payload.kind? // null)} |
-          select(.kind == "worker-died" or (.who == "controller" and .kind != "architect-escalation"))] |
-        group_by([.to, (.key // "" | select(. != "")) // .at])[] | first |
-        {at, starts: starts(.at + 2), who, role: (.payload.role? // null), text: "\(.text): \(.payload.reason? // "")"}] | sort_by(.at)}'
+      unanswered: ([$notices[] | select(any(.[]; .took) | not) | .[] | select(.status == null) | "\(.who): \(.text)"] | first),
+      told: [$notices[] | [.[] | select(.took)] | select(. != []) | first |
+        {at, starts: starts(.at + 2), who, role: (.payload.role? // null), text}] | sort_by(.at)}'
 }
 
 # shellcheck disable=SC2016
@@ -27,11 +30,12 @@ bar_judge='
     if $r.messages == 0 then "UNKNOWN nobody saw a message about the issue"
     elif $r.pods == 0 then "UNKNOWN nobody saw the pod"
     elif $r.pods > 1 then "UNKNOWN the pod was replaced or its container started again"
+    elif $r.unanswered != null then "UNKNOWN a notice has no answer yet: \($r.unanswered)"
     elif $others != [] then "\($others[0].who) was told: \($others[0].text)"
     elif $right == [] and $r.starts < $r.limit then "UNKNOWN only \($r.starts) starts were ended, want \($r.limit)"
     elif $right == [] then "the \($owner) was not told after \($r.starts) starts"
     elif $right[0].starts < $r.limit then "the \($owner) was told after \($right[0].starts) starts, want \($r.limit)"
-    elif ($right | length) > 1 and $owner != "parent" then "the \($owner) was told \($right | length) times"
+    elif ($right | length) > 1 and $owner == "controller" then "the \($owner) was told \($right | length) times"
     elif any(range($right | length); $right[.].starts < (. + 1) * $r.limit)
       then "the \($owner) was told \($right | length) times after \($right[-1].starts) starts, want once for each \($r.limit)"
     elif $right[0].role != $role then "the notice is about the \($right[0].role), not the \($role)"
@@ -53,13 +57,14 @@ self_test_bar() {
     ($runs / " " | .[] |
       says(""; .; .), says("UNKNOWN nobody saw a message"; .; .messages = 0), says("UNKNOWN nobody saw the pod"; .; .pods = 0),
       says("UNKNOWN the pod was replaced"; .; .pods = 2), says("UNKNOWN only 2 starts were ended, want 3"; .; .starts = 2 | .told = []),
+      says("UNKNOWN a notice has no answer yet: parent: no"; .; .unanswered = "parent: no"),
       says("was not told after"; .; .told = []), says("was told 2 times"; .; .told += .told),
       says("was told after 1 starts, want 3"; .; .told[0].starts = 1),
       says("does not name X-2"; .; .told[0].text |= sub("X-2"; "X-1")), says("the notice is about the tester"; .; .told[0].role = "tester")),
     (("architect-fails", "child-architect-fails") | says("UNKNOWN the daemon still started it after 5 starts"; .; .starts = 5 | .quiet = false), says(""; .; .starts = 7 | .quiet = false)),
     says("was told 2 times"; "architect-fails"; .starts = 6 | .told += [.told[0] | .starts = 6]),
-    says(""; "child-architect-fails"; .starts = 6 | .told += [.told[0] | .starts = 6]),
-    says("was told 2 times after 5 starts, want once for each 3"; "child-architect-fails"; .starts = 5 | .told += [.told[0] | .starts = 5]),
+    (("worker-fails", "child-architect-fails") | says(""; .; .starts = 6 | .told += [.told[0] | .starts = 6]),
+      says("was told 2 times after 5 starts, want once for each 3"; .; .starts = 5 | .told += [.told[0] | .starts = 5])),
     says("controller was told"; "worker-fails"; .told += [{who: "controller", text: "no"}]),
     says("controller was told"; "child-architect-fails"; .told[0].who = "controller"),
     says("parent was told"; "architect-fails"; .told += [{who: "parent", text: "no"}]),
@@ -76,8 +81,13 @@ self_test_bar() {
   jq -e '"worker-died on X-2: The architect of X-2 cannot start" as $died | .starts == 4 and (.quiet | not) and .messages == 8 and
     [.told[] | [.who, .starts, .text]] == [["parent", 3, $died], ["parent", 4, $died], ["parent", 4, $died], ["controller", 4, "no: "]]' \
     "$work/run.json" >/dev/null || cat "$work/run.json"
+  jq -e '.unanswered == null' "$work/run.json" >/dev/null || echo "a notice that Envoy refused, or took later, counts as one without an answer"
+  jq -c '. + [.[0] | (.key = "w" | .at = 154), (.at = 155) | .status = null]' "$work/published.json" >"$work/waits.json"
+  mv "$work/waits.json" "$work/published.json"
+  bar_reading "$work" | jq -e '.unanswered == "parent: worker-died on X-2: The architect of X-2 cannot start" and (.told | length) == 4' >/dev/null ||
+    echo "a notice without an answer is not seen"
   parent=''
-  bar_reading "$work" >"$work/run.json"
+  bar_reading "$work" | jq '.unanswered = null' >"$work/run.json"
   echo '{"at":295,"pods":[{"uid":"P","restarts":0}]}' >>"$work/looks.jsonl"
   bar_reading "$work" | jq -e '.quiet' >/dev/null || echo "150 seconds without a start are no end of the starts"
   [[ $(judge_bar worker-fails "$work/run.json") == *"x-1-architect was told"* ]] || echo "another architect is taken for the one of the issue"
@@ -86,7 +96,11 @@ self_test_bar() {
 
 # shellcheck disable=SC2016
 bars_agent() {
-  local end further=''
+  local end further='' owner=architect told='[.told[] | select(.who == $owner) | .at]'
+  case $what in
+    architect-fails) owner=controller ;;
+    child-architect-fails) owner=parent ;;
+  esac
   if [ "$what" = child-architect-fails ]; then
     parent=$issue place=$dir/child
     runner create --case "agent-restart-$program-$what" --spec-file "$spec" --parent "$parent" "${planned[@]}" || unknown "the child was not made"
@@ -105,8 +119,9 @@ bars_agent() {
   until [ "$SECONDS" -ge "$end" ]; do
     ! staging read pods >"$dir/pods.json" || jq -c --argjson at "$(date +%s)" '{at: $at, pods: .}' "$dir/pods.json" >>"$dir/looks.jsonl"
     if staging read barred "$role" >"$dir/barred.json" && staging read published >"$dir/published.json" && bar_reading "$dir" >"$dir/run.json"; then
-      ! jq -e --argjson now "$(date +%s)" '.told != [] and .quiet and $now - .told[0].at >= 150' "$dir/run.json" >/dev/null || break
-      if [ -z "$further" ] && jq -e '.told != [] and .starts >= 2 * .limit' "$dir/run.json" >/dev/null; then
+      [ -n "$further" ] || ! jq -e --arg owner "$owner" --argjson now "$(date +%s)" "$told"' as $told | $told != [] and .quiet and $now - $told[-1] >= 150' \
+        "$dir/run.json" >/dev/null || break
+      if [ -z "$further" ] && jq -e --arg owner "$owner" "$told"' != [] and .starts >= 2 * .limit' "$dir/run.json" >/dev/null; then
         further=yes
         end=$((SECONDS + 150))
       fi

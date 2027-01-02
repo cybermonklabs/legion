@@ -25,12 +25,14 @@ save_reading() {
     def agents: [add[] | select(.role == "implementer" and .pod != null) | {agent, pod, generation}] | sort_by(.agent);
     def refused($fault): [$issues[] as $one | [$samples[] | select(.fault == $fault and (.issue | ascii_downcase) == $one)] | sort_by(.at) as $at |
       [range(1; $at | length) | select($at[.].requests > $at[. - 1].requests) | $at[. - 1].at] | {first: first, last: last}];
+    [[$published[][] | select(text | test("outside (its pod|their pods)") and (test("conversation of the architect of ") | not)) |
+        . + {who: who, text: text, took: (.status != null and .status >= 200 and .status < 300)}] |
+      group_by([.to, (.key // "" | select(. != "")) // .at])[]] as $notices |
     {messages: ($published | add | length), long: $long, before: ($before | agents), after: ($after | agents),
       working: [$work[] | [.attempts[] | select(.definition.role == "implementer" and (.launches | length) > 0 and .report == null)] | length],
       brief: refused("brief"), refused: refused("long"),
-      told: [[$published[][] | select(.status != null and .status >= 200 and .status < 300 and
-          (text | test("outside (its pod|their pods)") and (test("conversation of the architect of ") | not)))] |
-        group_by([.to, (.key // "" | select(. != "")) // .at])[] | first | {at, who: who, text: text}] | sort_by(.at)}'
+      unanswered: ([$notices[] | select(any(.[]; .took) | not) | .[] | select(.status == null) | "\(.who): \(.text)"] | first),
+      told: [$notices[] | [.[] | select(.took)] | select(. != []) | first | {at, who, text}] | sort_by(.at)}'
 }
 
 # shellcheck disable=SC2016
@@ -40,6 +42,7 @@ save_judge='
     [$r.told[] | select(.who == $owner)] as $right | [$r.told[] | select(.who != $owner)] as $others |
     [
       (if $r.messages == 0 then "UNKNOWN nobody saw a message about the issue" else empty end),
+      (if $r.unanswered != null then "UNKNOWN a notice has no answer yet: \($r.unanswered)" else empty end),
       (if ($r.before | length) != $agents then "UNKNOWN \($r.before | length) agents ran, want \($agents)" else empty end),
       (if $r.before != $r.after then "UNKNOWN an agent ended or started again" else empty end),
       (if any($r.working[]; . != $agents / ($r.working | length)) then "UNKNOWN an agent ended its task while its saves failed" else empty end),
@@ -73,7 +76,8 @@ self_test_save() {
     def says($want; $run; change): [good($run) | change | wrong($run)] | join("; ") |
       select(if $want == "" then . != "" else contains($want) | not end) | "\($run), want \"\($want)\", got \"\(.)\"";
     (("save-fails", "six-saves-fail") |
-      says(""; .; .), says("UNKNOWN nobody saw a message"; .; .messages = 0), says("UNKNOWN an agent ended or started again"; .; .after[0].generation = 2),
+      says(""; .; .), says("UNKNOWN nobody saw a message"; .; .messages = 0), says("UNKNOWN a notice has no answer yet: architect: no"; .; .unanswered = "architect: no"),
+      says("UNKNOWN an agent ended or started again"; .; .after[0].generation = 2),
       says("UNKNOWN an agent ended or started again"; .; .after[0].pod = "Q"), says("UNKNOWN an agent ended its task"; .; .working[-1] -= 1), says("agents ran, want"; .; .before |= .[1:]),
       says("UNKNOWN the store refused no save in the 3 minutes"; .; .refused[-1] = {first: null, last: null}),
       says("UNKNOWN the refusals lasted less than 2 minutes"; .; .refused[-1].last = 1324), says("was not told"; .; .told = []),
@@ -104,7 +108,10 @@ self_test_save() {
   save_reading >"$work/run.json"
   jq -e '.messages == 12 and .working == [1, 0] and .long == 1200 and .brief == [{first: null, last: null}, {first: null, last: null}] and
     .refused == [{first: 1205, last: 1205}, {first: null, last: null}] and [.before[].agent] == ["l-x-1-implementer", "l-x-2-implementer"] and
-    .told == [{at: 1310, who: "controller", text: "six outside their pods"}, ({at: (1312, 1313), who: "architect", text: "one outside its pod"})]' "$work/run.json" >/dev/null || cat "$work/run.json"
+    .unanswered == null and .told == [{at: 1310, who: "controller", text: "six outside their pods"}, ({at: (1312, 1313), who: "architect", text: "one outside its pod"})]' "$work/run.json" >/dev/null || cat "$work/run.json"
+  jq -c '. + [.[0] | (.key = "w" | .at = 1314), (.at = 1315) | .status = null]' "$work/published.json" >"$work/waits.json"
+  mv "$work/waits.json" "$work/published.json"
+  save_reading | jq -e '.unanswered == "controller: six outside their pods" and (.told | length) == 3' >/dev/null || echo "a notice without an answer is not seen"
   second=''
   both reading before.json >"$work/one.json" && cmp -s "$work/one.json" "$work/before.json" || echo 'a run with one issue reads another one too'
   rm -r "$work"

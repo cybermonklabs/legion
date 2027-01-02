@@ -21,7 +21,8 @@ So a refusal counts only from the second reading on, and the script takes it to 
 The agent runs 200 short commands, each a call of its own, so that new lines of its conversation wait for a save at each moment.
 The text for Codex gives each command a `yield_time_ms` above its 10 seconds, because `exec_command` otherwise answers while the command still runs.
 The pods must reach the database of the conversations through the door `store`; where they do not, no refusal is counted and the script says UNKNOWN.
-It also says UNKNOWN when no message about the issue came through the door of Envoy, when fewer agents ran than the run needs, when one of them ran another program than `NAME`, when an agent ended its task or started again, or when the refusals lasted less than 2 minutes.
+It also says UNKNOWN when no message about the issue came through the door of Envoy, when a notice has no answer of Envoy yet, when fewer agents ran than the run needs, when one of them ran another program than `NAME`, when an agent ended its task or started again, or when the refusals lasted less than 2 minutes.
+With `--program codex` it only refuses an agent whose program is Claude Code or Oh My Pi, because nothing names the program of Codex.
 
 `six-saves-fail` makes a second issue in `DIR/second` with the same text and plan, and it cleans up both.
 Its judge does not say which of the six agents had a save refused, since the door counts for a whole pod.

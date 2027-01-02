@@ -36,10 +36,12 @@ They exist only on a copy of the system in a kind cluster, as [`lib/agent-restar
 The last two, `microvm-hypervisor` and `microvm-sandbox`, freeze a microVM, and exist only on such a copy whose agents run in microVMs, as [`lib/agent-restart-microvm.sh`](lib/agent-restart-microvm.md) says.
 
 The script looks at the pod about every 5 seconds until the end of its watch, and in `no-daemon` also at the pods of the daemon.
-It says UNKNOWN when it saw nothing for more than a minute, in `cannot-start` and `no-controller` until the order of the controller, or when no message about the issue came through the door of Envoy.
-It also says so when a message has no answer of Envoy yet, in `cannot-start` and `no-controller` one to the controller, and in `no-daemon` when somebody else started the daemon.
-It also says UNKNOWN, as does the case `hung-call`, where the project has `role_service: true`: there the daemon sends its notices over NATS, past that door.
+It says UNKNOWN when no message about the issue came through the door of Envoy.
+It also says so when it saw nothing for more than a minute, in `cannot-start` and `no-controller` until the order of the controller; the three runs of one agent do not need this, because a replaced pod still shows later.
+It also says so when a message that it judges has no answer of Envoy yet, and in `no-daemon` when somebody else started the daemon.
+It also says UNKNOWN, as do the cases `hung-call` and `save-failure`, where the project has `role_service: true`: there the daemon sends its notices over NATS, past that door.
 The case does not show one group of the check `c-frozen-pod`: a suspended pod.
+[`agent-suspend-setting.ts`](agent-suspend-setting.md) prints whether the daemon of a project can suspend a pod; where none can, the check needs no run with a suspended pod.
 
 The case `hung-call` has one run for each call that never ends and one for each call that only takes long.
 Each run has an issue of its own, and `--run RUN` does that run alone; the head of the script lists them.
