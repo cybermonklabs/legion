@@ -477,7 +477,28 @@ func TestSignedPullWebhookDelayReplayAndRestart(t *testing.T) {
 						}
 					}
 
-					r.requirePendingLaunch(t)
+					refused := func(step string) {
+						t.Helper()
+						if got := r.launch(t); got.status < http.StatusBadRequest || r.launchCount(t) != 0 {
+							t.Errorf("launch %s = %s with %d launch bindings, want a refusal with none", step, got, r.launchCount(t))
+						}
+					}
+					bind := func(step string) *report.Placement {
+						t.Helper()
+						answer := r.launch(t)
+						var got report.Confirmation
+						if err := json.Unmarshal(answer.body, &got); err != nil || answer.status != http.StatusOK || got.Placement == nil {
+							t.Fatalf("launch %s = %s, want HTTP 200 with a placement: %v", step, answer, err)
+						}
+						stored, bound := r.storedPull(t, p.repo), placementIdentity(got.Placement)
+						stored.repoID, stored.pullID, bound.repoID, bound.pullID = 0, 0, 0, 0
+						if err := identityDiff(stored, bound); err != nil {
+							t.Errorf("binding %s against the stored event: %v", step, err)
+						}
+						return got.Placement
+					}
+
+					refused("before any signed event")
 					release := r.holdIntake(t)
 					id := uuid.NewString()
 					first := r.sendPull(t, p, id)
@@ -486,7 +507,7 @@ func TestSignedPullWebhookDelayReplayAndRestart(t *testing.T) {
 						t.Fatalf("event body present = %t, want %t: %v", envelope.GithubBody != "", form.body, err)
 					}
 					r.requireNoStoredPull(t, p)
-					r.requirePendingLaunch(t)
+					refused("while the signed event waited")
 					unread("while the signed event waited")
 					release()
 					r.awaitConsumption(t, first)
@@ -494,14 +515,14 @@ func TestSignedPullWebhookDelayReplayAndRestart(t *testing.T) {
 						t.Fatalf("stored event once the delayed delivery arrived: %v", err)
 					}
 					r.requireStored(t, p, "open", "")
-					binding := r.requireBinding(t, p)
+					binding := bind("once the event was stored")
 					same := func(step string) {
 						t.Helper()
 						if err := identityDiff(p.identity(), r.storedPull(t, p.repo)); err != nil {
 							t.Errorf("stored event %s: %v", step, err)
 						}
 						r.requireStored(t, p, "open", "")
-						if after := r.requireBinding(t, p); *after != *binding {
+						if after := bind(step); *after != *binding {
 							t.Errorf("binding %s = %+v, want %+v", step, after, binding)
 						}
 						if saved, count := r.savedPlacement(t), r.launchCount(t); saved != *binding || count != 1 {
