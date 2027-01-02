@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -186,14 +187,13 @@ func TestProducerAttesterUsesTheCheckerPromptUnderARepositoryOverlay(t *testing.
 				if !strings.Contains(text, "independent subagent review") || !strings.Contains(text, "keep the tested revision") {
 					t.Errorf("role file mode %q lost independent cleanup review or the tested-revision rule", tc.name)
 				}
-				if problem := attesterManualCheckProblem(spec.Prompt.Addressing); problem != "" {
-					t.Errorf("command delivery %t: %s", byCommand, problem)
-				}
+				checkAttesterManualCheckPrompt(t, spec.Prompt.Addressing, text)
 			}
 		})
 	}
 }
 
+// TestAttestingTesterAndReviewerOnlyRunAssignedManualChecks checks the assignment and cleanup limits in the actual launch brief.
 func TestAttestingTesterAndReviewerOnlyRunAssignedManualChecks(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
@@ -230,46 +230,79 @@ func TestAttestingTesterAndReviewerOnlyRunAssignedManualChecks(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !strings.Contains(composed, "\n- **Manual checks.**") {
-					t.Error("the composed prompt lacks the section named by the launch instruction")
-				}
-				if problem := attesterManualCheckProblem(spec.Prompt.Addressing); problem != "" {
-					t.Error(problem)
-				}
+				checkAttesterManualCheckPrompt(t, spec.Prompt.Addressing, composed)
 			})
 		}
 	}
 }
 
-func attesterManualCheckProblem(addressing string) string {
-	assignedOrder := false
-	for _, sentence := range strings.Split(strings.ToLower(addressing), ".") {
-		sentence = strings.Join(strings.Fields(sentence), " ")
-		if strings.HasPrefix(sentence, "also run them ") && assignedOrder {
-			return "launch gave an unconditional manual check order"
-		}
-		if !strings.HasPrefix(sentence, "run ") || !strings.Contains(sentence, "manual checks") {
-			continue
-		}
-		order, condition, conditional := strings.Cut(sentence, " where ")
-		if !conditional {
-			order, condition, conditional = strings.Cut(sentence, " when ")
-		}
-		if !conditional || !strings.Contains(order, "assigned revision") ||
-			!strings.Contains(condition, "manual checks") || !strings.Contains(condition, " assigns ") {
-			return "launch gave an unconditional manual check order"
-		}
-		assignedOrder = true
+const attesterOrderVerb = `(?:run|runs|ran|running|rerun|reruns|reran|rerunning|decide|decides|decided|deciding|record|records|recorded|recording|carry|carries|carried|carrying|pass|passes|passed|passing)`
+
+var (
+	attesterSentenceEnd = regexp.MustCompile(`[.!?](?:\s+|$)`)
+	attesterClauseJoin  = regexp.MustCompile(`(?i);\s*|,\s+(?:and|then)\s+|\s+and\s+((?:(?:you|also|then|do not|never)\s+)*` + attesterOrderVerb + `\b)`)
+	attesterOrder       = regexp.MustCompile(`\b` + attesterOrderVerb + `\b`)
+	attesterObject      = regexp.MustCompile(`\b(?:checks?|results?|them|it|work|the rest|the others)\b`)
+	attesterNegation    = regexp.MustCompile(`\b(?:never|do not|don't|does not|doesn't|did not|didn't|cannot|can't|must not|may not|should not|will not|won't|nobody|no other role)(?:\s+(?:ever|again|\w+ly))?\s+$`)
+	attesterAssignment  = regexp.MustCompile(`(?i)\b(?:where|when) (?:“([^”]+)”|"([^"]+)") assigns (?:them|it) to you\b`)
+	attesterWidening    = regexp.MustCompile(`\b(?:also|too|yourself|even when|even if|regardless|whether or not|or (?:whenever|wherever|when|where|if))\b`)
+)
+
+func checkAttesterManualCheckPrompt(t *testing.T, addressing, composed string) {
+	t.Helper()
+	if problem := attesterManualCheckProblem(addressing); problem != "" {
+		t.Error(problem)
+		return
 	}
-	if !assignedOrder {
+	if section := missingAttesterManualCheckSection(addressing, composed); section != "" {
+		t.Errorf("the composed prompt lacks the %q section named by the launch instruction", section)
+	}
+}
+
+func missingAttesterManualCheckSection(addressing, composed string) string {
+	for _, match := range attesterAssignment.FindAllStringSubmatch(strings.Join(strings.Fields(addressing), " "), -1) {
+		section := match[1] + match[2]
+		if !strings.Contains("\n"+composed, "\n- **"+section+".**") {
+			return section
+		}
+	}
+	return ""
+}
+
+func attesterManualCheckProblem(addressing string) string {
+	assigned := false
+	for _, sentence := range attesterSentenceEnd.Split(strings.Join(strings.Fields(addressing), " "), -1) {
+		for _, clause := range strings.Split(attesterClauseJoin.ReplaceAllString(sentence, "\x00${1}"), "\x00") {
+			text := strings.ReplaceAll(strings.ToLower(clause), "’", "'")
+			if !hasAttesterCheckOrder(text) {
+				continue
+			}
+			assignment := attesterAssignment.MatchString(clause)
+			if attesterWidening.MatchString(text) || !assignment && !strings.Contains(text, "solely for cleanup") {
+				return "launch gave an unconditional manual check order"
+			}
+			assigned = assigned || assignment
+		}
+	}
+	if !assigned {
 		return "launch omitted the manual check assignment"
 	}
 	return ""
 }
 
+func hasAttesterCheckOrder(clause string) bool {
+	for _, match := range attesterOrder.FindAllStringIndex(clause, -1) {
+		if !attesterNegation.MatchString(clause[:match[0]]) && attesterObject.MatchString(clause[match[1]:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestAttesterLaunchManualCheckGuardRejectsUnsafeOrders checks unconditional and missing assignments in launch briefs.
 func TestAttesterLaunchManualCheckGuardRejectsUnsafeOrders(t *testing.T) {
 	t.Parallel()
-	const scoped = "Run manual checks at the assigned revision only where the “Manual checks” section assigns them to this role."
+	const scoped = "Run manual checks at the assigned revision only where “Manual checks” assigns them to you."
 	if problem := attesterManualCheckProblem(scoped); problem != "" {
 		t.Fatalf("rejected an assignment-scoped order: %s", problem)
 	}
@@ -284,4 +317,50 @@ func TestAttesterLaunchManualCheckGuardRejectsUnsafeOrders(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAttesterLaunchManualCheckGuardFixtures checks the listed order and clause forms and a valid assignment.
+func TestAttesterLaunchManualCheckGuardFixtures(t *testing.T) {
+	t.Parallel()
+	const assignment = "Run the applicable manual checks at the assigned revision where “Manual checks” assigns them to you"
+	const unconditional = "launch gave an unconditional manual check order"
+	for _, tc := range []struct{ id, input, want string }{
+		{"F12", assignment + ". Run every applicable manual check yourself too.", unconditional},
+		{"F13", assignment + ". You also run the applicable manual checks when a tester covers the work.", unconditional},
+		{"F14", assignment + ". Also decide each manual check.", unconditional},
+		{"K1", assignment + ", and also run the other applicable checks.", unconditional},
+		{"K2", assignment + ". Rerun the check.", unconditional},
+		{"P4", "Run every applicable manual check where “Manual checks” assigns them to you.", ""},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if got := attesterManualCheckProblem(tc.input); got != tc.want {
+				t.Errorf("guard returned %q, want %q for %q", got, tc.want, tc.input)
+			}
+		})
+	}
+}
+
+// TestSupplementalAttesterLaunchFixtures checks extra orders and each named assignment section.
+func TestSupplementalAttesterLaunchFixtures(t *testing.T) {
+	t.Parallel()
+	const assignment = "Run the applicable manual checks at the assigned revision where “Manual checks” assigns them to you"
+	const unconditional = "launch gave an unconditional manual check order"
+	for _, tc := range []struct{ id, text, want string }{
+		{"H10", assignment + ". Never skip running the manual checks.", unconditional},
+		{"H11", assignment + ", or whenever a tester covers the work.", unconditional},
+		{"H12", assignment + ". Record the rest.", unconditional},
+		{"H13", assignment + ". Run the others.", unconditional},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if got := attesterManualCheckProblem(tc.text); got != tc.want {
+				t.Errorf("guard returned %q, want %q for %q", got, tc.want, tc.text)
+			}
+		})
+	}
+	t.Run("H14", func(t *testing.T) {
+		brief := assignment + ". Record each manual result where “Results” assigns it to you."
+		if missing := missingAttesterManualCheckSection(brief, "\n- **Manual checks.**"); missing != "Results" {
+			t.Errorf("missing launch section = %q, want Results", missing)
+		}
+	})
 }

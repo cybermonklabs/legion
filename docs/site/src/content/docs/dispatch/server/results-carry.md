@@ -8,6 +8,8 @@ When the server runs with `DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on`, this holds
 In a Legion issue, the merger decides when it made the merge.
 Otherwise, the tester assigned to the submitted work decides, or its assigned reviewer if no tester covers that work.
 If neither role covers work in a retained plan, use its original independent checker or the independent architect if its instructions name no checker.
+In a Legion issue, the deciding role can carry a manual pass only after the conflict worker confirms that the range from that pass to the head holds only merges of the base.
+A pending, unreadable or refused answer requires a fresh result.
 Until then, the merge gate lists the check as failing, and the merge bot does not let the pull request through, also where the check names no branch.
 While the check waits, the gate still records the carry of the producer's result to the merge commit, so the merger can launch and record its decision.
 If a person merges the pull request before that decision, the carry counts for the producer's own work only.
