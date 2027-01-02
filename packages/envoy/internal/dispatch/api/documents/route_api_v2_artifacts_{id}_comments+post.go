@@ -7,13 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight:      routing.SightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
 		Description: "Comment on a project document or one of its quotes, " +
 			"a bearer naming its session in actor. " + core.CommentPartiesDescription + " " +
 			issuekit.LimitedCommentMentionDescription + "A reply names the " +

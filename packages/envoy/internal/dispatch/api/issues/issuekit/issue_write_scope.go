@@ -65,7 +65,7 @@ func (lone *loneIssueWrite) reachedOwners(ctx context.Context, tx pgx.Tx, key st
 		if err != nil {
 			return nil, err
 		}
-		blockers = append(blockers, above...)
+		blockers = append(blockers, above.ForLocks()...)
 	}
 	waiting, err := IssuesWaitingOn(ctx, tx, blockers)
 	return append(reached, waiting...), err

@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/claim", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight:      routing.SightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
 		Description: "Claim the issue for the calling session or person, a bearer naming its session in actor: " +
 			"records who is working it. The holder's own claim answers the issue and writes nothing, the claim keeping " +
 			"the time work started. " + issueClaimText + " 409 ISSUE_CLAIMED names a holder that keeps its claim: a " +

@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
 			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
 		Handler:    (&Server{Server: s}).editArtifactV2,
-		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms, store.OwnerWalksIssueTree},
 		Resource:   "edits", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: documentkit.EditArtifactInput{}},
 		Shape: core.RouteShape{

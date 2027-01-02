@@ -2208,18 +2208,16 @@ type DocumentAddress struct {
 // WritingAncestors is the issues above the issue of the document at address, nearest first, the
 // issues whose blocks and requirements a write of the document may name beside its own issue's.
 // Where this transaction creates the issue's row too, the walk starts at its PendingParent.
-func WritingAncestors(ctx context.Context, q store.Queryer, address DocumentAddress) ([]string, error) {
-	var ancestors []string
+func WritingAncestors(ctx context.Context, q store.Queryer, address DocumentAddress) (Ancestors, error) {
 	above := address.IssueKey
 	if address.PendingParent != "" {
 		above = address.PendingParent
-		ancestors = append(ancestors, address.PendingParent)
 	}
-	rest, err := IssueAncestors(ctx, q, above)
-	if err != nil {
-		return nil, err
+	ancestors, err := IssueAncestors(ctx, q, above)
+	if err == nil && address.PendingParent != "" {
+		ancestors = AncestorsFrom(address.PendingParent, ancestors)
 	}
-	return append(ancestors, rest...), nil
+	return ancestors, err
 }
 
 // BlockTargets reads the introduced pointers as the document index would hold them after the
@@ -2276,7 +2274,7 @@ func BlockTargets(
 	if err != nil {
 		return pmdoc.BlockWriting{}, nil, err
 	}
-	writing.Ancestors = ancestors
+	writing.Ancestors = ancestors.ForMembership()
 
 	statement, args := `
 		select pointed.node_id, coalesce(d.type, ''), a.ref_key, coalesce(a.issue_key, ''), false

@@ -110,9 +110,7 @@ func readRuleChain(ctx context.Context, q core.Queryer, key string) ([]core.Issu
 	if err != nil {
 		return nil, fmt.Errorf("read the issues above %s: %w", key, err)
 	}
-	keys := make([]string, 1, len(above)+1)
-	keys[0] = key
-	keys = append(keys, above...)
+	keys := append([]string{key}, above.ForStatusRule()...)
 	rows, err := ReadIssueWriteRows(ctx, q, keys)
 	if err != nil {
 		return nil, err
