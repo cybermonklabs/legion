@@ -13,45 +13,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A due update takes the pod whatever its workspace holds. The pod's work is published in one case,
-// left uncommitted in the next and committed but unpushed in the last, and a reader that asked would
-// see each; the round asks none. In each case it evicts the original pod by the identifier that its
-// claim recorded, writes no ask, posts no message and tells the controller nothing.
+// A due update takes the pod whatever its workspace holds; the round reads none of it. It evicts the
+// original pod by the identifier that its claim recorded, writes no ask, posts no message and tells
+// the controller nothing.
 func TestADueUpdateEvictsAPublishedADirtyAndAnUnpushedPodAlikeAndReadsNone(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		work runtime.WorkspaceWork
-	}{
-		{"published work", runtime.WorkspaceWork{}},
-		{"uncommitted files", runtime.WorkspaceWork{Changed: true}},
-		{"an unpushed commit", runtime.WorkspaceWork{Count: 1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			const role = claim.RoleImplementer
-			rig := newPodUpdateRig(t, readyWorker(role))
-			rig.rt.ScriptWorkspaceWork(podUpdateIssue, tc.work)
-			rig.workers[role].SetUnpushedWork(runtime.UnpushedWork{Commits: tc.work.Count, WorkingCopyChanged: tc.work.Changed})
-			rig.drifts(podUpdateDrift)
+	const role = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(role))
+	rig.drifts(podUpdateDrift)
 
-			rig.tick()
-			rig.awaitRound(role, podUpdateRound)
-			calls := rig.awaitReplacement(1, "once nothing but the workspace's contents could hold it")
-			wantEvictedOriginal(t, calls, rig.tokens[role])
-			rig.awaitClaim(role, "its round to end with the eviction", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	rig.tick()
+	rig.awaitRound(role, podUpdateRound)
+	calls := rig.awaitReplacement(1, "once nothing but the workspace's contents could hold it")
+	wantEvictedOriginal(t, calls, rig.tokens[role])
+	rig.awaitClaim(role, "its round to end with the eviction", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 
-			wantNoWorkspaceRead(t, rig.rt, rig.workers[role])
-			if asks := rig.rows(record.OutboxKindUpdateAsk); len(asks) != 0 {
-				t.Errorf("the round queued %d update asks, want none: a due update needs no consent", len(asks))
-			}
-			if messages := rig.messages(); len(messages) != 0 {
-				t.Errorf("the round posted %q, want no message about the pod's contents", messages)
-			}
-			if notices := rig.notices(); len(notices) != 0 {
-				t.Errorf("the round told the controller %+v, want nothing about the pod's contents", notices)
-			}
-		})
+	if asks := rig.rows(record.OutboxKindUpdateAsk); len(asks) != 0 {
+		t.Errorf("the round queued %d update asks, want none: a due update needs no consent", len(asks))
+	}
+	if messages := rig.messages(); len(messages) != 0 {
+		t.Errorf("the round posted %q, want no message about the pod's contents", messages)
+	}
+	if notices := rig.notices(); len(notices) != 0 {
+		t.Errorf("the round told the controller %+v, want nothing about the pod's contents", notices)
 	}
 }
 
@@ -135,14 +119,5 @@ func wantEvictedOriginal(t *testing.T, calls []fake.Call, token claim.Token) {
 		if call.Pod.Claim != token || podOf(call.Pod.Locator) != podUpdatePod {
 			t.Fatalf("eviction %d named the process %s in pod %s, want the %s's recorded pod %s", i, call.Pod.Claim, podOf(call.Pod.Locator), token, podUpdatePod)
 		}
-	}
-}
-
-func wantNoWorkspaceRead(t *testing.T, rt *fake.Runtime, conn *fake.Conn) {
-	t.Helper()
-	direct, launcher, pod := len(conn.UnpushedReads()), len(rt.CallsOf("WorkspaceWork")), len(rt.CallsOf("PodWorkspaceWork"))
-	if direct+launcher+pod != 0 {
-		t.Errorf("the round read the workspace: %d unpushed-work reads through the agent, %d workspace reads through the launcher for the agent, %d for the pod; want none",
-			direct, launcher, pod)
 	}
 }

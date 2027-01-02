@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Fixed the repeated workspace reads that kept issue pods on an old image and size after `Unknown command: workspace-work`.
-time: 2026-12-07T04:37:22Z
-custom:
-    Issue: pr7700

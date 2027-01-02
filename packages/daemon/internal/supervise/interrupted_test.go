@@ -125,7 +125,8 @@ func TestARefusalOfTheResentTaskIsJudgedAgainstItsOwnAcknowledgement(t *testing.
 
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: "the model provider refused the request"})
 
-	h.wantBudgets(Budgets{Deaths: 1})
+	// The death's relaunch charged a launch failure, which ready keeps within the hour.
+	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 	if p := h.pending(); p.ID != resent || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending after the refusal = %+v, want the task %s kept unread and unconfirmed under its id", p, resent)
 	}

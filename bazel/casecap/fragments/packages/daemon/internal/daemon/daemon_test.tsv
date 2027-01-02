@@ -71,7 +71,6 @@
 ["TestACommitsRefusalForGoodStillSendsTheVariant"]	120
 ["TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession"]	120
 ["TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot"]	120
-["TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass"]	120
 ["TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn"]	120
 ["TestACreateOfASupervisedClaimDoesNotReadOrWriteTheStore"]	120
 ["TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim"]	120
@@ -288,7 +287,6 @@
 ["TestARealWriteTheDatabaseIsSlowToTakeIsNotCutShortByTheRowsBound"]	120
 ["TestARebuiltLaunchComposesItsRepositorysRoleFile"]	120
 ["TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo"]	120
-["TestARebuiltProjectsControllerIsToldItsWakesAndEscalations"]	120
 ["TestAReconcileCutBeforeItsCommitTakesNoSlotUntilItsRetry"]	120
 ["TestAReconcileWithNothingChangedAppliesNothing"]	120
 ["TestARecordBehindItsReadTakesNoLinks"]	120
@@ -417,7 +415,6 @@
 ["TestAStopEndsBootWhileTheCatchUpDocumentReadIsHeld"]	120
 ["TestAStopSupersededByANewerStartNeverActs"]	120
 ["TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart"]	120
-["TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController"]	120
 ["TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree"]	120
 ["TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce"]	120
 ["TestASubArchitectsCatchUpGoesToItAlone"]	120
@@ -436,7 +433,6 @@
 ["TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce"]	120
 ["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120
 ["TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne"]	120
-["TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames"]	120
 ["TestAWorkerStartRunsOnItsLaneWithoutASweep"]	120
 ["TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns"]	120
 ["TestAWorkflowMoveWithAReasonPostsItBeforeItMovesTheIssue"]	120
@@ -461,7 +457,6 @@
 ["TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover"]	120
 ["TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicationEnds"]	120
 ["TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder"]	120
-["TestAnArchitectsEscalationReachesTheControllerOnce"]	120
 ["TestAnAskOfAnIssueAFollowIsOwedForWaitsTheFollowsClock"]	120
 ["TestAnAttestationOfNoRunEndsWithoutAWrite"]	120
 ["TestAnAttestationReachesDispatchWithEveryField"]	120
@@ -792,7 +787,6 @@
 ["TestTheCloseRowsOfOneTreeReleaseItOnce"]	120
 ["TestTheControllerIsGivenItsDefaultRepositorysSkills"]	120
 ["TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere"]	120
-["TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow"]	120
 ["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]	120
 ["TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo"]	120
 ["TestTheControllersRoleFileIsItsProjectsDefaultRepositorys"]	120
@@ -801,7 +795,6 @@
 ["TestTheDaemonClientNamesItselfToScratchDispatch"]	120
 ["TestTheDaemonDeclaresItsContractAgainEachPeriod"]	120
 ["TestTheDaemonGivesTheWorkflowCoreEachEventsSourceTime"]	120
-["TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage"]	120
 ["TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff"]	120
 ["TestTheDaemonNeverSendsTheTransitionToken"]	120
 ["TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch"]	120
@@ -816,7 +809,6 @@
 ["TestTheDaemonsToolsArePastItsLauncherDirectory"]	120
 ["TestTheDesignGateAnswersABootsResetMovedReachTheLaneThoughTheBootFailsAfterItsRecord"]	120
 ["TestTheEarlierCloneReadPassesEachEntryAPaneLeftOfItsOwn"]	120
-["TestTheFactoryGivesTheRuntimeAReaderOfOriginWithTheImplementLease"]	120
 ["TestTheFailedClaimFactNamesTheFailure"]	120
 ["TestTheFirstRateReadingStartsWithoutLiveRepositories"]	120
 ["TestTheGateIsToldTheOperatorsSpendAttributesAlone"]	120

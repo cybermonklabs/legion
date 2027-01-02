@@ -1,12 +1,15 @@
 import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Envelope,
   EnvelopeSchema,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_TIMEOUT_MS,
+  TASK_CLAIM_PATH,
+  TASK_SEND_PATH,
 } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
@@ -274,13 +277,25 @@ function relativeSpecifier(file: string, target: string): string {
   return JSON.stringify(relative.startsWith("../") ? relative : `./${relative}`);
 }
 
-function untypedHostExtension(entry: string, file: string): string {
+function refuseRoutineInput(body: string | undefined): string {
+  if (body === undefined) return "";
+  return `
+      if (key === "sendMessage") return (message, options) => {
+        if (JSON.stringify(message).includes(${JSON.stringify(body)})) {
+          throw new Error("the fixture refuses this routine copy");
+        }
+        return target.sendMessage(message, options);
+      };`;
+}
+
+function untypedHostExtension(entry: string, file: string, refuseRoutine?: string): string {
   return `import plugin from ${relativeSpecifier(file, entry)};
 
 export default function untypedHost(pi) {
   const host = new Proxy(pi, {
     get(target, key) {
       if (key === "sendUserInput") return undefined;
+      ${refuseRoutineInput(refuseRoutine)}
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
@@ -333,6 +348,9 @@ export interface CardSession {
   readonly turns: readonly Turn[];
   readonly frames: readonly object[];
   readonly requests: readonly Request[];
+  readonly taskClaimReplies: readonly unknown[];
+  readonly taskSendStatuses: readonly number[];
+  releaseNativeWake(): void;
   nextTurn(what: string, which?: (turn: Turn) => boolean): Promise<Turn>;
   card(label: string): Promise<string>;
   topicCard(topic: string, label: string): Promise<void>;
@@ -367,7 +385,12 @@ export interface CardSession {
   settled(): Promise<void>;
   cardEntries(): Promise<string[]>;
   journal(): Promise<JournalEntry[]>;
-  restart(): Promise<void>;
+  restart(mode?: {
+    readonly entry?: string;
+    readonly untyped?: true;
+    readonly sessionID?: string;
+    readonly allowRoutine?: true;
+  }): Promise<void>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
   releaseStartup(): void;
   startupEnded(): string | undefined;
@@ -408,16 +431,21 @@ async function startSession(
     readonly skill?: { readonly name: string; readonly words: string };
     readonly env?: Readonly<Record<string, string>>;
     readonly extensions?: readonly string[];
+    readonly listener?: string;
+    readonly refuseRoutine?: string;
+    readonly holdNativeWake?: boolean;
+    readonly sessionID?: string;
   } = {}
 ): Promise<CardSession> {
   const {
     config = [],
     holdStartup = false,
     holdSetup = false,
-    plugin = "envoy",
     silentCommand = false,
     heldCommand = false,
   } = options;
+  let plugin = options.plugin ?? "envoy";
+  let entry = PLUGIN_ENTRY;
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "card-delivery-omp-", cleanup);
 
@@ -433,9 +461,14 @@ async function startSession(
   let abandonedAttempts = 0;
   let setupHold = holdSetup ? Promise.withResolvers<void>() : undefined;
   const releaseSetup = setupHold?.resolve ?? (() => undefined);
+  const nativeWakeHold = options.holdNativeWake ? Promise.withResolvers<void>() : undefined;
+  const releaseNativeWake = () => nativeWakeHold?.resolve();
   const turns: Turn[] = [];
   const sends = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
   const agentSends: Envelope[] = [];
+  const taskClaimReplies: unknown[] = [];
+  const taskSendStatuses: number[] = [];
+  const proxyObservations: string[] = [];
   const registrationsByTopic = new Map<string, Set<string>>();
   const answerStandin: Parameters<typeof serveStandin>[1] = async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
@@ -462,6 +495,29 @@ async function startSession(
       });
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
+    if (url.pathname === "/fixture/native-wake") {
+      await nativeWakeHold?.promise;
+      return new Response();
+    }
+    if (url.pathname === "/fixture/native-wake-result") return new Response();
+    if (options.listener !== undefined && url.pathname.startsWith("/v1/")) {
+      const state = typeof body.source_session === "string" ? body.source_session : body.session_id;
+      const proxied = await fetch(new URL(url.pathname + url.search, options.listener), {
+        method: request.method,
+        headers: {
+          "content-type": "application/json",
+          ...(typeof state === "string" ? { "x-fixture-session": state } : {}),
+        },
+        ...(request.method === "GET" || request.method === "DELETE" ? {} : { body: JSON.stringify(body) }),
+        signal: request.signal,
+      });
+      proxyObservations.push(`${request.method} ${url.pathname} returned ${proxied.status}`);
+      if (url.pathname === TASK_SEND_PATH) taskSendStatuses.push(proxied.status);
+      if (url.pathname === TASK_CLAIM_PATH && proxied.ok) {
+        taskClaimReplies.push(await proxied.clone().json());
+      }
+      return new Response(proxied.body, { status: proxied.status, headers: proxied.headers });
+    }
     if (url.pathname === "/api/v1/asks/open") {
       if (setupHold !== undefined) {
         const held = setupHold.promise;
@@ -566,11 +622,12 @@ async function startSession(
   const { requests, base } = serveStandin(
     cleanup,
     answerStandin,
-    options.probeTaskThreads ? { idleTimeout: 0 } : undefined
+    options.probeTaskThreads || options.listener !== undefined ? { idleTimeout: 0 } : undefined
   );
   cleanup.push(async () => {
     releaseStartup();
     releaseSetup();
+    releaseNativeWake();
     for (const turn of turns) turn.reply([text("Case over.")]);
   });
   await writeStandinProfile(home, base, config);
@@ -584,13 +641,83 @@ async function startSession(
     );
   }
 
+  const buildEnvoyFacade = async (source: string): Promise<string> => {
+    const staged = await mkdtemp(path.join(root, "envoy-facade-"));
+    const outdir = path.join(staged, "packages/pi-envoy/extensions");
+    await mkdir(outdir, { recursive: true });
+    const adjacentSkills = path.join(path.dirname(entry), "skills");
+    if (existsSync(adjacentSkills)) {
+      await symlink(adjacentSkills, path.join(outdir, "skills"), "dir");
+    } else {
+      await symlink(path.resolve(path.dirname(entry), "../../../skills"), path.join(staged, "skills"), "dir");
+    }
+    const result = await Bun.build({
+      entrypoints: [source],
+      target: "bun",
+      outdir,
+      external: ["@oh-my-pi/pi-ai", "@oh-my-pi/pi-coding-agent", "@oh-my-pi/pi-tui", "@oh-my-pi/pi-utils"],
+    });
+    const output = result.outputs[0];
+    if (!result.success || result.outputs.length !== 1 || output === undefined) {
+      throw new Error(`could not build Pi Envoy fixture extension: ${result.logs.join("\n")}`);
+    }
+    return output.path;
+  };
+
+  let refusedRoutine = options.refuseRoutine;
+
   const extensionsFor = async (): Promise<string[]> => {
     const loaded: string[] = [];
-    if (plugin === "envoy") loaded.push(PLUGIN_ENTRY);
+    if (plugin === "envoy") {
+      if (refusedRoutine === undefined && !options.holdNativeWake) {
+        loaded.push(entry);
+      } else {
+        const facade = path.join(root, "card-delivery-envoy.ts");
+        await writeFile(facade, `import plugin from ${JSON.stringify(entry)};
+export default function cardDeliveryEnvoy(pi) {
+  const report = (endpoint, body) => fetch(${JSON.stringify(base)} + endpoint, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  ${options.holdNativeWake ? `
+  // The plugin hands the host a task's text tagged with the task's id: the input hook holds it.
+  const wake = /^agent-task-[a-f0-9]{64}$/;
+  let sending;
+  pi.on("input", async (event, context) => {
+    if (event.source !== "extension" || sending === undefined || !event.text.startsWith("Task from Envoy session ")) return;
+    await report("/fixture/native-wake", { task: sending, session: context.sessionManager.getSessionId() });
+  });
+  if (typeof pi.sendUserInput !== "function") throw new Error("fixture has no native host input method");
+  ` : ""}
+  return plugin(new Proxy(pi, {
+    get(target, key) {
+      ${options.holdNativeWake ? `
+      if (key === "sendUserInput") return async (input, options) => {
+        const task = typeof options?.tag === "string" && wake.test(options.tag) ? options.tag : undefined;
+        if (task !== undefined) sending = task;
+        let handled = "threw";
+        try {
+          const result = await target.sendUserInput(input, options);
+          handled = result.handled;
+          return result;
+        } finally {
+          if (task !== undefined) await report("/fixture/native-wake-result", { task, handled });
+        }
+      };
+      ` : ""}
+      ${refuseRoutineInput(refusedRoutine)}
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }));
+}
+`);
+        loaded.push(await buildEnvoyFacade(facade));
+      }
+    }
     if (plugin === "untyped") {
       const facade = path.join(root, "untyped-host.ts");
-      await writeFile(facade, untypedHostExtension(PLUGIN_ENTRY, facade));
-      loaded.push(facade);
+      await writeFile(facade, untypedHostExtension(entry, facade, refusedRoutine));
+      loaded.push(refusedRoutine === undefined ? facade : await buildEnvoyFacade(facade));
     }
     if (silentCommand) {
       const command = path.join(root, "silent-command.ts");
@@ -716,12 +843,24 @@ export default function (pi) {
     );
   const registered = (seen: number): Promise<string> =>
     until("the session's registration with the listener", () => registrations()[seen], closed);
-  await start([]);
-  let sid = await registered(0);
+  await start(options.sessionID === undefined ? [] : ["--session-id", options.sessionID]);
+  let sid = await registered(0).catch((error: unknown) => {
+    if (options.listener === undefined) throw error;
+    const notices = frames.flatMap((frame) => {
+      if (!("type" in frame) || frame.type !== "extension_ui_request") return [];
+      const notice = JSON.stringify(frame);
+      return notice.includes("envoy: this session is not registered") ? [notice] : [];
+    });
+    throw new Error(
+      `Pi did not register with the real listener. HTTP: ${proxyObservations.join(", ") || "none"}. ` +
+      `Registration warnings: ${notices.join(", ") || "none"}.`,
+      { cause: error }
+    );
+  });
 
   const connection: NatsConnection = await natsConnection(connect, nats, "the card deliveries");
   cleanup.push(() => connection.close());
-  await deleteRelayCapturingStreams(connection);
+  if (options.listener === undefined) await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();
   const stored = (): string => `notifications.agent.${sid}`;
 
@@ -785,6 +924,9 @@ export default function (pi) {
     turns,
     frames,
     requests,
+    taskClaimReplies,
+    taskSendStatuses,
+    releaseNativeWake,
     async nextTurn(what, which = () => true) {
       const turn = await until(
         what,
@@ -991,12 +1133,15 @@ export default function (pi) {
         .filter((line) => line.trim() !== "")
         .map((line) => JSON.parse(line) as JournalEntry);
     },
-    async restart() {
+    async restart(mode) {
       const ending = live;
       live = undefined;
       await ending?.end();
       const seen = registrations().length;
-      await start(["--resume", await resumeId(sessions)]);
+      if (mode?.entry !== undefined) entry = mode.entry;
+      if (mode?.untyped === true) plugin = "untyped";
+      if (mode?.allowRoutine === true) refusedRoutine = undefined;
+      await start(["--resume", mode?.sessionID ?? (await resumeId(sessions))]);
       sid = await registered(seen);
     },
     until: (what, probe) => until(what, probe, closed),

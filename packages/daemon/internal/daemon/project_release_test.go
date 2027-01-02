@@ -14,9 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -124,6 +125,121 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	}
 }
 
+func TestProjectReleaseDeletesThePodOfAnIdleReviewerAndOfAReviewerInATurnAtTheBound(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	const pod = "legion-legion-legion-209"
+	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateWorking} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := mustClaimToken(t, issue, claim.RoleReviewer)
+			if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{Token: token, Project: "legion",
+				Tree: issue, Issue: issue, Role: claim.RoleReviewer, Generation: 1, Session: "ses_reviewer",
+				State: state, Locator: workingPane(token), ActivityAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: pod, Kind: runtime.ProjectSandboxIssue,
+				Issue: issue, Tree: issue, PodUID: "uid-209", ConfiguredImage: true}}}
+			st := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+			preview, started, err := testReleaser(t.Context(), &projectRelease{}, st, sup, pods).Start(t.Context(), time.Second, true)
+			if err != nil || started || !preview.DryRun {
+				t.Fatalf("dry run = %+v, started %v, error %v", preview, started, err)
+			}
+			if line := releaseLine(t, preview, pod); !line.Deleted() {
+				t.Errorf("preview reported %+v, want deletion", line)
+			}
+			began := time.Now()
+			result := runRelease(t, st, sup, pods)
+			took := time.Since(began)
+			if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, pod); !line.Deleted() {
+				t.Errorf("release reported %+v, want deletion", line)
+			}
+			if state == supervise.StateWorking && took < time.Second {
+				t.Errorf("the release finished %s after its start while the reviewer was in a turn, want it to wait for the bound of 1s", took)
+			}
+		})
+	}
+}
+
+func TestProjectReleaseWaitsForATurnThatStartsDuringItsActivityReadUntilTheRoleIsQuiet(t *testing.T) {
+	t.Parallel()
+	const issue, pod = "LEGION-209", "legion-legion-legion-209"
+	ctx := t.Context()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	implementer := mustClaimToken(t, issue, claim.RoleImplementer)
+	reviewer := mustClaimToken(t, issue, claim.RoleReviewer)
+	reported := time.Now()
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+		token := mustClaimToken(t, issue, role)
+		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion",
+			Tree: issue, Issue: issue, Role: role, Generation: 1, Session: "ses_" + string(role),
+			State: supervise.StateReady, Locator: workingPane(token), ActivityAt: reported}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
+		stop: []store.ProjectReleaseClaim{{Token: reviewer, Tree: issue, Issue: issue, Role: claim.RoleReviewer,
+			Session: "ses_" + string(claim.RoleReviewer), State: supervise.StateReady}}}
+	var reviewerReads atomic.Int32
+	turned := make(chan struct{})
+	st.activityRead = func(token claim.Token) {
+		if token != reviewer || reviewerReads.Add(1) != 1 {
+			return
+		}
+		defer close(turned)
+		ended, _ := sup.Machine(implementer)
+		if err := ended.Handle(ctx, supervise.RequestExit{Claim: implementer, Generation: 1, Session: "ses_implementer",
+			Reason: "its work is done"}); err != nil || supervise.SaidReady(ended.View().State) {
+			t.Errorf("the implementer's exit answered %v and left it %s, want its process gone", err, ended.View().State)
+		}
+		turn, _ := sup.Machine(reviewer)
+		if err := turn.Handle(ctx, supervise.StreamTurnStart{Claim: reviewer}); err != nil || turn.View().State != supervise.StateWorking {
+			t.Errorf("the reviewer's turn start answered %v and left it %s, want it in a turn", err, turn.View().State)
+		}
+	}
+	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: pod, Kind: runtime.ProjectSandboxIssue,
+		Issue: issue, Tree: issue, PodUID: "uid-209", ConfiguredImage: true}}}
+	r := testReleaser(ctx, &projectRelease{}, st, sup, pods)
+	r.reread = 10 * time.Millisecond
+	view, started, err := r.Start(ctx, time.Minute, false)
+	if err != nil || !started {
+		t.Fatalf("Start = started %v, %v; want the release started", started, err)
+	}
+	testwait.Receive(t, "the reviewer's turn started during the release's read of its activity", turned)
+	turn, _ := sup.Machine(reviewer)
+	if err := turn.Handle(ctx, supervise.StreamTurnEnd{Claim: reviewer}); err != nil {
+		t.Fatalf("end the reviewer's turn: %v", err)
+	}
+	turn.Wait()
+	testwait.Eventually(t, "the release's next read of the reviewer's activity, or its finish", func() bool {
+		return reviewerReads.Load() > 1 || st.finishWrites() > 0
+	})
+	pods.mu.Lock()
+	deleted := slices.Clone(pods.deleted)
+	pods.mu.Unlock()
+	if finishes := st.finishWrites(); len(deleted) != 0 || finishes != 0 || turn.Claim().ProjectReleased() {
+		t.Fatalf("the release deleted the pods of %v, wrote its finish %d times and stopped the reviewer: %t, over a turn that started during its read of the reviewer's activity; want the pod held until the reviewer reports since that turn",
+			deleted, finishes, turn.Claim().ProjectReleased())
+	}
+
+	reportOf(t, sup, reviewer, time.Now())
+	raw := testwait.Receive(t, "the release's finish", st.finished)
+	if !time.Now().Before(view.BoundAt) {
+		t.Errorf("the release finished at or after its bound %s, want it finished once the reviewer reported", view.BoundAt.Format(time.RFC3339Nano))
+	}
+	var result api.ProjectReleaseResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("decode the finished result: %v", err)
+	}
+	if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, pod); !line.Deleted() {
+		t.Errorf("release reported %+v, want deletion", line)
+	}
+	if len(result.Claims) != 1 || result.Claims[0].Token != reviewer || result.Claims[0].Ended != api.ReleasedClaimStopped {
+		t.Errorf("the claim lines are %+v, want the reviewer's ended project_release", result.Claims)
+	}
+}
+
 func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testing.T) {
 	t.Parallel()
 	for _, ended := range []supervise.ClaimState{supervise.StateFailed} {
@@ -158,8 +274,8 @@ func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testin
 
 // TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection runs the release over the three pods an earlier
 // release read: LEGION-208, whose implementer it read through its shim; LEGION-209, where only a reviewer runs, and
-// LEGION-210, where no role runs, both of which it read through the pod's launcher. Neither the dry run nor the
-// authorized release may call either reader, and each pod is deleted with no count, reason or asked role. A fourth
+// LEGION-210, where no role runs, both of which it read through the pod's launcher. The daemon holds no workspace
+// reader now, and in the dry run and in the authorized release each pod is deleted with no reason. A fourth
 // pod, LEGION-211, is in use: its implementer reports a running subagent, so the release keeps it while it deletes
 // the eligible three, and takes it once that work ends. Each claim the release stops keeps its recorded session for
 // the next boot.
@@ -186,9 +302,9 @@ func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.
 		claimOf("LEGION-210", claim.RoleImplementer, supervise.StateQueued),
 		working,
 	}
-	setup := func(t *testing.T) (*supervisor, *fake.Runtime, *releaseRecord, *releasePods) {
+	setup := func(t *testing.T) (*supervisor, *releaseRecord, *releasePods) {
 		t.Helper()
-		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		var stop []store.ProjectReleaseClaim
 		for _, c := range claims {
 			if _, _, err := createPinnedForTest(t, sup, context.Background(), c); err != nil {
@@ -204,25 +320,15 @@ func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.
 				Kind: runtime.ProjectSandboxIssue, Issue: issue, Tree: issue, PodUID: "uid-" + issue, ConfiguredImage: true})
 		}
 		records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1), stop: stop}
-		return sup, rt, records, pods
+		return sup, records, pods
 	}
-	inspectedNothing := func(t *testing.T, result api.ProjectReleaseResult, rt *fake.Runtime, pods *releasePods) {
+	inspectedNothing := func(t *testing.T, result api.ProjectReleaseResult) {
 		t.Helper()
 		for _, issue := range all {
 			line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-"+strings.ToLower(issue))
-			if line.Outcome != api.ReleaseDeleted || line.Commits != nil || line.WorkingCopyChanged != nil || line.Refusal != "" ||
-				line.Reason != "" || len(line.Asked) != 0 {
-				t.Errorf("the line of %s's pod is %s, want it deleted with no read of its workspace, no reason and nobody asked", issue, lineJSON(line))
+			if line.Outcome != api.ReleaseDeleted || line.Reason != "" {
+				t.Errorf("the line of %s's pod is %s, want it deleted with no reason: the release reads no workspace", issue, lineJSON(line))
 			}
-		}
-		pods.mu.Lock()
-		defer pods.mu.Unlock()
-		if len(pods.reads) != 0 || len(pods.launcherReads) != 0 {
-			t.Errorf("the release read a workspace %d times through a role's shim (claims %v) and %d times through a pod's launcher (issues %v), want no read",
-				len(pods.reads), pods.readClaims, len(pods.launcherReads), pods.launcherReads)
-		}
-		if reads := len(rt.CallsOf("WorkspaceWork")) + len(rt.CallsOf("PodWorkspaceWork")); reads != 0 {
-			t.Errorf("the release read a workspace %d times through the supervisor's runtime, want no read", reads)
 		}
 	}
 	deletedPods := func(pods *releasePods) []string {
@@ -237,12 +343,12 @@ func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.
 		t.Parallel()
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		sup, rt, records, pods := setup(t)
+		sup, records, pods := setup(t)
 		view, started, err := testReleaser(ctx, &projectRelease{}, records, sup, pods).Start(ctx, time.Second, true)
 		if err != nil || started || !view.DryRun {
 			t.Fatalf("the dry run answered %+v, started %v, %v; want a dry run", view, started, err)
 		}
-		inspectedNothing(t, view.Result, rt, pods)
+		inspectedNothing(t, view.Result)
 		pods.mu.Lock()
 		defer pods.mu.Unlock()
 		if len(pods.deleted) != 0 || len(pods.removed) != 0 {
@@ -254,7 +360,7 @@ func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.
 		t.Parallel()
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		sup, rt, records, pods := setup(t)
+		sup, records, pods := setup(t)
 		var busyReads atomic.Int64
 		records.activityRead = func(token claim.Token) {
 			if token == working.Token {
@@ -288,7 +394,7 @@ func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.
 		if time.Now().After(view.BoundAt) {
 			t.Errorf("the release finished after its bound %s, want it finished once %s's background work ended", view.BoundAt.Format(time.RFC3339Nano), busy)
 		}
-		inspectedNothing(t, result, rt, pods)
+		inspectedNothing(t, result)
 		if deleted := deletedPods(pods); !slices.Equal(deleted, all) {
 			t.Errorf("the release deleted the pods of %v, want those of %v", deleted, all)
 		}
@@ -307,6 +413,50 @@ func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.
 			}
 		}
 	})
+}
+
+func TestAStoredProjectReleaseAskDoesNotPublishAfterRestart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), Project: "legion",
+		Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil {
+		t.Fatal(err)
+	}
+	mark := &projectRelease{}
+	release := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+	r := testReleaser(ctx, mark, release, sup, &releasePods{})
+	if _, started, err := r.Start(ctx, time.Minute, false); err != nil || !started {
+		t.Fatalf("Start = started %v, %v; want the release started", started, err)
+	}
+	select {
+	case <-release.finished:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the release did not finish")
+	}
+	testwait.Eventually(t, "the release's finish to end its pause without a boot", func() bool { return !mark.held() })
+	publisher := &outboxPublisher{}
+	logs := &syncBuffer{}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion",
+		log: jsonLogger(logs), now: time.Now}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleImplementer, Round: "release:1",
+		Pod: "uid-208", Text: "Push your work and answer the release."}, time.Now()))
+	if ran := runDue(t, runner, time.Now().UTC()); ran != 1 {
+		t.Fatalf("rows run after the release finished = %d, want the ask", ran)
+	}
+	if published := publisher.publishes(); len(published) != 0 {
+		t.Fatalf("the ask of the finished release was published as %#v, want no publish", published)
+	}
+	if _, lastError, present := outboxRowState(t, pool, "LEGION-208"); present {
+		t.Fatalf("the ask of the finished release still waits in the outbox (%q), want it finished", lastError)
+	}
+	if lines := loggedLines(t, logs.String(), `"msg":"`+askLeftLine+`"`); len(lines) != 1 || lines[0]["round"] != "release:1" {
+		t.Fatalf("lines %q = %v in\n%s\nwant one naming the release's round", askLeftLine, lines, logs.String())
+	}
 }
 
 const (

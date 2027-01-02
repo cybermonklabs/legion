@@ -617,6 +617,16 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		follow, told, dropsFence = rule.refused(r, row, value, cause)
 	case record.MessagePost:
+		if value.AssigneeDelivery != nil {
+			follow = func(ctx context.Context, tx pgx.Tx) error {
+				_, err := r.records.MarkProcessed(ctx, tx, "merge-read-upgrade-undelivered", row.Issue)
+				return err
+			}
+			told = func() {
+				r.logger().Error("outbox new-work upgrade question delivery was not confirmed", "row", row.ID, "subject", row.Issue, "error", kept)
+			}
+			break
+		}
 		if value.NoticeFallback {
 			told = func() {
 				r.logger().Error("outbox issue notice fallback refused by Dispatch", "row", row.ID, "issue", row.Issue, "error", kept)
@@ -630,6 +640,15 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		follow = func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }
 		told = func() {
 			r.logger().Error("outbox Dispatch comment refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
+		}
+	case record.MergeUncertain:
+		follow = func(ctx context.Context, tx pgx.Tx) error {
+			_, err := r.records.MarkProcessed(ctx, tx, "merge-uncertain-undelivered", fmt.Sprintf("%s:%d", row.Issue, value.ReopenSeq))
+			return err
+		}
+		told = func() {
+			r.logger().Error("outbox uncertain merge question delivery was not confirmed", "row", row.ID, "issue", row.Issue,
+				"reopen_seq", value.ReopenSeq, "error", kept)
 		}
 	case record.ClaimRelease:
 		refusal, _ := dispatch.PermanentRefusal(cause)
@@ -940,7 +959,12 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return true
 	}
 	switch row.Kind {
-	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
+	case record.OutboxKindDispatchMessage:
+		_, permanent := dispatch.PermanentRefusal(err)
+		return permanent || errors.Is(err, errAssigneeReceiptExpired)
+	case record.OutboxKindMergeUncertain:
+		return errors.Is(err, errAssigneeReceiptExpired)
+	case record.OutboxKindDispatchStatus, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
 	case record.OutboxKindDesignGatesPublish:
@@ -984,7 +1008,7 @@ func messageRefused(kind record.OutboxKind, err error) bool {
 }
 
 func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
-	if row.FirstPublish != nil && row.Kind != record.OutboxKindAgentMessage {
+	if row.FirstPublish != nil && row.Kind != record.OutboxKindAgentMessage && row.Kind != record.OutboxKindControllerNotice {
 		if err := validateFirstPublish(row.ID, *row.FirstPublish); err != nil {
 			return err
 		}
@@ -1020,6 +1044,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 			"row", row.ID, "issue", row.Issue, "notice_kind", kind)
 		return nil
 	}
+	if row.Kind == record.OutboxKindControllerNotice {
+		return r.controllerNotice(ctx, row)
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
@@ -1029,6 +1056,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.status(ctx, row, value)
 	case record.MessagePost:
 		return r.message(ctx, row, value)
+	case record.MergeUncertain:
+		return r.deliverMergeUncertain(ctx, row, value)
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
 	case record.ClosedChildCheckNotice:
@@ -1038,8 +1067,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 			return err
 		}
 		return r.notice(ctx, row, value)
-	case record.ControllerNotice:
-		return r.controllerNotice(ctx, row, value)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
 	case record.CorePoint:
@@ -1271,6 +1298,9 @@ func gatewayClassRow(project string, target runtime.GatewayClassTarget, at time.
 }
 
 func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
+	if payload.Kind == record.PersonHandoverStatusRow && dispatch.Parked(payload.ObservedStatus) {
+		return nil
+	}
 	if r.dispatch == nil {
 		return errors.New("dispatch status executor has no Dispatch client")
 	}
@@ -2395,9 +2425,17 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 	})
 }
 
+const assigneeReceiptWindow = 24 * time.Hour
+
+var errAssigneeReceiptExpired = errors.New("delivery could not be confirmed before the 24-hour Dispatch receipt expired")
+
 func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	if r.dispatch == nil {
 		return errors.New("dispatch message executor has no Dispatch client")
+	}
+	key := messageKey(r.dispatchProject, row.ID)
+	if payload.AssigneeDelivery != nil {
+		return r.assigneeMessage(ctx, row, payload)
 	}
 	marker := record.MessageMarker(row.ID)
 	posts, err := r.dispatch.NoticeBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
@@ -2425,7 +2463,6 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 			}
 		}
 	}
-	key := messageKey(r.dispatchProject, row.ID)
 	err = r.dispatch.PostNoticeComment(ctx, row.Issue, payload.RawPost(row.ID), key, artifactRefusal)
 	var noticeRefusal *dispatch.Error
 	if dispatch.NoRoute(err) || (errors.As(err, &noticeRefusal) && noticeRefusal.Code == "NOTICE_ARTIFACT_REFUSAL_INVALID") {
@@ -2441,6 +2478,42 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 		}
 	}
 	return fmt.Errorf("post Dispatch comment for %s: %w", row.Issue, err)
+}
+
+func (r *outbox) assigneeMessage(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
+	first := payload.AssigneeDelivery.FirstAttemptAt
+	if first == nil {
+		var at time.Time
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			at, err = r.records.KeepAssigneeMessageFirstAttempt(ctx, tx, row.ID, row.LeaseToken, r.now().UTC())
+			return err
+		}); err != nil {
+			return err
+		}
+		first = &at
+	}
+	remaining := first.Add(assigneeReceiptWindow).Sub(r.now())
+	if remaining <= 0 {
+		if payload.AssigneeDelivery.ProjectQuestion && row.LastError != "" {
+			return fmt.Errorf("%w: %s", errAssigneeReceiptExpired, row.LastError)
+		}
+		return errAssigneeReceiptExpired
+	}
+	ctx, cancel := context.WithTimeout(ctx, remaining)
+	defer cancel()
+	if payload.AssigneeDelivery.ProjectQuestion {
+		client, ok := r.dispatch.(dispatch.ProjectUpgradeQuestionWriter)
+		if !ok {
+			return fmt.Errorf("the Dispatch client cannot notify the default assignee of %s", row.Issue)
+		}
+		key := "legion-merge-read-upgrade-20261228153512-" + strings.ToLower(row.Issue)
+		if err := client.PostProjectUpgradeQuestion(ctx, row.Issue, payload.Body, key); err != nil {
+			return fmt.Errorf("post the new-work upgrade question for project %s: %w", row.Issue, err)
+		}
+		return nil
+	}
+	return fmt.Errorf("outbox row %d asks for an assignee message on %s that is no project upgrade question, and the daemon sends no other", row.ID, row.Issue)
 }
 
 func messageKey(project string, row int64) string {
@@ -2801,6 +2874,10 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return wait.Routine(wait.Errorf("%s's role message for %s, held by pause %d, waits for the role's session to hold its topic: %w",
 			row.Issue, payload.Role, heldBy, err))
 	}
+	if errors.Is(err, notify.ErrNoHolder) && r.project != "" && claim.Token(payload.Role) == claim.ControllerToken(r.project) {
+		return wait.Errorf("%s's role message for the controller %s waits for a session to hold the controller's role: a message sent to the controller is never dropped: %w",
+			row.Issue, payload.Role, err)
+	}
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
 	switch {
@@ -3068,52 +3145,40 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic 
 	return roleReached, nil
 }
 
-func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	class, _ := record.ControllerNoticeClass(payload.Kind)
-	if class == record.ClassAlert {
-		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
-		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
-			Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
-		if err := r.alerts.Deliver(ctx, alert); err != nil {
-			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
-		}
+func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow) error {
+	var queued struct {
+		Kind record.NoticeKind `json:"kind"`
+	}
+	if err := json.Unmarshal(row.Payload, &queued); err != nil {
+		return fmt.Errorf("decode controller notice row %d: %w", row.ID, err)
+	}
+	if queued.Kind == "" {
+		return fmt.Errorf("controller notice row %d has no kind", row.ID)
+	}
+	class, _ := record.ControllerNoticeClass(queued.Kind)
+	if class != record.ClassAlert {
 		return nil
 	}
-	if r.notices == nil {
-		return errors.New("controller notice executor has no Envoy publisher")
-	}
-	role := claim.ControllerToken(r.project)
-	if err := r.controllerHolds(ctx, row, role); err != nil {
-		return err
-	}
-	topic := notify.RoleTopicPrefix + string(role)
-	key, err := r.sendKey(ctx, row)
+	decoded, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return err
 	}
-	marked := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
-	var taken notify.Published
-	if err = r.heldBack(ctx, topic, key); err == nil {
-		var first record.FirstPublish
-		var sent any
-		first, sent, err = r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: key}, marked, nil)
-		if err == nil {
-			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
-				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
-			}
-			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
-		}
-	}
-	if outcome, over := unreadEnd(taken, err); over {
-		r.log.Info("outbox controller notice finished with no session told",
-			"row", row.ID, "issue", row.Issue, "role", role, "outcome", outcome)
+	payload := decoded.(record.ControllerNotice)
+	switch payload.Kind {
+	case record.ClaimWriteRefusedNotice, "session-store-fault":
+		r.logger().Warn("outbox recorded a store fault", "row", row.ID, "project", r.dispatchProject,
+			"issue", row.Issue, "kind", payload.Kind, "role", payload.Role, "phase", payload.Phase, "reason", payload.Reason)
+		return nil
+	case record.StallStoppedNotice:
+		r.logger().Warn("outbox recorded a stalled recovery", "row", row.ID, "project", r.dispatchProject,
+			"issue", row.Issue, "role", payload.Role, "reason", payload.Reason)
 		return nil
 	}
-	switch {
-	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
-		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
-	case err != nil:
-		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
+	key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
+	alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
+		Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
+	if err := r.alerts.Deliver(ctx, alert); err != nil {
+		return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
 	}
 	return nil
 }
@@ -3129,32 +3194,6 @@ func alertText(notice record.Notice) string {
 		return notice.Reason
 	}
 	return notice.Reason + "\nnotice: " + string(encoded)
-}
-
-func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role claim.Token) error {
-	if r.pool == nil || r.records == nil {
-		return errors.New("controller notice executor has no store to read the registered controller from")
-	}
-	var session string
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		session, err = r.records.ControllerSession(ctx, tx, r.dispatchProject)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the controller session the controller notice for %s is for: %w", row.Issue, err)
-	}
-	if session == "" {
-		return wait.Routine(wait.Errorf("the controller notice for %s waits for a controller to register", row.Issue))
-	}
-	holder, err := r.notices.RoleHolder(ctx, string(role))
-	if err != nil {
-		return fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
-	}
-	if holder.Session != session || holder.State != notify.StateLive {
-		return wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (%s): sent before then, it reaches no live controller",
-			row.Issue, session, role, holderNamed(holder))
-	}
-	return nil
 }
 
 func holderNamed(holder notify.Holder) string {
@@ -3270,7 +3309,7 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 }
 
 func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork, row int64) supervise.RequestRetry {
-	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession,
+	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, AfterFailure: payload.AfterFailure,
 		Readmission: readmissionOf(payload), Start: work, Row: row}
 }
 
@@ -3755,7 +3794,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		current := machine.Claim()
 		state := current.State
 		var brought error
-		releasedHold := false
+		releasedHold, restartCounted := false, false
 		switch state {
 		case supervise.StateQueued:
 			if current.Session != "" {
@@ -3791,6 +3830,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			again := startRetry(token, payload, work, row.ID)
 			again.OneAttemptLeft = payload.CheckLook > 0
+			restartCounted = supervise.RestartCounts(current, again)
 			if err := machine.Handle(ctx, again); err != nil {
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
 			}
@@ -3823,6 +3863,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return r.queueStartWords(row, payload, token)
 			}
 			return endsStopped(payload, token)
+		}
+		if ended := machine.Claim(); brought != nil && ended.Generation != current.Generation && restartCounted &&
+			ended.State == supervise.StateFailed && supervise.BudgetRanOut(ended.Failure) {
+			// The start's launch failed the claim with a failure budget spent, and the start was the workflow's start of
+			// an architect after a failure no failure budget counts (supervise.RestartCounts). Running the row again would
+			// retry the claim on a new budget and start the count over: the failure that stays would start the architect
+			// again once the oldest of its failed launches is an hour old. The failure goes to the workflow as every other
+			// failure of the claim does. Every other start whose launch failed returns the error, and the outbox runs it
+			// again.
+			// An architect never ends on a failure budget (supervise's exhausts): its launch is held at the limit instead,
+			// so a launch here leaves the claim held, not failed, and this finish is not reached for a new end.
+			r.log.Info("outbox start's launch failed its claim with a failure budget spent; finished without launching it again",
+				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "claim", token, "failure", ended.Failure, "error", brought)
+			return nil
 		}
 		if brought != nil {
 			return brought

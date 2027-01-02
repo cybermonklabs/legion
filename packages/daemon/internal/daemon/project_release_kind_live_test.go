@@ -722,9 +722,6 @@ func (w *releaseWorld) eligible() {
 		if !found || line.Outcome != api.ReleaseDeleted || line.Name != c.before.Sandbox {
 			t.Fatalf("the dry run line of %s = %+v (found %t), want %s deleted", c.issue, line, found, c.before.Sandbox)
 		}
-		if line.Commits != nil || line.WorkingCopyChanged != nil || len(line.Asked) > 0 {
-			t.Fatalf("the dry run line of %s reports a workspace read or an ask: %+v", c.issue, line)
-		}
 	}
 	issuePods := 0
 	for _, line := range w.dry.Result.Sandboxes {

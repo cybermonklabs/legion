@@ -517,6 +517,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
 		decided.LegionOwner = legionOwner(p.exchange.Registry, session.Principal)
 	}
+	decided.AgentEnrolled = !read && decided.Person != "" &&
+		(subjectTokenType == oauthwire.SubjectTokenTypePaneSession ||
+			subjectTokenType == oauthwire.SubjectTokenTypeKubernetes && session.Instance != "" && session.Registrar != "")
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
 	switch {

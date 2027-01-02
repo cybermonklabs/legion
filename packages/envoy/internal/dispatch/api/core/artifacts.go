@@ -89,6 +89,13 @@ func MarksFilePicker(form *multipart.Form) bool {
 	return slices.Equal(form.Value[contracts.DispatchUploadSourceField], []string{contracts.DispatchFilePickerUploadSource})
 }
 
+// ArtifactNameTakenRefusal refuses a name that artifact, another of the same owner, already holds.
+func ArtifactNameTakenRefusal(name string, artifact model.Artifact) error {
+	return Errorf(apicode.ArtifactNameTaken,
+		"%q names artifact %s (%s) of this owner; a document's name is its own here: give it another name",
+		name, artifact.Slug, artifact.Name)
+}
+
 func UploadAdvice(what string) string {
 	return "read the " + what + " with `dispatch doc-read`, which prints " +
 		"`Document token: sha256:…`, and upload again naming that token as " +

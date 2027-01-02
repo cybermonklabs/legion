@@ -77,6 +77,11 @@ export const NOT_SENT_GUIDE =
   "Retry later if the error says the message was not sent and does not report an uncertain earlier attempt. " +
   "An earlier attempt can store the message even if the last attempt did not send it.";
 
+const SEND_TASK_GUIDE =
+  "When this tool offers `delivery`, use `delivery: \"task\"` to send native user input to a live Pi session as an enrolled agent. " +
+  "A task outcome can be unknown if the host stops before confirming a reply. " +
+  "If this tool offers `retry_task_call_id`, use the original call ID and repeat the same recipient, message, and task mode. A check only looks for an existing task.";
+
 const TOPIC_GUIDE =
   "\n\nTopic guide\n" +
   `- Start with \`notifications.\` or a literal namespace (${SHORT_TOPIC_NAMESPACES.join(", ")}). ` +
@@ -284,7 +289,7 @@ export const envoyToolSpecs = [
       "If `state` is `no_receiver`, the result has no `recipient_state`. " +
       "Otherwise the tool uses `live` if an older listener omits `recipient_state`. " +
       "If the send returns an error that leaves storage uncertain, follow the retry instructions in that error. A key in the error is not always safe to reuse. " +
-      `${NOT_SENT_GUIDE} ${SESSION_STATE_GUIDE}`,
+      `${NOT_SENT_GUIDE} ${SESSION_STATE_GUIDE} ${SEND_TASK_GUIDE}`,
     arguments: (schema) => ({
       session_id: schema
         .string()

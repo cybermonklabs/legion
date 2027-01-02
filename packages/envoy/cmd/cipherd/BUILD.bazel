@@ -454,6 +454,7 @@ go_test(
         "connection_cut_live_test.go",
         "connection_cut_stand_test.go",
         "connection_cut_test.go",
+        "controller_wake_test.go",
         "cross_daemon_exchange_test.go",
         "decisions_multiprocess_test.go",
         "detached_reread_test.go",

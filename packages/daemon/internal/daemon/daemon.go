@@ -310,7 +310,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	planRole := planRoleOf(st)
-	workflow, err = openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota, plan.beginStop)
+	workflowClock := o.workflowClock
+	if workflowClock == nil {
+		workflowClock = plan.clock.Now
+	}
+	workflow, err = openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, workflowClock, o.experimentSource, o.appCalls, plan.paneActs, quota, plan.beginStop)
 	if err != nil {
 		abandonStart()
 		if ctx.Err() != nil {

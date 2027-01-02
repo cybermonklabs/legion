@@ -719,15 +719,14 @@ func (s *server) removedWaveReleaseRoute(w http.ResponseWriter, r *http.Request)
 		"`dispatch issue-update --issue <child> --labels-add legion --status todo`, since admission needs the child's own label. "+
 		ownParkResumeWords+
 		"Any other child that has already started, or that anyone else stopped or paused, is not yours to move: "+
-		"ask the project controller with escalate, or a person.")
+		"ask a person in Dispatch.")
 }
 
 func (s *server) removedChildRerunRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer restarts a child. "+
 		"Read the child in Dispatch. "+ownParkResumeWords+
 		"Any other child that has already started, or that anyone else stopped or paused, "+
-		"is not yours to restart: Dispatch takes that move only from a person or the project's controller. "+
-		"Ask for it with escalate, naming the child, and say why in a Dispatch comment on the child.")
+		"is not yours to restart. Open a Dispatch ask for a person, naming the child and why it should restart.")
 }
 
 // ownParkResumeWords is the one restart Dispatch takes from a managing architect.

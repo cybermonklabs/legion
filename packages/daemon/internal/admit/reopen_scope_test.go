@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"slices"
@@ -112,5 +113,87 @@ func TestNativeVerifiedReopenKeepsReadmissionWithoutALateFailure(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVerifiedReopenRecordsUncertainPriorMerge(t *testing.T) {
+	const priorSeq, reopenSeq = 15, 16
+	incomplete := record.Merge{Repo: "acme/widgets", Number: 42, Base: "main", SHA: "evidence-commit"}
+	for _, tc := range []struct {
+		name      string
+		merge     record.Merge
+		confirmed bool
+		want      int
+	}{
+		{name: "saved merge with missing head", merge: incomplete, want: 1},
+		{name: "complete saved merge", merge: record.Merge{Repo: "acme/widgets", Number: 42, Base: "main", Head: "complete-head", SHA: "evidence-commit"}},
+		{name: "person confirmed non-merge", merge: incomplete, confirmed: true},
+		{name: "no evidence that the document-only close used a merge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			const root = "LEGION-898"
+			const request = "person alice set LEGION-898 to todo (issue.updated, Dispatch sequence 16)"
+			putIssue(t, pool, record.Issue{
+				Key: root, Tree: root, Project: testProject, Title: "export follow-up", Rank: "A", HandedOver: true,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done,
+				Generation: 3, Status: "done", DispatchStatus: "done", LastDispatchSeq: priorSeq, ClosedOnChecksAt: new(fixedNow),
+			})
+			ctx := pg.InClass(t.Context(), pg.ClassFacts)
+			if err := store.Transact(ctx, testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
+					return err
+				}
+				records := record.NewStore()
+				if tc.merge.Merged() {
+					if saved, err := records.PutMergeSnapshot(ctx, tx, root, tc.merge); err != nil || !saved {
+						t.Fatalf("seed the previous merge: saved %t, %v", saved, err)
+					}
+				}
+				if tc.confirmed {
+					if err := records.ConfirmNeverMerged(ctx, tx, root); err != nil {
+						return err
+					}
+					if history, err := records.MergeHistoryOf(ctx, tx, root); err != nil || !history.MissingMetadata {
+						t.Fatalf("the confirmed non-merge fixture must also have incomplete prior merge evidence: %+v, %v", history, err)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			reopen := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: reopenSeq, Type: "issue.updated", Status: "todo",
+				Title: "export follow-up", Rank: "A", HandedOver: true, PersonActor: "alice", StatusChanged: true}
+			reopened := intake.WithTaskRootReopen(t.Context(), root, reopenSeq)
+			if _, err := applyRankedFact(t, reopened, pool, "dispatch", "verified-reopen", reopen, admission.engine, admission); err != nil {
+				t.Fatalf("apply the verified reopen: %v", err)
+			}
+			if got := issue(t, pool, root); got.Generation != 4 || got.LastDispatchSeq != reopenSeq || got.ReadmittedSeq != reopenSeq {
+				t.Fatalf("the verified reopen did not readmit at generation 4 and sequence %d: %+v", reopenSeq, got)
+			}
+			var count, controller int
+			var body []byte
+			if err := pool.QueryRow(ctx, `select count(*) filter (where kind = 'merge_uncertain'),
+				count(*) filter (where kind = 'controller_notice' and payload->>'kind' = 'merge-unread'),
+				coalesce(max(payload::text) filter (where kind = 'merge_uncertain'), '')
+				from outbox where issue = $1`, root).Scan(&count, &controller, &body); err != nil {
+				t.Fatal(err)
+			}
+			if count != tc.want || controller != 0 {
+				t.Fatalf("the reopen kept %d uncertain merges and %d controller copies, want %d and zero", count, controller, tc.want)
+			}
+			if tc.want == 1 {
+				var kept record.MergeUncertain
+				if err := json.Unmarshal(body, &kept); err != nil {
+					t.Fatal(err)
+				}
+				if kept.ReopenSeq != reopenSeq || kept.Request != request || kept.Person != "alice" ||
+					kept.Requester != record.RequesterPerson || kept.Repo != "acme/widgets" ||
+					!slices.Equal(kept.Missing, []string{"head"}) || kept.Evidence.Merge != incomplete {
+					t.Fatalf("the reopen did not preserve the authorized request and incomplete merge: %+v", kept)
+				}
+			}
+		})
 	}
 }

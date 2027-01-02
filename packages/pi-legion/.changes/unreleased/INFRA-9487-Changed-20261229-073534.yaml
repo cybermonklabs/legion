@@ -1,0 +1,7 @@
+kind: Changed
+body: |
+  Remove the `legion` tool's `escalate` operation. Send the parent architect an Envoy message when that architect can fix the issue, and open a Dispatch ask when a person must act.
+  A root architect reports a Bash call to the daemon when the call stays open past its native timeout and grace period.
+time: 2026-12-29T07:35:34Z
+custom:
+  Issue: INFRA-9487

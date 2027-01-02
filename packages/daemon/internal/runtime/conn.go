@@ -64,8 +64,6 @@ func ResultRefusal(err error, frame string) string {
 
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
 
-const UnpushedReadTimeout = 5 * time.Minute
-
 const CompactTimeout = 10 * time.Minute
 
 type Conn interface {
@@ -73,8 +71,6 @@ type Conn interface {
 	GetState(ctx context.Context) (ConnState, error)
 	Shutdown(ctx context.Context) error
 	Compact(ctx context.Context, customInstructions string, bound time.Duration) error
-	WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (WorkspaceWork, error)
-	ReadUnpushed(ctx context.Context, read UnpushedRead, timeout time.Duration) (UnpushedWork, error)
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
 	AgentSecretsToken(ctx context.Context) (string, error)
 	ModelTotals(ctx context.Context) (LaunchTotals, error)
@@ -92,18 +88,6 @@ type Conns interface {
 
 type ConnState struct {
 	IsStreaming bool
-}
-
-type UnpushedRead struct {
-	Issue       string
-	Merged      bool
-	Sessions    []string
-	MergedHeads []string
-}
-
-type UnpushedWork struct {
-	Commits            int
-	WorkingCopyChanged bool
 }
 
 type LaunchTotals struct {

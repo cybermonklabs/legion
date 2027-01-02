@@ -810,6 +810,40 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 	return at
 }
 
+func preserveHistoricalAnswers(before contractRecords, at *contractRecords, entry numberedFixture) error {
+	entry.fixture = entryFixture{Answers: entry.fixture.Answers}
+	composed, err := composeEntries(before, []numberedFixture{entry})
+	if err != nil {
+		return err
+	}
+	current := make(map[AnswerID]int, len(at.Records))
+	for i, record := range at.Records {
+		current[record.Answer] = i
+	}
+	retired := make(map[AnswerID]bool)
+	for _, answer := range Answers() {
+		retired[answer.ID] = answerRetired(answer)
+	}
+	for _, historical := range composed[0].Records {
+		index, present := current[historical.Answer]
+		if !present {
+			if retired[historical.Answer] {
+				at.Records = append(at.Records, historical)
+			}
+			continue
+		}
+		record := &at.Records[index]
+		paths := setOf(record.KeyPaths)
+		for _, path := range historical.KeyPaths {
+			if optionalKeyNoLongerWritten(record.Answer, path) {
+				paths[path] = true
+			}
+		}
+		record.KeyPaths = slices.Sorted(maps.Keys(paths))
+	}
+	return nil
+}
+
 //nolint:paralleltest // -update and -update-entry write fixtures that other tests read.
 func TestEntryFixtures(t *testing.T) {
 	entries := NumberedEntries()
@@ -925,6 +959,12 @@ func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []cont
 				return fmt.Errorf("build the registry of the entries up to %s: %v", name, err)
 			}
 			at := servedRecordsAt(entry.Number, served, walked, upTo.answers, upTo.enumeratedFields)
+			if present && i < len(entries)-1 {
+				archived := numberedFixture{name: name, number: entry.Number, fixture: fixture}
+				if err := preserveHistoricalAnswers(before, &at, archived); err != nil {
+					return err
+				}
+			}
 			changes, given := requests[entry.ID]
 			switch {
 			case given:

@@ -385,10 +385,6 @@ type DispatchArtifact struct {
 	CarriesVersion *int
 	CarryKnown     bool
 
-	Issue *dispatch.Issue
-
-	StatusChangedSeq int64
-
 	DigestOwed     *bool
 	Verdict        *bool
 	VerdictMark    record.EventMark
@@ -515,18 +511,6 @@ func (a DispatchArtifact) OpensGate() bool {
 
 func (a DispatchArtifact) Carry() bool {
 	return a.CarriesVersion != nil
-}
-
-func (a DispatchArtifact) MayQueueHandover() bool {
-	if a.Issue == nil || !a.PersonApproval() {
-		return false
-	}
-	view := a.Issue
-	parent := ""
-	if view.Parent != nil {
-		parent = *view.Parent
-	}
-	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 type GateAboveDispatch struct {

@@ -73,6 +73,20 @@ var acceptedMigrations = []acceptedMigration{{
 	reason: "the two triggers are on actor_owners, a table that this migration makes, and run legion_tree_fence, which writes no row. " +
 		"No earlier release knows the table: none of 43.3.0 (a4c3b9e6), 44.0.0 (0e0422dc), 45.0.0 (bb164fe0), 45.1.0 (73a2d3ca), 45.2.0 (fa79dfd4), 45.3.0 (7bc5c6d5), 45.4.0 (95f8f398), 45.5.0 (c17e1502), 46.0.0 (455f4773), 47.0.0 (2f7abf5f), 47.1.0 (6b009096), 47.2.0 (8651a9fd), 47.3.0 (44995289), 47.4.0 (64bb9e74), 47.5.0 (d140d9d6), 48.0.0 (37919afe), 48.1.0 (ef966fb4), 48.2.0 (fba5237a), 49.0.0 (4f379cec), 49.1.0 (a2ce8e9a), 49.1.1 (c9cbaba8), 49.1.2 (712f0b70), 49.1.3 (9ecc572b), 49.2.0 (b19cafb0), 50.0.0 (ed34e573), 50.0.1 (fd8c21f7), 50.0.2 (d490047b), 50.0.3 (77cf3658), 50.0.4 (466738af) and 51.0.0 (2f1a6c39) names actor_owners, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270102092201,
+	path:       daemon + "/internal/store/migrations/20270102092201_outbox_pause_due_merge_uncertain.up.sql",
+	fileSHA256: "a7470ee2af7726e83442fda6e50d85f79b480667b7c9900e78571baaa0b862c2",
+	previous:   []string{"750766b914174612a2bb9614979a54d2dca9f76d", "7619cffb7ccfd258874ec5cdca616029a103a19e", "7851704c5c791288552cd035d806041a24f0e6a2", "675c7b75e01d05903536ece0a3b0ff1798a47974", "1d79fcb85b0988bfa0a3a69488c5960b57178dd3", "3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc", "0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424", "399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d"},
+	findings: []string{
+		"DROP sha256:7a6a75919354ba604b511f3aefc0cf13ebfdd37e38c9785813807cfb28bfee37",
+		"INDEX sha256:59986db7105e701ffe7677060a99470b7d44c198f5b6d8cadd6c25e2173f6323",
+	},
+	reason: "the migration drops the partial index outbox_pause_due and creates it again on public.outbox, with one more kind, merge_uncertain, in its WHERE predicate. " +
+		"An index holds no row and changes no column, default or constraint, so no insert or update of an earlier release fails against the new one. " +
+		"None of 59.3.0 (750766b9), 59.4.0 (7619cffb), 59.4.1 (7851704c), 60.0.0 (675c7b75), 60.0.1 (1d79fcb8), 61.0.0 (3edb3707), 61.0.1 (4387d391), 61.1.0 (05d81a8b), 61.2.0 (0ac561cf), 61.2.1 (1fa43df4), 61.2.2 (ed1e51c4), 61.3.0 (399f783a), 61.3.1 (856ecea9) names the kind merge_uncertain: a query of theirs whose WHERE implies the old predicate also implies the new one, so their planner can still use the index, " +
+		"and their TestPauseDueIndexMatchesPauseHolds, which the replay runs, tries only the kinds that release knows, for which the old and the new predicate agree. " +
+		"INFRA-9487.",
 }}
 
 type recordMatch struct {

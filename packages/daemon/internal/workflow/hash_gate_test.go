@@ -243,7 +243,6 @@ func openedWithVerdict(approved, current int) string {
 		"so the design you are working to is the approved one. A merge the closed gate held is released.", approved, current)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 	t.Parallel()
 	engine := testEngine(config.DesignGateRootIssues, nil)

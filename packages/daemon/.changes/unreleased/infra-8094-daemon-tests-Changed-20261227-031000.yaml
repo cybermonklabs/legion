@@ -1,6 +1,5 @@
 kind: Changed
 body: |-
-    `TestRigLaunch`'s answer for a controller holds `start`, the daemon's own `ControllerStartMessage`.
     `daemon_step_models_chain_plugins` packs the plugins through
     `scripts/e2e/lib/plugin_pack.bzl`, which pi-legion's `rig_plugins` shares. The NATS fixture's
     `StartContainer` is `StartRelease` now, since it starts a release's nats-server as a process.

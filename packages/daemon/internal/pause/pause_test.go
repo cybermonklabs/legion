@@ -376,6 +376,9 @@ func TestTheOperatorsPauseAndResumeAreRecordedAsTheOperators(t *testing.T) {
 	if by, ended := actors(t, r.st, pause.ID); by != operator || ended != operator {
 		t.Fatalf("project_pauses says pause %d was made by %+v and ended by %+v, want the operator both times", pause.ID, by, ended)
 	}
+	if _, notices := controllerNotices(t, r.st); len(notices) != 0 {
+		t.Fatalf("operator pause and resume queued %+v for the registered controller, want none", notices)
+	}
 }
 
 func TestASecondPauseIsRefusedWithThePauseThatStands(t *testing.T) {

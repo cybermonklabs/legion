@@ -486,3 +486,15 @@ func fewCommits(commits []string) string {
 	}
 	return fmt.Sprintf("%d commits, %s", len(commits), named)
 }
+
+func mergedAncestry(mergedHeads []string) string {
+	named := make([]string, len(mergedHeads))
+	for i, head := range mergedHeads {
+		named[i] = "present(commit_id(" + head + "))"
+	}
+	return "::(" + strings.Join(named, " | ") + ")"
+}
+
+func leftBehindRevset(mergedHead string) string {
+	return fmt.Sprintf(`(::@ ~ (::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @)) | %s)) ~ (empty() & description(exact:""))`, mergedAncestry([]string{mergedHead}))
+}

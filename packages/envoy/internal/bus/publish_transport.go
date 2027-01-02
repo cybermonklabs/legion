@@ -153,6 +153,12 @@ func (c *Client) MaxPayload(ctx context.Context) (int64, bool) {
 	return limit, answered && limit > 0
 }
 
+const sessionOnlyHeader = "Envoy-Session-Only"
+
+func (c *Client) PublishSessionOnlyAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+	return c.publishAckOnAs(ctx, subject, item, true, nats.Header{sessionOnlyHeader: {"1"}}, msgID)
+}
+
 func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
 	return c.PublishAckOn(ctx, item, StoredMsgID(item), c.PublishTakesJetStream(ctx, item.Topic))
 }

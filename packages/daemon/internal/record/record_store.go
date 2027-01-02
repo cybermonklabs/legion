@@ -703,6 +703,7 @@ type Store interface {
 	FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
 
 	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error)
+	KeepAssigneeMessageFirstAttempt(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, at time.Time) (time.Time, error)
 
 	KeepFirstReading(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, reading int64) (int64, error)
 

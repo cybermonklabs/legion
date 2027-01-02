@@ -343,7 +343,7 @@ func TestModelKeyCommandFollowsTheEffectiveClaudeRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := plan{project: "legion", prompts: bundle, secrets: map[string]string{"ENVOY_TOKEN": "fixture"}}
-	builder := launchSpecs(cfg, &p, quietLogger(), false, nil, nil, nil)
+	builder := launchSpecs(cfg, &p, quietLogger(), false, nil, nil)
 	for _, tc := range []struct {
 		name    string
 		role    claim.Role

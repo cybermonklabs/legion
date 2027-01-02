@@ -65,7 +65,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "register_plan",
     "take_task",
     "request_backward_move",
-    "escalate",
     "sign_off",
     "report_defect",
     "withdraw_defect",
@@ -103,7 +102,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_plan: ["issue", "artifactId", "version", "cancellations", "transfers", "archives"],
   take_task: ["issue", "task"],
-  escalate: ["reason"],
   sign_off: ["issue", "task"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
@@ -474,7 +472,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "Required for close_root, request_backward_move, escalate, withdraw_defect, pause, set_p0_bound, clear_p0_bound and discard_give_up."
+        "Required for close_root, request_backward_move, withdraw_defect, pause, set_p0_bound, clear_p0_bound and discard_give_up."
       )
       .optional(),
     summary: phaseOp.summary,
@@ -724,10 +722,7 @@ export function createLegionTool(deps: {
         "- Moving an issue to `backlog` in Dispatch stops its local team and keeps its tasks in the plan. " +
         "Ask a person or the project's controller to park a root. To park an active child you manage, follow the child instructions below.\n" +
         "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
-        "Ask the controller to use `retry`, or the operator to use `legion claims retry`.\n" +
-        "- `escalate (reason)`: Ask your project's controller to act on an agent or help move a tree to `backlog` under the deployment's status-write rules. " +
-        "Name the agent or tree, the action and the evidence. Legion queues a notice on your issue but takes no action directly. " +
-        "An automatic retry after a daemon restart does not send a second notice.\n" +
+        "Message the parent architect in Envoy if it owns the remedy. If a person must retry the claim, open a Dispatch ask naming the claim and `legion claims retry`.\n" +
         "\n#### Acceptance and close\n\n" +
         "- `sign_off (issue, task?)`: For a plan with ordered steps, accept a task in `accepting` on an issue you own. " +
         "Wait for the task's first step to start before accepting (`SIGNOFF_JOIN_WAITING`). " +
@@ -786,7 +781,7 @@ export function createLegionTool(deps: {
         "point it at the issue that now carries the work, or remove the link only if it can run without the child's work. " +
         "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +
         "Have the worker push any work the carrier needs before you message the child's architect.\n" +
-        "  - For an administrative close, or when Dispatch refuses the ended close with `CLOSE_CALLER_FORBIDDEN`, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch.\n" +
+        "  - For an administrative close, or when Dispatch refuses the ended close with `CLOSE_CALLER_FORBIDDEN`, ask a person to set the child to `done` in Dispatch.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +
         "Close it with your own GitHub App (`gh pr close`) before you message the child's architect, or immediately if the child already closed.\n" +
         "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro, with the current turn and the pod it still needs. " +
@@ -1050,21 +1045,6 @@ export function createLegionTool(deps: {
                 restart
               )
             );
-          }
-          case "escalate": {
-            const reason = requiredString(parameters, operation, "reason");
-            const requestId = crypto.randomUUID();
-            await retryWhileDaemonRestarts(
-              "escalate",
-              async () =>
-                client.escalate({
-                  grantId: await mintClaimGrant(client, active),
-                  requestId,
-                  reason,
-                }),
-              restart
-            );
-            return jsonSuccess({});
           }
           case "sign_off": {
             const issue = requiredString(parameters, operation, "issue");

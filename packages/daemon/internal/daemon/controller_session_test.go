@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -231,7 +230,15 @@ func TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch(t *testing.T) {
 	})
 }
 
-func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
+func storedDelivery(sup *supervisor) (supervise.Delivery, bool) {
+	store := sup.deps.Store.(*outboxClaimStore)
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	d, ok := store.deliveries[claim.ControllerToken("legion")]
+	return d, ok
+}
+
+func TestAnAgedControllerSessionReplacementIsLogged(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	old := sessionAged(now, 73*time.Hour)
@@ -268,36 +275,35 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	if len(ready) != 1 || ready[0]["oldSession"] != old || ready[0]["newSession"] != fresh || ready[0]["claim"] != string(token) {
 		t.Fatalf("the fresh session's ready lines are %+v, want one naming %s and %s", ready, old, fresh)
 	}
-	k.ready(m.Claim())
+	claimReadyHook(k, nil)(m.Claim())
 	testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
-	prompts := conn.Prompts()
-	if len(prompts) != 1 {
-		t.Fatalf("the fresh controller was prompted %d times, want the start message once", len(prompts))
+	if got := conn.Prompts(); len(got) != 0 {
+		t.Fatalf("the fresh controller received %v before an operator gave it a task", got)
 	}
-	first := prompts[0].Message
-	for _, want := range []string{strconv.Quote(old), "was replaced", "older than controller_session_max_age_hours", "Envoy messages sent to that session may be lost"} {
-		if !strings.Contains(first, want) {
-			t.Errorf("the fresh session's first prompt does not say %q:\n%s", want, first)
-		}
-	}
-	if !strings.HasSuffix(first, "\n\n"+ControllerStartMessage) {
-		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)
+	const task = "Report the release blockers."
+	handleAll(t, m, supervise.RequestDeliver{Claim: token, Task: task})
+	testwait.Returns(t, "the controller's operator task to reach the connection", m.Wait)
+	if got := conn.Prompts(); len(got) != 1 || got[0].Message != task {
+		t.Fatalf("the fresh controller received %v, want the operator's task alone: %q", got, task)
 	}
 }
 
 func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *testing.T) {
 	t.Parallel()
-	t.Run("f: a fresh session that never finished a turn is retried with the keeper's waits, not replaced", func(t *testing.T) {
+	t.Run("f: a fresh session that never finished a turn is not replaced, and the launch held past its launch failures resumes it", func(t *testing.T) {
 		k, sup, rt, logs := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_fresh",
 			Abandoned: supervise.AbandonedSession{Session: "ses_old", Why: "its launches ended before it finished a turn", At: time.Now().Add(-time.Hour), Told: true}})
 		m, _ := sup.Machine(claim.ControllerToken("legion"))
 		dies := func() { controllerDies(t, sup, false) }
 		dies()
 		dies()
-		if c := m.Claim(); c.State != supervise.StateExhausted || c.Session != "ses_fresh" {
-			t.Fatalf("the controller is %s on %q after two ends, want exhausted on ses_fresh kept", c.State, c.Session)
+		held := m.View().WakeWaiting
+		if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil || c.Failure != "" || c.Session != "ses_fresh" ||
+			held == nil || held.Kind != supervise.WakeLaunchHeld {
+			t.Fatalf("the controller is %s over %+v with failure %q on %q and the wake %+v after two ends, want its launch held on ses_fresh kept: "+
+				"its launch failures ran out, and the controller never ends on a failure budget", c.State, c.Locator, c.Failure, c.Session, held)
 		}
-		lines := linesOf(t, logs, "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced, and the keeper retries it with its waits")
+		lines := linesOf(t, logs, "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced: its next launch resumes it")
 		if len(lines) != 1 || lines[0]["level"] != "ERROR" {
 			t.Fatalf("the lines that say the session is not replaced are %+v, want one at Error", lines)
 		}
@@ -309,21 +315,23 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		start := time.Now()
 		k.now = func() time.Time { return start }
 		keepOnce(t, k)
-		k.now = func() time.Time { return start.Add(30 * time.Second) }
-		keepOnce(t, k)
-		if got := len(rt.CallsOf("Resume")); got != resumes {
-			t.Fatalf("the keeper relaunched the failed controller %d times inside its first wait, want none", got-resumes)
-		}
-		sup.deps.Clock.(*hourClock).pass(time.Hour)
 		k.now = func() time.Time { return start.Add(61 * time.Second) }
 		keepOnce(t, k)
+		if got := len(rt.CallsOf("Resume")); got != resumes {
+			t.Fatalf("the keeper relaunched the held controller %d times, want none: it retries only a failed controller", got-resumes)
+		}
+		sup.deps.Clock.(*hourClock).passTheHold(held.At)
+		testwait.Eventually(t, "the held controller to be launched again after the hour", func() bool {
+			return len(rt.CallsOf("Resume")) == resumes+1
+		})
+		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 
 		got := rt.CallsOf("Resume")
 		if len(got) != resumes+1 || len(rt.CallsOf("Spawn")) != 0 || got[len(got)-1].Spec.ResumeSessionFile != controllerSessionFile {
-			t.Fatalf("after its wait the keeper started %d resumes and %d spawns, want one resume of the same session", len(got)-resumes, len(rt.CallsOf("Spawn")))
+			t.Fatalf("after the hour the hold started %d resumes and %d spawns, want one resume of the same session", len(got)-resumes, len(rt.CallsOf("Spawn")))
 		}
-		if lines := linesOf(t, logs, "controller: retrying the daemon's controller"); len(lines) != 1 {
-			t.Fatalf("the keeper's retry lines are %+v, want one, after its first wait", lines)
+		if lines := linesOf(t, logs, "controller: retrying the daemon's controller"); len(lines) != 0 {
+			t.Fatalf("the keeper's retry lines are %+v, want none: the hold launched the controller", lines)
 		}
 	})
 }

@@ -45,6 +45,7 @@ type overrides struct {
 	podStartClock           supervise.Clock
 	noWakeJitter            bool
 	wakePaceClock           supervise.Clock
+	workflowClock           func() time.Time
 	getenv                  func(string) string
 	environ                 []string
 	orphanSweep             time.Duration

@@ -28,11 +28,13 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 	entry.ClientInstanceID = strings.Clone(strings.TrimSpace(body.ClientInstanceID))
 	entry.Delivery, entry.Epoch, entry.ConsumerStart, entry.ConsumerCreatedAt, entry.ConfirmsGap = "", "", 0, time.Time{}, false
 	entry.ConsumerUnconfirmed, entry.ConsumerStay = "", 0
+	entry.TaskReceiveKeyHash, entry.TaskReceiveProofKey = "", ""
 	if delivery.relayed() {
 		entry.Delivery = session.DeliveryConsumer
 		entry.Epoch = delivery.epoch
 		entry.ConsumerStart, entry.ConsumerCreatedAt, entry.ConsumerStay = delivery.answer.ConsumerStart, delivery.consumerCreatedAt, delivery.stay
 		entry.ConfirmsGap = subscribeDelivery(body).ConfirmsGap
+		entry.TaskReceiveKeyHash, entry.TaskReceiveProofKey = body.TaskReceiveKeyHash, body.TaskReceiveProofKey
 		if delivery.toldResume != nil {
 			entry.ToldResumeGap = delivery.toldResume
 		}

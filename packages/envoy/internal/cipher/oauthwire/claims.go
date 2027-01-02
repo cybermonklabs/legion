@@ -23,7 +23,8 @@ const (
 	// ClaimPerson is the person the session acts for.
 	ClaimPerson = "person"
 	// ClaimPersonPod marks a token exchanged from a person's pod.
-	ClaimPersonPod = "person_pod"
+	ClaimPersonPod     = "person_pod"
+	ClaimAgentEnrolled = "agent_enrolled"
 	// ClaimSandboxUID is the controller Sandbox the broker attested a person's pod token to.
 	ClaimSandboxUID = "sandbox_uid"
 	// ClaimInstance is the instance an OIDC issuer's token named, whose registration admitted the
@@ -138,6 +139,8 @@ type Claims struct {
 	Person string `json:"person"`
 	// PersonPod marks a token exchanged from a person's pod, not the person's own decision.
 	PersonPod bool `json:"person_pod,omitempty"`
+	// AgentEnrolled records a trade admitted by a pod or pane session registration.
+	AgentEnrolled bool `json:"agent_enrolled,omitempty"`
 	// SandboxUID is the controller Sandbox the broker attested a person's pod token to, "" for every
 	// other token.
 	SandboxUID string `json:"sandbox_uid,omitempty"`
@@ -301,6 +304,11 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	} else {
 		delete(extra, ClaimPersonPod)
 	}
+	if c.AgentEnrolled {
+		extra[ClaimAgentEnrolled] = true
+	} else {
+		delete(extra, ClaimAgentEnrolled)
+	}
 	putString(extra, ClaimSandboxUID, c.SandboxUID, false)
 	putString(extra, ClaimInstance, c.Instance, false)
 	if c.PriorRegistration == nil {
@@ -399,6 +407,14 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 			bad.add(ClaimPersonPod, fmt.Errorf("is a %T, not a bool", value))
 		} else {
 			c.PersonPod = marked
+		}
+	}
+	if value, held := extra[ClaimAgentEnrolled]; held && value != nil {
+		enrolled, ok := value.(bool)
+		if !ok {
+			bad.add(ClaimAgentEnrolled, fmt.Errorf("is a %T, not a bool", value))
+		} else {
+			c.AgentEnrolled = enrolled
 		}
 	}
 	readString(extra, ClaimSandboxUID, &c.SandboxUID, &bad)

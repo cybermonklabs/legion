@@ -16,6 +16,16 @@ import {
   normalizeSubscriptionTopic,
   roleClaimKey,
   SESSION_LIVE_WINDOW_MS,
+  TASK_CLAIM_PATH,
+  TASK_MODE,
+  TASK_RECEIPT_PATH,
+  TASK_SEND_PATH,
+  type TaskClaimRequest,
+  type TaskFrame,
+  TaskFrameSchema,
+  type TaskReceipt,
+  TaskReceiptSchema,
+  type TaskReceiptRequest,
   type TranscriptSources,
 } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
@@ -432,6 +442,7 @@ export type SubscribeInput = {
   readonly delivery: DeliveryRequest;
   readonly clientInstanceID?: string;
   readonly registrationProof?: string;
+  readonly taskReceiveKeyHash?: string;
   readonly plugin: { readonly name: string; readonly version: string };
   readonly transcriptSources: TranscriptSources;
   readonly place?: TmuxPlace;
@@ -714,6 +725,15 @@ export type EnvoyClient = {
   readonly unsubscribe: (input: UnsubscribeInput) => Promise<void>;
   readonly getInterest: (sessionID: string) => Promise<Interest>;
   readonly send: (input: SendInput) => Promise<SendResult | KeyTakenResult>;
+  readonly sendTask: (input: {
+    readonly sourceSessionID: string;
+    readonly targetSessionID: string;
+    readonly message: string;
+    readonly callID: string;
+    readonly checkOnly?: boolean;
+  }) => Promise<TaskReceipt>;
+  readonly claimTask: (input: TaskClaimRequest, fenced: () => boolean) => Promise<TaskFrame>;
+  readonly receiptTask: (input: TaskReceiptRequest, fenced: () => boolean) => Promise<TaskReceipt>;
   readonly publish: (input: PublishInput) => Promise<PublishResult | KeyTakenResult>;
   readonly unregisterSession: (input: {
     readonly sessionID: string;
@@ -759,6 +779,9 @@ const STOP_GATE: { readonly [Call in EnvoyCall]: "refused" | "sent" } = {
   unregisterSession: "sent",
   handBack: "sent",
   send: "sent",
+  sendTask: "sent",
+  claimTask: "refused",
+  receiptTask: "refused",
   publish: "sent",
   listSessions: "sent",
 };
@@ -837,6 +860,7 @@ type RequestOptions = {
   readonly timeoutMs?: number;
   readonly retry?: boolean;
   readonly registrationProof?: string;
+  readonly taskReceiveKey?: string;
   readonly afterUnanswered?: boolean;
   readonly afterReached?: boolean;
   readonly onUnanswered?: () => void;
@@ -884,12 +908,12 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
 
   const shown = (url: string): string => requestForText(baseUrl, url, ENVOY_URL_SETTING);
 
-  const answerJson = (raw: string, method: string, path: string, privateBody = false): unknown => {
+  const answerJson = (raw: string, method: string, path: string, privateBody: boolean | string = false): unknown => {
     try {
       return JSON.parse(raw);
     } catch {
       const named = privateBody
-        ? "unreadable registration JSON"
+        ? `unreadable ${typeof privateBody === "string" ? privateBody : "registration"} JSON`
         : bodyForText(raw, tokens(), "JSON");
       throw new SyntaxError(`${method} ${shown(`${baseUrl}${path}`)} answered with ${named}`);
     }
@@ -1043,7 +1067,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         if (response.ok) return body;
 
         const proof = options.registrationProof;
-        const redacted = proof ? [...tokens(), proof] : tokens();
+        const redacted = [...tokens(), ...[proof, options.taskReceiveKey].filter((secret): secret is string => secret !== undefined)];
         const error = new EnvoyApiError(
           {
             method: init.method ?? "GET",
@@ -1136,6 +1160,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     ...(input.selfSubscribed === undefined ? {} : { self_subscribed: input.selfSubscribed }),
     delivery: input.delivery,
     ...(input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID }),
+    ...(input.taskReceiveKeyHash === undefined ? {} : { task_receive_key_hash: input.taskReceiveKeyHash }),
     host: machineID(),
     machine_label: machineLabel(),
     ...(input.place === undefined ? {} : { tmux_place: input.place }),
@@ -1206,6 +1231,56 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           `/v1/interests/${sessionID}`
         )
       ),
+    sendTask: async (input) => {
+      const path = input.checkOnly === true ? `${TASK_SEND_PATH}?check=1` : TASK_SEND_PATH;
+      let answer: string;
+      try {
+        answer = await post(
+          "sendTask",
+          path,
+          {
+            source_session: input.sourceSessionID,
+            target_session: input.targetSessionID,
+            message: input.message,
+            call_id: input.callID,
+            delivery: TASK_MODE,
+          },
+          { actingSession: input.sourceSessionID, retry: false, timeoutMs: 15_000 }
+        );
+      } catch (error) {
+        if (error instanceof EnvoyApiError && error.code === "task_outcome_unknown") {
+          throw new Error(
+            `${error.message}. Check this task with retry_task_call_id ${JSON.stringify(input.callID)} and the same recipient and message.`
+          );
+        }
+        throw error;
+      }
+      const receipt = TaskReceiptSchema.parse(answerJson(answer, "POST", path));
+      if (receipt.recipient !== input.targetSessionID) {
+        throw new Error("the task receipt names a different recipient");
+      }
+      return receipt;
+    },
+    claimTask: async (input, fenced) => {
+      const answer = await post("claimTask", TASK_CLAIM_PATH, input, {
+        actingSession: input.session_id, taskReceiveKey: input.receive_key, retry: false, fenced,
+      });
+      const task = TaskFrameSchema.parse(answerJson(answer, "POST", TASK_CLAIM_PATH, "native task"));
+      if (task.target_session !== input.session_id || task.instance !== input.client_instance_id || task.task_id !== input.task_id) {
+        throw new Error("the native task offer does not match the claim");
+      }
+      return task;
+    },
+    receiptTask: async (input, fenced) => {
+      const answer = await post("receiptTask", TASK_RECEIPT_PATH, input, {
+        actingSession: input.session_id, taskReceiveKey: input.receive_key, retry: false, fenced,
+      });
+      const receipt = TaskReceiptSchema.parse(answerJson(answer, "POST", TASK_RECEIPT_PATH, "native task receipt"));
+      if (receipt.delivery !== TASK_MODE || receipt.recipient !== input.session_id || receipt.task_id !== input.task_id) {
+        throw new Error("the native task receipt does not match the claim");
+      }
+      return receipt;
+    },
     send: async (input) => {
       const idempotencyKey = input.idempotencyKey ?? crypto.randomUUID();
       const sourceSessionID = input.sourceSessionID;

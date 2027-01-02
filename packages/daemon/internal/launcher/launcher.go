@@ -105,7 +105,6 @@ type Config struct {
 	roleHomeLayers                                       string
 	roleInitLaunch                                       roleInitLauncher
 	trimDeleteLaunch                                     trimDeleteLauncher
-	workspaceReadLaunch                                  workspaceReadLauncher
 	gitLock                                              gitLockConfig
 	peerProc, ptraceScopeFile                            string
 	launcherExecutable                                   func() (string, error)
@@ -473,7 +472,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
+		ResumesBySession: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
 		TaskWorktrees: m.namespaced, SendsReports: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
@@ -554,9 +553,6 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			answer = m.agentSecretsToken(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
-		case shimwire.WorkspaceWork:
-			go m.readWorkspace(ctx, writer, command)
-			continue
 		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
 			go m.controllerOrder(ctx, writer, command)
 			continue

@@ -486,7 +486,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 		"GH_HOST":                         "",
 		"LEGION_GH_OWNERS_DIR":            filepath.Join(c.defaultDir, "gh"),
 		"LEGION_GH_PATH":                  c.gh,
-		"LEGION_CONTROLLER_START_MESSAGE": daemon.ControllerStartMessage,
+		"LEGION_CONTROLLER_START_MESSAGE": "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn.",
 		"PERSON_SIGNIN_TRADE":             "off",
 		"DISPATCH_URL":                    "https://dispatch.test",
 		"DISPATCH_TOKEN_FILE":             filepath.Join(c.dir, "dispatch-token"),

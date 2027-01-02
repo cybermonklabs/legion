@@ -45,10 +45,6 @@
       "types": "./src/role-claim-stopping.ts",
       "bun": "./src/role-claim-stopping.ts"
     },
-    "./startup-turn": {
-      "types": "./src/startup-turn.ts",
-      "bun": "./src/startup-turn.ts"
-    },
     "./host-intent": {
       "types": "./src/host-intent.ts",
       "bun": "./src/host-intent.ts"

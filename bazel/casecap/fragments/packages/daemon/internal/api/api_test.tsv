@@ -352,6 +352,7 @@
 ["TestProjectReleaseWordsGolden"]	300
 ["TestReadyAndExitRefuseWhatTheyCannotAuthenticateOrFence"]	300
 ["TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing"]	300
+["TestReadyForUpdateOfAProjectReleaseRoundReachesTheMachine"]	300
 ["TestReadyForUpdateRequestGolden"]	300
 ["TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother"]	300
 ["TestReadyHandsTheCapabilityReportAContextTheAgentsDisconnectDoesNotCancel"]	300

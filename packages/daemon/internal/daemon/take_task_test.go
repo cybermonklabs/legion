@@ -353,7 +353,7 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker := supervise.Claim{Issue: team, Role: customRole}
-	resolved, err := launchSpecs(s.cfg, &s.plan, s.log, false, nil, nil, nil).resolveTaskRole(ctx, worker, spawn, repo, spawn.DefaultBranch)
+	resolved, err := launchSpecs(s.cfg, &s.plan, s.log, false, nil, nil).resolveTaskRole(ctx, worker, spawn, repo, spawn.DefaultBranch)
 	if err != nil || resolved.prompt != "Build the original task.\n" {
 		t.Fatalf("the granted task must launch using the newly published role instead of the earlier cached listing: prompt %q (%v)", resolved.prompt, err)
 	}

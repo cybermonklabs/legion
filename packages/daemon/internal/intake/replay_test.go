@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -67,9 +66,6 @@ func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessa
 		if err == nil && !gaveUp {
 			err = errors.New("it had no open failure to give up")
 		}
-		if err == nil && given.Dropped {
-			given, err = recordtest.SeedKeptGiveUp(ctx, tx, message, deliveries, record.GiveUpBound, "the handler failed", replayNow.Add(-time.Minute))
-		}
 		return err
 	}); err != nil {
 		t.Fatalf("give up %s's message %d: %v", consumer, seq, err)
@@ -88,9 +84,6 @@ func storedUndecodable(t *testing.T, pool *pgxpool.Pool, consumer, subject strin
 		given, recorded, err = record.NewStore().RecordUndecodable(ctx, tx, message, 1, decodeError, replayNow.Add(-time.Minute))
 		if err == nil && !recorded {
 			err = errors.New("it was recorded already")
-		}
-		if err == nil && given.Dropped {
-			given, err = recordtest.SeedKeptGiveUp(ctx, tx, message, 1, record.GiveUpUndecodable, decodeError, replayNow.Add(-time.Minute))
 		}
 		return err
 	}); err != nil {

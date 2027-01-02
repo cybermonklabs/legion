@@ -483,6 +483,10 @@ func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispa
 	return nil
 }
 
+func (r *statusRecorder) ApprovedIssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+
 var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
 
 func (r *statusRecorder) OutageJoin(context.Context, dispatch.OutageJoin) (string, error) {
