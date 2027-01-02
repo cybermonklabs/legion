@@ -2,6 +2,8 @@ kind: Added
 body: >-
   The Dispatch event log can identify the verified architect who selected a new authored task-plan version for their own project.
   The log keeps the authenticated writer, even when the daemon relays the selection, and only shows the selector to readers who can see both.
+  The architect's own selection of such a version before a team holds the plan task, a `tasks_from_document` selection included, identifies the architect too.
+  Dispatch identifies the selector only when the tasks written are the tasks that it reads from the selected document version, as a `tasks_from_document` write reads them.
   When the daemon relays the authored plan of an issue whose plan task nobody holds yet, Dispatch checks the relayed architect against the architect that owns the plan, as the daemon names it: the proven architect of the nearest issue that runs, either the issue itself or an issue above it in the same project, and an architect above the issue only while the issue is open. Dispatch refuses the write (403) when there is such an architect and the relayed session is not it.
 time: 2027-01-02T03:57:22Z
 custom:
