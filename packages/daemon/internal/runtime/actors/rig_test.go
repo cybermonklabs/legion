@@ -173,6 +173,9 @@ type rig struct {
 	// actor resumes (running).
 	admit   runtime.AgentAdmitter
 	running map[claim.Token]uint64
+	// late delays the first state of each role launcher of the slot that says hello from then on, as a launcher that
+	// connects again late after its actor resumes: until that state, the daemon does not count it connected.
+	late map[claim.Agent]time.Duration
 }
 
 type alertSpy struct {
@@ -428,7 +431,7 @@ func (g *rig) rolesConnected(uid string) {
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
 	claimToken := g.claimOf(issue, slot)
 	g.mu.Lock()
-	admit, running := g.admit, g.running[claimToken]
+	admit, running, late := g.admit, g.running[claimToken], g.late[slot]
 	g.mu.Unlock()
 	hello := shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
 		LauncherID: "role-" + string(slot) + "-" + actor.UID}
@@ -458,6 +461,9 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 		first := shimwire.LauncherState{}
 		if running != 0 {
 			first.Child = &shimwire.LauncherChild{Generation: running, PID: 42}
+		}
+		if late > 0 {
+			time.Sleep(late)
 		}
 		_ = writer.WriteFrame(withAgent(first))
 		for {
@@ -590,6 +596,19 @@ func (g *rig) spec(issue string, role claim.Role, generation uint64) runtime.Spa
 		Prompt:     runtime.PromptParts{RolePromptPaths: []string{rolePrompt}, Addressing: "Legion addressing: notifications.role." + string(token)},
 		Repository: ghrepo.MustParse("sjawhar/legion-smoke"), DefaultBranch: "main",
 	}
+}
+
+// controllerSpec is the spec of the project's controller at generation: its claim is on no issue and no tree, and it
+// works no repository.
+func (g *rig) controllerSpec(generation uint64) runtime.SpawnSpec {
+	g.t.Helper()
+	spec := g.spec(testIssue, claim.RoleTester, generation)
+	spec.Claim = claim.ControllerToken(spec.Project)
+	spec.Role, spec.Issue, spec.Tree = claim.RoleController, "", ""
+	spec.Repository, spec.DefaultBranch = ghrepo.Repository{}, ""
+	spec.BootToken = fmt.Sprintf("boot-%s-g%d", spec.Claim, generation)
+	spec.Prompt.Addressing = "Legion addressing: notifications.role." + string(spec.Claim)
+	return spec
 }
 
 // owner is the live owner record of the issue's actor.

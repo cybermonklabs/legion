@@ -36,8 +36,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// ateClient is a client of the Agent Substrate fake: the runtime's calls, and the reads with which a test sees an
+// actor's state.
+type ateClient struct {
+	substrate.Client
+	substrate.Reader
+}
+
 // atefakeClient serves an Agent Substrate fake on a loopback port, and answers a client of it.
-func atefakeClient(t *testing.T) substrate.Client {
+func atefakeClient(t *testing.T) ateClient {
 	t.Helper()
 	ate, err := atefake.New(atefake.Config{StateDir: t.TempDir(), Templates: map[string]atefake.Template{
 		"legion-issue": {Command: []string{"sleep", "3600"}, ExternalVolume: true},
@@ -59,7 +66,7 @@ func atefakeClient(t *testing.T) substrate.Client {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return substrate.New(conn)
+	return ateClient{Client: substrate.New(conn), Reader: substrate.NewReader(conn)}
 }
 
 // actorVerifier verifies the launcher token of each actor that a test made: the token is the actor's UID.
@@ -119,7 +126,7 @@ type quietActors struct {
 	ctx       context.Context
 	pool      *store.Pool
 	st        *store.Store
-	client    substrate.Client
+	client    ateClient
 	rt        *actors.Runtime
 	p         *plan
 	verifier  *actorVerifier
@@ -188,10 +195,11 @@ func (q *quietActors) actor(issue string) (substrate.Actor, quiet.Agent) {
 		Project: testpg.Project, Tree: issue, Title: issue, Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 	owners := actorOwners{st: q.st, project: testpg.Project}
 	name := strings.ToLower(issue) + "-aaaaaaaa"
-	if _, _, err := owners.Reserve(q.ctx, actors.Owner{Atespace: q.atespace, Name: name, Kind: actors.OwnerIssue, Key: issue, Template: "legion-issue"}); err != nil {
+	reserved, _, err := owners.Reserve(q.ctx, actors.Owner{Atespace: q.atespace, Name: name, Kind: actors.OwnerIssue, Key: issue, Template: "legion-issue"})
+	if err != nil {
 		q.t.Fatal(err)
 	}
-	created, err := q.client.CreateActor(q.ctx, q.atespace, name, "legion-issue")
+	created, err := q.client.CreateActor(q.ctx, q.atespace, name, "legion-issue", reserved.RequestID)
 	if err != nil {
 		q.t.Fatal(err)
 	}

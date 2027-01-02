@@ -61,6 +61,14 @@ func (s *sleepOwners) set(change func(*sleepOwners)) {
 	change(s)
 }
 
+// forgetWrites drops the writes made so far, such as the records of the resume that the rig's own launch of the actor
+// makes, so that written holds only what a test does after it.
+func (s *sleepOwners) forgetWrites() {
+	s.fakeOwners.mu.Lock()
+	defer s.fakeOwners.mu.Unlock()
+	s.fakeOwners.writes = nil
+}
+
 // runsFree says that the record holds the actor running, with no transition, no open owed and no resume owed.
 func runsFree(sleep Sleep) bool {
 	return !sleep.Suspended && sleep.Transition == "" && sleep.Phase == "" && len(sleep.Opens) == 0 && !sleep.ResumeOwed
@@ -74,6 +82,7 @@ type quietRig struct {
 	sleeps    *sleepOwners
 	ownJob    atomic.Bool
 	actor     Owner
+	loc       runtime.Locator
 	tester    quiet.Agent
 	launchers *quiettest.Launchers
 	timers    *quiettest.ManualTimers
@@ -92,11 +101,14 @@ func newQuietRig(t *testing.T) *quietRig {
 	q.admit = q.launchers
 	q.mu.Unlock()
 	spec := q.spec(testIssue, claim.RoleTester, 1)
-	if _, err := q.r.Spawn(q.ctx, spec); err != nil {
+	loc, err := q.r.Spawn(q.ctx, spec)
+	if err != nil {
 		t.Fatal(err)
 	}
+	q.loc = loc
 	q.actor = q.owner(testIssue)
 	q.tester = q.agentOf(spec.Claim, q.actor)
+	q.sleeps.forgetWrites()
 	q.d = q.decider()
 	return q
 }
@@ -112,11 +124,12 @@ func (q *quietRig) decider() *quiet.Decider {
 	return d
 }
 
-// agentOf waits until every slot of the owner's actor is connected and the launcher of token runs an agent, and
-// returns that agent as the launcher's connection shows it.
+// agentOf waits until every slot of the owner's actor is connected and the launcher of token runs an agent whose
+// session it has reported, and returns that agent as the launcher's connection shows it. A launcher's confirmed start
+// gives the generation before the state that reports the agent's session, and an admission order needs that session.
 func (q *quietRig) agentOf(token claim.Token, owner Owner) quiet.Agent {
 	q.t.Helper()
-	run := testwait.Until(q.t, "each slot of "+owner.Name+" connected, with the agent of "+string(token)+" running", func() (launcherconn.PodRun, bool) {
+	run := testwait.Until(q.t, "each slot of "+owner.Name+" connected, with the agent of "+string(token)+" running in its session", func() (launcherconn.PodRun, bool) {
 		for _, slot := range q.r.slots(owner.Kind) {
 			claimed, _, err := q.r.roleClaim(owner, slot)
 			if err != nil {
@@ -127,7 +140,9 @@ func (q *quietRig) agentOf(token claim.Token, owner Owner) quiet.Agent {
 			}
 		}
 		run, ok := q.r.Launchers().PodRuns(owner.UID)[token]
-		return run, ok && run.Generation != 0
+		state, _ := q.r.Launchers().State(token, owner.UID)
+		return run, ok && run.Generation != 0 && state.Child != nil && state.Child.Generation == run.Generation &&
+			state.Child.Agent != nil && state.Child.Agent.Session != ""
 	})
 	return quiet.Agent{Token: token, PodUID: owner.UID, Generation: run.Generation, Connection: run.Connection}
 }
@@ -686,10 +701,13 @@ func TestASuspendWaitsForTheLockOfItsActor(t *testing.T) {
 }
 
 // A cleanup and a rescued delete of an actor that a quiet suspend left suspended resume it for their checks: its
-// launchers connect again, the agents' opens go out, its saved reports are listed, and the delete goes on.
+// launchers connect again, the open that the record owes goes out, and each launcher is read once it has connected
+// again, also a role launcher that connects late. A quiet suspend keeps each agent's process, so the checks find the
+// tester's generation running and hold the actor, which now runs; once the tester stops, the delete goes on.
 //
-// Control (run first): a delete that does not resume the actor finds no launcher, holds the actor, and the case
-// fails.
+// Controls (run first): a delete that does not resume the actor finds its launcher not connected and holds the actor
+// for that, not for the tester's generation; a delete that reads the launchers without waiting for each role's
+// launcher to connect again holds it for a late launcher. Each fails the case.
 func TestADeleteResumesASuspendedActorForItsChecks(t *testing.T) {
 	t.Parallel()
 	for _, rescued := range []bool{false, true} {
@@ -700,14 +718,39 @@ func TestADeleteResumesASuspendedActorForItsChecks(t *testing.T) {
 			if state := q.state(); state.State != substrate.StateSuspended {
 				t.Fatalf("the actor is %s, want suspended", state.State)
 			}
-			var err error
-			if rescued {
-				err = q.r.DeleteRescuedIssueActor(q.ctx, testIssue)
-			} else {
-				err = q.r.CleanupTree(q.ctx, testTree)
+			// Each role launcher but the tester's connects again late, and one of them is read before the tester's.
+			slots := q.r.slots(OwnerIssue)
+			if len(slots) < 2 || slots[0] == claim.Agent(claim.RoleTester) {
+				t.Fatalf("the actor's slots are %v: the test needs a slot read before the tester's, or it cannot see a late launcher: UNKNOWN", slots)
 			}
-			if err != nil {
-				t.Fatalf("the delete of a suspended actor = %v, want it resumed for its checks and deleted", err)
+			q.mu.Lock()
+			q.late = map[claim.Agent]time.Duration{}
+			for _, slot := range slots {
+				if slot != claim.Agent(claim.RoleTester) {
+					q.late[slot] = 500 * time.Millisecond
+				}
+			}
+			q.mu.Unlock()
+			del := func() error {
+				if rescued {
+					return q.r.DeleteRescuedIssueActor(q.ctx, testIssue)
+				}
+				return q.r.CleanupTree(q.ctx, testTree)
+			}
+			if err := del(); err == nil || !strings.Contains(err.Error(), "its tester runs generation 1") {
+				t.Fatalf("the delete of a suspended actor whose tester runs = %v, want the actor resumed and each launcher read, "+
+					"which holds it for the tester's generation", err)
+			}
+			if state := q.state(); state.State != substrate.StateRunning {
+				t.Fatalf("the actor is %s after the checks of the delete, want running: resumed for them", state.State)
+			}
+			if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) || !q.gateOpen() {
+				t.Errorf("the owner record holds %+v and the gate %+v after the checks, want the actor running with the open it owed sent",
+					sleep, q.launchers.Status(q.tester.Token))
+			}
+			q.stopRole(q.loc)
+			if err := del(); err != nil {
+				t.Fatalf("the delete once the tester stopped = %v, want the actor deleted", err)
 			}
 			if _, held := q.actorState(q.actor); held {
 				t.Error("Agent Substrate still holds the actor after the delete")
@@ -820,8 +863,10 @@ func TestTheControllerActorSleepsAndWakesAsAQuietKey(t *testing.T) {
 	if !ok || key != string(token) {
 		t.Fatalf("QuietKey(%s) = %q, %t, want the claim token", token, key, ok)
 	}
-	spec := q.spec(testIssue, claim.RoleTester, 1)
-	spec.Claim, spec.Role, spec.Issue = token, claim.RoleController, ""
+	spec := q.controllerSpec(1)
+	if spec.Claim != token {
+		t.Fatalf("the controller's spec claims %s, want %s", spec.Claim, token)
+	}
 	if _, err := q.r.Spawn(q.ctx, spec); err != nil {
 		t.Fatal(err)
 	}
