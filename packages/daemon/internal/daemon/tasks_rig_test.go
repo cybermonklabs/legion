@@ -55,6 +55,7 @@ type tasksRig struct {
 	merged                    map[int]string
 	unserved                  []string
 	attestationCompareControl string
+	githubFront               func(http.ResponseWriter, *http.Request) bool
 
 	queue           []takenPrompt
 	prompts         []string
