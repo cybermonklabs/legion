@@ -34,7 +34,8 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 		Description: "What the caller let others use, and may look over and end: the live grants of secrets that the caller approved or that a session of the caller's holds, " +
 			"the machine logins that can still reach a secret, every service's among them, and the caller's own sign-ins on machines. " +
 			"Newest first by created_at, which each kind has, and then by id. The three kinds are one list, which the page cuts, and total counts all of it. " +
-			"The secrets broker says which grants these are. Where it refuses one of the kinds the whole read is refused, so no list is short of a kind. " +
+			"`kind` narrows the list to one of them, and its pages and total with it. " +
+			"The secrets broker says which grants these are. Where it refuses one of the kinds that the read asks for, the whole read is refused, so no list is short of a kind. " +
 			"A restricted member is listed what acts for them alone. " +
 			"The list is not the set of what the caller may end: DELETE /me/grants/{id} decides that by its own rule. " + brokercall.RelayText + ".",
 	},
@@ -112,6 +113,7 @@ func relayed(call brokercall.Call) brokercall.Call {
 type ListInput struct {
 	routing.Chain
 	resource.TokenPage
+	Kind string `query:"kind" enum:"credential,machine_login,sign_in" doc:"Lists the grants of this kind alone. The broker is then asked for no other kind, so its refusal of one refuses nothing here."`
 }
 
 type ListAnswer struct{ Body dispatchwire.List[Grant] }

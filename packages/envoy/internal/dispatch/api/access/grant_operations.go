@@ -38,7 +38,7 @@ func (h grantHandlers) list(ctx context.Context, in *grants.ListInput) (*grants.
 	if err != nil {
 		return nil, err
 	}
-	all, err := grantsOf(ctx, client, login)
+	all, err := grantsOf(ctx, client, login, in.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -114,45 +114,67 @@ func brokerGrant(grant string) (kind, id string, named bool) {
 	return kind, id, err == nil && parsed.String() == id
 }
 
-func grantsOf(ctx context.Context, client *ciphercontrol.Approver, login string) ([]grants.Grant, error) {
-	secrets, err := brokerList(ctx, client.Grants, grants.ListCredentials, login)
-	if err != nil {
-		return nil, err
-	}
-	logins, err := brokerList(ctx, client.MachineLogins, grants.ListMachineLogins, login)
-	if err != nil {
-		return nil, err
-	}
-	signIns, err := brokerList(ctx, client.SignIns, grants.ListSignIns, login)
-	if err != nil {
-		return nil, err
-	}
+// grantsOf is the grants of kind that the broker lists for login, or those of every kind where it is empty.
+func grantsOf(ctx context.Context, client *ciphercontrol.Approver, login, kind string) ([]grants.Grant, error) {
 	var all []grants.Grant
-	for _, grant := range secrets.Grants {
-		all = append(all, grants.Grant{
+	for _, list := range []struct {
+		kind string
+		read func(context.Context, *ciphercontrol.Approver, string) ([]grants.Grant, error)
+	}{
+		{grants.KindCredential, secretGrants}, {grants.KindMachineLogin, machineLoginGrants}, {grants.KindSignIn, signInGrants},
+	} {
+		if kind != "" && kind != list.kind {
+			continue
+		}
+		some, err := list.read(ctx, client, login)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, some...)
+	}
+	return all, nil
+}
+
+func secretGrants(ctx context.Context, client *ciphercontrol.Approver, login string) ([]grants.Grant, error) {
+	said, err := brokerList(ctx, client.Grants, grants.ListCredentials, login)
+	listed := make([]grants.Grant, len(said.Grants))
+	for at, grant := range said.Grants {
+		listed[at] = grants.Grant{
 			ID: grantID(grants.KindCredential, grant.GrantID), Kind: grants.KindCredential, CreatedAt: grant.CreatedAt,
 			Credential: &grants.SecretGrant{
 				Names: append([]string{}, grant.Names...), Granted: grant.Granted, RecordID: grant.RecordID, Approver: grant.Approver,
 				DecidedBy: grant.DecidedBy, ExpiresAt: grant.ExpiresAt, Session: grants.GrantSession(grant.Enrollment),
 			},
-		})
+		}
 	}
-	for _, login := range logins.Credentials {
-		all = append(all, grants.Grant{
+	return listed, err
+}
+
+func machineLoginGrants(ctx context.Context, client *ciphercontrol.Approver, login string) ([]grants.Grant, error) {
+	said, err := brokerList(ctx, client.MachineLogins, grants.ListMachineLogins, login)
+	listed := make([]grants.Grant, len(said.Credentials))
+	for at, login := range said.Credentials {
+		listed[at] = grants.Grant{
 			ID: grantID(grants.KindMachineLogin, login.CredentialID), Kind: grants.KindMachineLogin, CreatedAt: login.IssuedAt,
 			MachineLogin: &grants.MachineLogin{
 				CredentialID: login.CredentialID, Host: login.Host, Service: login.Service, Subject: login.Subject, Person: login.Person,
 				ApprovedBy: login.ApprovedBy, ExpiresAt: login.ExpiresAt, Expired: login.Expired, DispatchScopes: login.DispatchScopes, Reason: login.Reason,
 			},
-		})
+		}
 	}
-	for _, signIn := range signIns.SignIns {
-		all = append(all, grants.Grant{
+	return listed, err
+}
+
+func signInGrants(ctx context.Context, client *ciphercontrol.Approver, login string) ([]grants.Grant, error) {
+	said, err := brokerList(ctx, client.SignIns, grants.ListSignIns, login)
+	listed := make([]grants.Grant, len(said.SignIns))
+	for at, signIn := range said.SignIns {
+		listed[at] = grants.Grant{
 			ID: grantID(grants.KindSignIn, signIn.SignInID), Kind: grants.KindSignIn, CreatedAt: signIn.CreatedAt,
 			SignIn: &grants.SignIn{Machine: signIn.Machine, Thumbprint: signIn.Thumbprint, LastUsedAt: signIn.LastUsedAt, Approve: signIn.Approve},
-		})
+		}
 	}
-	return all, nil
+	return listed, err
 }
 
 func brokerList[T any](ctx context.Context, read func(context.Context, string) (ciphercontrol.Answer[T], error), call brokercall.Call, login string) (T, error) {

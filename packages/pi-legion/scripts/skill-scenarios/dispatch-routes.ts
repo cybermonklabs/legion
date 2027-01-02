@@ -28,6 +28,7 @@ export const CREDENTIAL_ROUTES = [
   ["PATCH", "/api/v2/me/agent-tokens/{id}"],
   ["DELETE", "/api/v2/me/signins/{id}"],
   ["DELETE", "/api/v2/tokens/{id}"],
+  ["DELETE", "/api/v2/me/grants/{id}"],
   ["PUT", "/api/v1/projects/{key}/controller"],
   ["PUT", "/api/v2/projects/{key}/controller"],
 ] as const;
