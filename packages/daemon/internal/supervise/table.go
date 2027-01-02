@@ -789,7 +789,7 @@ func fillTable(t *builder) {
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
 		StateReady, StateWorking, StateIdle, StateFailed)
 
-	t.row(timerPrefix+eventKind(TimerInfrastructureStop), "a deferred infrastructure stop tries the recorded process again", retryInfrastructureStop,
+	t.row(timerPrefix+eventKind(TimerInfrastructureStop), "retry an infrastructure failure write or a deferred stop of the recorded process", retryInfrastructureStop,
 		[]ClaimState{StateFailed}, slices.Concat(live, processless)...)
 
 	t.row(onExitReadTimer, "the read of what an architect's exit left open on its issue failed: read it again, and launch the architect again if nothing is open", exitReadAgain,

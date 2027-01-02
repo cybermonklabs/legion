@@ -127,8 +127,15 @@ func (m *Machine) armInfrastructureStop() {
 	if _, armed := m.timers[TimerInfrastructureStop]; armed {
 		return
 	}
+	if m.claim.InfrastructureChanged && m.owedWrite != nil {
+		m.arm(TimerInfrastructureStop, m.deps.Timeouts.Probe, "")
+		return
+	}
 	f := m.claim.InfrastructureFailure
 	if f == nil || f.PendingStop == nil || f.Class != fault.Transient.String() {
+		if m.claim.ExecutionStopOwed && (f == nil || f.Stage != fault.StopWorker || f.Class == fault.Transient.String()) {
+			m.arm(TimerInfrastructureStop, max(time.Second, m.deps.Timeouts.Probe), "")
+		}
 		return
 	}
 	due := f.At.Add(fault.Backoff(f.Retry))
@@ -136,6 +143,9 @@ func (m *Machine) armInfrastructureStop() {
 }
 
 func observeInfrastructureStop(m *Machine, ctx context.Context, ev Event) error {
+	if m.scopeStore() != nil {
+		return nil
+	}
 	o := ev.(RuntimeObservation).Observation
 	loc := m.claim.UnconfirmedInfrastructureStop()
 	if loc == nil || !confirmsTaskProcessEnd(*loc, o) {
@@ -161,15 +171,15 @@ func observeInfrastructureStop(m *Machine, ctx context.Context, ev Event) error 
 }
 
 func retryInfrastructureStop(m *Machine, ctx context.Context, _ Event) error {
+	if m.claim.InfrastructureChanged {
+		return nil
+	}
+	if st := m.scopeStore(); st != nil {
+		return m.retryStoredExecutionStops(ctx, st)
+	}
 	f := m.claim.InfrastructureFailure
 	if f == nil || f.PendingStop == nil || f.Class != fault.Transient.String() {
 		return nil
-	}
-	if m.claim.InfrastructureChanged {
-		if err := m.persist(ctx); err != nil {
-			m.arm(TimerInfrastructureStop, m.deps.Timeouts.Probe, "")
-			return err
-		}
 	}
 	stop := f.PendingStop
 	action := processStop{loc: &stop.Locator, release: stop.Release, session: stop.Session, sessionFile: stop.SessionFile}

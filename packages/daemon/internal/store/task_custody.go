@@ -592,9 +592,8 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 	var cleared bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var issue string
-		var neverIssued bool
-		err := tx.QueryRow(ctx, `select issue, unissued_process_start = generation from claims
-			where token = $1 and generation = $2 and generation > 0 and locator is null for update`, token, generation).Scan(&issue, &neverIssued)
+		err := tx.QueryRow(ctx, `select issue from claims
+			where token = $1 and generation = $2 and generation > 0 and locator is null for update`, token, generation).Scan(&issue)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged
 		}
@@ -610,11 +609,11 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 			    or coalesce(l.prepared_pod, 'null'::jsonb) = ($5::jsonb -> (l.binding_id::text))
 			    or exists (select 1 from processed_events e where e.source = 'task-start-refusal'
 			      and e.event_id = l.binding_id::text || ':' || l.process_generation::text))`,
-			token, generation, issue, unlocatedAbsent || neverIssued, absentPods)
+			token, generation, issue, unlocatedAbsent, absentPods)
 		if err != nil {
 			return err
 		}
-		cleared = neverIssued || tag.RowsAffected() > 0
+		cleared = tag.RowsAffected() > 0
 		var bound string
 		err = tx.QueryRow(ctx, `select l.binding_id::text from task_agent_launches l
 			where l.claim_token = $1 and l.process_generation = $2
@@ -624,7 +623,7 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 			  and ($3 or l.execution_ended_at is null and l.scope_end is null) limit 1`, token, generation, requireWriterScope).Scan(&bound)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if cleared {
-				return sealUnlocatedTaskScope(ctx, tx, token, generation)
+				return recordUnlocatedTaskScopeEnd(ctx, tx, token, generation)
 			}
 			cleared, err = hasUnlocatedTaskScopeEnd(ctx, tx, token, generation)
 			return err
@@ -638,7 +637,6 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 }
 
 // SealUnlocatedTaskScope resolves a locator-free claim only with durable proof.
-// It takes the issuer's claim lock before it seals an unused start permit.
 func (s *Store) SealUnlocatedTaskScope(ctx context.Context, c supervise.Claim) (bool, error) {
 	ended, err := s.SettleUnlocatedTaskLaunches(ctx, c.Token, c.Generation, false, true, nil)
 	if errors.Is(err, ErrTaskCustodyChanged) {
@@ -647,11 +645,7 @@ func (s *Store) SealUnlocatedTaskScope(ctx context.Context, c supervise.Claim) (
 	return ended, err
 }
 
-func sealUnlocatedTaskScope(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) error {
-	if _, err := tx.Exec(ctx, `update claims set unissued_process_start = 0 where token = $1 and generation = $2
-		and unissued_process_start = generation`, token, generation); err != nil {
-		return err
-	}
+func recordUnlocatedTaskScopeEnd(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) error {
 	_, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
 		values ('task-process-scope-settled', $1 || ':' || $2::bigint::text)
 		on conflict (source, event_id) do nothing`, token, generation)
@@ -1396,19 +1390,56 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 }
 
 func (s *Store) RecordObservedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
-	return s.recordObservedTaskExit(ctx, saved, observed, false)
+	return s.recordObservedTaskExit(ctx, saved, observed)
 }
 
 // RecordTaskScopeEnd is for observations backed by the runtime's exact scope proof.
 // A probe of the worker alone is only a process observation.
 func (s *Store) RecordTaskScopeEnd(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
-	if observed.Kind != runtime.Gone || observed.Displaced || saved.ProcessGeneration == 0 {
+	loc := &observed.Locator
+	if observed.Kind != runtime.Gone || observed.Displaced || observed.At.IsZero() || saved.ProcessGeneration == 0 ||
+		saved.ProcessLocator == nil || !sameScopeLocator(saved.ProcessLocator, loc) {
 		return ErrTaskCustodyChanged
 	}
-	return s.recordObservedTaskExit(ctx, saved, observed, true)
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		current, err := readSavedTaskLaunch(ctx, tx, saved.TaskLaunch, saved.TeamRun)
+		if err != nil {
+			return err
+		}
+		if current.BindingID != saved.BindingID || current.Claim != saved.Claim ||
+			current.ProcessGeneration != saved.ProcessGeneration || !sameScopeLocator(current.ProcessLocator, loc) {
+			return ErrTaskCustodyChanged
+		}
+		scope, err := lockExecutionScope(ctx, tx, saved.Claim, saved.ProcessGeneration)
+		if errors.Is(err, ErrExecutionScopeChanged) {
+			scope = runtime.ExecutionScope{Claim: saved.Claim, Generation: saved.ProcessGeneration, Locator: loc}
+			err = tx.QueryRow(ctx, `select project, issue, tree from claims where token = $1`, saved.Claim).
+				Scan(&scope.Project, &scope.Issue, &scope.Tree)
+			if err == nil {
+				err = OpenExecutionScope(ctx, tx, scope)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if scope.Locator == nil {
+			scope.Locator = loc
+			if err := OpenExecutionScope(ctx, tx, scope); err != nil {
+				return err
+			}
+		}
+		kind := runtime.ScopeEnded
+		if loc.Tmux != nil {
+			kind = runtime.ScopeLocalEnded
+		}
+		return ResolveExecutionScope(ctx, tx, runtime.ExecutionScopeEnd{
+			Claim: scope.Claim, Generation: scope.Generation, StartBinding: scope.StartBinding, Locator: loc,
+			Kind: kind, At: observed.At,
+		})
+	})
 }
 
-func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation, scopeProven bool) error {
+func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
 	if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess ||
 		saved.ProcessLocator == nil || observed.Locator.Claim != saved.Claim ||
 		observed.Locator.Incarnation != saved.ProcessLocator.Incarnation || observed.At.IsZero() {
@@ -1433,9 +1464,6 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		}
 		if err != nil {
 			return err
-		}
-		if scopeProven {
-			return recordOutsideTaskScopeEnd(ctx, tx, saved, session, observed.At)
 		}
 		if observed.Kind == runtime.Gone && !observed.Displaced && session != "" {
 			return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At)

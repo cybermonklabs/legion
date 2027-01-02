@@ -55,6 +55,7 @@ type processStop struct {
 	release              bool
 	made                 bool
 	session, sessionFile string
+	scope                *runtime.ExecutionScope
 }
 
 func (s processStop) incarnation() string {
@@ -159,6 +160,15 @@ func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 
 func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	defer m.stoppingProcess()()
+	if st := m.scopeStore(); st != nil {
+		if err := m.stopExactScope(ctx, st, s); err != nil {
+			return err
+		}
+		if s.session != "" {
+			m.sessionGoneOf(ctx, s.session, s.sessionFile)
+		}
+		return nil
+	}
 	var err error
 	if s.release {
 		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})

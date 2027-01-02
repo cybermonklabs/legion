@@ -1390,8 +1390,14 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	var errs []error
 	controllers := map[string]bool{}
+	scopeIssues := map[string]bool{}
 	located := make([]runtime.Locator, 0, len(known))
 	for _, k := range known {
+		if k.UnresolvedScope {
+			if issue, issueClaim := k.Claim.Issue(); issueClaim {
+				scopeIssues[issue] = true
+			}
+		}
 		if k.Claim.IsController() {
 			controllers[SandboxName(k.Claim)] = true
 		}
@@ -1413,6 +1419,9 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
 		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
+			continue
+		}
+		if scopeIssues[u.GetLabels()[labelIssue]] {
 			continue
 		}
 		// A warm pod no issue has adopted is the pool's to keep or delete (keepWarmPool), and one

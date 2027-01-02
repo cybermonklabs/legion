@@ -138,6 +138,8 @@ type Claim struct {
 	LastStartFailureAt           time.Time
 	InfrastructureFailure        *InfrastructureFailure `json:"-"`
 	InfrastructureChanged        bool                   `json:"-"`
+	UnresolvedExecutionScopes    bool                   `json:"-"`
+	ExecutionStopOwed            bool                   `json:"-"`
 	LastReady                    time.Time
 	BootTokenHash                []byte
 	CapabilityHash               []byte
@@ -687,6 +689,7 @@ type Machine struct {
 	processGone           bool
 	goneDeath             runtime.Observation
 	previous              *runtime.Locator
+	previousGeneration    uint64
 	stopUnconfirmed       bool
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
@@ -1663,6 +1666,10 @@ func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locat
 	if err := m.makeStop(ctx, processStop{loc: &loc}); err != nil {
 		return runtime.Observation{}, m.stopInfrastructureFailure(ctx, err)
 	}
+	if m.scopeStore() != nil {
+		m.claim.UncertainStreak = 0
+		return runtime.Observation{Kind: runtime.Gone, Locator: loc, At: m.deps.Clock.Now()}, nil
+	}
 	observed, err := m.deps.Runtime.Probe(ctx, loc)
 	if err == nil && confirmsTaskProcessEnd(loc, observed) {
 		m.claim.UncertainStreak = 0
@@ -1700,6 +1707,16 @@ func (m *Machine) taskProcessHeld(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) endTaskProcessForRecovery(ctx context.Context, why string) error {
+	if m.scopeStore() != nil && m.claim.Locator != nil {
+		observed, err := m.stopAndProbeTaskProcess(ctx, *m.claim.Locator)
+		if err != nil {
+			return err
+		}
+		m.markObservedProcessEnd(observed)
+		m.recordGoneEnd(ctx, why, observed.Cause.Kind, false, false, false)
+		m.finishTaskProcessEnd()
+		return nil
+	}
 	if m.claim.ProcessEndedAt().IsZero() {
 		loc := *m.claim.Locator
 		observed, err := m.deps.Runtime.Probe(ctx, loc)
@@ -2239,6 +2256,9 @@ func (m *Machine) unlock() {
 	}
 	m.armWindowEnd()
 	m.armPauseOwedRetry()
+	if m.claim.InfrastructureChanged && m.owedWrite != nil {
+		m.armInfrastructureStop()
+	}
 	m.armRestoredResult()
 	m.endRefreshLane()
 	m.endPodPark()
@@ -2414,6 +2434,9 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	pending := m.claim.Pending
 	switch ev := ev.(type) {
 	case RuntimeObservation:
+		if err := m.settleObservedExecutionScope(ctx, ev.Observation); err != nil {
+			return false, err
+		}
 		held := ""
 		if m.claim.Locator != nil {
 			held = m.claim.Locator.Incarnation
@@ -3891,6 +3914,9 @@ func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSp
 }
 
 func (m *Machine) checkProcessStart(ctx context.Context) error {
+	if err := m.scopeAllowsStart(ctx); err != nil {
+		return err
+	}
 	if m.deps.CheckProcessStart != nil {
 		return m.deps.CheckProcessStart(ctx, m.claim)
 	}
@@ -4271,15 +4297,14 @@ func (m *Machine) release(ctx context.Context) error {
 	if checked, err := m.checkUnlocatedTmuxTaskScope(ctx); checked || err != nil {
 		return err
 	}
-	defer m.stoppingProcess()()
-	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
+	if err := m.makeStop(ctx, processStop{loc: m.claim.Locator, release: true}); err != nil {
 		return fmt.Errorf("release %s: %w", m.claim.Token, m.stopInfrastructureFailure(ctx, err))
 	}
 	return nil
 }
 
 func (m *Machine) stopProcess(ctx context.Context, cause string) error {
-	if err := m.deps.Runtime.Stop(ctx, *m.claim.Locator); err != nil {
+	if err := m.makeStop(ctx, processStop{loc: m.claim.Locator}); err != nil {
 		return m.stopInfrastructureFailure(ctx, err)
 	}
 	m.awaitRecord(m.letGo(ctx, cause))
@@ -4327,6 +4352,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		after.revoke = []Enrollment{*enrollment}
 	}
 	if m.claim.Locator != nil {
+		m.previousGeneration = m.claim.Generation
 		m.previous, m.claim.Locator = m.claim.Locator, nil
 	}
 	m.claim.WorkingRepository = nil

@@ -260,6 +260,13 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 				return true, unprovedEnd{errors.Join(readErr, err), launch}
 			}
 			if stopper, ok := s.runtime.(runtime.TaskScopeStopper); ok && ask && !ended && readErr == nil && !found {
+				scope := runtime.ExecutionScope{
+					Claim: c.Token, Generation: c.Generation, Project: c.Project,
+					Issue: c.Issue, Tree: c.Tree, Locator: &expected,
+				}
+				if err := st.RequestExecutionScopeStop(ctx, scope); err != nil {
+					return true, err
+				}
 				if err := stopper.StopTaskScope(ctx, expected, c.Generation); err != nil {
 					return true, unprovedEnd{err, launch}
 				}
